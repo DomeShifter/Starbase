@@ -67,7 +67,8 @@ fn typed(h: &H) -> Option<&str> {
 
 fn answer(h: &mut H, opening: u64, answer: Result<(), String>) -> Option<Result<String, String>> {
     let ctx = h.ctx.clone();
-    let said = h.state_mut().window.answered(&ctx, opening, "Ben", answer);
+    let asked = Asked { opening, name: "Ben".into(), linked: false };
+    let said = h.state_mut().window.answered(&ctx, &asked, answer);
     h.run_steps(4);
     said
 }
@@ -120,7 +121,7 @@ fn one_right_request_and_no_second_while_it_is_on_its_way() {
     let asked = std::mem::take(&mut h.state_mut().asked);
     assert_eq!(asked.len(), 1, "sent once");
     assert_eq!(asked[0].body, json!({ "username": "ben", "password": "horse battery" }));
-    assert_eq!((asked[0].opening, asked[0].name.as_str()), (opening, "Ben"));
+    assert_eq!(asked[0].asked, Asked { opening, name: "Ben".into(), linked: false });
     assert_eq!(URL, "api/users/password", "nothing of it in the address");
     let said = answer(&mut h, opening, Ok(())).expect("People says it").expect("it went well");
     assert!(said.starts_with("Ben has a new password.") && !said.contains("horse"), "{said}");
@@ -224,13 +225,11 @@ fn the_window_says_only_what_is_so_for_this_person() {
     assert_eq!(what_it_does(&ben(), Some(0)), format!("{first}{last}"));
     assert_eq!(what_it_does(&ben(), Some(2)), format!("{first} Their desktop apps have to be connected again.{last}"));
     assert_eq!(what_it_does(&ben(), None), format!("{first} Any desktop apps they use have to be connected again.{last}"));
+    let code = " They still need a code from their phone, or a backup code. If they lost both, use Turn off next to two-step sign-in in People.";
+    assert_eq!(what_it_does(&Who { two_step: true, ..ben() }, Some(0)), format!("{first}{code}{last}"));
+    let linked = "Ben is signed out on every device. They sign in with the new password first, then link ben@example.com at Keycloak again in their profile. Using that sign-in before then can open a new, empty account.";
     let all = Who { link: Some("ben@example.com at Keycloak".into()), two_step: true, ..ben() };
-    assert_eq!(
-        what_it_does(&all, Some(0)),
-        format!(
-            "{first} Signing in with ben@example.com at Keycloak stops working until they link it again. They still need a code from their phone too, because two-step sign-in stays on.{last}"
-        )
-    );
+    assert_eq!(what_it_does(&all, Some(0)), format!("{linked}{code}{last}"));
     let unnamed = Who { username: "ben".into(), name: " ".into(), ..Who::default() };
     assert!(what_it_does(&unnamed, Some(0)).starts_with("ben is signed out"));
 }
@@ -250,7 +249,7 @@ fn removing_asks_first_and_escape_keeps_the_person() {
     let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
         |ui, said: &mut Vec<Confirm>| {
             let ctx = ui.ctx().clone();
-            said.push(ask_remove(&ctx, "ben", "Ben"));
+            said.push(ask_remove(&ctx, "ben", "Ben", "you"));
         },
         Vec::new(),
     );
@@ -263,4 +262,43 @@ fn removing_asks_first_and_escape_keeps_the_person() {
     h.get_by_label("Remove").click();
     h.run_steps(2);
     assert!(h.state().contains(&Confirm::Yes));
+}
+
+#[test]
+fn the_question_names_who_gets_the_files_and_what_is_lost() {
+    let (ada, olga, ben) = (("ada", "Ada", true), ("olga", " ", true), ("ben", "Ben", false));
+    assert_eq!(heir("ada", [ben, ada, olga].into_iter()), "you");
+    assert_eq!(heir("olga", [ben, ada, olga].into_iter()), "Ada", "the first owner, whoever asks");
+    assert_eq!(heir("ada", [olga, ada].into_iter()), "olga", "no name: the username");
+    assert_eq!(heir("ada", [ben].into_iter()), "the owner of this server", "not read yet");
+    let line = what_remove_does("ben", "Ada");
+    for part in ["files go to Ada", "\u{201c}Removed – ben\u{201d}", "notebooks go to Ada", "albums", "names they gave in Photos", "settings", "bin"]
+    {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+}
+
+#[test]
+fn an_answer_that_never_came_says_it_may_have_been_saved() {
+    assert_eq!(outcome(Some((200, String::new()))), Ok(()));
+    assert_eq!(outcome(Some((400, "No such person.".into()))), Err("No such person.".into()), "the server's words");
+    assert_eq!(outcome(Some((401, "please sign in".into()))), Err("please sign in".into()));
+    for lost in [None, Some((502, "Bad gateway".into())), Some((500, "server error".into()))] {
+        assert!(outcome(lost).is_err_and(|why| why.contains("may have been saved")));
+    }
+}
+
+#[test]
+fn a_linked_person_is_told_to_use_the_password_first() {
+    let mut h = page(false);
+    let who = Who { link: Some("ben@example.com at Keycloak".into()), ..ben() };
+    open(&mut h, who);
+    write(&mut h, "horse battery");
+    press(&mut h, Key::Enter);
+    let asked = h.state().asked[0].asked.clone();
+    // The list was read again meanwhile and the link is gone: it is still said.
+    h.state_mut().window.people([ben()].into_iter());
+    let ctx = h.ctx.clone();
+    let said = h.state_mut().window.answered(&ctx, &asked, Ok(())).expect("People says it").expect("it went well");
+    assert!(said.ends_with("before they use single sign-on again."), "{said}");
 }

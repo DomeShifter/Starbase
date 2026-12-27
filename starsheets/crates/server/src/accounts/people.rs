@@ -197,8 +197,12 @@ pub(crate) async fn route(
             }
         }
         (["users"] | ["users", "password"], "POST" | "DELETE") => {
-            let Some(me) = me.filter(|u| u.owner) else { return Some(error(403, "Only the owner can do that.")) };
             let (reset, deleting) = (path.len() == 2, m == "DELETE");
+            // The window for a new password shows this answer: whose sign-in ended is told so.
+            if reset && !signed {
+                return Some(please_sign_in(app, headers));
+            }
+            let Some(me) = me.filter(|u| u.owner) else { return Some(error(403, "Only the owner can do that.")) };
             let who = q.get("username").cloned().unwrap_or_default();
             // A new or reset password is hashed first, outside the store lock.
             let hash = if deleting {

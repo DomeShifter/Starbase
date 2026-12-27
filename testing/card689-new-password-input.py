@@ -6,7 +6,9 @@
         refused, the new password signs in, the next window is empty.
         The person has a spreadsheet open elsewhere and types on: the page asks to sign in again and says that what is on it
         is kept, takes the new password, and saves the typing once.
- ended  the owner's own sign-in ends while the window is open: after signing in again the window is back with what was typed.
+ ended  the owner's own sign-in ends while the window is open: the page asks to sign in again, nothing is set, and what was
+        typed is not on the page any more (somebody else may sign in there).
+ lost   the server sets it but its answer never arrives: the window says that it may have been saved.
  remove Remove is in the "⋮" and asks: Cancel keeps the person, Remove removes them.
  only   the page of a server with single sign-on only (its answers changed on the way to the page): no "Set a new password…"
         for a member, but for another owner's row it is there.
@@ -21,7 +23,7 @@ from starbase_ui import Session
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 J = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-SCEN = (ARGS[0] if ARGS else "set,ended,remove,only,shots").split(",")
+SCEN = (ARGS[0] if ARGS else "set,ended,lost,remove,only,shots").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 SET, REMOVE = "Set a new password…", "Remove…"
 res = []
@@ -228,10 +230,41 @@ def do_ended(s):
     s.pg.fill("#ss_username", "ada")
     s.pg.fill("#ss_password", "adapassword")
     s.pg.click("#ss_signin_go")
-    rec("signed in: the window is back", s.wait_for(lambda: not shown() and "people:new-password" in targets(s), 30), list(targets(s))[:40])
+    s.wait_for(lambda: not shown() and targets(s), 30)
+    time.sleep(2)
+    rec("the window and what was typed are gone", "people:new-password" not in targets(s), list(targets(s))[:40])
     s.shot(f"{BR}-back")
-    s.click_text("Set password")
-    rec("what was typed is still there and is set", s.wait_for(lambda: sent and sent[-1]["password"] == new and login(s.base, bu, new) == 200, 15), len(sent))
+    people(s)
+    window(s, bu)
+    n = len(sent)
+    s.pg.keyboard.press("Enter")
+    time.sleep(1)
+    rec("opened again it is empty", len(sent) == n, len(sent) - n)
+    s.pg.keyboard.type(new, delay=30)
+    s.pg.keyboard.press("Enter")
+    rec("and works", s.wait_for(lambda: login(s.base, bu, new) == 200, 15))
+
+
+def do_lost(s):
+    with s.setup():
+        ada, _, _ = owner_page(s)
+        bu, bp = person(s.base, ada, "ben")
+        s.open("drive")
+        people(s)
+
+        def lost(r):
+            r.fetch()
+            r.abort()
+
+        s.ctx.route("**/api/users/password", lost)
+    window(s, bu)
+    new = "new-" + secrets.token_hex(6)
+    s.pg.keyboard.type(new, delay=30)
+    s.pg.keyboard.press("Enter")
+    rec("the server did set it", s.wait_for(lambda: login(s.base, bu, new) == 200, 15))
+    time.sleep(1.5)
+    rec("the window stays", "people:new-password" in targets(s))
+    s.shot(f"{BR}-lost")
 
 
 def do_remove(s):
@@ -319,6 +352,6 @@ def do_shots(s):
 for scen in SCEN:
     print("==", scen, flush=True)
     with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
-        {"set": do_set, "ended": do_ended, "remove": do_remove, "only": do_only, "shots": do_shots}[scen](s)
+        {"set": do_set, "ended": do_ended, "lost": do_lost, "remove": do_remove, "only": do_only, "shots": do_shots}[scen](s)
 print("SUMMARY", BR, f"{sum(res)}/{len(res)}", flush=True)
 sys.exit(0 if res and all(res) else 1)

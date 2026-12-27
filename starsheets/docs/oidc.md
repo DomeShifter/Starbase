@@ -30,13 +30,15 @@ Starbase Sheets keep working alongside, unless you turn that off.
   password signs in too) or **Link another sign-in**. Renewing a session without asking never
   counts as confirming.
 - A new password removes the link (whoever links an account must know its current password),
-  unless it was changed while signed in through your service. A password the owner sets in
+  unless it was changed while signed in through your service, or `STARBASE_OIDC_ONLY` is on and the
+  person isn't an owner (they need the link to sign in). A password the owner sets in
   People removes it too. The owner sees in People whom each account is linked to ("ann@example.com
   at Keycloak": what the service called them at their last sign-in, and the service's name,
   `STARBASE_OIDC_LABEL` or its address; the service's own ids show on hover), with "Remove
   link" (not for an account with no password). Removing a link ends the sessions made through it
-  at once. With `STARBASE_OIDC_ONLY` only owners can unlink, and a new password for anyone else
-  is refused, because it couldn't be used.
+  at once. With `STARBASE_OIDC_ONLY` only owners can unlink, and a new password the owner sets
+  for anyone else is refused, because it couldn't be used. So link everybody before you turn it on: anyone else
+  than an owner who only has a password needs it turned off again to sign in and link.
 - **Owners.** Nobody becomes owner just by signing in. With `STARBASE_OIDC_OWNER_GROUP`
   set, members of that group are owners (they still need an account: see New accounts) and
   people who leave it stop being owners (checked at

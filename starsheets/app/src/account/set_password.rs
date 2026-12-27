@@ -57,11 +57,27 @@ pub(crate) fn more(ui: &mut Ui, username: &str, name: &str, password: bool, remo
     pick
 }
 
-/// The question before somebody is removed (it can't be undone).
-pub(crate) fn ask_remove(ctx: &egui::Context, username: &str, name: &str) -> starbase_design::ui::Confirm {
+/// The question before somebody is removed (it can't be undone). `heir`: who gets their files (`heir()`).
+pub(crate) fn ask_remove(ctx: &egui::Context, username: &str, name: &str, heir: &str) -> starbase_design::ui::Confirm {
     let name = shown(name, username);
-    let line = format!("{name} ({username}) can't sign in any more. Their files go to the owner of this server.");
-    house::confirm(ctx, "people:remove", &format!("Remove {name}?"), &line, "Remove")
+    house::confirm(ctx, "people:remove", &format!("Remove {name}?"), &what_remove_does(username, heir), "Remove")
+}
+
+/// What the server does with what they had (`spaces::remove_account`).
+fn what_remove_does(username: &str, heir: &str) -> String {
+    format!(
+        "Their files go to {heir}, in a folder called \u{201c}Removed – {username}\u{201d}, and their notebooks go to {heir} too. \
+         Their albums, the names they gave in Photos, their settings and the files in their bin can't be brought back."
+    )
+}
+
+/// Who gets the files of somebody who is removed: the first owner in the server's list. `people`: (username, name, owner), in that order.
+pub(crate) fn heir<'a>(me: &str, mut people: impl Iterator<Item = (&'a str, &'a str, bool)>) -> String {
+    match people.find(|(_, _, owner)| *owner) {
+        Some((username, _, _)) if username == me => "you".to_string(),
+        Some((username, name, _)) => shown(name, username).to_string(),
+        None => "the owner of this server".to_string(),
+    }
 }
 
 fn shown<'a>(name: &'a str, username: &'a str) -> &'a str {
@@ -81,20 +97,39 @@ pub(crate) struct Who {
 /// What a new password does (`auth::sign_out_after_password` on the server), for somebody who isn't
 /// technical, and only what is so for this person. `apps`: how many desktop apps they connected, if known.
 pub(crate) fn what_it_does(who: &Who, apps: Option<usize>) -> String {
-    let mut s = format!("{} is signed out on every device and signs in again with the new password.", shown(&who.name, &who.username));
+    let name = shown(&who.name, &who.username);
+    // Linked: their next single sign-on would find no link, and may make them a second account.
+    let mut s = match &who.link {
+        None => format!("{name} is signed out on every device and signs in again with the new password."),
+        Some(link) => format!(
+            "{name} is signed out on every device. They sign in with the new password first, then link {link} again in their profile. \
+             Using that sign-in before then can open a new, empty account."
+        ),
+    };
     match apps {
         Some(0) => {}
         Some(_) => s.push_str(" Their desktop apps have to be connected again."),
         None => s.push_str(" Any desktop apps they use have to be connected again."),
     }
-    if let Some(link) = &who.link {
-        s.push_str(&format!(" Signing in with {link} stops working until they link it again."));
-    }
     if who.two_step {
-        s.push_str(" They still need a code from their phone too, because two-step sign-in stays on.");
+        s.push_str(" They still need a code from their phone, or a backup code. If they lost both, use Turn off next to two-step sign-in in People.");
     }
     s.push_str(" Tell them the password yourself: Starbase doesn't send it.");
     s
+}
+
+/// How long the page waits for the answer.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) const WAIT_MS: i32 = 30_000;
+
+/// The answer in words. None, or a server or proxy that failed halfway: nobody knows whether it was saved.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn outcome(answer: Option<(u16, String)>) -> Result<(), String> {
+    match answer {
+        Some((status, _)) if status < 400 => Ok(()),
+        Some((status, said)) if status < 500 => Err(said),
+        _ => Err("The server's answer didn't arrive, so the new password may have been saved. Set it once more to be sure.".to_string()),
+    }
 }
 
 /// The window, while it is open.
@@ -112,10 +147,17 @@ struct Window {
     field: Option<egui::Id>,
 }
 
-/// What to send: the number of the opening and the person's name (both come back with the answer), and the body.
-pub(crate) struct Request {
+/// What was asked; it comes back with the answer.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Asked {
+    /// The number of the opening.
     pub opening: u64,
     pub name: String,
+    pub linked: bool,
+}
+
+pub(crate) struct Request {
+    pub asked: Asked,
     pub body: Json,
 }
 
@@ -161,14 +203,16 @@ impl NewPassword {
 
     /// The server answered. Returns what People says about it; None: the window says it (a refusal, and
     /// what was typed stays).
-    pub(crate) fn answered(&mut self, ctx: &egui::Context, opening: u64, name: &str, answer: Result<(), String>) -> Option<Result<String, String>> {
-        let open = self.opening == opening && self.window.is_some();
+    pub(crate) fn answered(&mut self, ctx: &egui::Context, asked: &Asked, answer: Result<(), String>) -> Option<Result<String, String>> {
+        let name = &asked.name;
+        let open = self.opening == asked.opening && self.window.is_some();
         match answer {
             Ok(()) => {
                 if open {
                     self.close(ctx);
                 }
-                Some(Ok(format!("{name} has a new password. Tell them what it is: Starbase doesn't send it.")))
+                let first = if asked.linked { " They sign in with it before they use single sign-on again." } else { "" };
+                Some(Ok(format!("{name} has a new password. Tell them what it is: Starbase doesn't send it.{first}")))
             }
             Err(why) => match self.window.as_mut().filter(|_| open) {
                 Some(w) => {
@@ -221,8 +265,7 @@ impl NewPassword {
         }
         (w.sending, w.error) = (true, None);
         Some(Request {
-            opening: self.opening,
-            name: shown(&w.who.name, &w.who.username).to_string(),
+            asked: Asked { opening: self.opening, name: shown(&w.who.name, &w.who.username).to_string(), linked: w.who.link.is_some() },
             body: json!({ "username": w.who.username, "password": w.typed }),
         })
     }

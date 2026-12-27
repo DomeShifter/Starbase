@@ -261,12 +261,13 @@ pub(crate) async fn route(
                 // A password changed in a session made through single sign-on keeps the link
                 // (whoever did it can sign in at the provider); otherwise the link goes, so
                 // someone who learned the old password and linked their own sign-in is cut off.
-                let via_sso = auth::sso_session_made(&app.store, &token).is_some();
+                // It also stays where nobody could sign in without it (sso::may_lose_link).
+                let keep_link = auth::sso_session_made(&app.store, &token).is_some() || super::sso::may_lose_link(app, &me, true).is_err();
                 auth::update_hashed(&app.store, &me.username, opt_field(&json, "name").as_deref(), opt_field(&json, "colour").as_deref(), new_hash)
                     .and_then(|u| {
                         if changed_password {
                             // Card 514: this tab gets its new session whatever could not be ended.
-                            let ended = auth::sign_out_after_password(&app.store, &u.username, via_sso);
+                            let ended = auth::sign_out_after_password(&app.store, &u.username, keep_link);
                             match auth::new_session(&app.store, &u.username) {
                                 Ok(t) => Ok((u, Some((t, ended)))),
                                 Err(e) => Err(ended.err().unwrap_or(e.to_string())),

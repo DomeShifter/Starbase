@@ -503,9 +503,9 @@ enum Reply {
     /// Turned on: the backup codes, shown once.
     TwoStepCodes(Vec<String>),
     /// For the "Set a new password" window (its opening's number): how many desktop apps that person
-    /// connected (None: couldn't be read), and the answer to a new password (with their name).
+    /// connected (None: couldn't be read), and the answer to a new password.
     PersonApps(u64, Option<usize>),
-    PersonPassword(u64, String, Result<(), String>),
+    PersonPassword(set_password::Asked, Result<(), String>),
 }
 
 impl Reply {
@@ -1224,8 +1224,8 @@ impl Account {
                     self.people = p;
                 }
                 Reply::PersonApps(opening, apps) => self.new_password.apps(opening, apps),
-                Reply::PersonPassword(opening, name, answer) => {
-                    let said = self.new_password.answered(ctx, opening, &name, answer);
+                Reply::PersonPassword(asked, answer) => {
+                    let said = self.new_password.answered(ctx, &asked, answer);
                     // Also after a refusal: something may have changed on the server.
                     call_with(&self.inbox, ctx, Method::Get, "api/users", None, None, people_from, |_| Reply::PersonApps(0, None));
                     match said {
@@ -1662,10 +1662,8 @@ impl Account {
         self.current.clear();
         self.remove_ask = None;
         self.device_armed = None;
-        // The sign-in box may come over the window for a new password: what is typed there waits.
-        if self.dialog != Dialog::SignIn {
-            self.new_password.close(ctx);
-        }
+        // Also when the sign-in box comes: somebody else may sign in there.
+        self.new_password.close(ctx);
         // Your own name only in "Your profile": People's "Their name" shares the field.
         match me().filter(|_| self.dialog == Dialog::Profile) {
             Some(me) => {
@@ -3668,6 +3666,9 @@ impl Account {
         house::dialog(ctx, "starsheets_people", 460.0, "People", Some(&mut close), |ui| {
             house::note(ui, "Everyone with an account on this server. Each person sees only their own files and the ones shared with them.");
             house::gap(ui);
+            // The rows scroll, so that "Add someone" and the buttons stay on the screen.
+            let room = (ctx.content_rect().height() - 460.0).max(120.0);
+            egui::ScrollArea::vertical().id_salt("people").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
             for person in self.people.clone() {
                 let who_now = person.who();
                 let Person { me: p, link: linked, password, two_step } = person;
@@ -3728,6 +3729,7 @@ impl Account {
                 }
                 ui.add_space(house::XS);
             }
+            });
             house::gap(ui);
             if ui.add(house::link("Server settings…")).clicked() {
                 let _ = request(ctx, "server-settings");
@@ -3788,7 +3790,9 @@ impl Account {
     fn remove_ask_ui(&mut self, ctx: &egui::Context) {
         use starbase_design::ui::Confirm;
         let Some((who, name)) = &self.remove_ask else { return };
-        match set_password::ask_remove(ctx, who, name) {
+        let me = me().unwrap_or_default();
+        let heir = set_password::heir(&me.username, self.people.iter().map(|p| (p.me.username.as_str(), p.me.name.as_str(), p.me.owner)));
+        match set_password::ask_remove(ctx, who, name, &heir) {
             Confirm::Open => {}
             Confirm::Cancel => self.remove_ask = None,
             Confirm::Yes => {
@@ -3800,18 +3804,18 @@ impl Account {
         }
     }
 
-    /// The window for somebody's new password; it waits, unseen, while the sign-in box is open.
+    /// The window for somebody's new password.
     fn new_password_ui(&mut self, ctx: &egui::Context) {
-        if self.dialog == Dialog::SignIn {
-            return;
-        }
-        if let Some(set_password::Request { opening, name, body }) = self.new_password.ui(ctx) {
-            let failed = name.clone();
-            let done = move |_| Reply::PersonPassword(opening, name, Ok(()));
-            call_with(&self.inbox, ctx, Method::Post, set_password::URL, Some(body), None, done, move |why| {
-                Reply::PersonPassword(opening, failed, Err(why))
-            });
-        }
+        let Some(set_password::Request { asked, body }) = self.new_password.ui(ctx) else { return };
+        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+        // Not `call`: an answer that never came is no refusal, the password may have been saved.
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::to_vec(&body).unwrap_or_default();
+            let answer = crate::files::fetch_with_timeout(Method::Post, set_password::URL, Some(body), None, Some(set_password::WAIT_MS)).await;
+            let answer = answer.ok().map(|(s, _, bytes)| (s, crate::home::said(&serde_json::from_slice(&bytes).unwrap_or_default(), s)));
+            inbox.borrow_mut().push(Reply::PersonPassword(asked, set_password::outcome(answer)));
+            ctx.request_repaint();
+        });
     }
 }
 

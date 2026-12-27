@@ -17,7 +17,7 @@ use crate::{
 
 /// With STARBASE_OIDC_ONLY only owners may sign in with a password: anyone else without their link
 /// couldn't sign in at all. Whatever ends a link (Unlink, the owner's Remove link, a new password from
-/// the owner) asks here first; Err says why not. `own`: said to the person whose account it is.
+/// the owner or their own) asks here first; Err says why not. `own`: said to the person whose account it is.
 pub(crate) fn may_lose_link(app: &App, user: &auth::User, own: bool) -> Result<(), String> {
     if user.owner || !app.oidc.as_ref().is_some_and(|o| o.cfg.only) {
         return Ok(());
