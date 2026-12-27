@@ -437,6 +437,10 @@ impl Notes {
                     self.retry |= again.clicked();
                 }
             });
+            if self.delete_waits() {
+                let words = "The note you deleted isn't in the bin yet: it goes there once your changes are saved.";
+                ui.label(RichText::new(words).color(house::ERROR));
+            }
         }
         self.book_undo_line(ui.ctx());
         self.share_ui(ui.ctx());
@@ -611,9 +615,10 @@ impl Notes {
             }
             return;
         };
-        if self.undo_said.as_deref() != Some(id.as_str()) {
-            bar::say(&ctx, "notes", "Note moved to the bin.", Some("Undo"));
-            self.undo_said = Some(id.clone());
+        let words = if self.delete_waits() { "The note goes to the bin once your changes are saved." } else { "Note moved to the bin." };
+        if self.undo_said.as_ref().is_none_or(|(said, w)| (said, *w) != (&id, words)) {
+            bar::say(&ctx, "notes", words, Some("Undo"));
+            self.undo_said = Some((id.clone(), words));
         }
         if bar::take_action(&ctx, "notes") {
             if let Some(book) = &mut self.book
@@ -721,11 +726,11 @@ impl Notes {
             }
         };
         if changed {
-            self.dirty = true;
             // Card 148 step 2d: deleting and restoring are the server's item ops, never just a save.
             if let Some(what) = act_op {
                 self.queue_op(&id, what);
             }
+            self.dirty = true;
         }
     }
 
@@ -1401,7 +1406,7 @@ impl Notes {
         if book.get(&editor.id).is_none_or(|n| n.state == State::Binned && !coming_back) {
             // Deleted meanwhile (another tab, another person): what was typed goes on as a new note.
             let empty = editor.title.trim().is_empty() && editor.text.trim().is_empty() && items.is_empty();
-            if delete || !typed || empty {
+            if !typed || empty {
                 return true;
             }
             let id = new_id();
@@ -1412,15 +1417,12 @@ impl Notes {
                 return false;
             }
             editor.id = id;
-            self.said = Some(TYPED_IS_NEW.into());
-        }
-        if delete || (editor.title.trim().is_empty() && editor.text.trim().is_empty() && items.is_empty()) {
-            if book.bin(&editor.id, &now) {
-                self.dirty = true;
-                self.queue_op(&editor.id, "bin");
-                self.undo = Some(editor.id);
+            if !delete {
+                self.said = Some(TYPED_IS_NEW.into());
             }
-        } else {
+        }
+        let emptied = editor.title.trim().is_empty() && editor.text.trim().is_empty() && items.is_empty();
+        if !emptied {
             // A checklist left with no rows is kept as a text note with its title.
             let mut changed = if items.is_empty() {
                 book.edit(&editor.id, &editor.title, &editor.text, &now)
@@ -1445,6 +1447,12 @@ impl Notes {
             // A colour name from a newer version is left as it is.
             changed |= book.colour(&editor.id, editor.colour.as_deref(), &now);
             self.dirty |= changed || added;
+        }
+        // Deleted: with what was typed just now, which `queue_op` lets go first.
+        if (delete || emptied) && book.bin(&editor.id, &now) {
+            self.queue_op(&editor.id, "bin");
+            self.dirty = true;
+            self.undo = Some(editor.id);
         }
         true
     }
@@ -1488,7 +1496,7 @@ impl Notes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::home::notes::state::{ItemOp, Response};
+    use crate::home::notes::state::{ItemOp, Response, Words};
     use egui_kittest::{
         Harness,
         kittest::{NodeT, Queryable},
@@ -2214,18 +2222,19 @@ mod tests {
         h.get_by_label("Restore").click();
         h.run();
         let mut n = h.into_state();
-        assert_eq!(n.ops, vec![ItemOp { note: "a".into(), what: "restore", binned: Some("2026-12-01T00:00:00Z".into()) }]);
+        assert_eq!(n.ops, vec![ItemOp { note: "a".into(), what: "restore", binned: Some("2026-12-01T00:00:00Z".into()), words: Words::Saved }]);
         assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Archived, "back where it came from, at once");
         n.pending = true;
         assert_eq!(n.next_op(), None, "never while a save is in flight");
         n.pending = false;
-        assert_eq!(n.next_op(), Some(ItemOp { note: "a".into(), what: "restore", binned: Some("2026-12-01T00:00:00Z".into()) }));
+        assert_eq!(n.next_op(), Some(ItemOp { note: "a".into(), what: "restore", binned: Some("2026-12-01T00:00:00Z".into()), words: Words::Saved }));
         assert_eq!(n.next_op(), None, "one at a time");
         item_answer(&mut n, 200, serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "a", "state": "archived" } }));
         assert!(n.ops.is_empty() && !n.op_out && n.version == "v2", "the op's version is taken: {}", n.version);
         let a = n.book.as_ref().unwrap().get("a").unwrap();
         assert!(a.state == State::Archived && !a.extra.contains_key("from_state") && !a.extra.contains_key("binned"), "{a:?}");
         // Someone saved meanwhile: the op's version is not taken, so the next save still gets "reload".
+        n.dirty = false;
         n.queue_op("b", "bin");
         assert!(n.next_op().is_some());
         item_answer(
@@ -2247,10 +2256,10 @@ mod tests {
         h.get_by_label("Move to bin").click();
         h.run();
         let n = h.into_state();
-        assert_eq!(n.ops, vec![ItemOp { note: "b".into(), what: "bin", binned: None }]);
+        assert_eq!(n.ops, vec![ItemOp { note: "b".into(), what: "bin", binned: None, words: Words::Saved }]);
         assert_eq!(n.undo.as_deref(), Some("b"), "Undo is offered");
         let gone = answer(Sure::Forever("a".into()), "Delete forever");
-        assert_eq!(gone.ops, vec![ItemOp { note: "a".into(), what: "forget", binned: None }]);
+        assert_eq!(gone.ops, vec![ItemOp { note: "a".into(), what: "forget", binned: None, words: Words::Saved }]);
         let emptied = answer(Sure::EmptyBin, "Empty bin");
         // Every binned note gets its own forget op (the order they go in does not matter).
         let mut forgotten: Vec<_> = emptied.ops.iter().map(|o| (o.note.clone(), o.what)).collect();
@@ -2276,7 +2285,7 @@ mod tests {
         n.queue_op("b", "bin");
         assert!(n.next_op().is_some());
         item_answer(&mut n, 0, serde_json::Value::Null);
-        assert_eq!(n.ops, vec![ItemOp { note: "b".into(), what: "bin", binned: None }], "kept");
+        assert_eq!(n.ops, vec![ItemOp { note: "b".into(), what: "bin", binned: None, words: Words::Saved }], "kept");
         assert!(n.op_held && n.next_op().is_none(), "held until Try again");
         assert_eq!(n.problem(), Some(super::super::state::UNREACHABLE));
         let mut h = body_of(n);
@@ -2285,7 +2294,7 @@ mod tests {
         let mut n = h.into_state();
         assert!(n.retry, "Try again was clicked");
         n.op_held = false; // what the browser side does with `retry`
-        assert_eq!(n.next_op(), Some(ItemOp { note: "b".into(), what: "bin", binned: None }));
+        assert_eq!(n.next_op(), Some(ItemOp { note: "b".into(), what: "bin", binned: None, words: Words::Saved }));
         item_answer(&mut n, 200, serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "b", "state": "binned" } }));
         assert!(n.ops.is_empty() && n.problem().is_none() && n.version == "v2");
     }
@@ -2340,8 +2349,8 @@ mod tests {
     #[test]
     fn card148_bin_ops_go_before_a_save_and_never_alongside_one() {
         let mut n = bin_book("owner");
-        n.dirty = true;
         n.queue_op("b", "bin");
+        n.dirty = true;
         let (op, save) = n.next_send(false);
         assert!(op.is_some() && !save, "the op first, no save with it");
         assert_eq!(n.next_send(false), (None, false), "op out: no save");

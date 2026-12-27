@@ -8,7 +8,7 @@ use super::{
     state::*,
 };
 use crate::{
-    files::{Method, enc, fetch},
+    files::{Method, enc, fetch_with_timeout},
     home::{
         Home, appurl,
         header::{self, Workspace},
@@ -101,11 +101,13 @@ impl Notes {
         let (inbox, ctx, from) = (self.inbox.clone(), ctx.clone(), self.id.clone());
         let saves = method == Method::Put;
         let opening = std::rc::Rc::downgrade(&self.opening);
+        // A save that hangs must not hold back the ones after it.
+        let limit = saves.then(|| time_for(bytes.as_ref().map_or(0, Vec::len), self.tries));
         wasm_bindgen_futures::spawn_local(async move {
-            let response = match fetch(method, &url, bytes, version).await {
+            let response = match fetch_with_timeout(method, &url, bytes, version, limit).await {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
                 // Changed since: by somebody else, or by this page when only the answer was lost.
-                Ok((409, _, _)) if saves => Ok(Self::as_it_is(&url).await),
+                Ok((409, _, _)) if saves => Ok(Self::as_it_is(&url, limit).await),
                 Ok((status, _, bytes)) => Ok(Self::refused(status, &bytes, saves)),
                 Err(error) if saves => Ok(Response::Unreached(error)),
                 Err(error) => Err(error),
@@ -126,8 +128,8 @@ impl Notes {
     }
 
     /// The notebook as the server has it now.
-    async fn as_it_is(url: &str) -> Response {
-        match fetch(Method::Get, url, None, None).await {
+    async fn as_it_is(url: &str, limit: Option<i32>) -> Response {
+        match fetch_with_timeout(Method::Get, url, None, None, limit).await {
             Ok((200, headers, bytes)) => match headers.get("ETag").ok().flatten() {
                 Some(version) => Response::Newer(bytes, version.trim_matches('"').into()),
                 None => Response::Failed(super::state::CHANGED_ELSEWHERE.into()),
@@ -161,7 +163,8 @@ impl Notes {
         let opening = std::rc::Rc::downgrade(&self.opening);
         let bytes = body.map(|b| b.to_string().into_bytes());
         wasm_bindgen_futures::spawn_local(async move {
-            let response = match fetch(method, &url, bytes, None).await {
+            let limit = (what == "item").then(|| time_for(0, 0));
+            let response = match fetch_with_timeout(method, &url, bytes, None, limit).await {
                 Ok((status, _, bytes)) => Response::Reply(what, status, serde_json::from_slice(&bytes).unwrap_or_default()),
                 Err(_) => Response::Reply(what, 0, serde_json::Value::Null),
             };
