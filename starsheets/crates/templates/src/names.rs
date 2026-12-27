@@ -21,6 +21,9 @@ pub fn ending(kind: &str) -> Option<&'static str> {
     })
 }
 
+/// The ending of a document saved as a template (card 629): Word's own.
+pub const TEMPLATE_ENDING: &str = ".dotx";
+
 /// What a name with nothing usable in it ("." or "..") becomes.
 pub fn default_stem(kind: &str) -> &'static str {
     match kind {
