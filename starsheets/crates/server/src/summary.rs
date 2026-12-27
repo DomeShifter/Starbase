@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 
 /// Most bytes read out of one file's zip parts; past this, no summary.
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The parts of a zip whose names pass `want`, read whole; None if not a zip or too big.
 fn parts(bytes: &[u8], want: impl Fn(&str) -> bool) -> Option<BTreeMap<String, String>> {
