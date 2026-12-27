@@ -408,7 +408,7 @@ impl FindBar {
                 });
                 // Level with the first row, also when that has wrapped.
                 let (_, r) = ui.allocate_space(vec2(size::BUTTON_HEIGHT, size::BUTTON_HEIGHT));
-                let level = out.parts.first().map_or(r.center().y, |(_, b)| b.center().y);
+                let level = out.parts.iter().find(|(n, _)| *n == "find:next").map_or(r.center().y, |(_, b)| b.center().y);
                 let at = egui::Rect::from_center_size(egui::pos2(r.center().x, level), r.size());
                 let r = icon_toggle(&mut ui.new_child(egui::UiBuilder::new().max_rect(at)), look, parts.icons.close.clone(), "Close (Esc)", false);
                 out.parts.push(("find:close", r.rect));
