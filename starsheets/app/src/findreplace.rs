@@ -476,7 +476,7 @@ impl FindReplace {
     }
 
     /// "2 of 6, all sheets"; what can't be read, in its place.
-    fn count_words(&self) -> String {
+    pub(crate) fn count_words(&self) -> String {
         let Some(f) = &self.found else { return "0 of 0".into() };
         if let Some(e) = &f.error {
             return e.clone();

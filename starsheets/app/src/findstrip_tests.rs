@@ -129,6 +129,9 @@ fn an_enter_steps_and_the_next_letter_is_in_the_box() {
         assert!(h.state().app.editor.is_none());
         push(&mut h, Key::Enter, Modifiers::SHIFT);
         h.run_steps(2);
+        assert_eq!(active(&h), "A1", "the letter kept the match it had gone to");
+        push(&mut h, Key::Enter, Modifiers::SHIFT);
+        h.run_steps(2);
         assert_eq!(active(&h), "B5", "back from the first is the last");
     }
 }
@@ -384,9 +387,11 @@ fn the_list_works_with_the_keyboard() {
     h.run_steps(2);
     press(&mut h, Key::Tab);
     press(&mut h, Key::Tab);
+    let on = h.ctx.memory(|m| m.focused()).and_then(|id| h.ctx.read_response(id)).map(|r| r.rect.center());
+    assert!(on.is_some_and(|at| spot(&h, "select:find_scope:All sheets").unwrap().contains(at)), "Tab goes to its rows: {on:?}");
     press(&mut h, Key::Enter);
     h.run_steps(3);
-    says(&h, "1 of 3, all sheets");
+    assert_eq!((active(&h).as_str(), h.state().find.count_words().as_str()), ("A1", "1 of 3, all sheets"));
     type_text(&mut h, "x");
     assert!(h.state().app.editor.is_none(), "nothing is typed on the page");
 }
@@ -557,6 +562,7 @@ fn none_here_names_the_other_sheets() {
     says(&h, "None on this sheet, 2 on others");
     assert_eq!(place(&h), (0, "D9".into()), "it stays here");
     type_text(&mut h, "s");
+    h.run_steps(2);
     says(&h, "0 of 0");
     // Found there after an edit, and with a hidden sheet, which is named apart.
     let mut h = two_sheets(&["zebra"]);

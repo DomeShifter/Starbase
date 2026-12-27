@@ -134,5 +134,6 @@ fn a_viewer_gets_no_replace() {
     h.state_mut().editable = false;
     frame(&mut h, vec![key(Key::H, CTRL), letters("a"), plain(Key::Tab), letters("b")]);
     h.run_steps(2);
-    assert_eq!((h.state().bar.find.as_str(), h.state().bar.with.as_str(), h.state().bar.replace), ("ab", "", false));
+    assert_eq!((h.state().bar.find.as_str(), h.state().bar.with.as_str(), h.state().bar.replace), ("a", "", false), "Tab went to an arrow");
+    assert_eq!(h.state().page, "", "and its letter not to the page");
 }
