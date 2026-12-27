@@ -77,12 +77,17 @@ def menus(s):
     for what, path in [("Insert row above", ["menu:Insert", "submenu:Rows", "Insert row above"]), ("Move row up", ["menu:Edit", "submenu:Move", "Row up"]),
                        ("Sort", ["menu:Data", "submenu:Sort sheet", "Sort sheet by column C (A to Z)"]), ("Freeze", ["menu:View", "submenu:Freeze", "1 row"])]:
         fresh(s)
-        typing(s, "C4", "typed")
+        words = "3" if what == "Sort" else "typed"
+        if what == "Sort":
+            s.hook("range.setValues", range="C1:C5", values=[["5"], ["1"], ["4"], [""], ["2"]], parse=True)
+        typing(s, "C4", words)
         menu(s, *path)
         s.shot(f"card674-menu-{what.replace(' ', '')}")
         done(s)
         c = cells(s)
-        check(f"menu {what}: the text is in the row of Quinces", c.get("C" + (row_of(c, "Quinces") or "0")) == "typed" and list(c.values()).count("typed") == 1, c)
+        if what == "Sort":
+            check("menu Sort: sorted with the number just typed", [c.get(f"A{n}") for n in range(1, 6)] == ["Dates", "Lemons", "Quinces", "Apples", "Pears"], c)
+        check(f"menu {what}: the text is in the row of Quinces", c.get("C" + (row_of(c, "Quinces") or "0")) == words and [t for a, t in c.items() if a[0] == "C"].count(words) == 1, c)
 
 
 def right_clicks(s):
@@ -98,7 +103,8 @@ def right_clicks(s):
         name = what.replace(" ", "").replace(",", "-")
         s.shot(f"card674-rc-{name}-open")
         # The rows of these menus have no names for a test: 32 px each, a line above "Insert".
-        s.click_xy(x + 60, y + MENU_TOP + 32 * (row[pick] - 1) + 16 + MENU_LINE)
+        # A cell's menu is as high as the page, so it stands at the top of it.
+        s.click_xy(x + 60, y + MENU_TOP + 32 * (row[pick] - 1) + 16 + MENU_LINE if where == "header" else CELL_MENU_ABOVE)
         s.shot(f"card674-rc-{name}")
         done(s)
         c = cells(s)
@@ -107,6 +113,7 @@ def right_clicks(s):
 
 
 MENU_TOP, MENU_LINE = 8, 9
+CELL_MENU_ABOVE = 228
 
 
 def headers(s):
@@ -194,7 +201,7 @@ def heads_up(s):
     check("Heads up!: every letter is in the cell", c.get("C4") in ("125.507", "=125.507"), c)
 
 
-HEADS_UP_YES = (755, 465)
+HEADS_UP_YES = (817, 476)
 
 
 def busy(s):
