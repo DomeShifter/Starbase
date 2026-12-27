@@ -98,12 +98,3 @@ fn s634_what_can_be_kept() {
         assert!(!ok(bad.clone()), "{bad}");
     }
 }
-
-#[test]
-fn import_cleans_and_respects_the_limit() {
-    assert_eq!(import_words("Kanban\n kanban \nstarbase, Priya\n\n123\n", 0), vec!["Kanban", "starbase", "Priya"]);
-    assert!(import_words(&"x".repeat(MAX_WORD_CHARS + 1), 0).is_empty());
-    let many: String = (0..20).map(|i| format!("w{}x\n", "a".repeat(i + 1))).collect();
-    assert_eq!(import_words(&many, MAX_WORDS - 3).len(), 3);
-    assert!(import_words("a\nb", MAX_WORDS).is_empty());
-}

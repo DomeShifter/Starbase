@@ -6,6 +6,11 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+thread_local! {
+    /// How often a list in the browser's storage was read out.
+    pub(super) static PARSED: Cell<usize> = const { Cell::new(0) };
+}
+
 /// The browser's storage. `.1` = it is full: what is written now isn't kept, and only sometimes said so.
 #[derive(Default)]
 pub(super) struct Mem(RefCell<BTreeMap<String, String>>, Cell<Option<bool>>);
@@ -1196,4 +1201,74 @@ fn m634_an_edit_into_a_word_that_another_tab_took_back() {
     b.edit("wrld", "Fen", &w.mem);
     w.run(&mut b);
     same(&w, &b, &["Fen"], "edited");
+}
+
+#[test]
+fn s634_several_words_go_and_come_back_in_one_change() {
+    let (mut w, mut b) = (World::new(&["Fenwick", "Kita", "NHS"]), Book::default());
+    b.ask_read();
+    w.run(&mut b);
+    assert_eq!(b.remove_all(&["gone".into()], &w.mem), None, "nothing to remove");
+    let id = b.remove_all(&["fenwick".into(), "NHS".into(), "gone".into()], &w.mem).unwrap();
+    assert_eq!(b.texts(), ["Kita"], "at once");
+    assert!(b.pending());
+    assert_eq!(w.run(&mut b), 1, "one request");
+    assert!(!b.pending());
+    assert_eq!(w.server.len(), 1);
+    assert!(b.undo(id, &w.mem));
+    w.run(&mut b);
+    assert_eq!(b.texts(), ["Fenwick", "Kita", "NHS"]);
+    assert_eq!(w.server.len(), 3);
+}
+
+#[test]
+fn s634_a_word_is_new_until_its_day_is_known() {
+    let (mut w, mut b) = (World::new(&["old"]), Book::default());
+    b.ask_read();
+    w.run(&mut b);
+    b.add(&[Entry::new("Fenwick")], &w.mem);
+    assert!(b.is_new("fenwick") && !b.is_new("old"));
+    let old = b.remove("old", &w.mem).unwrap();
+    b.undo(old, &w.mem);
+    assert!(!b.is_new("old"), "put back: it has no day, but it isn't new");
+    w.run(&mut b);
+    assert!(!b.is_new("fenwick"));
+}
+
+#[test]
+fn s634_without_an_account_undo_says_what_no_longer_fits() {
+    let mut b = Book::no_account();
+    b.add(&(0..MAX_WORDS).map(|i| Entry::new(&format!("w{i}"))).collect::<Vec<_>>(), &Nowhere);
+    let id = b.remove_all(&["w1".into(), "w2".into()], &Nowhere).unwrap();
+    b.add(&[Entry::new("new")], &Nowhere);
+    assert_eq!(b.take_news(), None);
+    b.undo(id, &Nowhere);
+    assert_eq!(b.words().len(), MAX_WORDS);
+    assert!(b.take_news().unwrap().contains("One word was left out"));
+}
+
+/// Signed out with many words waiting: [`Book::next`] is asked in every frame.
+#[test]
+fn s634_what_waits_is_read_again_only_when_it_changed() {
+    let mut w = World::new(&[]);
+    let mut b = w.page();
+    b.add(&one("first"), &w.mem);
+    w.fail(&mut b, 401, false);
+    b.next(&w.mem);
+    PARSED.set(0);
+    for _ in 0..50 {
+        assert_eq!(b.next(&w.mem), None);
+    }
+    assert_eq!(PARSED.get(), 0);
+    // Another tab takes words off, each time back to what was there before: they are put there again.
+    let shelf = shelf_name(&id("ann"));
+    let before = w.mem.get(&shelf);
+    b.add(&one("second"), &w.mem);
+    let both = w.mem.get(&shelf);
+    for there in [before, None, None] {
+        w.mem.set(&shelf, there.as_deref());
+        b.next(&w.mem);
+        assert_eq!(w.mem.get(&shelf), both);
+        b.next(&w.mem);
+    }
 }

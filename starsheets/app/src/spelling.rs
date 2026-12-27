@@ -13,7 +13,8 @@
 
 use std::cell::RefCell;
 
-use starbase_spell::own_words::{self, Entry};
+use starbase_design::ui::{DictionaryParts, DictionaryWindow, dictionary_is_open};
+use starbase_spell::own_words::Entry;
 #[cfg(target_arch = "wasm32")]
 pub use starbase_spell::web::Browser;
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,6 +47,7 @@ pub struct State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::new());
+    static DICTIONARY: RefCell<DictionaryWindow> = RefCell::default();
 }
 
 impl State {
@@ -116,7 +118,8 @@ pub fn tell(ctx: &egui::Context) {
     let (news, again) = with(|s| {
         s.ctx.get_or_insert_with(|| ctx.clone());
         let back = !std::mem::replace(&mut s.focused, focused) && focused;
-        (s.book.take_news(), back && s.book.kept() != Kept::Unasked)
+        // While "My dictionary" is open it says that itself.
+        (if dictionary_is_open(ctx) { None } else { s.book.take_news() }, back && s.book.kept() != Kept::Unasked)
     });
     if let Some(news) = news {
         crate::house::toast(ctx, &news);
@@ -247,6 +250,7 @@ pub fn test_state(editing: Option<&str>) -> serde_json::Value {
             "words": s.book.texts(),
             "error": s.book.error().or(s.error.as_deref()),
             "marked": marked,
+            "dictionary": DICTIONARY.with_borrow(DictionaryWindow::test_state),
         })
     })
 }
@@ -256,20 +260,20 @@ pub fn add_word(word: &str) {
     book(|b| b.add(&[Entry::new(word)], &Browser));
 }
 
-/// Removes a word; gives what [`undo`] takes.
-pub fn remove_word(word: &str) -> Option<u64> {
-    book(|b| b.remove(word, &Browser))
+/// Opens the window "My dictionary", with the words as they are now on the account.
+pub fn open_dictionary() {
+    book(Book::ask_read);
+    DICTIONARY.with_borrow_mut(DictionaryWindow::open);
 }
 
-/// Puts back what change `id` really did.
-pub fn undo(id: u64) {
-    book(|b| b.undo(id, &Browser));
-}
-
-/// Adds many words at once (Settings, Import): the cleaned words of `text`.
-pub fn import_text(text: &str) {
-    let words: Vec<Entry> = own_words::import_words(text, 0).iter().map(|w| Entry::new(w)).collect();
-    book(|b| b.add(&words, &Browser));
+/// Draws "My dictionary" while it is open. Call it before the window or page it lies on.
+pub fn dictionary(ctx: &egui::Context) {
+    if !DICTIONARY.with_borrow(DictionaryWindow::is_open) {
+        return;
+    }
+    let look = crate::house::house_look();
+    let parts = DictionaryParts { look: &look, icon: &|name, colour| crate::icons::icon(name).map(|i| i.tint(colour)), target: crate::house::target };
+    DICTIONARY.with_borrow_mut(|d| book(|b| d.ui(ctx, &parts, b, &Browser)));
 }
 
 /// Starts fetching the words list (once), e.g. when Settings opens.
@@ -488,7 +492,7 @@ mod tests {
         assert!(suggestions("wrld").iter().any(|w| w == "world"));
         add_word("Wrld");
         assert!(known("wrld"), "an own word is right at once");
-        remove_word("wrld");
+        book(|b| b.remove("wrld", &Browser));
         assert!(!known("wrld"));
         set_prefs(SpellPrefs { on: true, lang: Language::EnUs, grammar: true });
         with(|s| s.install(Speller::embedded(Language::EnUs)));

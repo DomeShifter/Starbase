@@ -233,21 +233,6 @@ pub fn both_apostrophes(key: &str) -> Vec<String> {
     if key.contains('\'') { vec![key.to_string(), key.replace('\'', "’")] } else { vec![key.to_string()] }
 }
 
-/// The words of pasted or old text (one per line, or separated by commas or spaces): trimmed, as
-/// typed, no duplicates, no longer than a word can be, and only as many as still fit next to
-/// the `have` words the account already keeps.
-pub fn import_words(text: &str, have: usize) -> Vec<String> {
-    let room = MAX_WORDS.saturating_sub(have);
-    let mut seen = std::collections::HashSet::new();
-    text.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
-        .map(str::trim)
-        .filter(|w| w.chars().any(char::is_alphabetic) && Entry::new(w).check().is_ok())
-        .filter(|w| seen.insert(key(w)))
-        .take(room)
-        .map(str::to_string)
-        .collect()
-}
-
 #[cfg(test)]
 #[path = "own_words_tests.rs"]
 mod tests;
