@@ -56,7 +56,7 @@ fn the_mark_lists_the_files_and_open_opens_that_one() {
     assert!(painted(&d, "ada › Trips") && painted(&d, "9 B"));
     assert!(d.home().photos.viewer.is_none() && picked_faces(&d).is_empty(), "the mark opens no picture and ticks nothing");
     press(&mut d, "people:copy-open:1");
-    assert_eq!(d.home().photos.viewer.as_ref().map(|v| v.i), Some(1), "b.jpg");
+    assert_eq!(d.home().photos.viewer.as_ref().map(|v| v.index()), Some(1), "b.jpg");
     assert!(d.home().photos.alb.ppl.copies.is_none());
 }
 
