@@ -98,6 +98,33 @@ pub(super) fn seen_before(c: &Connection, model: &str, hash: &str) -> rusqlite::
     Ok(c.prepare_cached("INSERT OR IGNORE INTO face_seen(hash, model) VALUES(?1, ?2)")?.execute([hash, model])? == 0)
 }
 
+/// A photo got another key: `thumb`, the one its picture `hash` had, isn't "looked at" any more, so that
+/// it is looked at again when the photo is turned back. Kept here for [`forgotten`].
+const AGAIN: &str = "CREATE TABLE IF NOT EXISTS face_again(hash TEXT NOT NULL, thumb TEXT NOT NULL, model TEXT NOT NULL, PRIMARY KEY(hash, thumb, model)) WITHOUT ROWID";
+
+/// The photo with content `hash` has the key `thumb` now: the keys no photo has any more at which it
+/// has faces are looked at again when they come back.
+pub(super) fn look_again(c: &Connection, model: &str, hash: &str, thumb: &str) -> rusqlite::Result<()> {
+    let old = "model = ?2 AND thumb != ?3 AND thumb IN (SELECT f.thumb FROM faces f WHERE f.hash = ?1 AND f.model = ?2)
+        AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces_done.thumb)";
+    let at = [hash, model, thumb];
+    c.execute(&format!("INSERT OR IGNORE INTO face_again(hash, thumb, model) SELECT ?1, thumb, model FROM faces_done WHERE {old}"), at)?;
+    c.execute(&format!("DELETE FROM faces_done WHERE {old}"), at).map(|_| ())
+}
+
+/// The face data of the pictures in `forget_keys` was deleted: those photos aren't looked at again when
+/// they get an earlier key back either.
+pub(super) fn forgotten(c: &Connection) -> rusqlite::Result<()> {
+    table(c)?;
+    c.execute(
+        "INSERT OR IGNORE INTO faces_done(thumb, model, detect)
+           SELECT a.thumb, a.model, ?1 FROM face_again a JOIN photos p ON p.hash = a.hash JOIN forget_keys k ON k.thumb = COALESCE(p.thumb, p.hash)
+           WHERE NOT EXISTS (SELECT 1 FROM photos q WHERE COALESCE(q.thumb, q.hash) = a.thumb)",
+        [faces::DETECT_VERSION],
+    )
+    .map(|_| ())
+}
+
 /// Its row is there once [`start`] ran; `scanned`: every photo was looked at once since the index
 /// was made ([`first_scan_over`]).
 const FIRST: &str = "CREATE TABLE IF NOT EXISTS face_first(one INTEGER PRIMARY KEY CHECK (one = 1), scanned INTEGER NOT NULL DEFAULT 0)";
@@ -109,30 +136,21 @@ const ALL_SCANNED: &str = "EXISTS (SELECT 1 FROM faces_done) AND NOT EXISTS (SEL
 /// The first time this version (card 653) opens an index: puts down what the versions before did
 /// not. Whether faces came before or after an answer isn't known, so with people in it the faces
 /// that are there are only offered; else a grouping the update cut off, or a name that still waits,
-/// would add them unseen. And which pictures were looked at. No schema step.
+/// would add them unseen. And which pictures were looked at. It only notes: no face and no "looked at" is
+/// taken away, as that note also keeps a picture from a new look after its face data was deleted. No
+/// schema step.
 pub(super) fn start(c: &Connection) -> rusqlite::Result<()> {
     table(c)?;
     if c.query_row("SELECT EXISTS(SELECT 1 FROM face_first)", [], |r| r.get(0))? {
         return Ok(());
     }
     let tx = c.unchecked_transaction()?;
-    // Whether all, and which, pictures were looked at, first: the next steps take away what says so.
     tx.execute(&format!("INSERT INTO face_first(one, scanned) SELECT 1, {ALL_SCANNED}"), [])?;
     tx.execute_batch(
         "INSERT OR IGNORE INTO face_seen(hash, model)
            SELECT p.hash, d.model FROM faces_done d JOIN photos p ON COALESCE(p.thumb, p.hash) = d.thumb WHERE p.hash IS NOT NULL
            UNION SELECT thumb, model FROM faces_done
-           UNION SELECT hash, model FROM faces WHERE hash IS NOT NULL;
-         -- A photo that gets an earlier key back (turned back) is looked at again: its faces went on to
-         -- the key it has now, or are taken away below. Every key no photo has, as one whose named
-         -- faces all went on has no face left that says whose it was.
-         DELETE FROM faces_done WHERE NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces_done.thumb);
-         -- The version before left the faces nobody had decided about at the earlier key as well. They are
-         -- the photo's faces of now a second time, and would keep a name given since from its face.
-         -- Taken out of a group (2) is somebody's answer.
-         DELETE FROM faces WHERE person IS NULL AND hidden = 0 AND id NOT IN (SELECT face FROM face_not)
-           AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb)
-           AND EXISTS (SELECT 1 FROM photos p JOIN faces_done d ON d.thumb = COALESCE(p.thumb, p.hash) WHERE p.hash = faces.hash AND d.model = faces.model);",
+           UNION SELECT hash, model FROM faces WHERE hash IS NOT NULL;",
     )?;
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM people)", [], |r| r.get(0))? {
         answered(&tx)?;
@@ -156,7 +174,9 @@ pub(super) fn first_scan_done(c: &Connection) -> rusqlite::Result<bool> {
 /// All face data was deleted: nothing is known of earlier faces, and the next scan is a first one.
 pub(super) fn forget_all(c: &Connection) -> rusqlite::Result<()> {
     table(c)?;
-    c.execute_batch("DELETE FROM face_answered; DELETE FROM face_late; DELETE FROM face_seen; UPDATE face_first SET scanned = 0;")
+    c.execute_batch(
+        "DELETE FROM face_answered; DELETE FROM face_late; DELETE FROM face_seen; DELETE FROM face_again; UPDATE face_first SET scanned = 0;",
+    )
 }
 
 /// SQL: the row of `faces` is held: its question is open, not answered with a no, and its person
@@ -170,6 +190,7 @@ pub(super) fn table(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(ANSWERED)?;
     c.execute_batch(LATE)?;
     c.execute_batch(SEEN)?;
+    c.execute_batch(AGAIN)?;
     c.execute_batch(FIRST)
 }
 
