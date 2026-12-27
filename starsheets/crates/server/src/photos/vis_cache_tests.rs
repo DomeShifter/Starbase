@@ -177,7 +177,7 @@ async fn removing_many_reads_the_entry_once_and_matches_one_by_one() {
     let p = ph.with_db(|ix| faces::name(ix, faces::Who::Loose(first), "ada", "Sally")).unwrap();
     let ids: Vec<i64> = ph.with_db(|ix| faces::faces(ix, &model)).unwrap().iter().map(|f| f.id).collect();
     for id in ids {
-        ph.with_db(|ix| faces::give_back(ix, id, p)).unwrap();
+        ph.with_db(|ix| ix.conn().execute("UPDATE faces SET person = ?2, auto = 0, grp = NULL WHERE id = ?1", [id, p])).unwrap();
     }
     let all = ph.with_db(|ix| faces::faces(ix, &model)).unwrap();
     let w = faces::Who::of(&all[0]).unwrap();

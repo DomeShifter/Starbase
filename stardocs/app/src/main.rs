@@ -65,6 +65,8 @@ mod public;
 mod shell;
 mod shortcuts;
 mod spelling_panel;
+mod style_match;
+mod styles_panel;
 mod synonyms;
 mod theme;
 mod versions;
@@ -194,6 +196,8 @@ mod role_person_tests;
 mod shell_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod spelling_panel_tests;
+#[cfg(test)]
+mod styles_panel_tests;
 // Card 540: File > Print is the only one of the engine's File pages.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod print_page_tests;

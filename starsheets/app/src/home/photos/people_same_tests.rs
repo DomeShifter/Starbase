@@ -383,6 +383,32 @@ fn a_lost_answer_is_not_called_unchanged() {
     d.expect_text("Undo");
 }
 
+/// Faces that Undo left with Sam are named, in the bar and in the window.
+#[test]
+fn undo_in_the_window_says_how_many_faces_stayed() {
+    let s = server(130);
+    s.on(Method::Post, "api/photos/people/merges/7/undo", json!({"person": "p1", "back": 58, "left": 2}));
+    let mut d = people(&s);
+    press(&mut d, "people:same-look");
+    pictures_in(&mut d);
+    look_through(&mut d);
+    press(&mut d, "people:sheet-go");
+    press(&mut d, "people:sheet-undo");
+    d.expect_text("2 faces had changed since and were left alone.");
+}
+
+#[test]
+fn undo_in_the_bar_says_how_many_faces_stayed() {
+    let s = server(5);
+    s.on(Method::Post, "api/photos/people/merges/7/undo", json!({"person": "p1", "back": 4, "left": 1}));
+    let mut d = people(&s);
+    press(&mut d, "people:same-look");
+    pictures_in(&mut d);
+    press(&mut d, "people:sheet-go");
+    press(&mut d, "message-bar:action");
+    d.expect_text("Undone. 1 face had changed since and was left alone.");
+}
+
 #[test]
 fn a_no_on_the_card_can_be_undone() {
     let s = server(5);

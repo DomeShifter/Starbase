@@ -161,6 +161,7 @@ mod storemove;
 #[cfg(test)]
 mod storemove_tests;
 mod summary;
+mod template_copy;
 #[cfg(test)]
 mod testapp;
 #[cfg(test)]

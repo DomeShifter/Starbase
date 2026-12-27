@@ -90,6 +90,13 @@ impl Home {
             self.preview(ui.ctx(), &id);
             ui.close();
         }
+        if let Item::File(id) = item
+            && self.file(id).is_some_and(|f| super::items::is_template(&f.name))
+            && row(ui, "stardocs", "New document from it", "", single)
+        {
+            self.open_from_template(ui.ctx(), id);
+            ui.close();
+        }
         // Music rows: only on a sound file's own menu (never on a folder or other file), so Drive shows no music anywhere else.
         let file_song = matches!(item, Item::File(id) if self.file(id).is_some_and(|f| super::items::file_kind(&f.name) == "audio"));
         if file_song {
@@ -164,6 +171,13 @@ impl Home {
         {
             self.undo.for_good("Delete the copy instead.");
             call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/files/{id}/copy"), None, refresh_after);
+            ui.close();
+        }
+        if let Item::File(id) = item
+            && self.file(id).is_some_and(|f| super::newfile::can_be_template(&f.name))
+            && row(ui, "", "Save as template", "", single)
+        {
+            self.open_save_template(ui.ctx(), id);
             ui.close();
         }
         // One file downloads as itself; several items, or a folder, as one .zip.

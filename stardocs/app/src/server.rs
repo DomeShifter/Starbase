@@ -252,6 +252,8 @@ struct State {
     restoring: bool,
     restored: bool,
     arrived: Vec<Arrived>,
+    /// Comments came in ([`Link::take_came`]): the ones there were before.
+    came: Option<std::collections::BTreeSet<u32>>,
     /// Being opened, while a question (its password) is asked over the document with this id.
     placing: Option<(Arrived, u64)>,
     /// Why the file could not be opened ([`Page::NotOpened`]).
@@ -490,6 +492,11 @@ impl Link {
     /// The signed-in person's name, once, when the server has said it (see [`Self::ask_who`]).
     pub fn take_author(&self) -> Option<String> {
         self.state.borrow_mut().author.take()
+    }
+
+    /// A colleague's comments were just put into the document: the numbers of those it had before, once.
+    pub fn take_came(&self) -> Option<std::collections::BTreeSet<u32>> {
+        self.state.borrow_mut().came.take()
     }
 
     /// Saves go to the server; exports still download (`download` is the browser's).
@@ -1307,6 +1314,7 @@ impl Link {
             return;
         }
         let replying = app.replies_typed();
+        let before = app.session.doc.comments.keys().copied().collect();
         let taken = self.state.borrow_mut().joins.put_in(&mut app.session, &newer, &replying);
         match taken {
             Ok(taken) => {
@@ -1315,6 +1323,7 @@ impl Link {
                 let bytes = page_bytes(&mut app.session, &name);
                 let next = {
                     let mut s = self.state.borrow_mut();
+                    s.came = Some(before);
                     s.version = newer.version;
                     s.folder = newer.folder;
                     s.saves.answered(newer.save, joined(&bytes), t)
