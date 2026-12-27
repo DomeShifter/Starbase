@@ -860,7 +860,8 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
     let pressed_elsewhere = pressed && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| !r.rect.contains(p)));
     let ended = (r.lost_focus() && (pressed || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab)))) || pressed_elsewhere;
     // So `ui::keep_keys`, which leaves the keyboard to another box, is not for this one.
-    if !r.has_focus() && !ended && !crate::ui::is_covered(ui) {
+    let asked = !r.has_focus() && !ended && !crate::ui::is_covered(ui);
+    if asked {
         r.request_focus();
     }
     if r.has_focus() {
@@ -868,8 +869,9 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
             m.set_focus_lock_filter(r.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
         });
     }
-    // The whole name starts selected, so typing replaces it.
-    if r.gained_focus()
+    // The whole name starts selected, so typing replaces it. Also when egui dropped the first ask, made while the menu
+    // search was closing: the second one doesn't count as gaining the keyboard. Never over a name already typed in.
+    if (r.gained_focus() || asked && text.as_str() == name)
         && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id)
     {
         let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));

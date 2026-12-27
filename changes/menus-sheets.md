@@ -10,6 +10,7 @@
 
 ### Fixed
 - Slides: Rename with the menus hidden shows them, so there is a box to type in.
+- Sheets, Docs and Slides: Rename chosen from the menu search has the whole name selected, so typing replaces it.
 
 Can now: take back a spreadsheet or document of your own that you moved to the bin from its own File menu, with one click
 Area: Sheets

@@ -105,7 +105,7 @@ def things(s, name):
     s.key("Return", settle=1.2)
     s.pg.keyboard.type("Hidden 639")
     s.key("Return")
-    check(f"{name}: Rename by the search shows the menus and the name", s.wait_for(lambda: "Hidden 639" in str(s.snapshot("file")) and not compact(s), 6),
+    check(f"{name}: Rename by the search shows the menus and the name", s.wait_for(lambda: str(s.snapshot("file")).removesuffix(".xlsx") == "Hidden 639" and not compact(s), 6),
           [s.snapshot("file"), compact(s)])
     if compact(s):
         s.key(BARS)
