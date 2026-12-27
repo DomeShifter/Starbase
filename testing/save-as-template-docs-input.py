@@ -243,7 +243,10 @@ def main():
             ox, oy = s.origin()
             try:
                 type_at_start(s, "EARLIER ")
-                assert until(lambda: seen, 10), "the first save is on its way"
+                for _ in range(40):
+                    if seen: break
+                    s.pg.wait_for_timeout(250)  # not time.sleep: the held request is only heard of in here
+                assert seen, "INVALID: no first save on its way"
                 s.pg.keyboard.type("SINCE ", delay=20)
                 s.pg.mouse.click(ox + at[0], oy + at[1])
                 s.pg.wait_for_timeout(500)
