@@ -245,7 +245,7 @@ fn a_half_with_no_find_has_no_heading() {
 fn the_switch_opens_the_other_half_and_the_letters_go_into_its_search() {
     let mut h = emoji_window();
     search(&mut h, "arrow");
-    assert_eq!(h.state().p.marked().and_then(|t| emoji().find(t)).is_some(), true);
+    assert!(h.state().p.marked().and_then(|t| emoji().find(t)).is_some());
     click(&mut h, "Special characters");
     assert_eq!((h.state().p.half(), h.state().p.marked(), h.state().p.query()), (Half::Characters, Some("→"), "arrow"));
     frame(&mut h, vec![text("s")]);
