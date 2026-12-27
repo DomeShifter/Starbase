@@ -282,7 +282,13 @@ fn open_shows_the_list_and_nothing_else() {
     }
     click(&mut h, "Add");
     assert_eq!(h.state().app.session.prefs.autocorrect.entries, [("brb".to_string(), "be right back".to_string())]);
-    click(&mut h, "Close");
+    // The button under the list; the cross in the title is named so too.
+    let close: Vec<_> = h.query_all(By::new().label("Close")).map(|n| n.rect().center()).collect();
+    let at = close.into_iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    steps(&mut h, 3);
     assert!(h.state().app.dialog.is_none());
     steps(&mut h, 2);
     typ(&mut h, "I'll brb ");
