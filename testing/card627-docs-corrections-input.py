@@ -64,6 +64,10 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark" if "dark" 
         r = u.ctx.request.post(u.base + "/api/me/settings", data=json.dumps({"for": u.user, "changes": changes}), headers={"content-type": "application/json"})
         setup(r.status == 200 and account() == to, "the account's choices are set", r.status)
 
+    # As at first: another browser's run may have used this account. (A version without these names refuses them.)
+    u.ctx.request.post(u.base + "/api/me/settings", data=json.dumps({"for": u.user, "changes": {"corrections." + n: {"v": None} for n in NAMES}}), headers={"content-type": "application/json"})
+    docs(here()); u.click_xy(640, 420); time.sleep(.5)
+
     # What was typed comes back with one Undo.
     typ("First"); got = line('Say "'); setup(got == "Say “", "a quote is curled", got)
     u.pg.keyboard.press("Control+z"); time.sleep(.5)
@@ -131,7 +135,7 @@ with starbase_ui.Session(B, base=os.environ["SBK_BASE"], theme="dark" if "dark" 
         answer = r.fetch(); body = answer.json(); body["settings"] = None; r.fulfill(response=answer, json=body)
     place = lambda: u.snapshot("targets")["settings:corrections-quotes"]
     waits = lambda: has("settings:corrections-waits")
-    set_all({})
+    set_all({}); docs(here())  # Read once: while the account can't be read, the page goes by what it knew last.
     u.pg.route("**/api/info*", unread); u.pg.route("**/api/me/settings", lambda r: r.fulfill(status=503, json={"error": "damaged"}))
     docs(here()); u.click_xy(640, 420); settings(); at = place(); check(not waits(), "nothing is said while nothing waits")
     click("quotes"); time.sleep(1.5); u.shot("settings-unread"); check(waits(), "a line says that the choice waits")
