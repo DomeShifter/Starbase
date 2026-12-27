@@ -198,17 +198,18 @@ pub(crate) async fn put(
         Ok(Err(why)) => return Some(error(403, &why)),
         Err(_) => return Some(error(500, "server error")),
     };
+    let (me2, file2) = (me.clone(), file.clone());
     let r = crate::blocking(app, move |a| {
         // Still a commenter (the share may have changed meanwhile), and still the same version.
         if sharing::file_role(&a.store, a.auth, Some(&me), &file) != Role::Comment {
-            return error(403, "You can't comment on that any more.");
+            return Err(error(403, "You can't comment on that any more."));
         }
         let fpath = a.store.full(&path);
         let now_version = a.store.version_of(&fpath).unwrap_or_default();
         let folder = store::parent_of(&path);
         let name = store::base_of(&path);
         if now_version != version {
-            return send_json(&json!({"error": "changed elsewhere", "name": name}), 409);
+            return Err(send_json(&json!({"error": "changed elsewhere", "name": name}), 409));
         }
         let answer = |version: String, left: LeftOut, more: [(&str, Value); 2]| {
             let mut answer = json!({"version": version, "name": name, "folder": folder});
@@ -218,7 +219,7 @@ pub(crate) async fn put(
             for (what, list) in more.into_iter().filter(|(_, list)| *list != json!({}) && *list != json!([])) {
                 answer[what] = list;
             }
-            send_json(&answer, 200)
+            Ok(answer)
         };
         let Some(merged) = merged else {
             // No comment changes: nothing written.
@@ -231,12 +232,12 @@ pub(crate) async fn put(
             && last["kept"].as_str() == Some(a.store.newest_kept(&file).as_str())
             && now().saturating_sub(last["at"].as_u64().unwrap_or(0)) < COALESCE_SECS;
         if !same_run && a.store.keep_version(&file, &fpath).is_err() {
-            return error(500, "couldn't keep the earlier version");
+            return Err(error(500, "couldn't keep the earlier version"));
         }
         match a.store.write_over(&fpath, &merged.bytes, Some(&now_version)) {
             Ok(true) => {}
-            Ok(false) => return send_json(&json!({"error": "changed elsewhere", "name": name}), 409),
-            Err(_) => return error(500, "couldn't save the document"),
+            Ok(false) => return Err(send_json(&json!({"error": "changed elsewhere", "name": name}), 409)),
+            Err(_) => return Err(error(500, "couldn't save the document")),
         }
         let version = a.store.version_of(&fpath).unwrap_or_default();
         let at = if same_run { last["at"].as_u64().unwrap_or_else(now) } else { now() };
@@ -255,7 +256,17 @@ pub(crate) async fn put(
         answer(version, merged.left_out, [("ids", json!(merged.ids)), ("no_place", json!(merged.no_place))])
     })
     .await;
-    Some(r.unwrap_or_else(|| error(500, "server error")))
+    let mut answer = match r {
+        Some(Ok(answer)) => answer,
+        Some(Err(refused)) => return Some(refused),
+        None => return Some(error(500, "server error")),
+    };
+    // The comments are saved: the answer goes out whatever becomes of the facts (read outside the lock).
+    let a = app.clone();
+    if let Ok(Some(facts)) = crate::lockstat::spawn_blocking(move || crate::lastsave::after_save(&a, Some(&me2), &file2)).await {
+        answer["last_save"] = facts;
+    }
+    Some(send_json(&answer, 200))
 }
 
 /// The `X-Comment-Ids` header: `sent=server` pairs, comma-separated (`None`: not readable, or more

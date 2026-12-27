@@ -75,7 +75,8 @@ impl Absent {
     /// What the title bar says once the file could not be opened, as in Docs and Slides: nothing here
     /// was saved, waits to be, or can be tried again. None while it is being read.
     pub fn status(&self) -> Option<SaveStatus> {
-        matches!(self.state, State::Failed(_)).then(|| SaveStatus::new(SaveState::ViewOnly, "View only"))
+        matches!(self.state, State::Failed(_))
+            .then(|| SaveStatus::new(SaveState::ViewOnly, format!("View only: {}", starbase_design::saved::NOT_OPEN)))
     }
 
     /// Whether the page still stands for the file: false once another spreadsheet is on it (one

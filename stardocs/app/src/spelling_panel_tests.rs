@@ -220,6 +220,33 @@ fn a_click_on_a_marked_word_shows_it() {
     assert!(text(&mut h).contains("A wxrod here."), "{}", text(&mut h));
 }
 
+/// Card 495: Bob begins a comment (it has no words yet), and it comes onto this page while a correction is half typed. That
+/// is no comment begun here, so the panel stays, with the letters in it; one begun here still shuts it.
+#[test]
+fn a_colleagues_empty_comment_leaves_the_panel_and_what_is_typed_in_it() {
+    let mut h = open("The teh cat.");
+    type_text(&mut h, "tea");
+    assert_eq!(panel(&mut h)["open"], true);
+    let shell = &mut h.state_mut();
+    let start = wordcraft_engine::io::save_bytes("a.docx", &shell.app.session.doc).unwrap();
+    let mut bob = wordcraft_engine::Session::new(wordcraft_engine::io::open_bytes("a.docx", &start).unwrap());
+    (bob.author, bob.random_comment_ids) = ("Bob".into(), true);
+    bob.run("select.text", &json!({"text": "cat"})).unwrap();
+    bob.run("review.newComment", &json!({"text": ""})).unwrap();
+    let newer = wordcraft_engine::io::save_bytes("a.docx", &bob.doc).unwrap();
+    let before = shell.app.session.doc.comments.keys().copied().collect();
+    crate::comment_merge::take_in(&mut shell.app.session, &start, &newer, &[]).unwrap();
+    assert_eq!(shell.app.session.doc.comments.len(), 1, "it came");
+    shell.shell.comments_came(&shell.app, &before);
+    steps(&mut h, 3);
+    assert_eq!(panel(&mut h)["open"], true);
+    press(&mut h, Key::Enter);
+    assert_eq!(text(&mut h), "The tea cat.", "the letters were still there");
+    h.state_mut().app.run("review.newComment", json!({"text": ""})).unwrap();
+    steps(&mut h, 3);
+    assert_eq!(panel(&mut h)["open"], false, "one begun here shuts it");
+}
+
 /// Safety rule 7, and Comments in its place.
 #[test]
 fn another_document_or_comments_shuts_it() {

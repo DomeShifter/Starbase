@@ -39,14 +39,16 @@ mod emacs_keys;
 // A commenter's ids against the server's (server.rs); tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod comment_ids;
-#[allow(dead_code, reason = "card 495 slice 1b2 (the writer's page) uses it")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod comment_merge;
-#[allow(dead_code, reason = "card 495 slice 1b2 (the writer's page) uses it")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod comments_only;
 mod details;
 mod download;
 mod find_row;
 mod icons;
+#[cfg(any(target_arch = "wasm32", test))]
+mod joining;
 // Card 631: the engine's keys that have no place in Docs; paper and unit from the account.
 #[cfg(any(target_arch = "wasm32", test))]
 mod keys_out;
