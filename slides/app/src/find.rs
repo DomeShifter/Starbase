@@ -15,6 +15,8 @@ use starbase_design::ui::{FindBar, FindBarIcons, FindBarParts, FindKeys, Look};
 
 /// An edit is counted again after this pause.
 const PAUSE: f64 = 0.4;
+/// With more slides than this the letters typed wait for that pause too: 300 full slides took 0.1 to 0.2 s a letter.
+const MANY: usize = 100;
 /// DeckCraft's notes box.
 const NOTES_BOX: &str = "notes_edit";
 
@@ -24,6 +26,8 @@ pub struct Find {
     match_case: bool,
     whole: bool,
     found: Option<Found>,
+    /// When the last letter came that waits to be searched for ([`MANY`]).
+    typed: Option<f64>,
     /// The match on the screen. Replace changes that one and no other.
     shown: Option<Hit>,
     /// The one that was shown when the strip closed.
@@ -167,7 +171,7 @@ impl Find {
             app.ui.notes = false;
         }
         self.last = self.shown.take();
-        (self.found, self.step) = (None, None);
+        (self.found, self.typed, self.step) = (None, None, None);
         self.say(String::new(), None);
         app.find_marks = FindMarks::default();
     }
@@ -259,7 +263,7 @@ impl Find {
                 close: icon("close"),
             },
             count: &count,
-            can_step: self.found.as_ref().is_some_and(|f| !f.hits.is_empty()),
+            can_step: self.typed.is_some() || self.found.as_ref().is_some_and(|f| !f.hits.is_empty()),
             can_replace: with.can_replace,
             option_on: self.match_case || self.whole,
             said: &self.said.clone(),
@@ -277,11 +281,31 @@ impl Find {
         if !self.strip.open {
             return self.closed(app, &ctx);
         }
+        let step = stepped + out.step;
         if out.words {
             self.say(String::new(), None);
-            self.go(app, &ctx, 0);
+            let many = app.session.active().is_some_and(|d| d.doc.slides.len() > MANY);
+            if many && !self.strip.find.is_empty() {
+                self.typed = Some(ctx.input(|i| i.time));
+                (self.found, app.find_marks) = (None, FindMarks::default());
+            } else {
+                self.typed = None;
+                self.go(app, &ctx, 0);
+            }
         }
-        let step = stepped + out.step;
+        if let Some(since) = self.typed {
+            let left = PAUSE - (ctx.input(|i| i.time) - since);
+            if out.replace || out.replace_all {
+                // They count themselves, and Replace shows a match first.
+                self.typed = None;
+            } else if step != 0 || left <= 0.0 {
+                self.typed = None;
+                self.go(app, &ctx, 0);
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            }
+        }
         if step != 0 {
             self.say(String::new(), None);
             self.go(app, &ctx, step);
@@ -311,6 +335,9 @@ impl Find {
 
     /// "2 of 6", "2 of 4, in the notes": also where nothing can be seen on the slide.
     fn count_words(&self) -> String {
+        if self.typed.is_some() {
+            return String::new();
+        }
         let Some(f) = &self.found else { return "0 of 0".into() };
         if let Some(e) = &f.error {
             return e.clone();
@@ -332,6 +359,9 @@ impl Find {
     /// Counts the matches when the wish or the presentation is another one: at once for another wish, after
     /// a pause for an edit, or `now`.
     fn count(&mut self, app: &mut SlideApp, ctx: &egui::Context, now: bool) {
+        if self.typed.is_some() && !now {
+            return;
+        }
         let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
         let ask = self.wish();
         let wish = ask.to_string();

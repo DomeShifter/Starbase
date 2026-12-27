@@ -1586,6 +1586,7 @@ pub(crate) fn menu_icon(menu: &str, id: &str, label: &str) -> Option<&'static st
         ("edit.delete", _) => "delete",
         ("show.fromStart" | "slides.presenter", _) => "slideshow",
         ("slide.new", _) => "add",
+        (_, "Capitalisation") => "match_case",
         _ => return None,
     })
 }

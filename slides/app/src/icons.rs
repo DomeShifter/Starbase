@@ -85,6 +85,7 @@ static ICONS: &[(&str, &[u8])] = icons!(
     "wallpaper",
     "dashboard",
     "animation",
+    "match_case",
     "tune",
 );
 

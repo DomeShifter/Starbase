@@ -469,6 +469,65 @@ fn a_word_that_grew_is_not_replaced_before_the_next_count() {
     assert_eq!((all(&h), said(&h).as_str()), (before, ""));
 }
 
+/// A deck with many slides: the letters wait for a pause, so that typing doesn't stand still.
+#[test]
+fn many_slides_wait_for_a_pause_in_typing() {
+    let many = || {
+        let mut h = cats();
+        change(&mut h, |d| {
+            for i in 0..100 {
+                let mut s = (*d.slides[0]).clone();
+                s.id.0 += 10_000 + i;
+                d.slides.push(Arc::new(s));
+            }
+        });
+        steps(&mut h, 2);
+        press(&mut h, &["Ctrl+H"]);
+        h
+    };
+    let letters = |h: &mut Deck, word: &str| {
+        for c in word.chars() {
+            h.input_mut().events.push(Event::Text(c.into()));
+            steps(h, 1);
+            assert_eq!((count(h).as_str(), h.state().0.app.find_marks.marks.len()), ("", 0), "at {c}");
+        }
+    };
+    let mut h = many();
+    letters(&mut h, "cat");
+    steps(&mut h, 40);
+    assert_eq!((count(&h).as_str(), marks(&h).0.is_some()), ("1 of 106", true), "after the pause");
+    letters(&mut h, "e");
+    steps(&mut h, 40);
+    assert_eq!(count(&h), "1 of 1", "other words, from the match that was shown");
+
+    // Enter doesn't wait, and goes where it goes in a small deck.
+    let (mut fast, mut small) = (many(), cats());
+    letters(&mut fast, "cat");
+    fast.input_mut().events.extend(keys("Enter"));
+    steps(&mut fast, 2);
+    press(&mut small, &["Ctrl+H", "\"cat", "Enter"]);
+    assert_eq!((count(&fast).as_str(), slide(&fast)), ("2 of 106", slide(&small)));
+
+    // Replace right after the letters shows a match first.
+    // The last letter comes with the click: a click here takes more frames than the pause is long.
+    let mut h = many();
+    letters(&mut h, "ca");
+    let before = all(&h);
+    h.input_mut().events.push(Event::Text("t".into()));
+    h.get_by_label("Replace").click();
+    steps(&mut h, 4);
+    assert_eq!((all(&h), count(&h).ends_with(" of 106")), (before, true), "{}", count(&h));
+
+    // Closed while they wait: the next time starts afresh.
+    let mut h = many();
+    letters(&mut h, "cat");
+    press(&mut h, &["Escape"]);
+    steps(&mut h, 40);
+    assert!(!open(&h) && h.state().0.app.find_marks.marks.is_empty());
+    press(&mut h, &["F3"]);
+    assert!(count(&h).ends_with(" of 106"), "{}", count(&h));
+}
+
 /// The person went to another slide: Replace shows a match first.
 #[test]
 fn replace_after_going_elsewhere_only_shows() {
