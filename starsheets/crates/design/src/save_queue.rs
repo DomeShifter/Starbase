@@ -4,7 +4,8 @@
 //! egui, no browser and no clock here: each app passes the time, in seconds.
 //!
 //! Every save carries the version its content was made on ([`Save::base`]). That version moves only
-//! with this page's own saves, never because the file was read again: a kept save then gets the
+//! with this page's own saves, or when all that is in the newer file is on the page too
+//! ([`Answer::Joined`], Docs only), never because the file was read again: a kept save then gets the
 //! server's 409, and becomes a conflicted copy instead of replacing someone's newer work.
 
 use crate::save::{After, Reply, SaveLoop};
@@ -21,6 +22,9 @@ pub enum Answer {
     Stored(String),
     /// Settled without this page going on with it (kept as a copy beside the file).
     Copied,
+    /// Not saved, but what was in its way is on the page now, with all of this save and of the one that
+    /// waits. The app queues the page as it is at once: until then nothing counts as unsaved.
+    Joined,
     /// Not saved; tried again.
     TryAgain(Reply),
     /// Not saved, and trying again can't help. Still kept, and still unsaved.
@@ -79,9 +83,12 @@ impl Saves {
     /// `save` has its `answer` at `now` (seconds). `Some` = the save that waited, to send next: it
     /// was typed on top of `save`, so it goes over the version that one made.
     pub fn answered(&mut self, save: Save, answer: Answer, now: f64) -> Option<Save> {
+        if answer == Answer::Joined {
+            self.run.drop_pending();
+        }
         let (result, version, refused) = match answer {
             Answer::Stored(version) => (Ok(()), Some(version), None),
-            Answer::Copied => (Ok(()), None, None),
+            Answer::Copied | Answer::Joined => (Ok(()), None, None),
             // The loop keeps nothing of a save that is not allowed, so that is a refusal here too.
             Answer::Refused | Answer::TryAgain(Reply::NotAllowed(_)) => (Ok(()), None, Some(save)),
             Answer::TryAgain(why) => (Err((save, why)), None, None),

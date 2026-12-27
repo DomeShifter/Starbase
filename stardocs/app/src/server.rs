@@ -8,8 +8,10 @@
 //!   while one is on its way waits, and only the newest waiting one is sent.
 //! - What an answer means is decided in `save_answer.rs` (pure, tested natively).
 //! - Changed elsewhere (409 "changed elsewhere", someone edited the file outside StarDocs or in another tab): the
-//!   server's file is never overwritten. This version is kept as a new file beside it,
-//!   "<name> (conflicted copy)" (as in Starbase Sheets), and the page carries on with that copy, saying so.
+//!   server's file is never overwritten. Did somebody only comment meanwhile, the comments go into the open
+//!   document at a pause in typing and it is saved over the newer file (`joining.rs`, card 495). Else this
+//!   version is kept as a new file beside it, "<name> (conflicted copy)" (as in Starbase Sheets), and the
+//!   page carries on with that copy, saying so.
 //! - A new document is made on its first save: `POST api/files?folder=…&name=…`.
 //! - A commenter's new comments get the server's ids: the save reply's `ids` are kept and sent
 //!   with every later save (`X-Comment-Ids`, comment_ids.rs), so the editor's ids never change
@@ -49,6 +51,7 @@ const NOTICE_MS: f64 = 20_000.0;
 /// How long the document must sit unchanged before it saves by itself (milliseconds).
 const QUIET_MS: f64 = 2000.0;
 
+use crate::joining::{Hands, Joins, Newer, Refused, Turn as Join, page_bytes, words};
 use crate::opening::{self, Got};
 use crate::own_format;
 use crate::save_answer::{Mode, Told, copy_in_own_files, refused, told};
@@ -171,6 +174,10 @@ struct State {
     first_folder: Option<String>,
     /// The save on its way, the newest waiting one, one that failed, and copies still to make.
     saves: Saves,
+    /// The file as this page knows it, and somebody's comments that wait for a pause in typing.
+    joins: Joins,
+    /// When this person last did something with the page (seconds).
+    last_work: f64,
     /// What this page keeps in the browser while the server can't be reached, and what it found there.
     kept: Kept,
     /// Send was pressed: they go once nothing else is unsaved ([`send_step`]).
@@ -750,6 +757,7 @@ impl Link {
             (What::File { version, folder }, failed) => {
                 {
                     let mut s = self.state.borrow_mut();
+                    s.joins.read(&version, a.bytes);
                     s.version = version;
                     s.folder = folder;
                     s.first_folder = None;
@@ -1150,6 +1158,8 @@ impl Link {
             app.status(msg);
         }
         let t = now();
+        app.session.random_comment_ids = true;
+        self.join(app, ctx, t / 1000.0);
         self.come_back(app);
         let (again, aside) = {
             let mut s = self.state.borrow_mut();
@@ -1269,6 +1279,65 @@ impl Link {
             app.canvas.want_focus = want_focus;
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// The comments somebody made meanwhile go into the document, at a pause in typing, and it is saved
+    /// over the file that has them. The save that was refused has been on its way until now.
+    fn join(&self, app: &mut WordApp, ctx: &egui::Context, t: f64) {
+        let (turn, newer) = {
+            let mut s = self.state.borrow_mut();
+            let (worked, down) = ctx.input(|i| (i.events.iter().any(is_work), i.pointer.any_down()));
+            if worked || down {
+                s.last_work = t;
+            }
+            let hands = Hands { last_work: s.last_work, busy: down || !app.canvas.ime_preedit.is_empty() };
+            let may = !(s.view_only || s.comment_only || s.restoring || s.restored || s.placing.is_some());
+            let turn = s.joins.turn(s.page, may, hands, t);
+            (turn, if matches!(turn, Join::GiveBack | Join::PutIn) { s.joins.take() } else { None })
+        };
+        if turn == Join::Wait {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let Some(newer) = newer else { return };
+        if turn == Join::GiveBack {
+            let next = self.state.borrow_mut().saves.answered(newer.save, Answer::TryAgain(Reply::Changed), t);
+            if let Some(next) = next {
+                self.run(next);
+            }
+            return;
+        }
+        let replying = app.replies_typed();
+        let taken = self.state.borrow_mut().joins.put_in(&mut app.session, &newer, &replying);
+        match taken {
+            Ok(taken) => {
+                {
+                    let mut s = self.state.borrow_mut();
+                    s.version = newer.version;
+                    s.folder = newer.folder;
+                    s.saves.answered(newer.save, Answer::Joined, t);
+                }
+                // Not `file.save`: that would post a reply that is still being typed.
+                let name = self.name();
+                match page_bytes(&mut app.session, &name) {
+                    Ok(bytes) => self.save(&name, bytes, now()),
+                    Err(why) => {
+                        app.session.dirty = true;
+                        self.fail(&format!("Not saved: {why}"));
+                    }
+                }
+                if let Some(words) = words(&taken, &app.session.doc) {
+                    self.news(words);
+                }
+            }
+            Err(why) => {
+                log::info!("not only comments: {why}");
+                let link = self.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let answer = link.conflicted(&newer.save).await;
+                    link.send_on(newer.save, Some(answer)).await;
+                });
+            }
         }
     }
 
@@ -1686,19 +1755,29 @@ impl Link {
     fn run(&self, save: Save) {
         self.state.borrow_mut().saved = Saved::Saving;
         let link = self.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let mut next = Some(save);
-            while let Some(save) = next.take() {
-                let answer = link.send(&save).await;
-                let mut s = link.state.borrow_mut();
-                next = s.saves.answered(save, answer, now() / 1000.0);
-                // It may hang as well: kept before it is sent.
-                if let Some(next) = next.as_ref().filter(|_| s.kept.offline()) {
-                    s.keep(next);
-                }
+        wasm_bindgen_futures::spawn_local(async move { link.send_on(save, None).await });
+    }
+
+    /// `answer`: what became of `save`, when that is known already.
+    async fn send_on(&self, save: Save, mut answer: Option<Answer>) {
+        let mut next = Some(save);
+        while let Some(save) = next.take() {
+            let answer = match answer.take() {
+                Some(answer) => answer,
+                None => match self.send(&save).await {
+                    Some(answer) => answer,
+                    // On its way still: [`Self::join`] goes on with it.
+                    None => return self.ctx.request_repaint(),
+                },
+            };
+            let mut s = self.state.borrow_mut();
+            next = s.saves.answered(save, answer, now() / 1000.0);
+            // It may hang as well: kept before it is sent.
+            if let Some(next) = next.as_ref().filter(|_| s.kept.offline()) {
+                s.keep(next);
             }
-            link.settle();
-        });
+        }
+        self.settle();
     }
 
     /// "Saved" shows only once nothing is left to save.
@@ -1785,9 +1864,80 @@ impl Link {
         s.kept.confirmed(&Browser, turn);
     }
 
+    /// The file as it is now, which `save` was refused for. `None`: it goes into the document at a pause.
+    async fn read_newer(&self, id: &str, save: &Save) -> Option<Answer> {
+        let why = match fetch("GET", &api(&format!("{API}/{id}")), None, None).await {
+            Ok((200, headers, bytes)) => {
+                let version = header(&headers, "ETag").unwrap_or_default();
+                if bytes == save.bytes {
+                    // It was stored, only the answer to it was lost.
+                    let stored = self.took(serde_json::json!({ "version": version }).to_string().as_bytes(), save.made.turn);
+                    self.state.borrow_mut().joins.stored(&stored, bytes);
+                    return Some(Answer::Stored(stored));
+                }
+                let mut s = self.state.borrow_mut();
+                let folder =
+                    header(&headers, "X-Folder").map(|n| serde_json::from_str::<String>(&n).unwrap_or(n)).unwrap_or_else(|| s.folder.clone());
+                s.joins.came(Newer { save: save.clone(), version, folder, bytes }, now() / 1000.0);
+                return None;
+            }
+            Ok((401, ..)) => return Some(self.save_signed_out()),
+            Ok((code, _, body)) => reason(code, &body),
+            Err(e) => {
+                self.state.borrow_mut().kept.answered(true);
+                self.went_offline(save);
+                return Some(Answer::TryAgain(Reply::Offline(e)));
+            }
+        };
+        self.fail(&format!("Not saved ({why}). {TRYING}"));
+        Some(Answer::TryAgain(Reply::Failed(why)))
+    }
+
+    fn save_signed_out(&self) -> Answer {
+        self.fail("Not saved: you're signed out. Sign in on the home screen in another tab. Trying again by itself; keep this tab open.");
+        Answer::TryAgain(Reply::SignedOut)
+    }
+
+    /// `save` was refused because someone else changed the file, and not only by commenting: it is kept
+    /// as a "(conflicted copy)".
+    async fn conflicted(&self, save: &Save) -> Answer {
+        let name = self.name();
+        match self.keep_copy(&name, &save.bytes).await {
+            Ok((body, copy)) => {
+                let sent = self.state.borrow().kept.sending();
+                let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
+                let how = {
+                    let s = self.state.borrow();
+                    copied(s.page, s.restoring || s.restored)
+                };
+                if how == Copied::Open {
+                    let stored = self.took(&body, save.made.turn);
+                    self.state.borrow_mut().joins.stored(&stored, save.bytes.clone());
+                    self.news(if sent { sent_beside(&copy) } else { format!("{kept}, which is open now.") });
+                    // An open version history was the other file's.
+                    self.load_history(None);
+                    return Answer::Stored(stored);
+                }
+                self.kept_beside(save.made.turn);
+                let ours = how == Copied::Beside { restored: true };
+                self.news(match (ours, sent) {
+                    (true, _) => restored_words(&name, &copy),
+                    (_, true) => sent_beside(&copy),
+                    _ => format!("{kept}."),
+                });
+                Answer::Copied
+            }
+            Err(why) => {
+                let why = format!("Not saved: the file changed elsewhere and a copy couldn't be made ({why})");
+                self.fail(&format!("{why}. {TRYING}"));
+                Answer::TryAgain(Reply::Failed(why))
+            }
+        }
+    }
+
     /// One save, over the version it was made on: the file itself, a new file, or (changed
-    /// elsewhere) a kept copy.
-    async fn send(&self, save: &Save) -> Answer {
+    /// elsewhere) a kept copy. `None`: not answered yet ([`Self::join`]).
+    async fn send(&self, save: &Save) -> Option<Answer> {
         let (bytes, version) = (&save.bytes, &save.base);
         let (id, name, folder, generation, ids, importing, first_folder, mode) = {
             let s = self.state.borrow();
@@ -1809,7 +1959,7 @@ impl Link {
             // server would (rightly) refuse, and a retry cannot help. Say so instead of dropping it.
             Some(_) if version.is_empty() => {
                 self.fail("Not saved: this file's version is unknown, so saving could overwrite someone else's changes. Open it again from the home screen.");
-                return Answer::Refused;
+                return Some(Answer::Refused);
             }
             Some(id) => {
                 let ids = (!ids.is_empty()).then_some(("X-Comment-Ids", ids.as_str()));
@@ -1884,7 +2034,12 @@ impl Link {
                         self.reopen();
                     }
                 }
-                return Answer::Stored(stored);
+                {
+                    let mut s = self.state.borrow_mut();
+                    // The server puts a commenter's comments into its own file: that isn't these bytes.
+                    if s.comment_only || mode == Mode::Comment { s.joins.forget() } else { s.joins.stored(&stored, bytes.clone()) }
+                }
+                return Some(Answer::Stored(stored));
             }
             // A commenter can't keep a copy beside it (it isn't their folder), and their comments
             // are matched to the version they were made on: the document is opened again.
@@ -1894,41 +2049,24 @@ impl Link {
                         .to_string(),
                 );
                 self.reopen();
-                return Answer::Copied;
+                return Some(Answer::Copied);
             }
             // Kept until the Restore has its answer ([`Self::come_back`]): then it becomes a copy, or
             // is sent again.
-            Next::AwaitRestore => return Answer::TryAgain(Reply::Changed),
-            Next::KeepCopy => match self.keep_copy(&name, bytes).await {
-                Ok((body, copy)) => {
-                    let sent = self.state.borrow().kept.sending();
-                    let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
-                    let how = {
-                        let s = self.state.borrow();
-                        copied(s.page, s.restoring || s.restored)
-                    };
-                    if how == Copied::Open {
-                        let stored = self.took(&body, save.made.turn);
-                        self.news(if sent { sent_beside(&copy) } else { format!("{kept}, which is open now.") });
-                        // An open version history was the other file's.
-                        self.load_history(None);
-                        return Answer::Stored(stored);
-                    }
-                    self.kept_beside(save.made.turn);
-                    let ours = how == Copied::Beside { restored: true };
-                    self.news(match (ours, sent) {
-                        (true, _) => restored_words(&name, &copy),
-                        (_, true) => sent_beside(&copy),
-                        _ => format!("{kept}."),
-                    });
-                    return Answer::Copied;
-                }
-                Err(why) => format!("Not saved: the file changed elsewhere and a copy couldn't be made ({why})"),
-            },
-            Next::SignedOut => {
-                self.fail("Not saved: you're signed out. Sign in on the home screen in another tab. Trying again by itself; keep this tab open.");
-                return Answer::TryAgain(Reply::SignedOut);
+            Next::AwaitRestore => return Some(Answer::TryAgain(Reply::Changed)),
+            Next::KeepCopy => {
+                let refused = {
+                    let s = self.state.borrow();
+                    s.joins.refused(save, s.page)
+                };
+                return match (refused, &id) {
+                    (Refused::Read, Some(id)) => self.read_newer(id, save).await,
+                    // The document comes back on the page first, with this save on it.
+                    (Refused::Later, _) => Some(Answer::TryAgain(Reply::Changed)),
+                    _ => Some(self.conflicted(save).await),
+                };
             }
+            Next::SignedOut => return Some(self.save_signed_out()),
             // Not allowed: trying again can't help, so it isn't retried (it is kept, and unsaved).
             // Card 303: the role may have changed: it is asked at once, and a demotion or removal
             // turns the document read-only.
@@ -1936,16 +2074,16 @@ impl Link {
                 self.say_not_saved(&refused(&said));
                 self.state.borrow_mut().watch.now();
                 self.ctx.request_repaint();
-                return Answer::Refused;
+                return Some(Answer::Refused);
             }
             Next::Offline(why) => {
                 self.went_offline(save);
-                return Answer::TryAgain(Reply::Offline(why));
+                return Some(Answer::TryAgain(Reply::Offline(why)));
             }
             Next::TryAgain(why) => why,
         };
         self.fail(&format!("{why}. {TRYING}"));
-        Answer::TryAgain(Reply::Failed(why))
+        Some(Answer::TryAgain(Reply::Failed(why)))
     }
 
     /// The server can't be reached: "Offline" (the bar says the rest), and the change is kept in
