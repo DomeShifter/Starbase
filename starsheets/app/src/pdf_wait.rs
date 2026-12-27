@@ -31,8 +31,12 @@ pub struct Face {
 }
 
 impl Face {
-    pub const ALL: [Face; 4] =
-        [Face { bold: false, italic: false }, Face { bold: true, italic: false }, Face { bold: false, italic: true }, Face { bold: true, italic: true }];
+    pub const ALL: [Face; 4] = [
+        Face { bold: false, italic: false },
+        Face { bold: true, italic: false },
+        Face { bold: false, italic: true },
+        Face { bold: true, italic: true },
+    ];
 
     /// Its file on the server.
     #[cfg(any(target_arch = "wasm32", test))]
