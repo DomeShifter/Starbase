@@ -155,7 +155,6 @@ fn print_and_save_first_say_making_the_pdf_and_are_told_once() {
         let mut h = screen(vec2(1200.0, 800.0));
         let button = h.query_all_by_label(button).find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).unwrap();
         button.click();
-        drop(button);
         h.step();
         h.step();
         assert!(h.state().acts.is_empty() && h.state().screen.is_making());
