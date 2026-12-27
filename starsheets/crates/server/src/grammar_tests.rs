@@ -99,14 +99,27 @@ async fn asks_languagetool_with_the_right_settings() {
     assert_eq!(v["results"][1][0]["suggestions"], json!(["than"]));
     let form = rx.recv().unwrap();
     for want in
-        ["language=en-US", "disabledCategories=STYLE%2CTYPOGRAPHY", "disabledRules=MORFOLOGIK_RULE_EN_GB%2C", "text=Fine.%0A%0ABigger+then+me."]
+        ["language=en-US", "disabledCategories=STYLE%2CTYPOGRAPHY", "disabledRules=MORFOLOGIK_RULE_EN_GB%2CMORFOLOGIK_RULE_EN_US%2CHUNSPELL_RULE%2CHUNSPELL_NO_SUGGEST_RULE", "text=Fine.%0A%0ABigger+then+me."]
     {
         assert!(form.contains(want), "{want} missing in {form}");
     }
     // British by default.
     let (url, rx) = fake_lt(json!({"matches": []}), 200);
-    answer(Some(url), "grammar:t1b", &req(&["Colour."], "fr")).await;
+    answer(Some(url), "grammar:t1b", &Bytes::from(json!({"id": 1, "texts": ["Colour."]}).to_string())).await;
     assert!(rx.recv().unwrap().contains("language=en-GB"));
+}
+
+/// Card 633: text in a language without grammar rules is never checked as if it were English.
+#[tokio::test(flavor = "multi_thread")]
+async fn s633_a_language_without_grammar_is_not_checked_as_english() {
+    for code in ["fr", "qx-QX"] {
+        let (url, rx) = fake_lt(json!({"matches": [lt_match(0, 3, "X", "GRAMMAR", "grammar", &["y"])]}), 200);
+        let body = req(&["Und so."], code);
+        let asked = starbase_spell::pretend::with(3, || tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(answer(Some(url), "grammar:s633", &body))));
+        let (status, v) = json_of(asked).await;
+        assert_eq!((status, v["results"].clone(), v["off"].clone()), (200, json!([[]]), Value::Null), "{code}");
+        assert!(rx.try_recv().is_err(), "{code}: the grammar server was asked");
+    }
 }
 
 #[tokio::test]

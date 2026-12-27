@@ -7,7 +7,7 @@
 //!
 //! - `GET /api/grammar` → `{"on": bool}`.
 //! - `POST /api/grammar` with the shared crate's request (`starbase_grammar::request_json`:
-//!   `{"id", "dialect": "en-GB"|"en-US", "texts": [...]}`) → its reply (`reply_json`: one list of
+//!   `{"id", "dialect": "en-GB"|"en-US"…, "texts": [...]}`) → its reply (`reply_json`: one list of
 //!   findings per text, byte ranges, message, suggestions, rule). Off → the same reply with no
 //!   findings and `"off": true`.
 //!
@@ -22,7 +22,8 @@ use std::time::Duration;
 use axum::body::{Body, Bytes};
 use axum::http::Response;
 use serde_json::{Value, json};
-use starbase_grammar::{Dialect, Finding, MAX_TEXT, parse_request, reply_json};
+use starbase_grammar::{Finding, MAX_TEXT, parse_request, reply_json, request_language};
+use starbase_spell::Language;
 
 use crate::auth::User;
 use crate::guard::{self, LIMITS};
@@ -36,8 +37,8 @@ pub const URL_SETTING: &str = "STARBASE_LANGUAGETOOL_URL";
 /// your/you're, modal "of", i): the bench lost half its catches when it was switched off.
 const CATEGORIES_OFF: &str = "STYLE,TYPOGRAPHY";
 /// Its spelling-dictionary rules (starbase-spell does spelling), asked off and also dropped
-/// from the answer by id prefix.
-const SPELLING_RULES: &str = "MORFOLOGIK_RULE_EN_GB,MORFOLOGIK_RULE_EN_US,HUNSPELL_RULE,HUNSPELL_NO_SUGGEST_RULE";
+/// from the answer by id prefix. Each language's own are in the table (`grammar_spelling`).
+const SPELLING_RULES: [&str; 2] = ["HUNSPELL_RULE", "HUNSPELL_NO_SUGGEST_RULE"];
 const SPELLING_PREFIXES: &[&str] = &["MORFOLOGIK", "HUNSPELL"];
 /// Finding kinds (LanguageTool's `issueType`) dropped even when another category carries them.
 /// "misspelling" is NOT here: LanguageTool tags a/an, their/there and affect/effect with it.
@@ -79,7 +80,8 @@ pub(crate) async fn route(m: &str, p: &[String], on: bool, me: Option<&User>, ip
 
 /// The POST, with LanguageTool's address (`None` = off) given, so tests can choose it.
 pub(crate) async fn answer(url: Option<String>, who: &str, body: &Bytes) -> Response<Body> {
-    let Some((id, dialect, texts)) = std::str::from_utf8(body).ok().and_then(parse_request) else {
+    let request = std::str::from_utf8(body).ok();
+    let Some((id, _, texts)) = request.and_then(parse_request) else {
         return error(400, "Expected {\"id\", \"dialect\", \"texts\": [...]}.");
     };
     if texts.iter().map(|t| t.chars().count()).sum::<usize>() > MAX_TEXT {
@@ -96,8 +98,13 @@ pub(crate) async fn answer(url: Option<String>, who: &str, body: &Bytes) -> Resp
     if texts.iter().all(|t| t.trim().is_empty()) {
         return reply(id, &vec![Vec::new(); texts.len()]);
     }
+    // No language named: the default. One without grammar rules has nothing to find, never English mistakes.
+    let lang = request.and_then(request_language).map_or_else(|| Some(Language::default()), |code| Language::from_code(&code));
+    let Some(grammar) = lang.and_then(|l| l.row().grammar) else {
+        return reply(id, &vec![Vec::new(); texts.len()]);
+    };
     CHECKS.fetch_add(1, Ordering::Relaxed);
-    match crate::lockstat::spawn_blocking(move || check(&url, dialect, &texts)).await {
+    match crate::lockstat::spawn_blocking(move || check(&url, grammar, &texts)).await {
         Ok(Ok(results)) => reply(id, &results),
         _ => {
             FAILED.fetch_add(1, Ordering::Relaxed);
@@ -112,8 +119,9 @@ fn reply(id: u64, results: &[Vec<Finding>]) -> Response<Body> {
 
 /// One LanguageTool call for all `texts` (joined by blank lines, which LanguageTool treats as
 /// paragraph breaks), its findings split back per text.
-fn check(url: &str, dialect: Dialect, texts: &[String]) -> Result<Vec<Vec<Finding>>, String> {
+fn check(url: &str, language: &str, texts: &[String]) -> Result<Vec<Vec<Finding>>, String> {
     let joined = texts.join("\n\n");
+    let rules_off = Language::all().iter().flat_map(|l| l.row().grammar_spelling).copied().chain(SPELLING_RULES).collect::<Vec<_>>().join(",");
     let config = ureq::Agent::config_builder()
         .max_redirects(0)
         .http_status_as_error(false)
@@ -123,10 +131,10 @@ fn check(url: &str, dialect: Dialect, texts: &[String]) -> Result<Vec<Vec<Findin
     let agent = ureq::Agent::new_with_config(config);
     let form = [
         ("text", joined.as_str()),
-        ("language", dialect.code()),
+        ("language", language),
         ("level", "default"),
         ("disabledCategories", CATEGORIES_OFF),
-        ("disabledRules", SPELLING_RULES),
+        ("disabledRules", rules_off.as_str()),
     ];
     let mut resp = agent.post(format!("{url}/v2/check")).send_form(form).map_err(|e| e.to_string())?;
     if resp.status() != 200 {

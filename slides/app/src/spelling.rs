@@ -1,5 +1,5 @@
 //! Spell check in the browser build. DeckCraft's checker reads its dictionaries from disk, so the
-//! page fetches the site's shared English files (`/spell/<lang>/spelling.{aff,dic}`, the same ones
+//! page fetches the site's shared files of the chosen language (`/spell/<lang>/spelling.{aff,dic}`, the same ones
 //! Sheets uses), hands them to the engine, and keeps the user's words in the account (`/api/words`).
 //! Language and on/off are the one Starbase-wide choice Sheets' Settings writes (`starsheets.spell`
 //! in this browser): default British English, on. Off = no underlines.
@@ -81,19 +81,16 @@ pub fn to_start(
     }
 }
 
-/// English tags a deck can carry (lower case: the engine's lookup ignores case). The chosen
-/// language answers for all of them, so UK or US is the account's choice, not each deck's.
-const ENGLISH_TAGS: &[&str] = &["en", "en-us", "en-gb", "en-au", "en-ca", "en-nz", "en-ie", "en-za", "en-in"];
-
 /// On/off and language, as Sheets wrote them. Anything unreadable gives the default (on, UK).
 pub fn read_prefs(text: Option<&str>) -> (bool, Language) {
     let v: serde_json::Value = text.and_then(|t| serde_json::from_str(t).ok()).unwrap_or(serde_json::Value::Null);
-    (v["on"].as_bool().unwrap_or(true), v["lang"].as_str().and_then(Language::from_code).unwrap_or(Language::EnGb))
+    (v["on"].as_bool().unwrap_or(true), v["lang"].as_str().and_then(Language::from_code).unwrap_or_default())
 }
 
-/// Gives the engine the parsed files for every English tag.
-pub fn install_english(aff: &[u8], dic: &[u8]) {
-    spell::install_for(ENGLISH_TAGS, Dictionary::parse(aff, dic));
+/// Gives the engine the parsed files for every tag the chosen language answers for (the table's
+/// `deck_tags`): UK or US is the account's choice, not each deck's. Text in another language isn't marked.
+pub fn install_language(lang: Language, aff: &[u8], dic: &[u8]) {
+    spell::install_for(lang.row().deck_tags, Dictionary::parse(aff, dic));
 }
 
 /// What the test hook reports: the choice, whether a dictionary is installed and the user's words.
@@ -116,7 +113,7 @@ pub use web::follow;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{BOOK, Book, Language, WAIT_FOR_ACCOUNT, added, book, give, install_english, spell, to_start};
+    use super::{BOOK, Book, Language, WAIT_FOR_ACCOUNT, added, book, give, install_language, spell, to_start};
     use starbase_design::page_person;
     use std::cell::Cell;
 
@@ -177,7 +174,7 @@ mod web {
         pump();
         wasm_bindgen_futures::spawn_local(async move {
             match starbase_spell::web::fetch_dictionary_files(lang).await {
-                Ok((aff, dic)) => install_english(aff.as_bytes(), dic.as_bytes()),
+                Ok((aff, dic)) => install_language(lang, &aff, &dic),
                 Err(e) => log::warn!("no spelling dictionary: {e}"),
             }
             // This also bumps the engine's generation, so underlines are worked out again.
@@ -224,13 +221,26 @@ mod tests {
         assert_eq!(read_prefs(Some(r#"{"on":false,"lang":"en-US"}"#)), (false, Language::EnUs));
     }
 
+    /// Card 633: another language of the table is read and used for its own text; it never marks English.
+    #[test]
+    fn s633_a_language_of_the_table_answers_for_its_own_text() {
+        starbase_spell::pretend::set(3);
+        let (on, lang) = read_prefs(Some(r#"{"lang":"qx-QX"}"#));
+        assert_eq!((on, lang.code()), (true, "qx-QX"));
+        let english = spell::dictionary("en-US").is_some();
+        install_language(lang, starbase_spell::pretend::FILES.0, starbase_spell::pretend::FILES.1);
+        let d = spell::dictionary("qx-QX").expect("its own dictionary");
+        assert!(spell::is_correct(&d, "stra\u{df}e") && spell::is_correct(&d, "haus") && !spell::is_correct(&d, "the"));
+        assert_eq!(spell::dictionary("en-US").is_some(), english, "English text has no part in it");
+    }
+
     /// A list that can't be read is not an empty one: the word waits, is said, and goes up later.
     #[test]
     fn s634_own_words_go_through_the_shared_book() {
         use starbase_spell::own_words::Change;
         use starbase_spell::web::WordsError;
         use starbase_spell::word_sync::{Kept, List, Op};
-        install_english(GB_AFF, GB_DIC);
+        install_language(Language::EnGb, GB_AFF, GB_DIC);
         let right = |w: &str| spell::dictionary("en-US").is_some_and(|d| spell::is_correct(&d, w));
         let unread = || Err(WordsError { status: 503, message: "can't be read".into(), who: Some("ann".into()), damaged: false });
         let next = || book(|b| b.next(&Browser));
@@ -276,7 +286,7 @@ mod tests {
 
     #[test]
     fn install_answers_to_any_english_tag() {
-        install_english(GB_AFF, GB_DIC);
+        install_language(Language::EnGb, GB_AFF, GB_DIC);
         assert!(spell::dictionary("en-US").is_some_and(|d| d.check("colour")));
         assert!(spell::dictionary("EN-gb").is_some_and(|d| !d.check("wrld")));
     }

@@ -14,6 +14,7 @@ use egui::Ui;
 use serde_json::{Value, json};
 use starbase_design::status_bar::{self as bar, BarLook};
 use starbase_design::ui::{Look, dialog_footer, segmented, tick_box};
+use starbase_design::ui::MenuChoice;
 use starbase_spell::Language;
 use wordcraft_ui_egui::{StatusCount, WordApp};
 
@@ -133,10 +134,46 @@ fn now_ms() -> f64 {
     }
 }
 
-/// The language spelling really uses at the caret, as a known dictionary language.
-pub fn caret_language(app: &WordApp) -> Option<Language> {
-    wordcraft_engine::packs::caret_language(&app.session).and_then(|t| Language::from_code(&t))
+/// What the spelling of the text at the caret is checked with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// A language of the table.
+    By(Language),
+    /// The text keeps its language (its name here), for which there is no dictionary.
+    NoDictionary(String),
+    /// The text is marked to be left alone, or is in no language.
+    Off,
 }
+
+impl Checked {
+    /// The code of the dictionary, for the test hook.
+    pub fn code(&self) -> Option<&'static str> {
+        if let Checked::By(l) = self { Some(l.code()) } else { None }
+    }
+
+    /// What the details bar says.
+    pub fn line(&self) -> String {
+        match self {
+            Checked::By(l) => format!("Spelling: {}", l.label()),
+            Checked::NoDictionary(name) => format!("Spelling: {name}, not checked"),
+            Checked::Off => "Spelling: Not checked".into(),
+        }
+    }
+}
+
+pub fn caret_checked(app: &WordApp) -> Checked {
+    use wordcraft_engine::proof::ProofLang;
+    let Some(tag) = wordcraft_engine::packs::caret_language(&app.session) else { return Checked::Off };
+    let lang = ProofLang::from_tag(Some(&tag));
+    match crate::dict::language_of(lang) {
+        Some(l) => Checked::By(l),
+        None if lang == ProofLang::Other => Checked::Off,
+        None => Checked::NoDictionary(wordcraft_ui_egui::language_display_name(&tag)),
+    }
+}
+
+/// The most of the list of languages that shows at once; more of them scroll.
+const LANGUAGES_HEIGHT: f32 = 320.0;
 
 impl WordCount {
     /// Recount when due: the total on a new revision (debounced), the selection at once when the
@@ -186,8 +223,9 @@ impl WordCount {
         let page = app.canvas.viewed_page.map(|p| p + 1).unwrap_or(1).min(pages);
         // The page item is print layout only (spec): web layout has no pages.
         let print = app.run("view.state", json!({})).ok().is_some_and(|v| v["mode"] == "print");
-        let usual = app.session.prefs.default_language.as_deref().and_then(Language::from_code).unwrap_or(Language::EnGb);
-        let lang = caret_language(app);
+        let usual = app.session.prefs.default_language.as_deref().and_then(Language::from_code).unwrap_or_default();
+        let checked = caret_checked(app);
+        let lang = if let Checked::By(l) = checked { Some(l) } else { None };
         let notes = app.session.prefs.count_notes;
         let mut open_count = false;
         let mut set_lang = None;
@@ -208,21 +246,30 @@ impl WordCount {
                     open_count = r.clicked();
                 },
                 |ui| {
-                    let label = format!("Spelling: {}", lang.map_or("Not checked", Language::label));
                     let differs = lang.is_some_and(|l| l != usual);
-                    let r = bar::menu_item(ui, &look, &label, differs, 0.0);
+                    let r = bar::menu_item(ui, &look, &checked.line(), differs, 0.0);
                     crate::shell::target(ui.ctx(), "details bar: language", r.rect);
                     egui::Popup::menu(&r).show(|ui| {
                         ui.label(egui::RichText::new("Spelling language for this document").strong());
-                        for l in Language::ALL {
-                            let name = if l == usual { format!("{} (your usual)", l.label()) } else { l.label().to_owned() };
-                            let item = ui.add_enabled(may_edit, egui::Button::selectable(lang == Some(l), name));
-                            let item = if may_edit { item } else { item.on_disabled_hover_text("You can view this document but not change it") };
-                            crate::shell::target(ui.ctx(), &format!("details bar language: {}", l.label()), item.rect);
-                            if item.clicked() {
-                                set_lang = Some(l);
-                            }
+                        if let Checked::NoDictionary(name) = &checked {
+                            let words = format!("This text is in {name}. There is no dictionary for it, so nothing is marked. It keeps its language.");
+                            ui.set_max_width(300.0);
+                            ui.label(egui::RichText::new(words).weak());
                         }
+                        egui::ScrollArea::vertical().max_height(LANGUAGES_HEIGHT).show(ui, |ui| {
+                            ui.add_enabled_ui(may_edit, |ui| {
+                                let house = starbase_design::ui::Look::pick(crate::theme::is_dark());
+                                let name = |l: &Language| if *l == usual { format!("{} (your usual)", l.label()) } else { l.label().to_owned() };
+                                let rows = Language::all().iter().map(|l| MenuChoice::new(&name(l), "", lang == Some(*l))).collect();
+                                for (l, item) in Language::all().iter().zip(starbase_design::ui::menu_choices(ui, &house, rows)) {
+                                    let item = if may_edit { item } else { item.on_disabled_hover_text("You can view this document but not change it") };
+                                    crate::shell::target(ui.ctx(), &format!("details bar language: {}", l.label()), item.rect);
+                                    if item.clicked() {
+                                        set_lang = Some(*l);
+                                    }
+                                }
+                            });
+                        });
                         if differs {
                             ui.label(egui::RichText::new(format!("Your usual is {}.", usual.label())).weak());
                         }

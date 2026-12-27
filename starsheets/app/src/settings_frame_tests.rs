@@ -366,3 +366,33 @@ fn s397c_tab_goes_date_time_numbers() {
     seen.dedup();
     assert!(seen.starts_with(&[0, 1, 2, 3]), "the order Tab visits them: {seen:?}");
 }
+
+/// Card 633: the drop-down in Settings, Spelling is filled from the languages' table: with twelve in it all
+/// twelve are offered, the box stays where it was, and the choice is kept under its own code.
+#[test]
+fn s633_spelling_offers_every_language_of_the_table() {
+    use starbase_spell::Language;
+    let field = |h: &egui_kittest::Harness<'static, State>| crate::house::target_rect(&h.ctx, "select:spell_lang").unwrap();
+    let open = || {
+        let mut h = harness_of(egui::vec2(1200.0, 800.0));
+        tab(&h, "Spelling").click();
+        h.run_steps(3);
+        h
+    };
+    let usual = field(&open());
+    starbase_spell::pretend::set(12);
+    let mut h = open();
+    assert_eq!(field(&h), usual, "more languages move nothing");
+    h.hover_at(usual.center());
+    h.drag_at(usual.center());
+    h.drop_at(usual.center());
+    h.run_steps(3);
+    for l in Language::all() {
+        assert!(h.query_all_by_label(l.name()).next().is_some(), "{} is offered", l.name());
+    }
+    h.get_by_label(Language::at(11).name()).click();
+    h.run_steps(3);
+    assert_eq!(crate::spelling::with(|s| s.prefs.lang), Language::at(11));
+    let kept = crate::spelling::with(|s| s.prefs).to_json();
+    assert_eq!(crate::spellprefs::SpellPrefs::from_json(&kept).lang.code(), Language::at(11).code());
+}

@@ -162,7 +162,7 @@ fn photos_order_words(v: &Value) -> String {
 
 fn spell_words(v: &Value) -> String {
     let (on, lang, grammar) = crate::settings_view::spell_parts(Some(&v.to_string()));
-    let lang = if lang == "en-US" { "US English" } else { "British English" };
+    let lang = starbase_spell::Language::from_code(&lang).unwrap_or_default().row().short;
     format!("{}, {lang}{}", if on { "On" } else { "Off" }, if grammar { "" } else { ", grammar off" })
 }
 

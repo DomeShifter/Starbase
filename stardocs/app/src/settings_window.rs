@@ -149,8 +149,8 @@ fn spelling(ui: &mut egui::Ui, look: &Look, form: &mut SpellingForm) {
     let view = SpellingView {
         on,
         grammar,
-        languages: &Language::ALL.map(Language::name),
-        language: Language::ALL.iter().position(|l| l.code() == lang).unwrap_or_default(),
+        languages: &Language::names(),
+        language: Language::from_code(&lang).unwrap_or_default().place(),
         dictionary: &dictionary,
         error: None,
         old: &old,
@@ -175,8 +175,7 @@ fn spelling(ui: &mut egui::Ui, look: &Look, form: &mut SpellingForm) {
     for act in ui::spelling_section(ui, &parts, form, &view) {
         match act {
             SpellingAct::Choices { on, grammar, language } => {
-                let lang = Language::ALL.get(language).copied().unwrap_or_default();
-                let text = json!({ "on": on, "lang": lang.code(), "grammar": grammar }).to_string();
+                let text = json!({ "on": on, "lang": Language::at(language).code(), "grammar": grammar }).to_string();
                 starbase_design::settings_view::spell_save(&text);
                 PICKED.with(|p| *p.borrow_mut() = Some(text));
             }

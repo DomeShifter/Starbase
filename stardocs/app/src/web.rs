@@ -251,7 +251,7 @@ thread_local! {
 
 /// Starbase's one spelling choice (`{"on", "lang", "grammar"}`, written by Sheets' Spelling tab,
 /// following the account since card 142 slice 6b; `text` = its stored words, `None` = the
-/// default: on, British English, grammar on). Puts it in use and gives the grammar checker for it.
+/// default: on, the table's first language, grammar on). Puts it in use and gives the grammar checker for it.
 fn use_spell(app: &mut WordApp, text: Option<&str>) -> crate::grammar::Grammar {
     let (on, lang, grammar) = starbase_design::settings_view::spell_parts(text);
     SPELL.with(|s| *s.borrow_mut() = Some((on, lang.clone(), grammar)));
@@ -279,21 +279,19 @@ fn stored_prefs() -> Option<String> {
     local_storage()?.get_item(crate::prefs::KEY).ok()?
 }
 
-/// Download the shared English dictionaries, once per page: the default language's first, then
-/// the other (a document may hold text in both). The browser's cache keeps them for later visits.
+/// Download the shared dictionaries, once per page: the default language's first, then the others
+/// Docs can use (a document may hold text in both Englishes). The browser's cache keeps them for later visits.
 fn fetch_dictionaries(ctx: &egui::Context, default_language: Option<&str>) {
-    use starbase_spell::Language;
     thread_local! {
         static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
     if STARTED.replace(true) {
         return;
     }
-    let first = default_language.and_then(Language::from_code).unwrap_or(Language::EnGb);
-    let second = if first == Language::EnGb { Language::EnUs } else { Language::EnGb };
+    let wanted = crate::dict::to_fetch(default_language);
     let ctx = ctx.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        for lang in [first, second] {
+        for lang in wanted {
             match starbase_spell::web::fetch_dictionary(lang).await {
                 Ok(speller) => crate::dict::install(speller),
                 Err(e) => crate::dict::failed(lang, &e),

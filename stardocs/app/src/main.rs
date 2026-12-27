@@ -141,6 +141,8 @@ mod page_dark_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod page_units_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod languages_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod word_count_tests;
 // Card 626: Insert > Special characters.
 #[cfg(test)]
