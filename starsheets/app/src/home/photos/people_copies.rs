@@ -198,12 +198,13 @@ fn mark_words(files: usize) -> String {
 /// It takes its own clicks, not the face's.
 pub(super) fn mark(ui: &mut Ui, ctx: &egui::Context, rect: Rect, i: usize, f: &FaceCard) -> egui::Response {
     let n = mark_words(f.files());
-    let text = |c| ui.painter().layout_no_wrap(n.clone(), egui::FontId::proportional(house::NOTE), c);
+    let painter = ui.painter().clone();
+    let text = |c| painter.layout_no_wrap(n.clone(), egui::FontId::proportional(house::NOTE), c);
     let w = MARK_ICON + text(Color32::WHITE).size().x + 20.0;
     let at = Rect::from_min_max(rect.right_bottom() + vec2(5.0 - w, 3.0 - MARK_H), rect.right_bottom() + vec2(5.0, 3.0));
     let r = ui.interact(at, ui.scope_id().with(("face-copies", f.face)), Sense::click());
     // It may stand out of the face into the gap, but never out of the grid.
-    let p = ui.painter().with_clip_rect(at.expand(1.0).intersect(ui.clip_rect()));
+    let p = painter.with_clip_rect(at.expand(1.0).intersect(ui.clip_rect()));
     let look = theme::look();
     let (fill, ink, edge) = if r.hovered() { (look.accent, look.on_accent, look.accent) } else { (look.dialog, look.text, theme::text_dim()) };
     p.rect(at, MARK_H / 2.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
