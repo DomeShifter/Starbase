@@ -34,6 +34,12 @@ fn adas(app: &Shared, file: &str) -> Tab {
     join_as(app, file, "a", "a", ada, true)
 }
 
+/// Another tab of hers in the same file.
+fn adas_second(app: &Shared, file: &str) -> Tab {
+    let ada = crate::auth::users(&app.store).into_iter().find(|u| u.username == "ada");
+    join_as(app, file, "b", "b", ada, true)
+}
+
 /// What the room holds in `cell`, as people see it.
 fn shown(app: &Shared, file: &str, cell: &str) -> String {
     let wb = app.rooms.live_workbook(file).unwrap();
@@ -140,4 +146,45 @@ fn one_edit_leaves_every_field_as_it_was() {
     }
     let tabs = "Code\tPrice\tTotal\r\n007\t1.50\t1,200.00\r\n1e5\t.5\t$2.00\r\n";
     assert_eq!(after("t.tsv", tabs, None, 0, ("A1", "Codes")), tabs.replacen("Code", "Codes", 1));
+}
+
+/// What somebody else pastes as a value, or types as a date, over a price: the room holds it and saves it whole.
+#[test]
+fn a_value_written_over_a_price_by_somebody_else_is_saved_whole() {
+    let text = "Item,Price,New\r\nA,1.50,2.555\r\nB,5 13/32,\r\n";
+    for (id, p, old, new, held) in [
+        ("edit.pasteSpecial", json!({"at": "B2", "what": "values"}), "1.50", "2.555", ("B2", "2.555")),
+        ("edit.pasteSpecial", json!({"at": "B3", "what": "values"}), "5 13/32", "2.555", ("B3", "2.555")),
+        ("edit.autoFill", json!({"source": "C2", "target": "B2:C2", "mode": "values"}), "1.50", "2.555", ("B2", "2.555")),
+        ("cell.set", json!({"cell": "B2", "input": "10:30"}), "1.50", "10:30", ("B2", "10:30")),
+        ("cell.set", json!({"cell": "B3", "input": "5 1/2"}), "5 13/32", "5 1/2", ("B3", "5 1/2")),
+    ] {
+        let (app, file, full) = served("t.csv", text.as_bytes(), None);
+        let mut a = adas(&app, &file);
+        a.session.execute("edit.copy", json!({"range": "C2"})).unwrap();
+        edit(&app, &file, &mut a, id, p);
+        wait_until(|| std::fs::read(&full).unwrap() != text.as_bytes());
+        assert_eq!(std::fs::read_to_string(&full).unwrap(), text.replacen(old, new, 1), "{id} {new}");
+        assert_eq!(shown(&app, &file, held.0), held.1, "{id} {new}");
+    }
+}
+
+/// Numbers in forms that no number format gives, with two people in the file: each has them as the file writes them, and a
+/// change by one is the only thing that changes for either.
+#[test]
+fn numbers_in_odd_forms_stay_for_everybody_who_is_there() {
+    let text = "Item,Size,Part\r\nA,+1.5,1 10/16\r\nB,- 5,0 1/2\r\nC,\t2.5,12.5e-05\r\nD,5.0 %,$-5.00\r\n";
+    let (app, file, full) = served("t.csv", text.as_bytes(), None);
+    let (mut a, mut b) = (adas(&app, &file), adas_second(&app, &file));
+    let held = |t: &Tab| String::from_utf8(gridcraft_engine::io::save_bytes(&t.session.active().unwrap().wb, "t.csv").unwrap()).unwrap();
+    assert_eq!((held(&a), held(&b)), (text.into(), text.into()));
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "B3", "input": "7"}));
+    take_applied(&mut a);
+    take_applied(&mut b);
+    edit(&app, &file, &mut a, "cell.set", json!({"cell": "D2", "input": "=SUM(B2:B5)"}));
+    take_applied(&mut a);
+    take_applied(&mut b);
+    let want = "Item,Size,Part,\r\nA,+1.5,1 10/16,11.05\r\nB,7,0 1/2,\r\nC,\t2.5,12.5e-05,\r\nD,5.0 %,$-5.00,\r\n";
+    assert_eq!((held(&a), held(&b)), (want.into(), want.into()));
+    wait_until(|| std::fs::read_to_string(&full).unwrap() == want);
 }
