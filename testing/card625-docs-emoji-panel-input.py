@@ -1,11 +1,13 @@
 """Card 625: Insert > Emoji in Docs with a real keyboard and mouse. Own test server only.
 S625_MODE=checks (default): one browser. S625_MODE=pics: pictures, light and dark, at 1200 and 1440. S625_MODE=scroll: how long the frames take."""
-import io, json, os, re, subprocess, sys, time, urllib.parse, zipfile
+import copy, io, json, os, re, subprocess, sys, time, urllib.parse, zipfile
 from starbase_ui import Session
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 MODE = os.environ.get("S625_MODE") or (sys.argv[1] if len(sys.argv) > 1 else "checks")
 fails, seen, asked = [], 0, []
+# Height of the panel's top row; below it the search box (36), then the tabs or the skins.
+TOP = 56
 
 
 def check(name, ok, detail=""):
@@ -82,6 +84,11 @@ def saved(s):
         return fid, f"{e} {raw[:60]}"
 
 
+def word_text(s, fid):
+    raw = s.ctx.request.get(s.base + f"/api/files/{fid}").body()
+    return "".join(re.findall(r"<w:t[^>]*>([^<]*)", zipfile.ZipFile(io.BytesIO(raw)).read("word/document.xml").decode()))
+
+
 def long_file():
     """300 pages of plain text."""
     ct, rel = "application/vnd.openxmlformats", "http://schemas.openxmlformats.org"
@@ -102,17 +109,17 @@ def long_file():
 
 def more(s):
     """A selected word, Shift+Enter, Suggesting, and a long document."""
-    doc(s, "good word")
+    doc(s, "Good word")
     s.key("ctrl+shift+Left")
     open_menu(s); typ("party popper"); one(s); s.key("shift+Return")
     p = panel(s)
-    check("Shift+Enter replaces the selected word, the panel and its box stay", text(s) == "good 🎉" and p["open"] and p["keyboard"] is True, (text(s), p.get("query")))
+    check("Shift+Enter replaces the selected word, the panel and its box stay", text(s) == "Good 🎉" and p["open"] and p["keyboard"] is True, (text(s), p.get("query")))
     typ("rocket"); one(s); s.key("Return")
-    check("the next word typed was a new search", text(s) == "good 🎉🚀" and not panel(s)["open"], text(s))
+    check("the next word typed was a new search", text(s) == "Good 🎉🚀" and not panel(s)["open"], text(s))
     s.key("ctrl+z"); s.key("ctrl+z")
-    check("two Undos give the word back", text(s) == "good word", text(s))
+    check("two Undos give the word back", text(s) == "Good word", text(s))
 
-    doc(s, "keep word"); saved(s)
+    doc(s, "Keep word"); saved(s)
     s.click_text("mode:dropdown"); time.sleep(0.6); s.click_text("mode:Suggesting"); time.sleep(0.8)
     check("Suggesting is on", s.snapshot("mode") == "suggesting" or s.snapshot("shell.mode") == "suggesting", s.snapshot("shell"))
     s.key("ctrl+shift+Left")
@@ -123,16 +130,22 @@ def more(s):
 
     r = s.ctx.request.post(s.base + f"/api/files?name={s.unique('c625-long')}.docx&folder=ada&as_is=1", data=long_file(), headers={"content-type": "application/octet-stream"})
     s.open("docs", path=f"/docs/?file={r.json()['id']}&test")
-    s.need(s.wait_for(lambda: "2999 The quick" in text(s), 90), "300 pages are open")
+    s.need(s.wait_for(lambda: "The quick" in text(s) and s.snapshot("words")["words"] > 150_000, 90), "300 pages are open", s.snapshot("words"))
     s.click_xy(640, 600, name="the page"); s.key("ctrl+End", settle=2)
+    # The page's text is too long to be read whole: the end of the last line is read by selecting it.
+    line = lambda: (s.key("shift+Home", settle=0.4), s.snapshot("selectedText") or "", s.key("Right", settle=0.2))[1]
+    check("300 pages: the cursor is at the end", line().endswith("dog. "), line()[-40:])
+    # A line of its own: beside an emoji a full line may break.
+    s.key("Return", settle=0.3); typ("Last ")
     open_menu(s); typ("party popper"); one(s)
+    s.shot(f"long-{s.br}")
     t = time.time(); s.key("Return", settle=0)
-    ok = s.wait_for(lambda: text(s).endswith("🎉"), 10, 0.05)
-    print(f"  LONG the pick is in the text after {time.time() - t:.2f} s", flush=True)
+    s.wait_for(lambda: not panel(s)["open"], 10, 0.02)
+    print(f"  LONG the panel is closed and the page drawn after {time.time() - t:.2f} s", flush=True)
     typ("ab")
-    check("300 pages: it goes in at the end, and typing goes on", ok and text(s).endswith("🎉ab"), text(s)[-40:])
+    check("300 pages: it goes in at the end, and typing goes on", line() == "Last 🎉ab", line()[-40:])
     s.key("ctrl+z"); s.key("ctrl+z")
-    check("300 pages: Undo takes it back", text(s).endswith("dog."), text(s)[-40:])
+    check("300 pages: Undo takes it back", line().rstrip() == "Last", line()[-40:])
 
 
 def checks(s):
@@ -166,12 +179,12 @@ def checks(s):
 
     # The skin tone, and one sign for the arrows and Backspace.
     r = panel(s)["rect"]
-    s.click_xy(r[0] + 150, r[1] + 66, name="the search box")
+    s.click_xy(r[0] + 150, r[1] + TOP + 18, name="the search box")
     s.key("ctrl+a", settle=0.2); typ("thumbs up")
-    hand = (r[2] - 16 - 18, r[1] + 66)
+    hand = (r[2] - 16 - 18, r[1] + TOP + 18)
     s.click_xy(*hand, name="the hand"); s.shot(f"tones-{s.br}")
     # Six hands of 40 in a row that ends where the button ends; the third from the left is Medium light.
-    s.click_xy(r[2] - 16 - 4 - 40 * 3 - 20, r[1] + 48 + 36 + 4 + 4 + 20, name="Medium light")
+    s.click_xy(r[2] - 16 - 4 - 40 * 3 - 20, r[1] + TOP + 36 + 4 + 4 + 20, name="Medium light")
     check("the tone is chosen", panel(s).get("tone") == 2 and panel(s).get("keyboard") is True, panel(s).get("tone"))
     s.key("Return")
     check("Enter puts in a toned one and closes", text(s) == "Hi 🇬🇧👍🏼" and not panel(s)["open"], text(s))
@@ -186,9 +199,9 @@ def checks(s):
     tiles = [t["text"] for t in panel(s)["tiles"]]
     check("a search looks in both halves", one(s) == "⭐" and "★" in tiles, tiles)
     s.key("Escape", settle=0.4); check("Esc empties the search", panel(s)["open"] and panel(s)["query"] == "", panel(s).get("query"))
-    s.click_xy(r[0] + 160, r[1] + 26, name="Special characters")
+    s.click_xy(r[0] + 160, r[1] + TOP / 2 + 2, name="Special characters")
     if panel(s).get("half") != "Special characters":
-        s.click_xy(panel(s)["rect"][0] + 160, panel(s)["rect"][1] + 26, name="Special characters")
+        s.click_xy(panel(s)["rect"][0] + 160, panel(s)["rect"][1] + TOP / 2 + 2, name="Special characters")
     typ("degree")
     check("the switch, then the letters go into the search", panel(s)["half"] == "Special characters" and one(s) == "°" and "degree" not in text(s), panel(s))
     s.key("Escape", settle=0.3); s.key("Escape")
@@ -210,24 +223,38 @@ def checks(s):
     check("Recent is the first row", [t["text"] for t in panel(s)["tiles"]][:2] == ["👍", "🇬🇧"], panel(s)["tiles"][:3])
     s.key("Escape")
 
-    # Two people: somebody types above while the panel is open; the pick goes in at my own cursor.
+    # Two people. Docs has no live typing together: who saves second gets a "(conflicted copy)". A pick made after
+    # the other one's save must be in it, and the panel must not put it in anywhere else.
     q = s.ctx.request.post(s.base + f"/api/files/{fid}/sharing", data=json.dumps({"people": {"bob": "edit"}, "link": "none"}), headers={"content-type": "application/json"})
     check("shared with bob", q.status == 200, q.status)
-    with Session(None, **OUT) as b:
+    b = copy.copy(s)
+    b.ctx = s.b.new_context(viewport={"width": 1280, "height": 800})
+    try:
+        s.click_xy(*(lambda c: (c["x"], c["y"] + c["h"] / 2))(s.snapshot("caret")), name="the text"); s.key("End")
+        open_menu(s)
+        b.pg = b.ctx.new_page()
         b.sign_in("bob", "bobspassword")
         b.open("docs", path=f"/docs/?file={fid}&test")
         b.wait_for(lambda: text(b) == want, 30)
-        s.click_xy(*(lambda c: (c["x"], c["y"] + c["h"] / 2))(s.snapshot("caret")), name="the text"); s.key("End")
-        open_menu(s)
+        # Two windows: from here on each page gets its keys itself, whichever window is in front.
         c = b.snapshot("caret")
-        b.click_xy(c["x"] + 60, c["y"] + c["h"] / 2, name="the text"); b.key("Home"); b.key("Return"); b.key("Up")
+        b.pg.mouse.click(c["x"] + 60, c["y"] + c["h"] / 2); time.sleep(0.5)
+        for k in ("Home", "Enter", "ArrowUp"):
+            b.pg.keyboard.press(k); time.sleep(0.3)
         b.pg.keyboard.type("Bob above", delay=60)
-        check("bob's words arrive while the panel is open", s.wait_for(lambda: "Bob above" in text(s), 20) and panel(s)["open"], text(s))
-        typ("party popper"); s.key("Return")
+        check("bob writes above and it is saved", b.wait_for(lambda: "Bob above" in saved(b)[1], 30), text(b))
+        s.pg.bring_to_front()
+        s.pg.keyboard.type("party popper", delay=60); one(s); s.pg.keyboard.press("Enter"); time.sleep(1)
         mine = text(s)
-        check("the pick goes in at my own cursor", mine.rstrip().endswith(want.rstrip() + "🎉"), mine)
-        check("and bob has it", b.wait_for(lambda: text(b) == mine, 20), text(b))
-        want = mine
+        check("the pick goes in at my own cursor", mine.rstrip() == want.rstrip() + "🎉", mine)
+        told = s.wait_for(lambda: "conflicted copy" in json.dumps([s.snapshot("bar"), s.snapshot("shell.notice")]), 60)
+        check("I am told of the copy", told, (s.snapshot("bar"), s.snapshot("shell.notice")))
+        every = [(f["name"], f["id"]) for f in s.ctx.request.get(s.base + "/api/files").json()["files"]]
+        copies = [word_text(s, i) for n, i in every if "conflicted" in n]
+        check("my pick is in the copy", any("🇬🇧👍🏼x🎉" in x for x in copies), (every[-3:], copies))
+        check("and bob's words are in the file", "Bob above" in word_text(s, fid), word_text(s, fid))
+    finally:
+        b.ctx.close()
 
     more(s)
 
@@ -247,7 +274,8 @@ def checks(s):
         s.ctx.request.post(s.base + f"/api/files/{fid}/sharing", data=json.dumps({"people": {"bob": right}, "link": "none"}), headers={"content-type": "application/json"})
         s.sign_in("bob", "bobspassword")
         s.open("docs", path=f"/docs/?file={fid}&test")
-        s.wait_for(lambda: text(s) == want, 30)
+        s.wait_for(lambda: "Bob above" in text(s), 30)
+        want = text(s)
         s.click_text("menu:Insert"); time.sleep(0.6); s.click_text("Emoji"); time.sleep(0.8)
         check(f"{right} only: it can't be opened", panel(s).get("open") is False and text(s) == want, panel(s).get("open"))
         s.key("Escape")
@@ -295,14 +323,14 @@ def shots(s, theme):
         doc(s, "Thanks everyone, see you on Friday ")
         open_menu(s); s.wait_for(lambda: panel(s).get("font") == "Here", 20); time.sleep(2)
         r = panel(s)["rect"]
-        s.pg.mouse.move(r[0] + 16 + 4 * 40 + 20, r[1] + 48 + 36 + 8 + 36 + 28 * 2 + 40 * 4 + 20); time.sleep(0.6)
+        s.pg.mouse.move(r[0] + 16 + 4 * 40 + 20, r[1] + TOP + 36 + 8 + 36 + 28 * 2 + 40 * 4 + 20); time.sleep(0.6)
         s.shot(f"{theme}-{w}-{s.br}-open")
         if w == 1440:
-            s.click_xy(r[2] - 34, r[1] + 66, name="the hand"); time.sleep(0.8); s.shot(f"{theme}-{w}-{s.br}-tones"); s.key("Escape")
+            s.click_xy(r[2] - 34, r[1] + TOP + 18, name="the hand"); time.sleep(0.8); s.shot(f"{theme}-{w}-{s.br}-tones"); s.key("Escape")
             typ("star", 1.5); s.shot(f"{theme}-{w}-{s.br}-search")
             s.key("ctrl+a", settle=0.2); typ("uk", 1.2); s.shot(f"{theme}-{w}-{s.br}-uk"); s.key("Escape")
-            s.click_xy(r[2] - 36, r[1] + 48 + 36 + 8 + 18, name="Flags"); time.sleep(1.5); s.shot(f"{theme}-{w}-{s.br}-flags")
-            s.click_xy(r[0] + 160, r[1] + 26, name="Special characters"); time.sleep(1.2); s.shot(f"{theme}-{w}-{s.br}-characters")
+            s.click_xy(r[2] - 36, r[1] + TOP + 36 + 8 + 18, name="Flags"); time.sleep(1.5); s.shot(f"{theme}-{w}-{s.br}-flags")
+            s.click_xy(r[0] + 160, r[1] + TOP / 2 + 2, name="Special characters"); time.sleep(1.2); s.shot(f"{theme}-{w}-{s.br}-characters")
     print("SHOTS", theme, flush=True)
 
 

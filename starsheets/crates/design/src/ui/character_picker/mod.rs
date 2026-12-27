@@ -36,7 +36,7 @@ const HEADING: f32 = 28.0;
 const UNSEEN: f32 = 44.0;
 const TABS: f32 = 36.0;
 const PREVIEW: f32 = 48.0;
-const TOP: f32 = 48.0;
+const TOP: f32 = 56.0;
 const SALT: &str = "character_picker";
 /// A character typed by its code that is not in the list.
 const TYPED: u32 = u32::MAX;
