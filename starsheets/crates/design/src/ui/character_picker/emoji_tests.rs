@@ -105,7 +105,7 @@ const FINDS: &[(&str, &str)] = &[
     ("plane", "✈️"),
     ("holiday", "✈️"),
     ("rain", "🌧️"),
-    ("umbrella", "☔"),
+    ("umbrella", "☂️"),
     ("sun", "☀️"),
     ("dog", "🐕"),
     ("cat", "🐈"),

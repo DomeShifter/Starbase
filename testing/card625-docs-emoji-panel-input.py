@@ -153,6 +153,25 @@ def checks(s):
     check("Recent is the first row", [t["text"] for t in panel(s)["tiles"]][:2] == ["👍", "🇬🇧"], panel(s)["tiles"][:3])
     s.key("Escape")
 
+    # Two people: somebody types above while the panel is open; the pick goes in at my own cursor.
+    q = s.ctx.request.post(s.base + f"/api/files/{fid}/sharing", data=json.dumps({"people": {"bob": "edit"}, "link": "none"}), headers={"content-type": "application/json"})
+    check("shared with bob", q.status == 200, q.status)
+    with Session(None, **OUT) as b:
+        b.sign_in("bob", "bobspassword")
+        b.open("docs", path=f"/docs/?file={fid}&test")
+        b.wait_for(lambda: text(b) == want, 30)
+        s.click_xy(*(lambda c: (c["x"], c["y"] + c["h"] / 2))(s.snapshot("caret")), name="the text"); s.key("End")
+        open_menu(s)
+        c = b.snapshot("caret")
+        b.click_xy(c["x"] + 60, c["y"] + c["h"] / 2, name="the text"); b.key("Home"); b.key("Return"); b.key("Up")
+        b.pg.keyboard.type("Bob above", delay=60)
+        check("bob's words arrive while the panel is open", s.wait_for(lambda: "Bob above" in text(s), 20) and panel(s)["open"], text(s))
+        typ("party popper"); s.key("Return")
+        mine = text(s)
+        check("the pick goes in at my own cursor", mine.rstrip().endswith(want.rstrip() + "🎉"), mine)
+        check("and bob has it", b.wait_for(lambda: text(b) == mine, 20), text(b))
+        want = mine
+
     # The font can't be had.
     s.ctx.route("**/NotoColorEmoji*", lambda route: route.abort())
     doc(s, "a")

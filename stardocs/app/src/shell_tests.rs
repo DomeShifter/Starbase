@@ -293,6 +293,9 @@ fn toolbar_click_gives_the_keyboard_back_to_the_page() {
 /// before any menu opened don't count.
 pub(crate) fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kittest::Node<'a> {
     let toolbar = &h.state().toolbar;
+    // The switch at the top of the character panel has the names of the two menu rows.
+    let picker = h.state().shell.characters.picker.rect();
+    let panel = |r: egui::Rect| picker.is_some_and(|p| p.contains_rect(r) && r.top() < p.top() + 48.0);
     let named = |n: &egui_kittest::Node<'_>| {
         let l = n.accesskit_node().label().unwrap_or_default();
         let l = l.trim();
@@ -301,7 +304,8 @@ pub(crate) fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kitte
                 .and_then(|rest| rest.strip_prefix(' '))
                 .is_some_and(|keys| ["Ctrl", "Alt", "Shift", "F11"].iter().any(|k| keys.starts_with(k)))
     };
-    let mut found: Vec<_> = h.query_all(By::new().role(Role::Button)).filter(|n| named(n) && !toolbar.contains(&n.rect())).collect();
+    let mut found: Vec<_> =
+        h.query_all(By::new().role(Role::Button)).filter(|n| named(n) && !toolbar.contains(&n.rect()) && !panel(n.rect())).collect();
     assert_eq!(found.len(), 1, "one menu entry worded {label:?}");
     found.pop().unwrap()
 }
