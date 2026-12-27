@@ -519,7 +519,11 @@ impl PhotoMode {
                 let g = match a {
                     Ok((200, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        Got::PersonIs(v["id"].as_str().map(str::to_string))
+                        let id = v["id"].as_str().map(str::to_string);
+                        match v["theirs"].as_u64() {
+                            None | Some(0) => Got::PersonIs(id),
+                            Some(n) => Got::OthersLeft(id, n as usize),
+                        }
                     }
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();

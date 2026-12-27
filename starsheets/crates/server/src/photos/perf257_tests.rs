@@ -156,8 +156,62 @@ async fn one_size(n: usize) -> bool {
     let gs: Vec<String> = gkeys.iter().skip(1).take(20).cloned().collect();
     timed(&app, "POST", "/api/photos/people/merge", json!({"into": named0, "ids": gs}), "merge_20_groups", n).await;
     timed(&app, "GET", "/api/photos/people", json!({}), "followup_list2", n).await;
+    rounds(&app, &ph, n, &l2k, &keys[4].0).await;
     let _ = std::fs::remove_dir_all(root);
     true
+}
+
+/// PERF_ROUNDS=15: fixes and merges of person `p` (and `q`), each undone, that many times: the
+/// fastest, middle and slowest of each. PERF_OTHER=1: Bob has the same pictures and named every
+/// second person, but neither of these two.
+async fn rounds(app: &Shared, ph: &Arc<crate::photos::Photos>, n: usize, p: &str, q: &str) {
+    let Some(rounds) = std::env::var("PERF_ROUNDS").ok().and_then(|r| r.parse::<usize>().ok()) else { return };
+    if std::env::var("PERF_OTHER").is_ok() {
+        ph.with_db(|ix| {
+            ix.conn().execute_batch(
+                "INSERT INTO photos(path, folder, name, size, mtime_ns, media, hash, state)
+                   SELECT 'bob' || substr(path, 4), 'bob' || substr(folder, 4), name, size, mtime_ns, media, hash, state FROM photos WHERE path LIKE 'ada/%';
+                 INSERT INTO person_names(person, user, name) SELECT person, 'bob', 'B' || person FROM person_names WHERE user = 'ada' AND person % 2 = 0;",
+            )?;
+            for k in [p, q] {
+                ix.conn().execute("DELETE FROM person_names WHERE user = 'bob' AND person = ?1", [k[1..].parse::<i64>().unwrap()])?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+    }
+    let faces: Vec<i64> = ph.with_db(|ix| faces::ids_of(ix.conn(), faces::Who::parse(p).unwrap())).unwrap();
+    let some: Vec<i64> = faces.iter().take(500).copied().collect();
+    let mut took: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
+    for _ in 0..rounds {
+        for (what, url, body) in [
+            ("hide_all", format!("{p}/ignore"), json!({})),
+            ("hide_500", format!("{p}/ignore"), json!({"faces": some})),
+            ("remove_500", format!("{p}/remove"), json!({"faces": some})),
+            ("merge", "merge".to_string(), json!({"ids": [p], "into": q})),
+        ] {
+            let t = Instant::now();
+            let r = send(app, "POST", &format!("/api/photos/people/{url}"), Some("ada"), &[], &body.to_string()).await;
+            took.entry(what).or_default().push(ms(t));
+            assert_eq!(r.status, 200, "{what}: {}", r.json);
+            let m = r.json["record"].as_i64().or(r.json["merge"].as_i64()).unwrap_or_else(|| panic!("{what}: nothing changed: {}", r.json));
+            let t = Instant::now();
+            let r = send(app, "POST", &format!("/api/photos/people/merges/{m}/undo"), Some("ada"), &[], "{}").await;
+            took.entry(if what == "merge" { "undo_merge" } else { "undo_fix" }).or_default().push(ms(t));
+            assert_eq!(r.status, 200, "undo of {what}: {}", r.json);
+        }
+    }
+    for (what, mut v) in took {
+        v.sort_by(f64::total_cmp);
+        println!(
+            "PERF n={n} faces={} rounds={} op={what} min={:.1} median={:.1} max={:.1}",
+            faces.len(),
+            v.len(),
+            v[0],
+            v[v.len() / 2],
+            v[v.len() - 1]
+        );
+    }
 }
 
 #[tokio::test]
