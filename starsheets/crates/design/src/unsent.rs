@@ -196,16 +196,17 @@ impl Kept {
         self.offline
     }
 
-    /// Keeps `u`, the save `made`, as this visit's copy. Refused: the copy before it stays.
-    pub fn keep(&mut self, store: &dyn Store, whose: Option<&Whose>, u: &Unsent, made: Made) {
-        let Some(prefix) = whose.and_then(|w| w.own().or_else(|| w.named())) else { return };
+    /// Keeps `u`, the save `made`, as this visit's copy. Refused: the copy before it stays. True: the words
+    /// of that save are in this browser.
+    pub fn keep(&mut self, store: &dyn Store, whose: Option<&Whose>, u: &Unsent, made: Made) -> bool {
+        let Some(prefix) = whose.and_then(|w| w.own().or_else(|| w.named())) else { return false };
         // An older save's try has failed again while a newer one is kept already.
         if self.own.as_ref().is_some_and(|o| o.1.turn > made.turn) {
-            return;
+            return true;
         }
         let key = prefix + &self.visit;
         if !store.set(&key, &u.to_text()) {
-            return;
+            return false;
         }
         // The page went on with another file (a copy, a new `.docx`).
         if let Some((old, _)) = self.own.replace((key.clone(), made))
@@ -215,6 +216,7 @@ impl Kept {
         }
         // This copy holds what was sent from an earlier visit too: one is enough.
         self.forget_sent(store);
+        true
     }
 
     /// The save of `turn` is on the server (or in a copy beside the file): what is kept of it, or of older

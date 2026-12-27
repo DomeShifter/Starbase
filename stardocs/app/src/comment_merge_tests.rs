@@ -6,7 +6,7 @@ use wordcraft_engine::Session;
 use wordcraft_engine::doc::{Block, Document, InlineObject, Path, Pos, StoryRef};
 use wordcraft_engine::io::{open_bytes, save_bytes};
 
-use super::{Taken, letters, mark, plain_words, take_in};
+use super::{Gone, Taken, letters, mark, plain_words, take_in};
 use crate::comments_only::tests::{BODY, comment_on, saved, session, word_file};
 
 /// A file of these paragraphs, as our program writes it.
@@ -175,12 +175,17 @@ fn carets(s: &Session) -> Vec<(StoryRef, Path, usize)> {
         .to_vec()
 }
 
-/// Takes `newer` in and checks what must hold every time.
+/// As [`take_with`], without what went with its text: that is checked there.
 fn take(s: &mut Session, start: &[u8], newer: &[u8]) -> Result<Taken, String> {
+    take_with(s, start, newer, &[]).map(|t| Taken { gone: Vec::new(), ..t })
+}
+
+/// Takes `newer` in and checks what must hold every time.
+fn take_with(s: &mut Session, start: &[u8], newer: &[u8], replying: &[u32]) -> Result<Taken, String> {
     let (before, caret) = (states(s), carets(s));
     let (doc, depth, rev, clean) = (s.doc.clone(), s.undo_depth(), s.rev(), s.dirty);
     let in_text = s.sel.focus.story == StoryRef::Body;
-    let taken = take_in(s, start, newer);
+    let taken = take_in(s, start, newer, replying);
     if taken.is_err() {
         assert!(s.doc == doc && s.rev() == rev && s.dirty == clean, "refused, and changed all the same");
         assert!(states(s) == before, "refused, and a step changed");
@@ -196,7 +201,41 @@ fn take(s: &mut Session, start: &[u8], newer: &[u8]) -> Result<Taken, String> {
     if in_text {
         assert_eq!(carets(s), caret, "the caret");
     }
+    let (old, new) = (open_bytes("t.docx", start).unwrap(), open_bytes("t.docx", newer).unwrap());
+    let unseen = new.comments.keys().filter(|id| !old.comments.contains_key(id) && !s.doc.comments.contains_key(id)).count();
+    assert!(taken.as_ref().unwrap().gone.len() >= unseen, "a comment that nobody saw went unsaid");
     taken
+}
+
+/// Said when a new comment isn't there because its text was deleted here, and whether Undo has it.
+#[test]
+fn comment_merge_says_what_went_with_its_text() {
+    let start = file(TEXT);
+    let newer = bob(&start, |s| _ = comment_on(s, "memory", "New"));
+    let gone = |comes_back| Ok(Taken { no_place: Vec::new(), gone: vec![Gone { author: "Bob".into(), comes_back }] });
+    let mut s = ada(&start);
+    replace(&mut s, "memory ", "");
+    assert_eq!(take_with(&mut s, &start, &newer, &[]), gone(true));
+    s.undo();
+    assert_eq!(comments(&s.doc), ["New|memory"]);
+    // It is there: nothing is said, also when Redo would take it away.
+    let mut s = ada(&start);
+    replace(&mut s, "memory ", "");
+    s.undo();
+    assert_eq!(take_with(&mut s, &start, &newer, &[]), Ok(Taken::default()));
+}
+
+/// Deleted there while an answer to it is being typed here: it stays. The other answers go, as when it was
+/// answered here.
+#[test]
+fn comment_merge_a_comment_being_answered_stays() {
+    let (start, why, answer) = with_thread();
+    let newer = bob(&start, |s| _ = run(s, "review.deleteComment", json!({ "id": why })));
+    for (replying, left) in [(vec![], 0), (vec![why], 1), (vec![answer], 2)] {
+        let mut s = ada(&start);
+        assert_eq!(take_with(&mut s, &start, &newer, &replying), Ok(Taken::default()));
+        assert_eq!(s.doc.comments.len(), left, "{replying:?}");
+    }
 }
 
 const TEXT: &str =
@@ -873,11 +912,21 @@ fn comment_merge_words_and_resolved() {
     t.unwrap();
     let p = s.doc.para(StoryRef::Part(s.doc.comments[&because].part), &Path::top(0)).unwrap();
     assert!(p.runs.iter().all(|r| r.props.bold == Some(true)), "{p:?}");
-    // Changed on both sides: mine stays, and Undo of mine shows theirs.
-    let (mut s, t) = both(&start, edit(why, "Why so"), edit(why, "Why not"));
+    // Changed on both sides: neither may be saved over the other unsaid, so it becomes a copy.
+    let (s, t) = both(&start, edit(why, "Why so"), edit(why, "Why not"));
+    assert_eq!(t, Err("a comment was changed on both sides".into()));
+    assert_eq!(comments(&s.doc), ["Because|reply", "Why so|memory"], "nothing has changed");
+    // To the same words: nothing is in doubt.
+    let (s, t) = both(&start, edit(why, "Why so"), edit(why, "Why so"));
     t.unwrap();
     assert_eq!(comments(&s.doc), ["Because|reply", "Why so|memory"]);
-    s.undo();
+    // Changed here and undone: theirs, in every step that had the old words.
+    let undone = |s: &mut Session| {
+        edit(why, "Why so")(s);
+        s.undo();
+    };
+    let (s, t) = both(&start, undone, edit(why, "Why not"));
+    t.unwrap();
     assert_eq!(comments(&s.doc), ["Because|reply", "Why not|memory"]);
     // Words here, resolved there: both.
     let (s, t) = both(&start, edit(why, "Why so"), resolve);
@@ -1371,7 +1420,7 @@ fn comment_merge_the_caret_stays() {
     run(&mut s, "caret.docEnd", json!({}));
     run(&mut s, "text.insert", json!({"text": "a"}));
     let depth = s.undo_depth();
-    take_in(&mut s, &start, &newer).unwrap();
+    take_in(&mut s, &start, &newer, &[]).unwrap();
     run(&mut s, "text.insert", json!({"text": "b"}));
     assert_eq!(s.undo_depth(), depth);
     // In the box of a comment that is deleted there: at the words it was on.
@@ -1957,7 +2006,7 @@ fn comment_merge_how_long_it_takes() {
             }
         });
         let began = std::time::Instant::now();
-        let taken = take_in(&mut s, &start, &newer).unwrap();
+        let taken = take_in(&mut s, &start, &newer, &[]).unwrap();
         println!(
             "test SPEED {what}: {:?} for {} steps, file {} KB, {taken:?}, {} in it",
             began.elapsed(),
@@ -1979,7 +2028,7 @@ fn comment_merge_how_long_it_takes() {
             (0..200).for_each(|i| _ = comment_on(s, &format!("\u{2009}{}. {}", i * 5 + on, if on == 0 { "This is" } else { "" }), "New"))
         });
         let began = std::time::Instant::now();
-        let taken = take_in(&mut s, &start, &newer).unwrap();
+        let taken = take_in(&mut s, &start, &newer, &[]).unwrap();
         println!(
             "test SPEED {what}: {:?} for {} steps, {} without a place, {} in it",
             began.elapsed(),
