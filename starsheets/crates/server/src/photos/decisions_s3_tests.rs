@@ -347,8 +347,7 @@ async fn decisions_s3_an_edited_picture_keeps_its_decision_through_an_alias() {
 const TABLES: [&str; 8] = ["faces", "face_not", "face_confirmed", "person_names", "people", "merges", "lookalike_dismissed", "settings"];
 
 /// Reviewed writers that write no line themselves: (file, function, why).
-const ALLOWED: [(&str, &str, &str); 17] = [
-    ("same_faces.rs", "start", "deletes only faces nobody decided about, left at a key no photo has"),
+const ALLOWED: [(&str, &str, &str); 16] = [
     ("same_faces.rs", "regather", "keeps an open question one group: grp and suggest are no decisions"),
     ("faces.rs", "new_person", "makes an empty person; its callers note its faces and names"),
     ("faces.rs", "add_new", "the face finder's new faces: nothing decided"),

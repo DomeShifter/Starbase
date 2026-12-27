@@ -91,6 +91,7 @@ const TABLES: &[(&str, Holds)] = &[
     ("decision_wait", Not("which line waits for which picture")),
     ("face_confirmed", Not("by face")),
     ("face_open", Not("by face and person number: which question is open")),
+    ("face_again", Not("by picture")),
     ("face_answered", Not("one face number: how far the questions were answered")),
     ("face_first", Not("one row: whether the first scan is over")),
     ("face_late", Not("face numbers: old faces that came later")),

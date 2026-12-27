@@ -583,49 +583,31 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
         super::same_faces::table(c)?;
         let late = super::same_faces::seen_before(c, model, hash.as_deref().unwrap_or(thumb))?;
         confirmed_table(c)?;
-        let mut left: Vec<Left> = Vec::new();
         if let Some(h) = &hash {
             // A photo that gets its earlier key back (turned, and turned back) is looked at again:
             // what was decided meanwhile is with the faces of the key it leaves now.
-            c.execute(
-                "DELETE FROM faces_done WHERE model = ?2 AND thumb IN (SELECT thumb FROM faces WHERE hash = ?1 AND model = ?2 UNION SELECT ?1) AND thumb != ?3
-                 AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces_done.thumb)",
-                params![h, model, thumb],
-            )?;
-            let mut st = c.prepare(
-                "SELECT id, emb, person, hidden, fk, auto, thumb = ?3, x, y, w, h, person IS NOT NULL OR hidden IN (3, 4) OR id IN (SELECT face FROM face_not)
-                 FROM faces WHERE hash = ?1 AND model = ?2
-                 AND (thumb = ?3 OR NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb))",
-            )?;
-            left = st
-                .query_map(params![h, model, thumb], |r| {
-                    let place = [r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?];
-                    Ok(Left {
-                        id: r.get(0)?,
-                        emb: blob_to_emb(&r.get::<_, Vec<u8>>(1)?),
-                        person: r.get(2)?,
-                        hidden: r.get(3)?,
-                        fk: r.get(4)?,
-                        auto: r.get(5)?,
-                        place: r.get::<_, bool>(6)?.then_some(place),
-                        decided: r.get(11)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<_>>()?;
+            super::same_faces::look_again(c, model, h, thumb)?;
         }
-        // The key's own faces go, once what is known about them was handed on. Their
-        // numbers may be given to other faces: no "Yes" stays behind under them.
-        let own: HashSet<i64> = c
-            .prepare("SELECT id FROM faces WHERE thumb = ?1 AND model = ?2")?
-            .query_map(params![thumb, model], |r| r.get(0))?
+        let mut st = c.prepare(
+            "SELECT id, emb, person, hidden, fk, auto, thumb = ?3, x, y, w, h, person IS NOT NULL OR hidden IN (3, 4) OR id IN (SELECT face FROM face_not)
+             FROM faces WHERE model = ?2
+             AND (thumb = ?3 OR hash = ?1 AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb))",
+        )?;
+        let left: Vec<Left> = st
+            .query_map(params![hash, model, thumb], |r| {
+                let place = [r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?];
+                Ok(Left {
+                    id: r.get(0)?,
+                    emb: blob_to_emb(&r.get::<_, Vec<u8>>(1)?),
+                    person: r.get(2)?,
+                    hidden: r.get(3)?,
+                    fk: r.get(4)?,
+                    auto: r.get(5)?,
+                    place: r.get::<_, bool>(6)?.then_some(place),
+                    decided: r.get(11)?,
+                })
+            })?
             .collect::<rusqlite::Result<_>>()?;
-        let go = |id: i64| -> rusqlite::Result<()> {
-            c.execute("DELETE FROM face_confirmed WHERE face = ?1", [id])?;
-            c.execute("DELETE FROM faces WHERE id = ?1", [id]).map(|_| ())
-        };
-        for id in own.iter().filter(|id| !left.iter().any(|l| l.id == **id)) {
-            go(*id)?;
-        }
         let same = same_as(&left, faces, thresholds(model).auto);
         for (f, same) in faces.iter().zip(&same) {
             let inherit = same.map(|i| &left[i]);
@@ -638,7 +620,9 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
             // A guess stays a guess: only a face given by hand is an example for new ones.
             let (person, hidden, auto) = match inherit {
                 Some(l) if l.decided => (l.person, if hidden == 0 { l.hidden } else { hidden }, l.auto),
-                _ => (None, hidden, 0),
+                // Taken out of its group (2) is an answer too.
+                Some(l) => (None, if hidden == 0 { l.hidden } else { hidden }, 0),
+                None => (None, hidden, 0),
             };
             c.execute(
                 "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, hidden, person, hash, auto) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
@@ -660,8 +644,13 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
                 c.execute("DELETE FROM faces WHERE id = ?1", [l.id])?;
             }
         }
-        for (_, l) in left.iter().enumerate().filter(|(i, l)| own.contains(&l.id) && !same.contains(&Some(*i))) {
-            go(l.id)?;
+        // The key's own open faces that aren't there now go. One somebody decided about, or a guess at
+        // somebody, stays: it is the same picture, and no thumbnail or a read error is "no faces" too.
+        for (i, l) in left.iter().enumerate() {
+            if l.place.is_some() && !l.decided && !same.contains(&Some(i)) {
+                c.execute("DELETE FROM face_confirmed WHERE face = ?1", [l.id])?; // its number is given out again
+                c.execute("DELETE FROM faces WHERE id = ?1", [l.id])?;
+            }
         }
         // Choices from the decisions file waiting for these faces are theirs now (card 332).
         super::decisions_apply::arrived(c, thumb)?; // s6b3-keep

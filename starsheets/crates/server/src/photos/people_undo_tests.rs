@@ -40,7 +40,7 @@ impl Ix {
     pub(super) fn restart(&self, older: bool) {
         let mut ix = self.lock.lock().unwrap();
         if older {
-            let gone = "DROP TABLE IF EXISTS face_answered; DROP TABLE IF EXISTS face_late; DROP TABLE IF EXISTS face_seen; DROP TABLE IF EXISTS face_first;";
+            let gone = "DROP TABLE IF EXISTS face_answered; DROP TABLE IF EXISTS face_late; DROP TABLE IF EXISTS face_seen; DROP TABLE IF EXISTS face_first; DROP TABLE IF EXISTS face_again;";
             ix.conn().execute_batch(gone).unwrap();
         }
         // The file is held by one index at a time.
@@ -718,10 +718,12 @@ fn a_yes_and_a_guess_follow_the_face_to_an_edited_photo() {
     assert_eq!(is(now[0]), (Some(sam), 1, true), "confirmed, and no example");
     assert_eq!(is(now[1]), (Some(sam), 1, false), "a guess");
     assert_eq!(is(now[2]), (Some(sam), 0, false), "given by hand");
-    // Looked at again under the same key: other faces, no Yes under their numbers.
-    t.with(|ix| faces::keep(ix, "k2", M, &[found(0.1, ADA)]));
-    let rows: i64 = t.with(|ix| ix.conn().query_row("SELECT COUNT(*) FROM face_confirmed", [], |r| r.get(0)));
-    assert_eq!(rows, 0);
+    // Looked at again under the same key, and only another face is found: the Yes stays with its own
+    // face, and there is none under the new number.
+    t.with(|ix| faces::keep(ix, "k2", M, &[found(0.1, [0.0, 0.0, 0.0, 1.0])]));
+    let rows: Vec<i64> = t.with(|ix| ix.conn().prepare("SELECT face FROM face_confirmed WHERE person != 0")?.query_map([], |r| r.get(0))?.collect());
+    assert_eq!(rows, [now[0]]);
+    assert_eq!(is(now[0]), (Some(sam), 1, true));
 }
 
 /// The photo is edited after somebody said "not Ann" and somebody else hid another face of it: Ann
