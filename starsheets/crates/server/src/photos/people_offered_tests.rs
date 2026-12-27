@@ -469,7 +469,7 @@ fn in_the_same_picture_the_place_says_who_it_is() {
     t.with(|ix| faces::keep(ix, "h", M, &[found(0.1, SAM), found(0.6, SAM)]));
     let sam = t.person("Sam", &[face_at(&t, "h", 0.1)], &[]);
     let bo = t.person("Bo", &[face_at(&t, "h", 0.6)], &[]);
-    for order in [[0.6, 0.1], [0.1, 0.6]] {
+    for order in [[0.6, 0.1], [0.1, 0.6], [0.1, 0.6], [0.6, 0.1]] {
         t.with(|ix| faces::keep(ix, "h", M, &order.map(|x| found(x, SAM))));
         assert_eq!([0.1, 0.6].map(|x| t.state(face_at(&t, "h", x)).person), [Some(sam), Some(bo)], "{order:?}");
     }

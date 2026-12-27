@@ -116,6 +116,14 @@ pub(super) fn start(c: &Connection) -> rusqlite::Result<()> {
         return Ok(());
     }
     let tx = c.unchecked_transaction()?;
+    // The version before left the faces nobody had decided about at a photo's earlier key as well. They
+    // are the photo's faces of now a second time, and would keep a name given since from its face.
+    tx.execute(
+        "DELETE FROM faces WHERE person IS NULL AND hidden IN (0, 2) AND id NOT IN (SELECT face FROM face_not)
+           AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb)
+           AND EXISTS (SELECT 1 FROM photos p JOIN faces_done d ON d.thumb = COALESCE(p.thumb, p.hash) WHERE p.hash = faces.hash AND d.model = faces.model)",
+        [],
+    )?;
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM people)", [], |r| r.get(0))? {
         answered(&tx)?;
     }

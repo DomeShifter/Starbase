@@ -521,9 +521,49 @@ pub fn progress_in(ix: &Index, model: &str, thumbs: &HashSet<String>) -> rusqlit
     Ok((done, thumbs.len() as u64, found, rechecked))
 }
 
-/// A face an older thumbnail key left behind: (id, embedding, person, hidden, stored `fk`,
-/// `auto`).
-type Left = (i64, Vec<f32>, Option<i64>, i64, Option<String>, i64);
+/// A face the picture had when it was looked at before, at this key or at one no photo has now.
+struct Left {
+    id: i64,
+    emb: Vec<f32>,
+    person: Option<i64>,
+    hidden: i64,
+    /// Its stored line identity.
+    fk: Option<String>,
+    auto: i64,
+    /// Where it was, when that was in the same picture.
+    place: Option<[f32; 4]>,
+    /// Somebody decided something about it, or it is a guess at somebody.
+    decided: bool,
+}
+
+/// Which face of `left` each face of `found` is, each at most once. In the same picture the face
+/// in the same place is the same face. The others go by likeness, the most alike pair first over
+/// all pairs: a face nobody named that is there again is itself, and never takes the name of one
+/// like it. So `left` must have those too, not only the decided ones.
+fn same_as(left: &[Left], found: &[Found], least: f32) -> Vec<Option<usize>> {
+    let mut pairs: Vec<(bool, f32, usize, usize)> = Vec::new();
+    for (i, l) in left.iter().enumerate() {
+        for (j, f) in found.iter().enumerate() {
+            let near = l.place.map_or(0.0, |b| overlap(b, [f.x, f.y, f.w, f.h]));
+            let sim = similarity(&l.emb, &f.emb);
+            if near >= SAME_BOX {
+                pairs.push((true, near, i, j));
+            } else if sim >= least {
+                pairs.push((false, sim, i, j));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
+    let mut taken = vec![false; left.len()];
+    let mut out = vec![None; found.len()];
+    for (_, _, i, j) in pairs {
+        if !taken[i] && out[j].is_none() {
+            taken[i] = true;
+            out[j] = Some(i);
+        }
+    }
+    out
+}
 
 /// Keeps the faces found in thumbnail `thumb` (replacing any earlier ones of that model).
 pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::Result<()> {
@@ -552,16 +592,27 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
                 params![h, model, thumb],
             )?;
             let mut st = c.prepare(
-                "SELECT id, emb, person, hidden, fk, auto FROM faces WHERE hash = ?1 AND model = ?2 AND (person IS NOT NULL OR hidden IN (3, 4) OR id IN (SELECT face FROM face_not))
+                "SELECT id, emb, person, hidden, fk, auto, thumb = ?3, x, y, w, h, person IS NOT NULL OR hidden IN (3, 4) OR id IN (SELECT face FROM face_not)
+                 FROM faces WHERE hash = ?1 AND model = ?2
                  AND (thumb = ?3 OR NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb))",
             )?;
             left = st
                 .query_map(params![h, model, thumb], |r| {
-                    Ok((r.get(0)?, blob_to_emb(&r.get::<_, Vec<u8>>(1)?), r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                    let place = [r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?];
+                    Ok(Left {
+                        id: r.get(0)?,
+                        emb: blob_to_emb(&r.get::<_, Vec<u8>>(1)?),
+                        person: r.get(2)?,
+                        hidden: r.get(3)?,
+                        fk: r.get(4)?,
+                        auto: r.get(5)?,
+                        place: r.get::<_, bool>(6)?.then_some(place),
+                        decided: r.get(11)?,
+                    })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
         }
-        // The key's own faces go; those somebody decided about once their decision was handed on. Their
+        // The key's own faces go, once what is known about them was handed on. Their
         // numbers may be given to other faces: no "Yes" stays behind under them.
         let own: HashSet<i64> = c
             .prepare("SELECT id FROM faces WHERE thumb = ?1 AND model = ?2")?
@@ -571,22 +622,12 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
             c.execute("DELETE FROM face_confirmed WHERE face = ?1", [id])?;
             c.execute("DELETE FROM faces WHERE id = ?1", [id]).map(|_| ())
         };
-        for id in own.iter().filter(|id| !left.iter().any(|l| l.0 == **id)) {
+        for id in own.iter().filter(|id| !left.iter().any(|l| l.id == **id)) {
             go(*id)?;
         }
-        let t = thresholds(model);
-        for f in faces {
-            let mut inherit = None;
-            if let Some(i) = left
-                .iter()
-                .enumerate()
-                .map(|(i, l)| (i, similarity(&l.1, &f.emb)))
-                .filter(|(_, sim)| *sim >= t.auto)
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(i, _)| i)
-            {
-                inherit = Some(left.remove(i));
-            }
+        let same = same_as(&left, faces, thresholds(model).auto);
+        for (f, same) in faces.iter().zip(&same) {
+            let inherit = same.map(|i| &left[i]);
             let bx = [f.x, f.y, f.w, f.h];
             let hidden = marked
                 .iter()
@@ -594,9 +635,9 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
                 .max_by(|a, b| overlap(a.0, bx).total_cmp(&overlap(b.0, bx)))
                 .map_or(0, |m| m.1);
             // A guess stays a guess: only a face given by hand is an example for new ones.
-            let (person, hidden, auto) = match &inherit {
-                Some(l) => (l.2, if hidden == 0 { l.3 } else { hidden }, l.5),
-                None => (None, hidden, 0),
+            let (person, hidden, auto) = match inherit {
+                Some(l) if l.decided => (l.person, if hidden == 0 { l.hidden } else { hidden }, l.auto),
+                _ => (None, hidden, 0),
             };
             c.execute(
                 "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, hidden, person, hash, auto) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
@@ -606,20 +647,20 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
             super::same_faces::came(c, id, late)?;
             if let Some(l) = inherit {
                 // Its decisions follow it: the old face's line identity now means this face.
-                if let Some(old) = &l.4 {
+                if let Some(old) = &l.fk {
                     let new = decisions_ix::fk(model, thumb, bx);
                     c.execute("UPDATE faces SET fk = ?1 WHERE id = ?2", params![new, id])?;
                     decisions_ix::note_alias(c, old, &new, "")?; // s3-alias
                 }
-                c.execute("UPDATE OR REPLACE face_confirmed SET face = ?1 WHERE face = ?2", params![id, l.0])?;
+                c.execute("UPDATE OR REPLACE face_confirmed SET face = ?1 WHERE face = ?2", params![id, l.id])?;
                 // And "not Ann", also of a face that is with nobody.
-                c.execute("UPDATE OR IGNORE face_not SET face = ?1 WHERE face = ?2", params![id, l.0])?;
-                super::people_record::keep_up(c, l.0, id)?;
-                c.execute("DELETE FROM faces WHERE id = ?1", [l.0])?;
+                c.execute("UPDATE OR IGNORE face_not SET face = ?1 WHERE face = ?2", params![id, l.id])?;
+                super::people_record::keep_up(c, l.id, id)?;
+                c.execute("DELETE FROM faces WHERE id = ?1", [l.id])?;
             }
         }
-        for l in left.iter().filter(|l| own.contains(&l.0)) {
-            go(l.0)?;
+        for (_, l) in left.iter().enumerate().filter(|(i, l)| own.contains(&l.id) && !same.contains(&Some(*i))) {
+            go(l.id)?;
         }
         // Choices from the decisions file waiting for these faces are theirs now (card 332).
         super::decisions_apply::arrived(c, thumb)?; // s6b3-keep
