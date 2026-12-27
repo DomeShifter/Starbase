@@ -264,7 +264,7 @@ fn open_shows_the_list_and_nothing_else() {
     let mut h = window(1200.0);
     click(&mut h, "Tools");
     click(&mut h, "AutoCorrect…");
-    h.get_by_label("None of your own yet, only those from Docs");
+    h.get_by_label("None of your own yet, only those from Docs. Yours are kept in this browser");
     click_target(&mut h, "settings:corrections-abbreviations");
     steps(&mut h, 2);
     assert!(!in_settings(&h) && h.state().app.dialog.is_some());
@@ -295,5 +295,38 @@ fn open_shows_the_list_and_nothing_else() {
     assert_eq!(body_text(&mut h), "I’ll be right back ");
     click(&mut h, "Tools");
     click(&mut h, "AutoCorrect…");
-    h.get_by_label("1 of your own, and those from Docs");
+    h.get_by_label("1 of your own, kept in this browser, and those from Docs");
+}
+
+/// Backspace over an automatic capital and the word typed small: it stays small, and nothing is learned.
+#[test]
+fn a_word_made_small_again_stays_small() {
+    let mut h = window(1200.0);
+    typ(&mut h, "We were there. he ");
+    assert_eq!(body_text(&mut h), "We were there. He ");
+    for _ in 0..3 {
+        keys(&mut h, Modifiers::NONE, Key::Backspace);
+    }
+    typ(&mut h, "he sat there. she ");
+    assert_eq!(body_text(&mut h), "We were there. he sat there. She ");
+}
+
+#[test]
+fn degrees_stay_as_typed() {
+    let mut h = window(1200.0);
+    typ(&mut h, "My MSc, a BSc and a PhD. MPhil too. THe end ");
+    assert_eq!(body_text(&mut h), "My MSc, a BSc and a PhD. MPhil too. The end ");
+}
+
+/// Two hyphens in what was there already never change by typing further on.
+#[test]
+fn old_hyphens_never_change() {
+    let mut h = window(1200.0);
+    h.input_mut().events.push(Event::Paste("See foo--bar here".into()));
+    steps(&mut h, 2);
+    typ(&mut h, " and red--blue ");
+    assert_eq!(body_text(&mut h), "See foo--bar here and red—blue ");
+    undo(&mut h);
+    typ(&mut h, "too ");
+    assert_eq!(body_text(&mut h), "See foo--bar here and red--blue too ");
 }

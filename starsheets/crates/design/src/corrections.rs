@@ -139,7 +139,7 @@ pub fn choose(name: &str, on: bool) {
 mod tests {
     use super::*;
     use crate::settings::{check, merge, shown};
-    use crate::settings_sync::Local;
+    use crate::settings_sync::{Local, stand_in};
     use serde_json::json;
 
     fn all() -> impl Iterator<Item = &'static Correction> {
@@ -205,19 +205,78 @@ mod tests {
         assert_eq!(chosen(), Corrections::default(), "signed out: not the next person's");
     }
 
-    /// Dashes was switched off on another computer; here Curly quotes is clicked before the account
-    /// answers. Both are off after it.
+    /// The account on the server, and pages of ann's that each hold a copy of their own.
+    #[derive(Default)]
+    struct Account(Map<String, Value>, u64);
+
+    impl Account {
+        /// A page that has just been opened and has read the account.
+        fn page(&self) -> Local {
+            let mut l = Local::new("ann");
+            l.fetched(&Value::Object(shown(&self.0).unwrap())).unwrap();
+            l
+        }
+
+        /// On `page`: the clicks, and the save a moment later.
+        fn click(&mut self, page: &mut Local, clicks: &[(&str, bool)]) {
+            self.1 += 1000;
+            stand_in::set_time(self.1);
+            assert!(stand_in::put(Some(page.clone())).is_none());
+            for (name, on) in clicks {
+                choose(name, *on);
+                assert_eq!(chosen().ticked(name), *on, "{name}: used at once");
+            }
+            *page = stand_in::put(None).unwrap();
+            let save = page.save_due(self.1, true).expect("a click is saved");
+            merge(&mut self.0, &save["changes"], self.1).unwrap();
+            page.sent(200, Some(&json!({"settings": shown(&self.0).unwrap()})), self.1);
+            assert!(page.pending().is_empty());
+        }
+
+        /// What `page` uses.
+        fn on(page: &Local) -> Corrections {
+            stand_in::put(Some(page.clone()));
+            let c = chosen();
+            stand_in::put(None);
+            c
+        }
+    }
+
+    /// Two pages that read the account before either click: each choice stays, and none comes back.
     #[test]
-    fn a_late_answer_keeps_what_was_chosen_elsewhere() {
-        let mut l = Local::new("ann");
-        l.fetched(&json!({NAME: {"v": {"dashes": false}, "t": 50}})).unwrap();
-        let early = json!({"quotes": false});
-        let both = Corrections::read(l.get(NAME)).with(early.as_object().unwrap());
-        l.set(NAME, Value::Object(both.0), 40).unwrap();
-        let c = Corrections::read(l.get(NAME));
-        assert!(!c.ticked("dashes") && !c.ticked("quotes") && c.ticked("words"));
-        // The same answer again, read before the save arrived there: the click still counts.
-        l.fetched(&json!({NAME: {"v": {"dashes": false}, "t": 50}})).unwrap();
-        assert!(!Corrections::read(l.get(NAME)).ticked("quotes"));
+    fn a_choice_in_one_tab_never_brings_another_one_back() {
+        let mut account = Account::default();
+        let (mut one, mut two) = (account.page(), account.page());
+        account.click(&mut one, &[("dashes", false), ("emphasis", true)]);
+        account.click(&mut two, &[("quotes", false)]);
+        for c in [Account::on(&two), Account::on(&account.page())] {
+            assert!(!c.ticked("dashes") && c.ticked("emphasis") && !c.ticked("quotes") && c.ticked("words"));
+        }
+        // The first one still doesn't know about the quotes; it switches the dashes on again.
+        account.click(&mut one, &[("dashes", true)]);
+        let c = Account::on(&account.page());
+        assert!(c.ticked("dashes") && c.ticked("emphasis") && !c.ticked("quotes"));
+        // The same tick on both: the later click counts.
+        account.click(&mut two, &[(ON, false)]);
+        account.click(&mut one, &[(ON, true)]);
+        assert!(Account::on(&account.page()).ticked(ON));
+    }
+
+    /// Clicked before it was known who is signed in: kept on the account when that is known.
+    #[test]
+    fn an_early_choice_is_kept_when_the_account_answers() {
+        let mut account = Account::default();
+        account.click(&mut account.page(), &[("dashes", false)]);
+        choose("quotes", false);
+        assert!(!chosen().ticked("quotes") && chosen().ticked("dashes"), "the account hasn't answered");
+        stand_in::set_time(5000);
+        stand_in::put(Some(account.page()));
+        assert!(!chosen().ticked("quotes") && !chosen().ticked("dashes"));
+        let mut l = stand_in::put(None).unwrap();
+        let save = l.save_due(5000, true).expect("it is sent now");
+        merge(&mut account.0, &save["changes"], 5000).unwrap();
+        let c = Account::on(&account.page());
+        assert!(!c.ticked("quotes") && !c.ticked("dashes") && c.ticked("words"));
+        assert_eq!(chosen(), Corrections::default(), "it waits no longer");
     }
 }

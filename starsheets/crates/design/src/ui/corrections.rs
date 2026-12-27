@@ -189,4 +189,37 @@ mod tests {
         click(&mut h, "Correct while I type switch");
         assert_eq!((state(&h, "Curly quotes"), state(&h, "Dashes")), ((true, true), (false, true)));
     }
+
+    const WAITS: &str = "What you chose counts on this page, but could not be saved to your account yet.";
+
+    /// The account's settings can't be read, or a save fails: said while a choice waits, and only then.
+    #[test]
+    fn a_choice_that_could_not_be_saved_is_said() {
+        use crate::settings_sync::{Local, forget, stand_in};
+        // Signed in, and the answer held no settings that could be read.
+        stand_in::put(Some(Local::new("ann")));
+        let mut h = row();
+        assert!(h.query_by_label(WAITS).is_none(), "nothing was chosen");
+        click(&mut h, "Dashes");
+        assert!(!chosen().ticked("dashes"));
+        assert!(h.query_by_label(WAITS).is_some());
+        // Now it can be read; the save is on its way as after every click.
+        let with = |f: &dyn Fn(&mut Local)| stand_in::with(|l, _| f(l)).unwrap();
+        with(&|l| l.fetched(&serde_json::json!({})).unwrap());
+        h.run_steps(3);
+        assert!(h.query_by_label(WAITS).is_none());
+        with(&|l| {
+            l.save_due(10, true).unwrap();
+            l.sent(503, None, 10);
+        });
+        h.run_steps(3);
+        assert!(h.query_by_label(WAITS).is_some(), "the save failed");
+        with(&|l| {
+            let changes = l.save_due(60_000, true).unwrap()["changes"].clone();
+            l.sent(200, Some(&serde_json::json!({"settings": changes})), 60_000);
+        });
+        h.run_steps(3);
+        assert!(h.query_by_label(WAITS).is_none() && !chosen().ticked("dashes"));
+        forget();
+    }
 }

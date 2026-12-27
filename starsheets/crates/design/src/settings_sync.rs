@@ -263,6 +263,46 @@ pub fn forget() {
     crate::corrections::forget_early();
     #[cfg(target_arch = "wasm32")]
     web::forget();
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    stand_in::put(None);
+}
+
+/// Off the browser there is no copy, except the one a test puts here: [`get`], [`set`], [`owner`] and
+/// [`with_local`] then work on it as on the browser's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod stand_in {
+    use super::Local;
+
+    #[cfg(test)]
+    thread_local! {
+        static LOCAL: std::cell::RefCell<(Option<Local>, u64)> = const { std::cell::RefCell::new((None, 0)) };
+    }
+
+    /// Puts `l` in place of the copy that was there, which it gives back.
+    #[cfg(test)]
+    pub fn put(l: Option<Local>) -> Option<Local> {
+        LOCAL.with(|x| std::mem::replace(&mut x.borrow_mut().0, l))
+    }
+
+    /// The time from now on.
+    #[cfg(test)]
+    pub fn set_time(now: u64) {
+        LOCAL.with(|x| x.borrow_mut().1 = now);
+    }
+
+    /// Runs `f` on the copy and the time.
+    pub fn with<R>(f: impl FnOnce(&mut Local, u64) -> R) -> Option<R> {
+        #[cfg(test)]
+        return LOCAL.with(|x| {
+            let (l, now) = &mut *x.borrow_mut();
+            l.as_mut().map(|l| f(l, *now))
+        });
+        #[cfg(not(test))]
+        {
+            let _ = f;
+            None
+        }
+    }
 }
 
 /// The value in use for `name` for the person signed in here (`None` = default or not known yet).
@@ -270,10 +310,7 @@ pub fn get(name: &str) -> Option<Value> {
     #[cfg(target_arch = "wasm32")]
     return web::with(|l| l.get(name)).flatten();
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = name;
-        None
-    }
+    stand_in::with(|l, _| l.get(name)).flatten()
 }
 
 /// [`get`], and until it is known who is signed in the copy kept in this browser (cleared on signing
@@ -302,10 +339,7 @@ pub fn with_local<R>(f: impl FnOnce(&mut Local) -> R) -> Option<R> {
     #[cfg(target_arch = "wasm32")]
     return web::with(f);
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = f;
-        None
-    }
+    stand_in::with(|l, _| f(l))
 }
 
 /// Keeps the copy in this browser now (after a change made through [`with_local`]).
@@ -319,7 +353,7 @@ pub fn owner() -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     return web::with(|l| l.owner().to_string()).filter(|o| !o.is_empty());
     #[cfg(not(target_arch = "wasm32"))]
-    None
+    stand_in::with(|l, _| l.owner().to_string()).filter(|o| !o.is_empty())
 }
 
 /// Resets every setting of the person signed in here (see [`Local::reset`]); the values that
@@ -348,10 +382,7 @@ pub fn set(name: &str, v: Value) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
     return web::set(name, v);
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (name, v);
-        Err("Settings are kept by the browser build.".into())
-    }
+    stand_in::with(|l, now| l.set(name, v, now)).unwrap_or_else(|| Err("Settings are kept by the browser build.".into()))
 }
 
 /// Call every frame from each app: `base` is the way to the server's `api/` from this page
