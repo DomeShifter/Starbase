@@ -62,6 +62,23 @@ fn after_a_conflicted_copy_both_are_made_of_the_pages_own_file() {
     }
 }
 
+/// The save becomes a "(conflicted copy)" while the window is open: Create still means the document on the page. A
+/// template picked from the list of New document is that template.
+#[test]
+fn the_strips_button_means_the_document_on_the_page() {
+    for (from_page, open, want) in [
+        (true, Some("f1"), true),
+        (true, Some("copy"), true),
+        (true, None, true),
+        (false, Some("f1"), true),
+        (false, Some("other"), false),
+        (false, None, false),
+    ] {
+        assert_eq!(is_of_open_file(&ask(false), from_page, open), want, "opened for the page: {from_page}, open: {open:?}");
+        assert!(is_of_open_file(&ask(true), from_page, open), "a template is always of the page");
+    }
+}
+
 /// The save fails, or the document can't get on the server: made of nothing, and its tab is given back.
 #[test]
 fn a_failed_save_makes_nothing() {

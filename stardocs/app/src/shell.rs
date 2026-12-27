@@ -1807,7 +1807,7 @@ impl Shell {
             {
                 #[cfg(target_arch = "wasm32")]
                 if let Some(link) = link {
-                    link.create_new(app, ask);
+                    link.create_new(app, ask, n.state.purpose != starbase_design::ui::new_dialog::Purpose::New);
                 }
             }
             EditorOut::Nothing => {}

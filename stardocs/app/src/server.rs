@@ -1003,12 +1003,13 @@ impl Link {
 
     /// Create pressed: open the blank tab on the click itself (so the browser allows it), make the
     /// file on the server, then point that tab at it (see [`Self::take_new_result`]).
-    /// A template, or a document from the open template, is made of this file: it is saved first.
-    pub fn create_new(&self, app: &mut WordApp, ask: NewAsk) {
+    /// A template, or a document from the open template, is made of this file: it is saved first (`from_page`: see
+    /// [`crate::template::is_of_open_file`]).
+    pub fn create_new(&self, app: &mut WordApp, ask: NewAsk, from_page: bool) {
         // The tab belongs to this request alone (a later Create can never take it over).
         let blank = || web_sys::window().and_then(|w| w.open_with_url_and_target("about:blank", "_blank").ok().flatten());
         let tab = if ask.as_template { None } else { blank() };
-        if ask.as_template || self.id().is_some_and(|id| ask.template == Purpose::file_key(&id)) {
+        if crate::template::is_of_open_file(&ask, from_page, self.id().as_deref()) {
             self.state.borrow_mut().after_save.make(ask, tab);
             self.save_first(app);
             // Already saved: now, for with the new tab in front there may be no next frame.

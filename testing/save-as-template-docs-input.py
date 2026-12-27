@@ -248,10 +248,12 @@ def main():
                     s.pg.wait_for_timeout(250)  # not time.sleep: the held request is only heard of in here
                 assert seen, "INVALID: no first save on its way"
                 s.pg.keyboard.type("SINCE ", delay=20)
-                s.pg.mouse.click(ox + at[0], oy + at[1])
-                s.pg.wait_for_timeout(500)
+                s.pg.mouse.move(ox + at[0], oy + at[1], steps=3); s.pg.wait_for_timeout(100)
+                s.pg.mouse.down(); s.pg.wait_for_timeout(60); s.pg.mouse.up()
+                s.pg.wait_for_timeout(400)
                 name = s.unique("Behind")
-                s.pg.keyboard.press("Control+a"); s.pg.keyboard.type(name)
+                s.pg.keyboard.press("Control+a"); s.pg.keyboard.type(name); s.pg.wait_for_timeout(100)
+                s.pg.screenshot(path=os.path.join(os.environ.get("SBK_SHOTS", "shots"), f"{br}-behind.png"))
                 with s.ctx.expect_page() as opened:
                     s.pg.keyboard.press("Enter")
                 tab = opened.value
@@ -279,13 +281,21 @@ def main():
             other = docx("template")
             r = s.ctx.request.put(f"{s.base}/api/files/{mine}", data=other, headers={"If-Match": version})
             assert r.status == 200, f"INVALID: the other change: {r.status} {r.text()[:200]}"
-            type_at_start(s, "ONSCREEN ")
             click_target(s, "template:from-it")
+            wait_target(s, "new:name")
+            s.key("Escape")
+            type_at_start(s, "ONSCREEN ")
+            at = targets(s)["template:from-it"]
+            ox, oy = s.origin()
+            s.pg.mouse.move(ox + at[0], oy + at[1], steps=3); s.pg.wait_for_timeout(100)
+            s.pg.mouse.down(); s.pg.wait_for_timeout(60); s.pg.mouse.up()
+            copies = lambda: [f for f in files(s) if "conflicted copy" in f["name"] and stem in f["name"]]
+            wait_target(s, "new:name")
+            assert until(copies, 15), "INVALID: no conflicted copy while the window is open"
             name = s.unique("From clash"); fill(s, name)
             with s.ctx.expect_page() as tab:
                 click_target(s, "new:create")
             got = until(lambda: named(s, name + ".docx"))
-            assert [f for f in files(s) if "conflicted copy" in f["name"] and stem in f["name"]], "INVALID: no conflicted copy was made"
             assert got and "ONSCREEN" in text_of(s, got[0]["id"]), "made of what was on the screen"
             tab.value.close()
         case("clash", clash)
