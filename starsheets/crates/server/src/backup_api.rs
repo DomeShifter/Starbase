@@ -82,11 +82,14 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                 }
                 ("POST", "") => {
                     backup_unchanged(&base, &if_match)?;
+                    // Before a folder is locked with a key that couldn't be saved.
+                    backup::settings_readable(&base).map_err(bad)?;
                     let to = json.get("to").and_then(Value::as_str).unwrap_or("").trim().trim_end_matches('/').to_string();
                     let s = backup::load(&base);
                     let mut key = s.get("key").and_then(Value::as_str).map(str::to_string);
                     let given = json.get("key").and_then(Value::as_str).map(backup::clean_key).filter(|k| !k.is_empty());
-                    if given.is_some() {
+                    let typed = given.is_some();
+                    if typed {
                         key = given;
                     }
                     let key = key.unwrap_or_else(backup::new_key);
@@ -102,6 +105,11 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                             backup::path_makes_sense(&to).map_err(bad)?;
                             backup::refuse_among_the_files(&to, &base, &app.store.root).map_err(bad)?;
                             outside = true;
+                        }
+                        // A typed key is for backups that are there: an empty folder is a disk not
+                        // mounted, and new backups must not start on what lies under it.
+                        if typed && matches!(backup::found(Path::new(&to)), backup::Found::Empty | backup::Found::Missing) {
+                            return Err(bad("There are no backups in that folder. Is the right disk mounted?".into()));
                         }
                         said = backup::prepare(&to, &key).map_err(bad)?;
                     }

@@ -831,3 +831,30 @@ async fn a_typed_key_needs_backups_in_the_folder() {
     let r = crate::tests::post(&app, &ip, "/api/backup", &boss, json!({ "to": to.to_str().unwrap(), "on": false })).await;
     assert_eq!(r.status, 200, "control: without a key an empty folder starts new backups: {}", r.json);
 }
+
+/// Damage in a folder with others' backups: named in Settings, but no backup there is written over,
+/// and this server's own go on.
+#[test]
+fn a_damaged_backup_found_in_the_folder_is_only_marked() {
+    let fx = three_found("c703-damaged");
+    let found = ids(&fx);
+    update(&fx.base, |s| {
+        s.insert("made".into(), json!([]));
+    })
+    .unwrap();
+    keep_one_day(&fx.base);
+    let key = load(&fx.base)["key"].as_str().unwrap().to_string();
+    let repo = open(fx.to.to_str().unwrap(), &key).unwrap().to_indexed().unwrap();
+    let node = repo.node_from_snapshot_path(&format!("{}:{AS_PATH}/james/f2.bin", found[0]), |_| true).unwrap();
+    let pack = repo.get_index_entry(&node.content.unwrap()[0]).unwrap().pack.to_hex().to_string();
+    std::fs::remove_file(fx.to.join("data").join(&pack[..2]).join(&pack)).unwrap();
+    std::fs::remove_file(fx.root.join("james/f2.bin")).unwrap();
+    assert!(run_one(&fx.base, &fx.root).unwrap().contains("1 backup was damaged"));
+    let again = run_one(&fx.base, &fx.root).unwrap();
+    assert!(!again.contains("damaged"), "said every night: {again}");
+    let l = list(&fx.base).unwrap();
+    assert_eq!(l.iter().find(|b| b["id"] == json!(found[0])).unwrap()["damaged"]["files"], json!(["james/f2.bin"]), "{l:?}");
+    let kept = ids(&fx);
+    assert!(found.iter().all(|id| kept.contains(id)), "{found:?} -> {kept:?}");
+    assert_eq!(kept.len(), 4, "its own two of today are thinned to one");
+}
