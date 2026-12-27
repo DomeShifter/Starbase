@@ -1414,13 +1414,13 @@ impl Link {
             }
             Err(why) => {
                 log::info!("not only comments: {why}");
-                self.make_copy(newer.save);
+                self.copy_refused(newer.save);
             }
         }
     }
 
     /// `save` was refused and has been on its way since: it becomes a "(conflicted copy)" now.
-    fn make_copy(&self, save: Save) {
+    fn copy_refused(&self, save: Save) {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let answer = link.conflicted(&save).await;
@@ -1449,7 +1449,7 @@ impl Link {
         if let Some(save) = refused.filter(|save| !self.waits(save))
             && self.state.borrow_mut().joins.take().is_some()
         {
-            self.make_copy(save);
+            self.copy_refused(save);
         }
     }
 
