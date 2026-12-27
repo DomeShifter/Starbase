@@ -897,7 +897,7 @@ async fn a_viewer_cannot_rename_or_bin() {
 }
 
 /// Card 639: File › Rename and Move to bin are grey in Sheets for who may only view or comment; a request made
-/// without the menu is refused here. An editor's own Move to bin can be taken back from the owner's Bin.
+/// without the menu is refused here. An editor of only the file can't take it back out of the owner's Bin.
 #[tokio::test]
 async fn only_an_editor_of_a_shared_spreadsheet_renames_or_bins_it() {
     let (app, ip, boss) = owned().await;
@@ -925,10 +925,9 @@ async fn only_an_editor_of_a_shared_spreadsheet_renames_or_bins_it() {
     let undo = format!("/api/bin/restore?name={}&expect={}&exact=1&space={}", of("bin"), of("original"), of("space"));
     let r = send(&app, &ip, "POST", &undo, &cookies[0], &[], vec![]).await;
     assert!([403, 404].contains(&r.status), "not by the viewer: {}", r.status);
-    // Eve may write in the file, not in the boss's folder: Drive tells by the place it is given (`~<id>/name`,
-    // starbase_design::drive::Binned) and offers no Undo. Through a shared folder she may (bin_roles_tests).
-    let place = gone.json["original"].as_str().unwrap();
-    assert!(place.starts_with('~') && place.matches('/').count() == 1, "{place}");
+    // Eve may write in the file, not in the boss's folder. The answer names whose Bin it is: Drive offers an Undo
+    // only for a person's own (home/undo.rs).
+    assert_ne!(gone.json["space"], "eve");
     assert_eq!(send(&app, &ip, "POST", &undo, &cookies[2], &[], vec![]).await.status, 403);
 }
 

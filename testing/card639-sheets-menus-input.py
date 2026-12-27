@@ -163,6 +163,29 @@ def keys(s, name):
     check(f"{name}: and shows them", s.wait_for(lambda: compact(s) == before, 5))
 
 
+def half_formula(s, name):
+    """Half a formula in the open cell, then a row or its key: it stays as it is, and nobody gets an error in the cell."""
+    ways = [("Share", lambda: pick(s, "File", "Share", settle=2)), ("Select all", lambda: pick(s, "Edit", "Select all")),
+            ("Version history", lambda: pick(s, "File", "Version history", settle=2)), ("the history key", lambda: s.key(HISTORY, settle=2)),
+            ("Rename", lambda: pick(s, "File", "Rename"))]
+    for what, go in ways:
+        s.hook("cell.set", cell="D7", input="")
+        s.hook("selection.set", range="D7")
+        s.click_xy(*s.snapshot("activeXY"))
+        s.pg.keyboard.type("=A1*")
+        s.need(s.wait_for(lambda: (s.snapshot("typing") or {}).get("text") == "=A1*", 5), "half a formula is open", s.snapshot("typing"))
+        there = go()
+        s.shot(f"card639s-{name}-half-{what.replace(' ', '')}")
+        left = (s.snapshot("typing") or {}).get("text")
+        check(f"{name}: {what}: the half formula stays open", there is not False and left == "=A1*", [there, left])
+        for _ in range(4):
+            s.key("Escape", settle=0.5)
+        s.hook("selection.set", range="D7")
+        time.sleep(0.4)
+        cell = s.snapshot("cell") or {}
+        check(f"{name}: {what}: nothing of it in the cell", not cell.get("input"), cell)
+
+
 def folder(s):
     """A folder of ada's own, made for this run."""
     name = s.unique("bin639")
@@ -218,7 +241,7 @@ def share(s, fid, role):
 
 
 def others(o, name):
-    """Bob: grey rows with a file he may only see; an editor's Move to bin comes back from ada's Bin."""
+    """Bob: grey rows with a file he may only see; after an editor's Move to bin there is no Undo out of ada's Bin."""
     with Session(o.browser, testn=o.testn, outdir="shots") as s:
         with s.setup("two spreadsheets of ada's, for bob"):
             s.sign_in("ada", "adapassword")
@@ -253,14 +276,11 @@ def others(o, name):
             time.sleep(3)
             pick(s, "File", "Move to bin", settle=3)
             s.pg.wait_for_function("window.starsheets", timeout=60000)
-            if fid == mine:
-                check(f"{name}: shared by itself, it says whose bin and offers no Undo",
-                      s.wait_for(lambda: file in str(bar(s).get("text")) and "Only they can put it back" in bar(s)["text"], 8) and not bar(s).get("action"), bar(s))
-                s.shot(f"card639s-{name}-owners-bin")
-        if check(f"{name}: an editor hears where it went", s.wait_for(lambda: f"{together}.xlsx\u201d moved to bin" in str(bar(s).get("text")), 8), bar(s)):
-            s.need(not listed(s, ours), "it is in ada's bin")
-            s.click_text("message:undo")
-            check(f"{name}: and takes it back from ada's Bin", s.wait_for(lambda: listed(s, ours), 10), bar(s))
+            what, called = ("shared by itself", file) if fid == mine else ("in a shared folder", together)
+            check(f"{name}: {what}: Drive says it went to the bin, and offers no Undo",
+                  s.wait_for(lambda: f"{called}.xlsx\u201d moved to bin" in str(bar(s).get("text")), 8) and not bar(s).get("action"), bar(s))
+            s.shot(f"card639s-{name}-owners-bin")
+            s.need(not listed(s, fid), "it is in ada's bin")
 
 
 def slides(s, name):
@@ -314,7 +334,7 @@ def main():
             with s.setup("sign in"):
                 s.sign_in("ada", "adapassword")
                 keep_test(s)
-            parts = [pictures] if o.pictures else [rows, things, keys, binned, slides] if theme == "light" else [rows]
+            parts = [pictures] if o.pictures else [rows, things, keys, half_formula, binned, slides] if theme == "light" else [rows]
             for part in parts:
                 name = f"{theme}"
                 try:

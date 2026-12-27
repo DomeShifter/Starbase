@@ -410,7 +410,7 @@ fn book(h: &Sheet) -> String {
 fn rename_opens_the_name_with_all_of_it_selected() {
     for hidden in [false, true] {
         let mut h = on_server(SaveState::Saved);
-        let before = book(&h);
+        let (before, old) = (book(&h), title(&h));
         if hidden {
             press(&mut h, menus::SHOW_MENUS.keys);
             assert!(h.state().1.compact, "control: hidden");
@@ -422,7 +422,7 @@ fn rename_opens_the_name_with_all_of_it_selected() {
             choose(&mut h, "File", "Rename");
         }
         assert!(!h.state().1.compact, "the menus show, hidden before: {hidden}");
-        assert_eq!(h.state().1.renaming(), Some("Untitled spreadsheet"), "hidden before: {hidden}");
+        assert_eq!(h.state().1.renaming(), Some(old.as_str()), "hidden before: {hidden}");
         type_text(&mut h, "Budget");
         press(&mut h, "Enter");
         assert_eq!((title(&h).as_str(), h.state().1.renaming()), ("Budget", None), "hidden before: {hidden}");
@@ -433,10 +433,12 @@ fn rename_opens_the_name_with_all_of_it_selected() {
 #[test]
 fn an_escaped_rename_changes_nothing_and_does_not_come_back() {
     let mut h = on_server(SaveState::Saved);
+    let old = title(&h);
     choose(&mut h, "File", "Rename");
+    assert_eq!(h.state().1.renaming(), Some(old.as_str()));
     type_text(&mut h, "x");
     press(&mut h, "Escape");
-    assert_eq!((title(&h).as_str(), h.state().1.renaming()), ("Untitled spreadsheet", None));
+    assert_eq!((title(&h), h.state().1.renaming()), (old, None));
     for _ in 0..2 {
         press(&mut h, menus::SHOW_MENUS.keys);
         assert_eq!(h.state().1.renaming(), None);
@@ -509,6 +511,22 @@ fn sheets_own_keys_do_nothing_over_a_window_nor_after_it() {
             press(&mut h, keys);
             assert_eq!(did(&h), want, "control: {keys} works again after {name}");
         }
+    }
+}
+
+/// Half a formula in the open cell: none of the new or moved rows enters it, drops it or changes a cell.
+#[test]
+fn an_unfinished_formula_stays_open_and_as_it_is() {
+    for id in ["panel:share", "panel:rename", "edit.selectAll", "panel:versions", "panel:bin"] {
+        let mut h = on_server(SaveState::Saved);
+        let before = book(&h);
+        h.state_mut().0.begin_edit(Some("=A1*".into()), false);
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        shell::run_entry(&mut h.state_mut().0, &ctx, id);
+        h.run_steps(4);
+        assert_eq!(h.state().0.editor.as_ref().map(|e| e.text.as_str()), Some("=A1*"), "{id}");
+        assert_eq!(book(&h), before, "{id}");
     }
 }
 

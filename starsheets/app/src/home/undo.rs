@@ -32,8 +32,8 @@ pub(super) enum Step {
     /// A folder made with New folder.
     Made { path: String },
     /// Something moved to the bin: its name in the bin, and where it was. `id`: a file's, for the picture shown after
-    /// the undo ("" for a folder); the server is never asked by it. `space`: whose Bin, "" for my own.
-    Binned { bin: String, original: String, id: String, space: String },
+    /// the undo ("" for a folder); the server is never asked by it.
+    Binned { bin: String, original: String, id: String },
     /// Photos: a picture's star was turned `on` (undo: back to the other).
     Star { id: String, on: bool },
     /// Photos: these pictures were added to an album (undo: take them out again).
@@ -92,10 +92,7 @@ impl Step {
                 (Method::Post, format!("api/folders/move?path={}&to={}&as={}{}", enc(now), enc(&was_parent(was)), enc(&was_name(was)), id_q(id)))
             }
             Step::Made { path } => (Method::Delete, format!("api/folders?path={}&if_empty=1", enc(path))),
-            Step::Binned { bin, original, space, .. } => {
-                let of = if space.is_empty() { String::new() } else { format!("&space={}", enc(space)) };
-                (Method::Post, format!("api/bin/restore?name={}&expect={}&exact=1{of}", enc(bin), enc(original)))
-            }
+            Step::Binned { bin, original, .. } => (Method::Post, format!("api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original))),
             Step::Star { .. }
             | Step::AlbumAdd { .. }
             | Step::AlbumRemove { .. }
@@ -717,11 +714,13 @@ impl Home {
         }
     }
 
-    /// Card 639: Move to bin in Sheets or Docs leads here; say what went, with the way back.
+    /// Card 639: Move to bin in Sheets or Docs leads here; say what went. With an Undo only for a file out of this
+    /// person's own Drive (or without accounts): in somebody else's, the server may refuse it.
     pub(super) fn say_binned(&mut self, ctx: &egui::Context) {
         let Some(b) = self.binned.take() else { return };
         let text = b.note();
-        let step = b.undoable().then_some(Step::Binned { bin: b.bin, original: b.original, id: b.id, space: b.space });
+        let own = b.space.is_empty() || b.space == self.space;
+        let step = (own && !b.bin.is_empty()).then_some(Step::Binned { bin: b.bin, original: b.original, id: b.id });
         let serial = self.undo.record("Moved to bin".into(), step.into_iter().collect());
         self.undo.note = Some(Note { text, serial, until: bar_until(ctx.input(|i| i.time), serial.is_some()), left_out: 0 });
         ctx.request_repaint();
@@ -845,7 +844,7 @@ mod tests {
         assert_eq!(req(folder("", "me/X", "me/Y")), "api/folders/rename?path=me%2FY&name=X&exact=1");
         assert_eq!(Step::Made { path: "me/N".into() }.undo_request(), (Method::Delete, "api/folders?path=me%2FN&if_empty=1".into(), None));
         assert_eq!(
-            req(Step::Binned { bin: "a.xlsx".into(), original: "me/A/a.xlsx".into(), id: "f1".into(), space: String::new() }),
+            req(Step::Binned { bin: "a.xlsx".into(), original: "me/A/a.xlsx".into(), id: "f1".into() }),
             "api/bin/restore?name=a.xlsx&expect=me%2FA%2Fa.xlsx&exact=1"
         );
     }

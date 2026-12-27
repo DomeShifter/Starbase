@@ -41,35 +41,38 @@ fn drive_says_what_went_to_the_bin_and_one_click_puts_it_back() {
     use egui_kittest::kittest::Queryable;
     d.h.get_by_label("Undo").click();
     d.frames(4);
-    assert_eq!(restores(&s), ["api/bin/restore?name=Plan%20(2).xlsx&expect=ada%2FTrips%2FPlan.xlsx&exact=1&space=ada"]);
+    assert_eq!(restores(&s), ["api/bin/restore?name=Plan%20(2).xlsx&expect=ada%2FTrips%2FPlan.xlsx&exact=1"]);
     d.frames(4);
     assert_eq!(restores(&s).len(), 1);
     assert_ne!(d.home().note_text(), Some(SAID));
 }
 
-/// Shared by itself: the server would refuse, so there is no Undo to press.
+/// Out of somebody else's Drive the server may refuse to put it back: no Undo to press, and nothing claimed. The
+/// places are those the real server names, for a file shared by itself and one in a shared folder.
 #[test]
-fn a_file_shared_by_itself_has_no_undo() {
-    let s = server(&["ada"]);
-    s.with_binned(plan("~f7/Plan.xlsx", "ben"));
-    let mut d = Driver::drive(&s);
-    assert!(d.home().note_text().is_some_and(|t| t.ends_with("Only they can put it back.")), "{:?}", d.home().note_text());
-    d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-    d.frames(4);
-    assert_eq!(restores(&s), Vec::<String>::new());
+fn a_file_of_somebody_else_has_no_undo() {
+    use egui_kittest::kittest::Queryable;
+    for place in ["Plan.xlsx", "~c1/Plan.xlsx", "~d1/Trips/Plan.xlsx"] {
+        let s = server(&["ada"]);
+        s.with_binned(plan(place, "ben"));
+        let mut d = Driver::drive(&s);
+        assert_eq!(d.home().note_text(), Some(SAID), "{place}");
+        assert!(d.h.query_by_label("Undo").is_none(), "{place}");
+        d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        d.frames(4);
+        assert_eq!(restores(&s), Vec::<String>::new(), "{place}");
+    }
 }
 
-/// An editor's file goes to its owner's Bin; the server lets who binned it take it back, when asked for that Bin.
+/// A server without accounts has one Drive and one Bin.
 #[test]
-fn a_file_of_somebody_else_comes_back_from_their_bin() {
-    let s = server(&["ada"]);
-    s.with_binned(plan("~x1/Trips/Plan.xlsx", "ben"));
+fn without_accounts_it_comes_back() {
+    let s = server(&["Trips"]);
+    s.with_binned(plan("Trips/Plan.xlsx", ""));
     let mut d = Driver::drive(&s);
-    assert_eq!(d.home().note_text(), Some(SAID));
     d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     d.frames(4);
-    let asked = restores(&s);
-    assert!(asked.len() == 1 && asked[0].ends_with("&space=ben"), "{asked:?}");
+    assert_eq!(restores(&s).len(), 1);
 }
 
 /// Sheets goes to Drive's front page: the file's own folder opens, as after Docs. An address that names one wins.
