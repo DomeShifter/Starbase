@@ -93,11 +93,6 @@ pub fn no_download(page: Page, version_shown: bool) -> Option<&'static str> {
     }
 }
 
-/// Why nothing can be printed now: as [`no_download`], or the paper would be blank (card 648).
-pub fn no_print(page: Page, version_shown: bool) -> Option<&'static str> {
-    no_download(page, version_shown).map(|_| "This document isn't open, so it can't be printed")
-}
-
 #[cfg(test)]
 #[path = "saves_tests.rs"]
 mod tests;

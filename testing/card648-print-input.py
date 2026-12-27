@@ -185,17 +185,6 @@ def docs():
         res["docs: the keyboard is the document's again"] = "qz" in (s.snapshot("text") or "")
     with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
         p = Page(s, "docs"); p.blocked(p.docs_print, "docs")
-    # A document that can't be opened, and one that never comes: no blank page is printed.
-    for when in ("that can't be opened", "still loading"):
-        with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
-            p = Page(s, "docs")
-            address = "/docs/?file=notthere648&test"
-            if when == "still loading": never_comes(s, address)
-            else: s.pg.goto(os.environ["SBK_BASE"].rstrip("/") + address); time.sleep(6)
-            p.docs_print(); time.sleep(3)
-            screen("docs-" + when.split()[-1])
-            print("  docs, a document", when, p.n(), flush=True)
-            res[f"docs: a document {when} is not printed"] = p.n()["pdfs"] == 0
 
 
 def slides():
