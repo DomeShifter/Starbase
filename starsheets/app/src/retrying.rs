@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use starbase_design::reconnect::{Reconnect, VERSION_EVERY, VersionWatch, retryable};
 
-use crate::store::{Done, Method, Pasted, PickedFolder, Store};
+use crate::store::{Done, Method, Pasted, Store};
 
 /// A load waiting for the server.
 struct Load {
@@ -165,7 +165,10 @@ impl Store for Retrying {
     fn pick_files(&self, got: crate::store::GotFile) {
         self.inner.pick_files(got);
     }
-    fn pick_folder(&self, got: Box<dyn Fn(PickedFolder)>) {
+    fn pick_one(&self, got: crate::store::GotFile) {
+        self.inner.pick_one(got);
+    }
+    fn pick_folder(&self, got: crate::store::GotFile) {
         self.inner.pick_folder(got);
     }
     fn pick_media(&self, got: crate::store::GotFile) {

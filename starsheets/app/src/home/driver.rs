@@ -100,6 +100,10 @@ pub(crate) struct FakeServer {
     settings: RefCell<HashMap<String, String>>,
     photos: Cell<bool>,
     start_app: RefCell<Option<String>>,
+    /// The file picker that is open: a test hands it files, now or later.
+    pub picker: RefCell<Option<crate::store::GotFile>>,
+    /// That picker takes one file only.
+    pub picks_one: Cell<bool>,
     start_dir: RefCell<Option<String>>,
     binned: RefCell<Option<starbase_design::drive::Binned>>,
 }
@@ -251,7 +255,17 @@ impl Store for FakeServer {
     fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
         Ok(())
     }
-    fn pick_files(&self, _: crate::store::GotFile) {}
+    fn pick_files(&self, got: crate::store::GotFile) {
+        *self.picker.borrow_mut() = Some(got);
+        self.picks_one.set(false);
+    }
+    fn pick_one(&self, got: crate::store::GotFile) {
+        self.pick_files(got);
+        self.picks_one.set(true);
+    }
+    fn pick_folder(&self, got: crate::store::GotFile) {
+        self.pick_files(got);
+    }
     fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
         Ok(())
     }

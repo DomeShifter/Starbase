@@ -153,6 +153,10 @@ impl Store for RemoteStore {
         self.local.pick_files(got);
     }
 
+    fn pick_one(&self, got: crate::store::GotFile) {
+        self.local.pick_one(got);
+    }
+
     fn download(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
         self.local.download(name, bytes)
     }
