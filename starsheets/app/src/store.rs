@@ -139,6 +139,10 @@ pub(crate) trait Store {
     fn start_app(&self) -> Option<String> {
         None
     }
+    /// The file that Sheets or Docs moved to the bin just before this page opened; given once.
+    fn take_binned(&self) -> Option<starbase_design::drive::Binned> {
+        None
+    }
     /// The New popup to open at once (`?new=<doc|sheet|slides>` on the web, card 293), taken
     /// from the address so Back or a reload never opens it again.
     fn start_new(&self) -> Option<String> {

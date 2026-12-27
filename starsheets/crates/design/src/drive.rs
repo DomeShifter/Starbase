@@ -65,6 +65,43 @@ pub fn move_to_bin_then_go(file_url: &str, then_url: &str, done: impl FnOnce(Res
     }
 }
 
+/// A file an editor just moved to the bin: what Drive, the page that opens next, needs to say so and to put it
+/// back with one click.
+#[cfg(feature = "settings")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binned {
+    pub id: String,
+    /// Its name in the Bin; empty when the server didn't say, and then there is no way back from here.
+    pub bin: String,
+    /// Where it was, as this person sees it: "ada/Trips/Plan.xlsx".
+    pub original: String,
+    /// Whose Bin it went to.
+    pub space: String,
+}
+
+#[cfg(feature = "settings")]
+impl Binned {
+    /// From the server's answer (`body`) to `DELETE file_url`.
+    pub fn from_answer(_file_url: &str, _body: &str) -> Option<Binned> {
+        None
+    }
+
+    /// What the message says.
+    pub fn note(&self) -> String {
+        String::new()
+    }
+
+    /// As one page leaves it for the next, at `now` (milliseconds).
+    pub fn leave(&self, _now: f64) -> String {
+        String::new()
+    }
+
+    /// What was left, unless that is too long ago: a page that never opened must not say it tomorrow.
+    pub fn found(_text: &str, _now: f64) -> Option<Binned> {
+        None
+    }
+}
+
 /// Goes to `url` (Drive's Settings, say). No-op off the browser.
 pub fn go(url: &str) {
     #[cfg(target_arch = "wasm32")]
@@ -143,6 +180,31 @@ mod tests {
         assert_eq!(bin_reason(409, r#"{"error":"the file is locked"}"#), "the file is locked");
         assert_eq!(bin_reason(403, ""), "you can't move this file");
         assert_eq!(bin_reason(500, "oops"), "error 500");
+    }
+
+    #[cfg(feature = "settings")]
+    const ANSWER: &str = r#"{"ok":true,"bin":"Plan (2).xlsx","original":"ada/Trips/Plan \"A\".xlsx","space":"ada"}"#;
+
+    #[cfg(feature = "settings")]
+    #[test]
+    fn drive_hears_what_was_binned_once_and_soon() {
+        let b = Binned::from_answer("../api/files/f7", ANSWER).expect("read");
+        let want = Binned { id: "f7".into(), bin: "Plan (2).xlsx".into(), original: "ada/Trips/Plan \"A\".xlsx".into(), space: "ada".into() };
+        assert_eq!(b, want);
+        assert_eq!(b.note(), "\u{201c}Plan \"A\".xlsx\u{201d} moved to bin");
+        let left = b.leave(5_000.0);
+        assert_eq!(Binned::found(&left, 5_000.0 + 59_000.0), Some(want));
+        assert_eq!(Binned::found(&left, 5_000.0 + 61_000.0), None, "too long ago");
+        assert_eq!(Binned::found(&left, 1_000.0), None, "the clock went back");
+        assert_eq!(Binned::found("not ours", 5_000.0), None);
+    }
+
+    /// It is in the Bin whatever the answer reads like: the message comes without its Undo.
+    #[cfg(feature = "settings")]
+    #[test]
+    fn an_answer_that_does_not_read_still_says_so() {
+        let b = Binned::from_answer("api/files/f7", "<html>").expect("said all the same");
+        assert_eq!((b.bin.as_str(), b.note().as_str()), ("", "Moved to bin"));
     }
 
     #[test]

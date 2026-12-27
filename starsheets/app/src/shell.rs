@@ -714,6 +714,12 @@ pub(crate) fn about_ui(ctx: &egui::Context) {
 }
 
 impl Shell {
+    /// The name being typed in the header.
+    #[cfg(test)]
+    pub(crate) fn renaming(&self) -> Option<&str> {
+        self.title_draft.as_deref()
+    }
+
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         own_about(app, &ctx);
@@ -1144,7 +1150,7 @@ fn tool_menu(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, &str)]) {
             continue;
         }
         let (name, sample) = label.split_once('|').unwrap_or((label, ""));
-        let on = !crate::merge::is_merge(id) || entry_enabled(app, id);
+        let on = !crate::merge::is_merge(id) || entry_enabled(app, ui.ctx(), id);
         if ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(name, sample, false))).inner.clicked() {
             run(app, ui, id, p);
         }
@@ -1492,6 +1498,25 @@ pub(crate) fn menu_icon_name(label: &str) -> Option<&'static str> {
         }
     })
 }
+
+/// The icon of a row of the menu bar, by the path of its menu ("Format › Text").
+#[cfg(test)]
+pub(crate) fn row_icon(_path: &str, label: &str) -> Option<&'static str> {
+    menu_icon_name(label)
+}
+
+/// Whether the setting a menu row turns on and off is on; None for a row that is no setting.
+#[cfg(test)]
+pub(crate) fn ticked(_ctx: &egui::Context, _id: &str) -> Option<bool> {
+    None
+}
+
+/// Asks for the Share window.
+#[cfg(test)]
+pub(crate) const SHARE_REQUEST: &str = "starsheets_share_request";
+/// Tests: whether the file can be shared now, which only the web app knows.
+#[cfg(test)]
+pub(crate) const CAN_SHARE: &str = "starsheets_test_can_share";
 
 /// Grey for shortcuts and the submenu arrow, as in Sheets.
 const MENU_GREY: egui::Color32 = starbase_design::ui::MENU_KEYS;
@@ -1897,7 +1922,7 @@ pub fn run_found(app: &mut SheetApp, ctx: &egui::Context, e: &Entry) {
 /// Whether a menu entry can run here (greyed out when not): Paste special needs something
 /// copied, Move column left can't move column A, and so on. Undo/redo and the clipboard trio are
 /// always on (the live server keeps undo; Paste reads the system clipboard).
-pub fn entry_enabled(app: &SheetApp, id: &str) -> bool {
+pub fn entry_enabled(app: &SheetApp, _ctx: &egui::Context, id: &str) -> bool {
     if let Some(on) = crate::menuactions::enabled(&app.session, id) {
         return on;
     }
@@ -1961,7 +1986,7 @@ fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, pa
     for item in items {
         match item {
             Cmd(label, id, keys) | CmdWith(label, id, keys, _) => {
-                let on = entry_enabled(app, id);
+                let on = entry_enabled(app, ui.ctx(), id);
                 let text = crate::menuactions::label(&app.session, label);
                 let r = ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(&text, keys, with_icons))).inner;
                 let r = crate::menu_help::hover(r, &format!("{path} › {label}"), menus);

@@ -156,6 +156,8 @@ mod menu_help_tests;
 #[cfg(test)]
 mod menu_hover_tests;
 mod menuactions;
+#[cfg(test)]
+mod menus_tests;
 mod merge;
 mod messages;
 mod moving;

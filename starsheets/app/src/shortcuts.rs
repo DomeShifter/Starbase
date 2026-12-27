@@ -93,7 +93,7 @@ impl Help {
 
     /// The command list the shared search shows: every menu entry, its id the position in
     /// `entries()` (menu entries can share an id with different parameters).
-    pub fn commands(app: &SheetApp) -> Vec<starbase_cmdsearch::Command> {
+    pub fn commands(app: &SheetApp, ctx: &egui::Context) -> Vec<starbase_cmdsearch::Command> {
         entries()
             .iter()
             .enumerate()
@@ -102,7 +102,7 @@ impl Help {
                 let keys = if is_keys(e.keys) { e.keys } else { "" };
                 // The sentence is looked up by the RAW path, before `menuactions::label` swaps {row}/{col}.
                 let said = crate::menu_help::describe(&e.path).unwrap_or_default();
-                starbase_cmdsearch::Command::new(i.to_string(), label, keys).enabled(crate::shell::entry_enabled(app, e.id)).hint(said)
+                starbase_cmdsearch::Command::new(i.to_string(), label, keys).enabled(crate::shell::entry_enabled(app, ctx, e.id)).hint(said)
             })
             .collect()
     }
@@ -113,7 +113,7 @@ impl Help {
             return None;
         }
         let look = theme::cmd_look();
-        let id = self.palette.ui(ctx, &look, &Self::commands(app))?;
+        let id = self.palette.ui(ctx, &look, &Self::commands(app, ctx))?;
         entries().into_iter().nth(id.parse::<usize>().ok()?)
     }
 }

@@ -163,10 +163,11 @@ const BEFORE: &[(&str, &str, &str, &str)] = &[
 
 /// What changed on purpose.
 const RENAMED: [(&str, &str); 2] = [("File › Open from Starbase", "File › Open"), ("View › Ruler", "View › Show ruler")];
-const NEW_KEYS: [(&str, &str); 4] = [
+const NEW_KEYS: [(&str, &str); 5] = [
     ("File › Open", "Ctrl+O"),
     ("File › Version history", "Ctrl+Alt+Shift+H"),
     ("View › Show the menus", "Ctrl+Shift+F"),
+    ("Insert › Comment", "Ctrl+Alt+M"),
     ("Format › Text › Strikethrough", "Ctrl+Shift+X"),
 ];
 

@@ -100,6 +100,8 @@ pub(crate) struct FakeServer {
     settings: RefCell<HashMap<String, String>>,
     photos: Cell<bool>,
     start_app: RefCell<Option<String>>,
+    start_dir: RefCell<Option<String>>,
+    binned: RefCell<Option<starbase_design::drive::Binned>>,
 }
 
 impl FakeServer {
@@ -143,6 +145,16 @@ impl FakeServer {
 
     pub fn with_photos(&self, on: bool) {
         self.photos.set(on);
+    }
+
+    /// Drive opened at `?dir=`.
+    pub fn with_start_dir(&self, dir: &str) {
+        *self.start_dir.borrow_mut() = Some(dir.into());
+    }
+
+    /// Drive opened by a Move to bin in Sheets or Docs.
+    pub fn with_binned(&self, b: starbase_design::drive::Binned) {
+        *self.binned.borrow_mut() = Some(b);
     }
 
     pub fn with_start_app(&self, app: &str) {
@@ -254,6 +266,12 @@ impl Store for FakeServer {
     }
     fn start_app(&self) -> Option<String> {
         self.start_app.borrow().clone()
+    }
+    fn start_dir(&self) -> Option<String> {
+        self.start_dir.borrow().clone()
+    }
+    fn take_binned(&self) -> Option<starbase_design::drive::Binned> {
+        self.binned.borrow_mut().take()
     }
 }
 

@@ -179,7 +179,8 @@ fn seen(h: &mut Deck) -> String {
     let copied = app.session.clipboard.shapes.len();
     let view = (serde_json::to_value(app.ui.view).unwrap_or_default(), app.ui.notes, app.show.is_some(), app.ui.zoom, app.backstage_open());
     let dialog = app.dialog.as_ref().map(|d| d.id.clone());
-    let bars = (shell(h).state(app, None)["compact"].clone(), h.state().1.histories.get());
+    let state = shell(h).state(app, None);
+    let bars = (state["compact"].clone(), state["comment"].clone(), h.state().1.histories.get());
     format!("{}{format}{view:?}{dialog:?}{copied}{bars:?}{}{}", slides(h), open(h), searching(h))
 }
 
@@ -263,12 +264,14 @@ fn the_browser_leaves_the_listed_keys_to_the_slides() {
         let (alt, shift) = (keys.contains("Alt"), keys.contains("Shift"));
         assert_eq!(crate::menu_keys::ours(name, code, true, alt, shift), !theirs.contains(&keys.as_str()), "{keys}");
         assert!(!crate::menu_keys::ours(name, code, false, false, shift), "typing {name}");
-        // Ctrl+Alt is AltGr on many keyboards: it types € and @.
-        assert!(!crate::menu_keys::ours(name, code, true, true, false), "AltGr+{name}");
+        // Ctrl+Alt is AltGr on many keyboards, where it types € and @: of those only the comment key is ours.
+        assert_eq!(crate::menu_keys::ours(name, code, true, true, false), name == "M", "AltGr+{name}");
     }
     for key in ["e", "q", "x", "f", "m", "l"] {
         assert!(!crate::menu_keys::ours(key, "", true, true, true), "AltGr+Shift+{key}");
     }
+    // Where AltGr+M types a letter, the browser says that letter, and it stays typing.
+    assert!(!crate::menu_keys::ours("µ", "KeyM", true, true, false));
 }
 
 /// The key does the command its row names, not just something.

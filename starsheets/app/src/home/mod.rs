@@ -36,6 +36,8 @@ mod bigmove_tests;
 mod bin;
 #[cfg(test)]
 mod bin_tests;
+#[cfg(test)]
+mod binned_tests;
 mod chosen_folder;
 #[cfg(test)]
 mod chosen_folder_tests;
