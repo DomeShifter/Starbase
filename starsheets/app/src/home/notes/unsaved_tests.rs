@@ -229,14 +229,14 @@ const AWAY: &str = "the file server can't be reached";
 /// One frame at `now`: what the page sends (and the browser side does with it), as long as `line` lets it. What went.
 fn frame(n: &mut Notes, s: &mut Server, line: Line, now: f64) -> &'static str {
     let version = n.version.clone();
-    let (op, save) = n.to_send(now);
+    let (op, save) = n.sends_now(now);
     assert!(op.is_none() || save.is_none(), "never both");
     let (what, lost) = match (&op, &save) {
         (Some(op), _) => (op.what, Response::Reply("item", 0, serde_json::Value::Null)),
         (_, Some(_)) => ("save", Response::Unreached(AWAY.into())),
         _ => return "",
     };
-    assert_eq!(n.to_send(now + 999.0), (None, None), "one at a time");
+    assert_eq!(n.sends_now(now + 999.0), (None, None), "one at a time");
     if line == Line::Away {
         answer(n, lost);
         return what;
@@ -314,8 +314,8 @@ fn notes_without_an_answer_the_words_stay_until_one_comes() {
     let (mut n, mut s) = page();
     type_in(&mut n, "a", "typed");
     frame(&mut n, &mut s, Line::Away, 0.0);
-    n.to_send(0.0);
-    assert!(n.to_send(2.0).1.is_some() && n.pending);
+    n.sends_now(0.0);
+    assert!(n.sends_now(2.0).1.is_some() && n.pending);
     assert!(n.problem() == Some(AWAY) && n.error.is_none(), "still said, and no refusal");
     answer(&mut n, Response::Failed("The disk is full.".into()));
     assert_eq!(n.problem(), Some("The disk is full."), "an answer: its own words");
@@ -340,7 +340,7 @@ fn notes_without_an_answer_a_delete_or_undo_meanwhile_does_not_stop_the_save() {
             for (i, line) in lines.iter().enumerate() {
                 let now = 40.0 * i as f64;
                 frame(&mut n, &mut s, *line, now);
-                n.to_send(now);
+                n.sends_now(now);
             }
             settle(&mut n, &mut s);
             assert_eq!((s.text("a").as_deref(), s.binned("b")), (Some("typed"), !undone));
@@ -460,7 +460,7 @@ fn notes_without_an_answer_asking_what_is_there_is_tried_again_too() {
         let (mut n, mut s) = page();
         type_in(&mut n, "a", "typed");
         frame(&mut n, &mut s, Line::Lost, 0.0);
-        n.to_send(0.0);
+        n.sends_now(0.0);
         s.says = Some(status);
         assert_eq!(frame(&mut n, &mut s, Line::Fine, 2.0), "save");
         assert_eq!(n.problem(), Some("no"), "not \"saved elsewhere\"");

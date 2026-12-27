@@ -1041,7 +1041,7 @@ impl Notes {
 
     /// What to send this frame (`now`: seconds): a Bin op, or a save of these bytes (then on its way: `pending`).
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
-    pub(super) fn to_send(&mut self, now: f64) -> (Option<ItemOp>, Option<Vec<u8>>) {
+    pub(super) fn sends_now(&mut self, now: f64) -> (Option<ItemOp>, Option<Vec<u8>>) {
         let retry = self.again_due(now) | std::mem::take(&mut self.retry);
         let (op, save) = self.next_send(retry);
         let bytes = if save { self.begin_save() } else { None };
