@@ -195,6 +195,23 @@ def folder(s):
     return f"ada/{name}"
 
 
+def on_screen(s, words, shot):
+    """From the click on: when Drive's message with `words` is first and last on the screen (seconds), and what else was seen."""
+    t0, first, last, seen = time.time(), None, None, None
+    while time.time() - t0 < 60 and (last is None or time.time() - last < 1.5):
+        try:
+            n, drawn = note(s), "message-bar" in targets(s)
+        except Exception:  # the page is on its way to Drive
+            n, drawn = {}, False
+        if drawn and words in str(n.get("text")):
+            last = time.time()
+            if first is None:
+                first, seen = last, n
+                s.shot(shot)
+        s.pg.wait_for_timeout(100)
+    return first and round(first - t0, 1), first and round(last - first, 1), seen
+
+
 def new_file(s, kind, where=""):
     name = s.unique("plan")
     r = s.pg.request.post(s.base + f"/api/new?kind={kind}&name={name}&folder={where}&token=m{time.time_ns()}")
@@ -276,12 +293,12 @@ def others(o, name):
         for fid in (mine, ours):
             s.open(path=f"/?file={fid}&test")
             time.sleep(3)
-            pick(s, "File", "Move to bin", settle=3)
-            s.pg.wait_for_function("window.starsheets", timeout=60000)
+            pick(s, "File", "Move to bin", settle=0)
             what, called = ("shared by itself", file) if fid == mine else ("in a shared folder", together)
-            check(f"{name}: {what}: Drive says it went to the bin, and offers no Undo",
-                  s.wait_for(lambda: f"{called}.xlsx\u201d moved to bin" in str(note(s)["text"]), 8) and not note(s)["undo"] and not note(s)["over it"], note(s))
-            s.shot(f"card639s-{name}-owners-bin")
+            after, stays, seen = on_screen(s, f"{called}.xlsx\u201d moved to bin", f"card639s-{name}-owners-bin-{'own' if fid == mine else 'folder'}")
+            check(f"{name}: {what}: Drive says it went to the bin, and offers no Undo", seen and not seen["undo"] and not seen["over it"], seen)
+            check(f"{name}: {what}: it stays long enough to read (4 s)", stays and stays >= 3.4, f"first seen {after} s after the click, on the screen {stays} s")
+            check(f"{name}: {what}: what ada shared is said after it", s.wait_for(lambda: "with you" in str(s.snapshot("message_bar")), 5), s.snapshot("message_bar"))
             s.need(not listed(s, fid), "it is in ada's bin")
 
 

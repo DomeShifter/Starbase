@@ -554,24 +554,53 @@ fn a_cell_being_typed_in_keeps_its_words_at_the_history_key() {
     assert!(book(&h).contains("half a word"), "{}", book(&h));
 }
 
-/// History stands in the grid's place, so the open cell loses the keyboard; closing it gives it back.
+/// History stands in the grid's place (drawn as web.rs does), so the open cell loses the keyboard; closing it
+/// gives it back.
 #[test]
 fn after_history_typing_goes_on_in_the_cell() {
-    let mut h = on_server(SaveState::Saved);
-    type_text(&mut h, "half a wor");
-    press(&mut h, HISTORY);
-    h.ctx.memory_mut(|m| {
-        if let Some(id) = m.focused() {
-            m.surrender_focus(id);
-        }
-    });
+    use gridcraft_ui_egui::{Services, SheetApp};
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    let mut app = SheetApp::new(session, Services::default());
+    app.ui.sheets_keys = true; // as web.rs
+    let start = (app, shell::Shell::default(), crate::input::Router::default(), crate::versions::History::default());
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_accessibility_check(false).build_ui_state(
+        |ui, (app, shell, keys, history): &mut (SheetApp, shell::Shell, crate::input::Router, crate::versions::History)| {
+            let ctx = ui.ctx().clone();
+            egui_extras::install_image_loaders(&ctx);
+            let focus = ctx.memory(|m| m.focused());
+            app.logic(&ctx);
+            if history.open {
+                return history.over(app, ui);
+            }
+            shell.ui(app, ui);
+            keys.before_grid(&ctx, focus);
+            app.ui(ui);
+            keys.after_grid(&ctx);
+            keys.end_frame(&ctx);
+            if ctx.data_mut(|m| m.remove_temp::<String>(egui::Id::unique("starsheets_files_request"))).as_deref() == Some("versions") {
+                history.show();
+            }
+        },
+        start,
+    );
+    h.run_steps(4);
+    shell::set_save_status(&h.ctx, Some(SaveStatus::new(SaveState::Saved, "")));
     h.run_steps(2);
-    assert!(h.ctx.memory(|m| m.focused()).is_none(), "control: the cell has lost it");
-    crate::versions::back_to_the_cell(&mut h.state_mut().0);
+    h.event(Event::Text("half a wor".into()));
     h.run_steps(3);
-    type_text(&mut h, "d");
-    press(&mut h, "Enter");
-    assert!(book(&h).contains("half a word"), "{}", book(&h));
+    h.input_mut().events.extend(menus::press(HISTORY).unwrap());
+    h.run_steps(4);
+    assert!(h.state().3.open, "the key opens history");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert!(!h.state().3.open, "Escape closes it");
+    h.event(Event::Text("d".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    let book = serde_json::to_string(&*h.state().0.session.active().unwrap().wb).unwrap();
+    assert!(book.contains("half a word"), "{book}");
 }
 
 /// Ctrl+H stays Find and replace's.

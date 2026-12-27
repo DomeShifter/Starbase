@@ -81,14 +81,6 @@ fn take_toast() -> Option<String> {
     None
 }
 
-/// History has closed. A cell that was being typed in when it opened (its key works there) lost the keyboard
-/// while history was in its place: typing goes on where it stopped.
-pub fn back_to_the_cell(app: &mut SheetApp) {
-    if let Some(e) = app.editor.as_mut() {
-        e.request_focus = true;
-    }
-}
-
 impl History {
     /// File › Version history (and the clock beside Share).
     pub fn show(&mut self) {
@@ -132,6 +124,17 @@ impl History {
     pub fn act(&mut self, actions: Vec<vh::Action>) {
         if self.client.act(actions) || !self.client.open {
             self.preview = None;
+        }
+    }
+
+    /// History in the place of `app`. A cell that was being typed in when it opened (its key works there) loses the
+    /// keyboard meanwhile: once history closes, typing goes on where it stopped.
+    pub fn over(&mut self, app: &mut SheetApp, ui: &mut Ui) {
+        self.ui(ui);
+        if !self.open
+            && let Some(e) = app.editor.as_mut()
+        {
+            e.request_focus = true;
         }
     }
 
