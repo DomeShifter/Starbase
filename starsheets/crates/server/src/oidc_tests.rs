@@ -930,6 +930,50 @@ async fn only_single_sign_on_keeps_everyone_but_owners_linked() {
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
+/// Card 689: a new password set by the owner is refused where it couldn't be used, before anything
+/// changes; everywhere else the owner sets it as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_password_is_refused_where_it_could_not_be_used() {
+    for only in [true, false] {
+        let f = provider().await;
+        let mut cfg = config(&f.issuer);
+        cfg.only = only;
+        let app = server(cfg);
+        auth::add(&app.store, "boss", "Boss", "bosspassword").unwrap();
+        for who in ["ann", "olga"] {
+            auth::add(&app.store, who, who, "the old password").unwrap();
+            auth::link(&app.store, who, &f.issuer, &format!("sub-{who}")).unwrap();
+        }
+        auth::set_owner_by_group(&app.store, "olga", true).unwrap();
+        let ann = session(&sign_in(&app, &f, &person("sub-ann", "ann", &[])).await);
+        let boss = send(&app, "POST", "/api/login", "", json!({"username": "boss", "password": "bosspassword"})).await.cookie(crate::COOKIE).unwrap();
+        let hash = |who: &str| auth::login_hash(&app.store, who).map(|(_, h)| h);
+        let before = hash("ann");
+        assert!(before.is_some());
+        let g = send(&app, "POST", "/api/users/password", &boss, json!({"username": "ann", "password": "a brand new one"})).await;
+        if only {
+            assert_eq!(g.status, 400, "{:?}", g.json);
+            assert!(g.json["error"].as_str().unwrap().contains("ann's account must stay linked"), "{:?}", g.json);
+            assert_eq!(hash("ann"), before, "the password is the old one");
+            assert!(auth::is_linked(&app.store, "ann"), "the link stays");
+            assert_eq!(me(&app, &ann).await["user"]["username"], "ann", "and she stays signed in");
+        } else {
+            assert_eq!(g.status, 200, "{:?}", g.json);
+            assert_ne!(hash("ann"), before);
+            assert!(!auth::is_linked(&app.store, "ann"));
+        }
+        // An owner may sign in with a password on both servers.
+        let g = send(&app, "POST", "/api/users/password", &boss, json!({"username": "olga", "password": "a brand new one"})).await;
+        assert_eq!(g.status, 200, "only={only}: {:?}", g.json);
+        let g = send(&app, "POST", "/api/login", "", json!({"username": "olga", "password": "a brand new one"})).await;
+        assert_eq!(g.status, 200, "only={only}: {:?}", g.json);
+        // Nobody of that name: the answer it always had.
+        let g = send(&app, "POST", "/api/users/password", &boss, json!({"username": "nobody", "password": "a brand new one"})).await;
+        assert_eq!((g.status, g.json["error"].as_str()), (400, Some("No such person.")), "only={only}");
+        let _ = std::fs::remove_dir_all(&app.store.root);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn people_shows_the_provider_and_what_it_calls_each_person() {
     let f = provider().await;
