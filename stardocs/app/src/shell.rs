@@ -2132,6 +2132,13 @@ impl Shell {
         begun
     }
 
+    /// The page took in a colleague's comments; `before`: those there were till then. None of them was begun here, not
+    /// even an empty one, so what stands in the place of Comments stays, with what is half typed in it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn comments_came(&mut self, app: &WordApp, before: &std::collections::BTreeSet<u32>) {
+        self.comments_seen.2.extend(app.session.doc.comments.keys().filter(|id| !before.contains(id)));
+    }
+
     /// The Spelling and grammar panel: opened by its menu row, its button and F7. True in the frame in which
     /// it takes the keyboard back from a window that closed.
     fn spelling(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) -> bool {
