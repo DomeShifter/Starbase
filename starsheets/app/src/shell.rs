@@ -1668,7 +1668,8 @@ pub fn run_entry(app: &mut SheetApp, ctx: &egui::Context, id: &str) {
 /// `run_entry` with the parameters a menu entry carries (Freeze 2 rows, Sort sheet Z to A…).
 pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params: serde_json::Value) {
     // Print and the downloads would hand out the empty spreadsheet that stands there (card 648). Opening one is
-    // no matter of the file that isn't there.
+    // no matter of the file that isn't there. The desktop program opens no file by its address.
+    #[cfg(any(target_arch = "wasm32", test))]
     if id.starts_with("file.") && !matches!(id, "file.open" | "file.new") && crate::notopen::stands_in(ctx) {
         return crate::arrived::say(app, "Not open", crate::notopen::NOT_OPEN.into(), None);
     }
