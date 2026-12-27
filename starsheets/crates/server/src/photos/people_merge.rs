@@ -6,7 +6,9 @@
 //!   (people `p..`, groups `g..`, loose faces `f..`) into `into`, as ONE merge, all or nothing.
 //!   When `into` is a group and one of `ids` is a person, the person is kept (the named one
 //!   wins). Every entry must be one the caller may see. Answers `{"person", "merge",
-//!   "pictures"}`: the person kept, the merge record (for undo) and its picture count.
+//!   "pictures", "left", "theirs"}`: the person kept, the merge record (for undo), its picture count
+//!   and (both numbers) how many entries stayed apart because another account calls them something
+//!   else than the kept person; 409 when that leaves nothing to join.
 //!   `/ID/merge {"into"}` and a "Same person?" yes go the same way and are undone the same way.
 //! - `POST /api/photos/people/merges/ID/undo`: undoes merge ID when it is the caller's latest
 //!   one not undone. 404 for another account's (or none), 409 "Can't undo: …" when there is a
@@ -26,6 +28,9 @@ use serde_json::{Value, json};
 use super::faces::{self, Undo, Who};
 use super::people::{Answer, card, entries, faces_in, faces_of, svc, user, visible, who_of};
 use crate::{App, auth, error};
+
+/// Nothing was joined (others.rs). It names nobody and no name.
+pub(super) const TWO: &str = "Someone else has named these as two people.";
 
 /// The most entries merged in one go.
 const MAX_MERGE: usize = 500;
@@ -60,11 +65,12 @@ pub fn merge(a: &App, me: Option<auth::User>, b: &Value) -> Answer {
     for w in froms.iter().chain([&into]) {
         faces_in(a, &s, &me, &vis, *w)?;
     }
-    let (p, m) = s.with_db(|ix| faces::merge_many(ix, user(&me), &froms, into)).map_err(|_| error(500, "couldn't save"))?;
+    let m = s.with_db(|ix| faces::merge_told(ix, user(&me), &froms, into)).map_err(|_| error(500, "couldn't save"))?;
+    let Some(faces::Merged { person: p, record, apart }) = m else { return Err(error(409, TWO)) };
     poke(&s);
     let mine = faces_in(a, &s, &me, &vis, Who::Person(p))?;
     let pics: HashSet<&String> = mine.iter().filter_map(|f| vis.get(&f.thumb)).flatten().map(|v| &v.0).collect();
-    Ok(json!({"person": Who::Person(p).key(), "merge": m, "pictures": pics.len()}))
+    Ok(json!({"person": Who::Person(p).key(), "merge": record, "pictures": pics.len(), "left": apart, "theirs": apart}))
 }
 
 pub fn undo(a: &App, me: Option<auth::User>, id: &str) -> Answer {

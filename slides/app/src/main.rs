@@ -6,8 +6,6 @@
 //!
 //! - Opened from the Starbase home screen (`?file=<id>`, or `?new=1&folder=<folder>`), the
 //!   presentation is read from and saved to the Starbase server as a .pptx (`server`).
-//! - `?host=parent` (inside a same-origin `<iframe>`) or `data-host="page"` on the canvas: the
-//!   page keeps the files instead (`host`, DeckCraft's bridge), `&author=` names the user.
 //! - Otherwise a new presentation (`?sample`: DeckCraft's sample deck); saves download.
 //! - `?test` puts the test hook `window.starslides` on the page (`testhook`); DeckCraft's own
 //!   `window.deckcraft` page API is always there (`api`).
@@ -22,6 +20,7 @@
 mod comment_window;
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
+mod find;
 mod fonts;
 mod icons;
 mod menu_keys;
@@ -86,6 +85,8 @@ mod serverfile;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod about_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod capitals_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod comment_window_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
@@ -111,6 +112,8 @@ mod savequeue_tests;
 mod shell_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod toolbar_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod word_menu_tests;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

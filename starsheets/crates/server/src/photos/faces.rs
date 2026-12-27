@@ -412,6 +412,8 @@ pub struct Face {
     pub suggest: Option<i64>,
     /// `faces.hidden` (0 or 2 shown, [`IGNORED`], [`NOT_FACE`]).
     pub state: i64,
+    /// How large it is in its picture (pixels).
+    pub px: f32,
 }
 
 fn conn(ix: &Index) -> &Connection {
@@ -536,6 +538,53 @@ struct Left {
     decided: bool,
 }
 
+const LEFT: &str = "SELECT id, emb, person, hidden, fk, auto, thumb = ?3, x, y, w, h,
+    person IS NOT NULL OR hidden IN (3, 4) OR id IN (SELECT face FROM face_not), thumb FROM faces WHERE model = ?2";
+
+fn left_row(r: &rusqlite::Row) -> rusqlite::Result<Left> {
+    let place = [r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?];
+    Ok(Left {
+        id: r.get(0)?,
+        emb: blob_to_emb(&r.get::<_, Vec<u8>>(1)?),
+        person: r.get(2)?,
+        hidden: r.get(3)?,
+        fk: r.get(4)?,
+        auto: r.get(5)?,
+        place: r.get::<_, bool>(6)?.then_some(place),
+        decided: r.get(11)?,
+    })
+}
+
+/// The picture `hash` has the key `thumb` now, and another account still has it at an earlier key (only
+/// one of the two edited theirs). What was decided about its faces there stays there, and counts here
+/// too: for each face of `found` the one to copy from, one with somebody first. Shared drives are nobody's
+/// own, and without a sign-in there are no accounts.
+fn decided_elsewhere(c: &Connection, hash: &str, model: &str, thumb: &str, found: &[Found]) -> rusqlite::Result<Vec<Option<Left>>> {
+    let mut st = c.prepare_cached(&format!(
+        "{LEFT} AND hash = ?1 AND thumb != ?3 AND EXISTS (SELECT 1 FROM person_names WHERE user != '')
+         AND EXISTS (SELECT 1 FROM photos o JOIN photos m WHERE COALESCE(o.thumb, o.hash) = +faces.thumb AND COALESCE(m.thumb, m.hash) = ?3
+           AND substr(o.path, 1, instr(o.path, '/')) != substr(m.path, 1, instr(m.path, '/')) AND substr(o.path, 1, 1) != '+' AND substr(m.path, 1, 1) != '+')"
+    ))?;
+    let mut at: std::collections::BTreeMap<String, Vec<Left>> = Default::default();
+    for r in st.query_map(params![hash, model, thumb], |r| Ok((r.get(12)?, left_row(r)?)))? {
+        let (key, l) = r?;
+        at.entry(key).or_default().push(l);
+    }
+    let mut out: Vec<Option<Left>> = found.iter().map(|_| None).collect();
+    for left in at.into_values() {
+        let same = same_as(&left, found, thresholds(model).auto);
+        let mut left: Vec<Option<Left>> = left.into_iter().map(Some).collect();
+        for (out, i) in out.iter_mut().zip(same) {
+            let new = i.and_then(|i| left[i].take()).filter(|l| l.decided);
+            let rank = |l: &Option<Left>| l.as_ref().map(|l| (l.person.is_some(), l.auto == 0));
+            if rank(&new) > rank(out) {
+                *out = new;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Which face of `left` each face of `found` is, each at most once. In the same picture the face
 /// in the same place is the same face (when it is like it at all). The others go by likeness, the most alike pair first over
 /// all pairs: a face nobody named that is there again is itself, and never takes the name of one
@@ -586,29 +635,20 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
             // what was decided meanwhile is with the faces of the key it leaves now.
             super::same_faces::look_again(c, model, h, thumb)?;
         }
-        let mut st = c.prepare(
-            "SELECT id, emb, person, hidden, fk, auto, thumb = ?3, x, y, w, h, person IS NOT NULL OR hidden IN (3, 4) OR id IN (SELECT face FROM face_not)
-             FROM faces WHERE model = ?2
-             AND (thumb = ?3 OR hash = ?1 AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb))",
-        )?;
-        let left: Vec<Left> = st
-            .query_map(params![hash, model, thumb], |r| {
-                let place = [r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?];
-                Ok(Left {
-                    id: r.get(0)?,
-                    emb: blob_to_emb(&r.get::<_, Vec<u8>>(1)?),
-                    person: r.get(2)?,
-                    hidden: r.get(3)?,
-                    fk: r.get(4)?,
-                    auto: r.get(5)?,
-                    place: r.get::<_, bool>(6)?.then_some(place),
-                    decided: r.get(11)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut st = c.prepare(&format!(
+            "{LEFT} AND (thumb = ?3 OR hash = ?1 AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb))"
+        ))?;
+        let left: Vec<Left> = st.query_map(params![hash, model, thumb], left_row)?.collect::<rusqlite::Result<_>>()?;
+        let copies = match &hash {
+            Some(h) => decided_elsewhere(c, h, model, thumb, faces)?,
+            None => Vec::new(),
+        };
+        let mut copied = Vec::new();
         let same = same_as(&left, faces, thresholds(model).auto);
-        for (f, same) in faces.iter().zip(&same) {
+        for (n, (f, same)) in faces.iter().zip(&same).enumerate() {
             let inherit = same.map(|i| &left[i]);
+            // What was decided about this picture itself goes first.
+            let copy = copies.get(n).and_then(Option::as_ref).filter(|_| !inherit.is_some_and(|l| l.decided));
             let bx = [f.x, f.y, f.w, f.h];
             let hidden = marked
                 .iter()
@@ -616,7 +656,7 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
                 .max_by(|a, b| overlap(a.0, bx).total_cmp(&overlap(b.0, bx)))
                 .map_or(0, |m| m.1);
             // A guess stays a guess: only a face given by hand is an example for new ones.
-            let (person, hidden, auto) = match inherit {
+            let (person, hidden, auto) = match copy.or(inherit) {
                 Some(l) if l.decided => (l.person, if hidden == 0 { l.hidden } else { hidden }, l.auto),
                 // Taken out of its group (2) is an answer too.
                 Some(l) => (None, if hidden == 0 { l.hidden } else { hidden }, 0),
@@ -628,6 +668,14 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
             )?;
             let id = c.last_insert_rowid();
             super::same_faces::came(c, id, late)?;
+            if let Some(l) = copy {
+                c.execute(
+                    "INSERT OR REPLACE INTO face_confirmed(face, person) SELECT ?1, person FROM face_confirmed WHERE face = ?2",
+                    params![id, l.id],
+                )?;
+                c.execute("INSERT OR IGNORE INTO face_not(face, person) SELECT ?1, person FROM face_not WHERE face = ?2", params![id, l.id])?;
+                copied.push(id);
+            }
             if let Some(l) = inherit {
                 // Its decisions follow it: the old face's line identity now means this face.
                 if let Some(old) = &l.fk {
@@ -652,6 +700,7 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
         }
         // Choices from the decisions file waiting for these faces are theirs now (card 332).
         super::decisions_apply::arrived(c, thumb)?; // s6b3-keep
+        decisions_ix::note_faces(c, &copied, "")?;
         c.execute("INSERT OR REPLACE INTO faces_done(thumb, model, detect) VALUES(?1, ?2, ?3)", params![thumb, model, DETECT_VERSION])?;
         Ok(())
     })();
@@ -718,7 +767,7 @@ pub fn add_new(ix: &Index, thumb: &str, model: &str, found: &[Found]) -> rusqlit
     r
 }
 
-const FACE_COLS: &str = "id, thumb, x, y, w, h, person, grp, suggest, hidden";
+const FACE_COLS: &str = "id, thumb, x, y, w, h, person, grp, suggest, hidden, px";
 
 fn face_row(r: &rusqlite::Row) -> rusqlite::Result<Face> {
     Ok(Face {
@@ -729,6 +778,7 @@ fn face_row(r: &rusqlite::Row) -> rusqlite::Result<Face> {
         grp: r.get(7)?,
         suggest: r.get(8)?,
         state: r.get(9)?,
+        px: r.get(10)?,
     })
 }
 
@@ -950,6 +1000,11 @@ pub struct Kept {
     /// refused). None: nobody asked, or a version before card 666 undid it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stayed: Option<HashSet<i64>>,
+    /// Which other accounts had named the people the faces went to, right after it (person, account):
+    /// Undo leaves a face with somebody that another account named since (others.rs). None: a record
+    /// from before this was noted, or made without a sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Vec<(i64, String)>>,
     /// Each moved face's decision before the merge (for its line; not stored in the record).
     #[serde(skip)]
     pub before: Vec<(i64, serde_json::Value)>,
@@ -1058,7 +1113,8 @@ pub(super) fn atomic<T>(ix: &Index, name: &str, f: impl FnOnce() -> rusqlite::Re
 
 /// Writes the record of an answer (in its savepoint), which only offers faces from then on. Returns
 /// its id.
-pub(super) fn record(c: &Connection, user: &str, p: i64, k: &Kept) -> rusqlite::Result<i64> {
+pub(super) fn record(c: &Connection, user: &str, p: i64, k: &mut Kept) -> rusqlite::Result<i64> {
+    k.others = super::others::at_record(c, user, p, k)?;
     super::same_faces::answered(c)?;
     c.execute("INSERT INTO merges(at, user, person, kept) VALUES(?1, ?2, ?3, ?4)", params![now(), user, p, kept_json(k)?])?;
     Ok(c.last_insert_rowid())
@@ -1105,11 +1161,20 @@ pub(super) fn record_noted(c: &Connection, user: &str, p: i64, k: &mut Kept) -> 
     Ok(m)
 }
 
+/// What a merge did: the person kept, its record, and how many entries were left apart.
+#[derive(Debug)]
+pub struct Merged {
+    pub person: i64,
+    pub record: i64,
+    pub apart: usize,
+}
+
 /// Puts every face of each of `froms` with `into`, as one change made by `user` (kept in
 /// `merges`, all or nothing). When `into` is a group and one of `froms` is a person, that
-/// person is kept instead (the named one wins); a group kept becomes a person. Returns the
-/// person and the merge record.
-pub fn merge_many(ix: &Index, user: &str, froms: &[Who], into: Who) -> rusqlite::Result<(i64, i64)> {
+/// person is kept instead (the named one wins); a group kept becomes a person. A person that
+/// another account calls something else than the kept one is left out ([`super::others::both_named`]);
+/// None when that leaves nothing to join.
+pub fn merge_told(ix: &Index, user: &str, froms: &[Who], into: Who) -> rusqlite::Result<Option<Merged>> {
     let mut all: Vec<Who> = vec![into];
     for &w in froms {
         if !all.contains(&w) {
@@ -1126,15 +1191,30 @@ pub fn merge_many(ix: &Index, user: &str, froms: &[Who], into: Who) -> rusqlite:
     }
     atomic(ix, "merge", || {
         let mut k = Kept::default();
-        let mut target = all[0];
+        let (mut target, mut apart) = (all[0], 0);
         for &from in &all[1..] {
-            if from != target {
+            if let (Who::Person(a), Who::Person(b)) = (from, target)
+                && a != b
+                && super::others::both_named(conn(ix), user, a, b)?
+            {
+                apart += 1;
+            } else if from != target {
                 target = Who::Person(merge_step(ix, &mut k, from, target, false)?);
             }
         }
-        let Who::Person(p) = target else { return Err(rusqlite::Error::QueryReturnedNoRows) };
-        Ok((p, record_noted(conn(ix), user, p, &mut k)?)) // s3-merge
+        if apart == all.len() - 1 {
+            return Ok(None);
+        }
+        let Who::Person(person) = target else { return Err(rusqlite::Error::QueryReturnedNoRows) };
+        let record = record_noted(conn(ix), user, person, &mut k)?; // s3-merge
+        Ok(Some(Merged { person, record, apart }))
     })
+}
+
+/// [`merge_told`] as (person, record), an error when nothing was joined (tests).
+#[cfg(test)]
+pub fn merge_many(ix: &Index, user: &str, froms: &[Who], into: Who) -> rusqlite::Result<(i64, i64)> {
+    merge_told(ix, user, froms, into)?.map(|m| (m.person, m.record)).ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
 
 /// [`merge_many`] of one, without an account (tests). Returns the person.
@@ -1207,7 +1287,7 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
     let k = self::kept(&kept)?;
     if let Some(fix) = &k.fix {
         return atomic(ix, "undo", || {
-            let n = super::people_record::undo(c, user, id, fix)?; // s3-undo
+            let n = super::people_record::undo(c, user, id, fix, k.others.as_deref())?; // s3-undo
             Ok((if n.back == 0 { Undo::Changed } else { Undo::Done(p) }, n))
         });
     }
@@ -1225,7 +1305,8 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
             return none(Undo::Changed);
         }
         confirmed_table(c)?;
-        let since = super::people_record::changed_since(c, id)?;
+        let mut since = super::people_record::changed_since(c, id)?;
+        since.extend(super::others::named_since(c, user, k.others.as_deref(), k.faces.iter().map(|f| f.0))?);
         let hand: Vec<(i64, i64)> = k.faces.iter().filter(|f| f.2 == 0).filter_map(|f| Some((f.0, f.1?))).collect();
         let nobodys = super::people_record::unfounded(c, id, &hand)?;
         let guesses: Vec<(i64, i64)> = k.faces.iter().filter(|f| f.2 != 0).filter_map(|f| Some((f.0, f.1?))).collect();
@@ -1257,11 +1338,13 @@ pub fn undo_told(ix: &Index, user: &str, id: i64) -> rusqlite::Result<(Undo, Und
         for (pid, n, created) in &k.people {
             c.execute("INSERT OR IGNORE INTO people(id, name, created) VALUES(?1, ?2, ?3)", params![pid, n, created])?;
         }
-        for (pid, u, n) in &k.names {
+        for (pid, u, n) in &super::others::names_back(c, user, p, &k)? {
             c.execute("INSERT OR IGNORE INTO person_names(person, user, name) VALUES(?1, ?2, ?3)", params![pid, u, n])?;
         }
         for u in &k.took {
-            c.execute("DELETE FROM person_names WHERE person = ?1 AND user = ?2", params![p, u])?;
+            if !super::others::still_named(c, user, u, p, stayed.iter().chain(&since))? {
+                c.execute("DELETE FROM person_names WHERE person = ?1 AND user = ?2", params![p, u])?;
+            }
         }
         for (face, old, moved) in &k.face_not {
             c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![face, old])?;

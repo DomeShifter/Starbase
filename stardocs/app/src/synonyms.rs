@@ -314,7 +314,9 @@ impl Synonyms {
             self.open = None;
         }
         let bar = message_bar::show_editor(ctx);
-        for (name, r) in [("message-bar", bar.bar), ("message-bar:action", bar.action), ("message-bar:close", bar.close)] {
+        for (name, r) in
+            [("message-bar", bar.bar), ("message-bar:action", bar.action), ("message-bar:second", bar.second), ("message-bar:close", bar.close)]
+        {
             if let Some(r) = r {
                 crate::shell::target(ctx, name, r);
             }

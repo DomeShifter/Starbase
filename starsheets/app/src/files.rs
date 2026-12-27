@@ -344,12 +344,13 @@ impl Files {
                 Some(SaveStatus::new(SaveState::Offline, "Not saved: offline"))
             }
             None => self.absent.as_ref().and_then(Absent::status).or_else(|| {
-                crate::shell::file_status(
+                let own = crate::shell::file_status(
                     !self.status.is_empty(),
                     self.error.as_deref(),
                     unsaved,
                     self.link.as_ref().is_some_and(|l| app.session.active().is_some_and(|d| d.uid == l.doc)),
-                )
+                );
+                crate::liveline::own_line(crate::liveline::cut_on_opening(&app.session), own)
             }),
         };
         crate::shell::set_save_status(ctx, status);
@@ -483,7 +484,7 @@ impl Files {
             }
             "versions" => {
                 if self.link.is_some() {
-                    self.history.show();
+                    self.history.show(ctx);
                 } else {
                     app.message = Some(("Version history".into(), "This spreadsheet has no saved versions yet.".into()));
                 }
@@ -661,7 +662,7 @@ impl Files {
                         let (saved, by) = last_save(last);
                         self.link = Some(Link { doc, id, name, version, folder, saved, by });
                         self.absent = None;
-                        app.session.read_only = false;
+                        app.session.read_only = crate::liveline::cut_on_opening(&app.session);
                         self.restore = Some(doc);
                         app.after_engine();
                     }
@@ -1043,10 +1044,20 @@ impl Files {
         if let Some(p) = self.history.preview.as_mut() {
             p.logic(ui.ctx());
         }
-        self.history.ui(ui);
+        self.history.over(app, ui);
         for ask in self.history.take_reqs() {
             self.history_ask(app, ui.ctx(), ask);
         }
+    }
+
+    /// The page is back in history's place: before anything reads the keys.
+    pub fn history_paste(&self, ctx: &egui::Context) {
+        self.history.page_paste(ctx);
+    }
+
+    /// The page is back in history's place: before the cells read the keys.
+    pub fn history_keys(&mut self, ctx: &egui::Context) {
+        self.history.page_keys(ctx);
     }
 
     /// "Restored … Undo" on the page after a restore, and what its Undo asks for.

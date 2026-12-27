@@ -85,6 +85,8 @@ struct Found {
     hidden: usize,
     /// "This sheet" has none: so many are on the others that aren't hidden.
     others: usize,
+    /// ... but the other sheets aren't counted yet, since then: that can mean reading every cell.
+    elsewhere: Option<f64>,
     /// The words or the range can't be read.
     error: Option<String>,
 }
@@ -304,7 +306,7 @@ impl FindReplace {
         }
     }
 
-    /// Closes the strip (another file, version history); the words stay for the next time.
+    /// Closes the strip (another file); the words stay for the next time.
     pub fn close(&mut self, ctx: &egui::Context) {
         if self.strip.open {
             self.strip.close(ctx);
@@ -384,6 +386,7 @@ impl FindReplace {
             self.shown = None;
         }
         self.count(app, &ctx, asked.step != 0);
+        self.count_elsewhere(app, &ctx);
         if self.done.as_mut().is_some_and(|d| !d.stands(app)) {
             self.done = None;
         }
@@ -518,7 +521,10 @@ impl FindReplace {
                 return;
             }
         }
-        let (mut cells, mut hidden, mut others, mut error) = (vec![], 0, 0, None);
+        let (mut cells, mut error) = (vec![], None);
+        // What was counted elsewhere stands until it is counted again.
+        let was = self.found.as_ref().filter(|_| before == Some((true, true)) && self.scope == 0);
+        let (mut hidden, mut others) = was.map_or((0, 0), |f| (f.hidden, f.others));
         match Matcher::new(self).and_then(|m| Ok((m, self.cells(app)?))) {
             Ok((m, all)) if !self.strip.find.is_empty() => {
                 for (s, c) in all {
@@ -527,19 +533,18 @@ impl FindReplace {
                     }
                     if d.wb.sheets[s].visibility == Visibility::Visible { cells.push((s, c)) } else { hidden += 1 }
                 }
-                // None on this sheet: are there any elsewhere?
-                if self.scope == 0 && cells.is_empty() {
-                    for (s, sh) in d.wb.sheets.iter().enumerate().filter(|(s, _)| *s != active) {
-                        let n = sh.cells.iter().filter(|(c, _)| self.decide(&d.wb, s, *c, &m) != Judged::Nothing).count();
-                        if sh.visibility == Visibility::Visible { others += n } else { hidden += n }
-                    }
-                }
             }
             Ok(_) => {}
             Err(e) => error = Some(e),
         }
         cells.sort_by_key(|(s, c)| (*s, c.row, c.col));
-        self.found = Some(Found { wish, sheet, of: WorkbookMark::of(d), stale: None, cells, hidden, others, error });
+        // None on this sheet: are there any elsewhere?
+        let ask = self.scope == 0 && cells.is_empty() && error.is_none() && !self.strip.find.is_empty();
+        if self.scope == 0 && !ask {
+            (hidden, others) = (0, 0);
+        }
+        let elsewhere = ask.then(|| ctx.input(|i| i.time));
+        self.found = Some(Found { wish, sheet, of: WorkbookMark::of(d), stale: None, cells, hidden, others, elsewhere, error });
         match before {
             // An edit: the match is still shown while it holds the same.
             Some((true, true)) => {
@@ -556,6 +561,24 @@ impl FindReplace {
                     self.show(app, at);
                 }
             }
+        }
+    }
+
+    /// Counts the other sheets when this one has none, once the typing pauses.
+    fn count_elsewhere(&mut self, app: &SheetApp, ctx: &egui::Context) {
+        let Some(since) = self.found.as_ref().and_then(|f| f.elsewhere) else { return };
+        let left = PAUSE - (ctx.input(|i| i.time) - since);
+        if left > 0.0 {
+            return ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        let (Some(d), Ok(m)) = (app.session.active(), Matcher::new(self)) else { return };
+        let (mut hidden, mut others) = (0, 0);
+        for (s, sh) in d.wb.sheets.iter().enumerate().filter(|(s, _)| *s != d.wb.active_sheet()) {
+            let n = sh.cells.iter().filter(|(c, _)| self.decide(&d.wb, s, *c, &m) != Judged::Nothing).count();
+            if sh.visibility == Visibility::Visible { others += n } else { hidden += n }
+        }
+        if let Some(f) = &mut self.found {
+            (f.hidden, f.others, f.elsewhere) = (hidden, others, None);
         }
     }
 

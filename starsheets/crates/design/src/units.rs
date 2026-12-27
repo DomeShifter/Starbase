@@ -55,12 +55,17 @@ fn theirs(owner: Option<&str>, page: Option<&str>) -> bool {
     owner.is_some() && (page.is_none() || owner == page)
 }
 
-fn keep(to: Units) -> bool {
+/// Whether the account answered, and is the one this page was loaded for.
+pub(crate) fn pages_own_account() -> bool {
     #[cfg(target_arch = "wasm32")]
     let page = crate::page_person::current();
     #[cfg(not(target_arch = "wasm32"))]
     let page: Option<String> = None;
-    theirs(settings_sync::owner().as_deref(), page.as_deref()) && settings_sync::set(NAME, to.word().into()).is_ok()
+    theirs(settings_sync::owner().as_deref(), page.as_deref())
+}
+
+fn keep(to: Units) -> bool {
+    pages_own_account() && settings_sync::set(NAME, to.word().into()).is_ok()
 }
 
 /// The choice in use. Before the account answers: one made on this page, else the browser's copy.

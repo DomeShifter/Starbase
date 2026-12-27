@@ -39,7 +39,12 @@ impl World {
         std::fs::read(self.store().full(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
     }
     fn id(&self, path: &str) -> String {
-        self.store().synced_index().unwrap().into_iter().find(|(_, p)| p == path).unwrap_or_else(|| panic!("no {path}")).0
+        self.scan().into_iter().find(|(_, p)| p == path).unwrap_or_else(|| panic!("no {path}")).0
+    }
+    /// A look at the disk, under the store lock as the server takes it: Photos looks in the background too.
+    fn scan(&self) -> std::collections::BTreeMap<String, String> {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.store().synced_index().unwrap().into_iter().collect()
     }
     fn ids(&self, paths: &[&str]) -> Vec<String> {
         paths.iter().map(|p| self.id(p)).collect()
@@ -50,7 +55,11 @@ impl World {
         sharing::set(self.store(), item, &sharing::Share { people, link, ..Default::default() }).unwrap();
     }
     fn share_folder(&self, path: &str, people: &[(&str, Role)], link: Role) {
-        let id = self.store().synced_folders().unwrap().into_iter().find(|(_, p)| p == path).unwrap().0;
+        let folders = {
+            let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            self.store().synced_folders().unwrap()
+        };
+        let id = folders.into_iter().find(|(_, p)| p == path).unwrap().0;
         self.share(Item::Folder(&id), people, link);
     }
     async fn ask(&self, who: &str, method: &str, uri: &str, body: Value) -> Got {
@@ -130,7 +139,7 @@ async fn world(name: &str) -> World {
     w.put("ann/Albums/in_album.jpg", &picture(20));
     w.put("ann/Link/by_link.jpg", &picture(21));
     w.put("bob/Copies/keep.txt", b"keep");
-    w.store().synced_index().unwrap();
+    w.scan();
     w.share_folder("ann/Trip", &[("bob", Role::View)], Role::None);
     w.share_folder("ann/Link", &[], Role::View);
     w.share(Item::File(&w.id("ann/One/single.jpg")), &[("bob", Role::View)], Role::None);
@@ -161,7 +170,7 @@ async fn copies_are_bobs_own_and_the_originals_stay_as_they_were() {
     w.put("ann/Trip/a.jpg.xmp", b"<x:xmpmeta>edits</x:xmpmeta>");
     let team = w.ok("ann", "POST", "/api/drives", json!({"name": "Team"})).await["id"].as_str().unwrap().to_string();
     w.put(&format!("+{team}/team.jpg"), &picture(30));
-    w.store().synced_index().unwrap();
+    w.scan();
     let version = w.ok("ann", "GET", &format!("/api/drives/{team}"), Value::Null).await["version"].clone();
     let members = json!({"members": [["ann", "manager"], ["bob", "viewer"]], "version": version});
     w.ok("ann", "PUT", &format!("/api/drives/{team}/members"), members).await;
@@ -208,7 +217,7 @@ async fn what_bob_may_not_have_is_refused_one_by_one() {
     let w = world("refused").await;
     w.put("bob/Mine/own.jpg", &picture(40));
     w.put("bob/Mine/hidden.jpg", &picture(41));
-    w.store().synced_index().unwrap();
+    w.scan();
     w.ok("bob", "POST", "/api/photos/enable?folder=bob/Mine", json!({})).await;
     assert_eq!(w.ok("bob", "POST", "/api/photos/locked/add", json!({"files": [w.id("bob/Mine/hidden.jpg")]})).await["changed"], 1);
     let album = w.ok("ann", "POST", "/api/photos/albums", json!({"name": "Best", "files": [w.id("ann/Albums/in_album.jpg")]})).await;
@@ -229,7 +238,7 @@ async fn what_bob_may_not_have_is_refused_one_by_one() {
     // Owning the server is no right to a copy, and neither is a signed-in account.
     for who in ["boss", "cem"] {
         w.put(&format!("{who}/In/x.txt"), b"x");
-        w.store().synced_index().unwrap();
+        w.scan();
         let ids = w.ids(&["ann/ZZSECRETup/private.jpg", "ann/Trip/a.jpg", "ann/Link/by_link.jpg"]);
         let job = w.started(who, &format!("{who}/In"), &ids).await;
         let v = w.ended(who, &job).await;
@@ -244,7 +253,7 @@ async fn the_copies_go_to_a_folder_of_ones_own_only() {
     let w = world("target").await;
     let team = w.ok("bob", "POST", "/api/drives", json!({"name": "Team"})).await["id"].as_str().unwrap().to_string();
     w.put("cem/For/x.txt", b"x");
-    w.store().synced_index().unwrap();
+    w.scan();
     w.share_folder("cem/For", &[("bob", Role::Edit)], Role::None);
     let ids = w.ids(&["ann/Trip/a.jpg"]);
     let mut said = std::collections::BTreeSet::new();
@@ -288,7 +297,7 @@ async fn a_picture_put_at_the_old_name_is_not_what_was_shared() {
         let r = v["results"].as_array().unwrap().iter().find(|r| r["id"] == json!(ids[1])).unwrap_or_else(|| panic!("{second}: {v}"));
         assert_eq!(w.bytes(&format!("bob/Copies/{}", r["name"].as_str().unwrap())), good, "{second}");
         w.no_stage();
-        w.store().synced_index().unwrap();
+        w.scan();
     }
 }
 
@@ -355,7 +364,7 @@ async fn a_locked_twin_is_not_mentioned() {
     let w = world("twin").await;
     w.put("bob/Copies/ZZSECRETtwin.jpg", &w.bytes("ann/Trip/a.jpg"));
     w.put("ann/Trip/c.jpg", &w.bytes("ann/Trip/b.jpg"));
-    w.store().synced_index().unwrap();
+    w.scan();
     assert_eq!(w.ok("bob", "POST", "/api/photos/locked/add", json!({"files": [w.id("bob/Copies/ZZSECRETtwin.jpg")]})).await["changed"], 1);
     let ids = w.ids(&["ann/Trip/a.jpg", "ann/Trip/b.jpg", "ann/Trip/c.jpg"]);
     let v = w.copied(&ids).await;
@@ -383,7 +392,7 @@ async fn two_equal_jobs_make_one_copy_each() {
 async fn cancel_leaves_no_half_file_and_no_question() {
     let w = world("cancel").await;
     w.put("bob/Copies/same.jpg", &w.bytes("ann/One/single.jpg"));
-    w.store().synced_index().unwrap();
+    w.scan();
     let ids = w.ids(&["ann/One/single.jpg", "ann/Trip/a.jpg", "ann/Trip/b.jpg"]);
     let job = w.held(&ids).await;
     assert_eq!(w.status("bob", &job).await["state"], "running");
@@ -404,7 +413,7 @@ async fn the_copies_follow_the_folder_that_was_chosen() {
     let job = w.held(&ids).await;
     w.ok("bob", "POST", "/api/folders/rename?path=bob/Copies&name=Kept", Value::Null).await;
     w.put("bob/Copies/other.txt", b"another folder");
-    w.store().synced_index().unwrap();
+    w.scan();
     job_test::resume_job(&job);
     let v = w.ended("bob", &job).await;
     assert_eq!(v["copied"], 2, "{v}");
@@ -446,7 +455,7 @@ async fn a_drive_that_cant_be_read_is_not_no_access() {
     let mut stopped = 0;
     for ok in 0..12 {
         let _ = std::fs::remove_file(w.store().full("bob/Copies/team.jpg"));
-        w.store().synced_index().unwrap();
+        w.scan();
         let job = w.held(&ids).await;
         crate::store::fail_read_anywhere(&record, ok);
         job_test::resume_job(&job);

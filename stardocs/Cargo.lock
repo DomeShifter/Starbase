@@ -1126,15 +1126,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "craft-web-host"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=fd5e2feff6ea25bed371a99cc732b3968d621505#fd5e2feff6ea25bed371a99cc732b3968d621505"
-dependencies = [
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "craft-window"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=92d392cff132eaf53e13afff77f38b5c11b73aa0#92d392cff132eaf53e13afff77f38b5c11b73aa0"
@@ -4891,15 +4882,18 @@ version = "0.18.1"
 dependencies = [
  "chrono",
  "craft-web-api",
- "craft-web-host",
  "eframe",
  "egui",
  "egui_extras",
  "egui_kittest",
+ "hayro-cmap",
+ "hayro-interpret",
+ "hayro-syntax",
  "image",
  "js-sys",
  "kurbo 0.13.1",
  "log",
+ "miniz_oxide 0.9.1",
  "pollster 1.0.1",
  "quick-xml 0.41.0",
  "rfd",

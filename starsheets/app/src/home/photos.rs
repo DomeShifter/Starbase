@@ -408,6 +408,8 @@ pub(super) enum Got {
     Changed,
     /// A person changed (people.rs): what the opened one is called now.
     PersonIs(Option<String>),
+    /// The same, and how many faces were left alone because another account named them.
+    OthersLeft(Option<String>, usize),
     /// A change shown at once was refused: the screen goes back, with this message (card 257).
     PeopleFailed(String, Option<(String, Json, &'static str)>),
     /// A fix of faces on a person's page answered, or its Undo did (people_fix.rs): which press.
@@ -454,9 +456,8 @@ pub(super) enum Got {
     /// An AI tag kept or removed in the Info panel: the picture, then nothing or what went wrong.
     AiTagDone(String, Result<(), String>),
     Nothing,
-    /// A file picked for upload (name, bytes), and the answer for upload number n (true: a duplicate).
-    /// A picked file: name, bytes, last-modified time (ms; 0 = unknown).
-    Picked(String, Vec<u8>, u64),
+    /// A file on the upload bar was read: its id there, and its bytes.
+    Read(usize, crate::store::FileRead),
     /// What a Paste found on the computer's clipboard (pictures, or why none), and the folder it was asked in.
     OsPaste(String, crate::store::Pasted),
     Uploaded(usize, crate::store::Answer),
@@ -1331,6 +1332,10 @@ impl PhotoMode {
                 Got::DupsKeptMany(v) => self.dups_kept_many(ctx, store, v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_settled(ctx, store, None, id, None),
+                Got::OthersLeft(id, n) => {
+                    self.people_settled(ctx, store, None, id, None);
+                    self.others_left(ctx, n);
+                }
                 Got::PeopleFailed(m, r) => self.people_settled(ctx, store, Some(m), None, r),
                 Got::Fixed(press, a) => self.fix_answered(ctx, store, press, a),
                 Got::FixUndone(press, r) => self.fix_undone(ctx, store, press, r),
@@ -1421,10 +1426,7 @@ impl PhotoMode {
                     }
                 }
                 Got::Nothing => {}
-                Got::Picked(name, bytes, modified) => {
-                    let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
-                    self.upload_add(&f, name, bytes, modified);
-                }
+                Got::Read(id, bytes) => self.up.batch.read(id, bytes, None),
                 Got::OsPaste(f, got) => {
                     if got.files.is_empty() {
                         self.out.push(Out::PasteOwn(f, got.status));
@@ -2043,7 +2045,7 @@ impl PhotoMode {
                 let empty_rect = ui.available_rect_before_wrap();
                 self.bg_menu(ui, empty_rect);
                 if house::empty_state(ui, Some("photo_library"), "No photos yet", "Upload some to this folder.", Some("Upload")) {
-                    self.upload_pick(&ui.ctx().clone(), store);
+                    self.upload_pick(&ui.ctx().clone(), store, self.folder.clone());
                 }
                 self.empty_offers_ui(ui, store);
             }

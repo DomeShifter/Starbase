@@ -287,41 +287,13 @@ def run(app, scen):
             pg.on("dialog", on_dialog)
             pg.add_init_script("(() => { const W = window.WebSocket; window.__ws = []; window.WebSocket = class extends W { constructor(...a) { super(...a); window.__ws.push(this); } }; })()")
             path = {"docs": f"/docs/?file={fid}&test", "slides": f"/slides/?file={fid}&test", "kanban": f"/?test=&board={fid}", "notes": f"/?test=&notes={fid}", "sheets": f"/?file={fid}&test"}[app]
-            s.open("sheets" if app == "sheets" else "drive", path=path)
-            time.sleep(4)
-            w1, w2 = "aa" + secrets.token_hex(4), "zz" + secrets.token_hex(4)
+            w1 = w2 = ""
 
             def note():
                 s.click_text("notes:card:0")
                 s.need_text("notes:note-title")
                 s.click_text("notes:note-title")
                 pg.keyboard.press("End")
-
-            if app == "docs":
-                q = (s.snapshot("pageRects") or [[200, 150, 800, 400]])[0]
-                s.click_xy(q[0] + q[2] / 2, q[1] + 120)
-            elif app == "slides":
-                i = s.hook("insert.textBox", rect=[100, 60, 500, 60])
-                s.hook("text.edit", id=i.get("id"))
-                time.sleep(.8)
-            elif app == "sheets":
-                s.wait_for(lambda: s.snapshot("live") and s.snapshot("saveStatus") == "Saved", 30)
-                s.click_xy(400, 330)
-            elif app == "kanban":
-                s.need_text("kanban:card:0:0")
-                s.click_text("kanban:expand:0:0")
-                s.need_text("kanban:card-description")
-                s.click_text("kanban:card-description")
-                pg.keyboard.press("Control+End")
-            else:
-                s.need_text("notes:new-text")
-                s.click_text("notes:new-text")
-                pg.keyboard.type("first")
-                s.click_text("notes:new-title")
-                pg.keyboard.type("Note")
-                s.click_text("notes:add")
-                time.sleep(3)
-                note()
 
             def put(w):
                 pg.keyboard.type(" " + w if app != "sheets" else w, delay=40)
@@ -330,26 +302,98 @@ def run(app, scen):
                 if app == "notes":
                     s.click_text("notes:note-done")
 
-            put(w1)
-            assert s.wait_for(lambda: w1 in read(), 40), "typing before the end is on the server"
-            time.sleep(3)
-            pg.evaluate("window.__same = 1")
-            # The end: this one session, and its cookie.
-            ck = [c for c in s.ctx.cookies() if "session" in c["name"] and c["value"]]
-            assert len(ck) == 1, [c["name"] for c in ck]
-            page = Api(s.base, cookie=f"{ck[0]['name']}={ck[0]['value']}")
-            page.call("POST", "/api/logout", {})
-            assert page.call("GET", "/api/users")[0] == 401
-            s.ctx.clear_cookies()
-            if app == "sheets":
-                # The server itself ends the live connection with the sign-in; nobody cuts it here.
-                assert pg.evaluate("window.__ws.length"), "a live connection was open"
-                gone = s.wait_for(lambda: pg.evaluate("window.__ws.every(w => w.readyState === 3)"), 10)
-                rec("the live connection ends with the sign-in", bool(gone), pg.evaluate("window.__ws.map(w => w.readyState)"))
-                pg.wait_for_timeout(300)
-            if app == "notes":
-                note()
-        put(w2)
+            def start(first):
+                """Open the file and put the cursor where the typing goes. Again (first=False): the notebook is already there."""
+                nonlocal w1, w2
+                w1, w2 = "aa" + secrets.token_hex(4), "zz" + secrets.token_hex(4)
+                s.open("sheets" if app == "sheets" else "drive", path=path)
+                time.sleep(4)
+                if app == "docs":
+                    q = (s.snapshot("pageRects") or [[200, 150, 800, 400]])[0]
+                    s.click_xy(q[0] + q[2] / 2, q[1] + 120)
+                elif app == "slides":
+                    i = s.hook("insert.textBox", rect=[100, 60, 500, 60])
+                    s.hook("text.edit", id=i.get("id"))
+                    time.sleep(.8)
+                elif app == "sheets":
+                    s.wait_for(lambda: s.snapshot("live") and s.snapshot("saveStatus") == "Saved", 30)
+                    s.click_xy(400, 330)
+                elif app == "kanban":
+                    s.need_text("kanban:card:0:0")
+                    s.click_text("kanban:expand:0:0")
+                    s.need_text("kanban:card-description")
+                    s.click_text("kanban:card-description")
+                    pg.keyboard.press("Control+End")
+                else:
+                    if first:
+                        s.need_text("notes:new-text")
+                        s.click_text("notes:new-text")
+                        pg.keyboard.type("first")
+                        s.click_text("notes:new-title")
+                        pg.keyboard.type("Note")
+                        s.click_text("notes:add")
+                        time.sleep(3)
+                    note()
+
+            def end_it():
+                """Type w1, then end this one session: on the server and its cookie."""
+                put(w1)
+                assert s.wait_for(lambda: w1 in read(), 40), "typing before the end is on the server"
+                time.sleep(3)
+                pg.evaluate("window.__same = 1")
+                ck = [c for c in s.ctx.cookies() if "session" in c["name"] and c["value"]]
+                assert len(ck) == 1, [c["name"] for c in ck]
+                page = Api(s.base, cookie=f"{ck[0]['name']}={ck[0]['value']}")
+                page.call("POST", "/api/logout", {})
+                assert page.call("GET", "/api/users")[0] == 401
+                s.ctx.clear_cookies()
+                if app == "sheets":
+                    # The server itself ends the live connection with the sign-in; nobody cuts it here.
+                    assert pg.evaluate("window.__ws.length"), "a live connection was open"
+                    gone = s.wait_for(lambda: pg.evaluate("window.__ws.every(w => w.readyState === 3)"), 10)
+                    rec("the live connection ends with the sign-in", bool(gone), pg.evaluate("window.__ws.map(w => w.readyState)"))
+                if app == "notes":
+                    note()
+
+            start(True)
+            end_it()
+
+        def arm():
+            """Right before the first letter: is the sign-in box open? Looked at in the page itself, at the first key event
+            (and when armed), so there is no gap between looking and the first letter. Also times: when the box opened, first and last key."""
+            pg.evaluate("""(() => {
+                const open = () => { const e = document.getElementById('ss_signin_back'); return !!e && getComputedStyle(e).display !== 'none'; };
+                const T = window.__tr = {openAtArm: open(), openAtKey: null, keyAt: null, lastKey: null, openedAt: null};
+                if (T.openAtArm) T.openedAt = performance.now();
+                if (window.__trOn) return;
+                window.__trOn = true;
+                addEventListener('keydown', () => { const t = window.__tr, n = performance.now(); if (t.keyAt === null) { t.keyAt = n; t.openAtKey = open(); } t.lastKey = n; }, true);
+                new MutationObserver(() => { const t = window.__tr; if (t.openedAt === null && open()) t.openedAt = performance.now(); })
+                    .observe(document.documentElement, {subtree: true, childList: true, attributes: true});
+            })()""")
+
+        # A box that opens WHILE somebody types is what is tested. A box that was open before the first letter is a wrong
+        # set-up (not a fault of the app): sign in, type and end the session again, up to 3 times, then INVALID (exit 3).
+        for attempt in range(1, 4 if app in BOX else 2):
+            if app in BOX:
+                arm()
+            put(w2)
+            if app not in BOX:
+                break
+            tr = pg.evaluate("window.__tr")
+            if not (tr["openAtArm"] or tr["openAtKey"]):
+                print(f"  box opened {'after the typing' if tr['openedAt'] is None else str(round(tr['openedAt'] - tr['keyAt'])) + ' ms after the first letter'} (typing took {round(tr['lastKey'] - tr['keyAt'])} ms)", flush=True)
+                break
+            print(f"  [{br}] {app} {scen}: the sign-in box was already open before the first letter (try {attempt} of 3)", flush=True)
+            if attempt == 3:
+                print(f"INVALID: [{br}] {app} {scen}: on all 3 tries the sign-in box was already open before the first letter, so the case could not be set up. Nothing was proved.", flush=True)
+                sys.exit(3)
+            with s.setup("set the case up again"):
+                asked.clear()
+                s.ctx.clear_cookies()
+                s.sign_in(au, ap)
+                start(False)
+                end_it()
         if app in BOX:
             time.sleep(1)
             stolen = pg.evaluate("document.getElementById('ss_username').value")

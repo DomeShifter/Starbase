@@ -30,6 +30,10 @@ struct Page {
     find: crate::findreplace::FindReplace,
     /// Two boxes in a dialog, when shown.
     dialog: Option<[String; 2]>,
+    /// The file is not open: the page that says so, in place of the cells (as web.rs).
+    absent: Option<crate::notopen::Absent>,
+    /// A print that waits for a font (as web.rs).
+    waits: (crate::pdf_wait::PdfWait, crate::pdf_wait::WebFonts),
     spell: crate::spelling::Suggest,
     edit_menu: crate::editmenu::EditMenu,
 }
@@ -62,6 +66,8 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         notes: Default::default(),
         find: Default::default(),
         dialog: None,
+        absent: None,
+        waits: Default::default(),
         spell: Default::default(),
         edit_menu: Default::default(),
     };
@@ -69,6 +75,8 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         Harness::builder().with_size(vec2(w, h)).with_step_dt(1.0 / 60.0).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
             |ui, p: &mut Page| {
                 let ctx = ui.ctx().clone();
+                let (wait, fonts) = p.waits.clone();
+                wait.tick(&mut p.app, &fonts, &ctx);
                 p.app.logic(&ctx);
                 let focus = ctx.memory(|m| m.focused());
                 p.shell.ui(&mut p.app, ui);
@@ -82,7 +90,10 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 p.spell.before(&ctx);
                 p.edit_menu.before(&mut p.app, &ctx);
                 p.input.before_grid(&ctx, focus);
-                p.app.ui(ui);
+                match &mut p.absent {
+                    Some(absent) => drop(absent.ui(ui)),
+                    None => p.app.ui(ui),
+                }
                 p.messages.wake(&p.app, &ctx);
                 p.input.after_grid(&ctx);
                 p.find.after_page(&mut p.app, &ctx);
@@ -1008,3 +1019,7 @@ fn a_refused_value_not_read_yet_holds_the_page() {
 /// The Find bar on the same page (card 645).
 #[path = "findstrip_tests.rs"]
 mod find_strip;
+
+/// Ctrl+P on the same page (card 648).
+#[path = "print_key_tests.rs"]
+mod print_key;

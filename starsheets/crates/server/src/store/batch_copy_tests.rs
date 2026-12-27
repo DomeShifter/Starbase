@@ -66,10 +66,19 @@ fn run(store: &Store, id: &str) -> Value {
     panic!("never ended: {}", rec(store, id));
 }
 
+/// As at a start: under the store lock (Photos looks at the disk in the background).
+fn recover(store: &Store) {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    store.recover_batches();
+}
+
 fn wait_closed(store: &Store, id: &str) -> Value {
     let t = std::time::Instant::now();
     loop {
-        let r = rec(store, id);
+        let r = {
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            rec(store, id)
+        };
         if !open(&r) {
             return r;
         }
@@ -92,7 +101,10 @@ fn no_stage(store: &Store) {
 fn each_once(store: &Store, n: usize) {
     let expect: Vec<String> = (0..n).map(|k| format!("p{k:03}.jpg")).collect();
     assert_eq!(names(store, "bob/Copies"), expect);
-    let index = store.load_index();
+    let index = {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.load_index()
+    };
     for (k, name) in expect.iter().enumerate() {
         assert_eq!(fs::read_to_string(store.full(&format!("bob/Copies/{name}"))).unwrap(), format!("shared {k:03}"));
         assert_eq!(index.values().filter(|p| **p == format!("bob/Copies/{name}")).count(), 1, "{name}");
@@ -150,10 +162,14 @@ fn a_job_this_version_doesnt_know_does_nothing() {
     let (store, ids) = world(2);
     for op in ["copy", "frame"] {
         let id = store.new_batch("ann", op, &ids, &Map::new(), json!({"chunk": true})).unwrap();
-        store.recover_batches();
+        recover(&store);
         let r = wait_closed(&store, &id);
         assert_eq!(s(&r, "state"), "failed", "{op}: {r}");
-        assert!(ids.iter().all(|i| store.load_index().contains_key(i)));
+        let index = {
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            store.load_index()
+        };
+        assert!(ids.iter().all(|i| index.contains_key(i)));
         assert_eq!(names(&store, "ann/Trip").len(), 2, "{op}");
     }
 }
@@ -184,7 +200,7 @@ fn stopped_dead_at_each_moment_each_picture_is_there_once() {
             }
         }
         assert!(rec(&store, &id)["pending"].is_object(), "moment {moment}: control: {}", rec(&store, &id));
-        store.recover_batches();
+        recover(&store);
         let r = wait_closed(&store, &id);
         assert_eq!((s(&r, "state"), count(&r, "results"), count(&r, "there")), ("done", 4, 0), "moment {moment}: {r}");
         assert_eq!(fs::read(store.full("bob/Copies/p001.jpg.xmp")).unwrap(), b"edits");
@@ -201,7 +217,10 @@ fn a_folder_gone_halfway_says_how_many_were_in_it() {
     let mut round = Round::default();
     assert!(store.copy_step(&id, &mut round).unwrap());
     fs::remove_dir_all(store.full("bob/Copies")).unwrap();
-    store.synced_index().unwrap();
+    {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.synced_index().unwrap();
+    }
     let e = store.copy_step(&id, &mut round).unwrap_err();
     let said = words(&e, &mut rec(&store, &id));
     assert_eq!(said, format!("The folder for the copies is gone. {BIN_CHUNK} copies were already in it."));

@@ -8,7 +8,7 @@ use crate::home::header::Workspace;
 
 use starbase_design::ui::not_open::Why;
 
-use super::book::{Filter, Item, Note, Notebook, State, View};
+use super::book::{BIN_FIELDS, Filter, Item, Note, Notebook, State, View};
 
 /// The refusals a sign-in ends (card 424): signed out, or somebody else is signed in now.
 pub(super) fn needs_sign_in(status: u16) -> bool {
@@ -19,6 +19,10 @@ pub(super) enum Response {
     Opened(Notebook, String),
     Saved(String),
     Failed(String),
+    /// A save got no answer (the server restarts, the network is away): sent again by itself.
+    Unreached(String),
+    /// A save was refused as out of date after one that got no answer: the notebook as the server has it, and its version.
+    Newer(Vec<u8>, String),
     /// The server has no such notebook for this person (card 647), in its words.
     NotHere(String),
     /// Refused with [`needs_sign_in`], in the server's words.
@@ -271,6 +275,17 @@ pub(in crate::home) struct Notes {
     pub(super) dirty: bool,
     /// What the save in flight carried (card 311 D): its answer only clears `dirty` if nothing changed since.
     pub(super) sent: Option<Vec<u8>>,
+    /// What the server may hold without anybody else having changed it: the notebook as `version` names it, then each
+    /// save sent since (perhaps only its answer was lost). With how many of `settled` each already holds.
+    pub(super) known: Vec<(Vec<u8>, usize)>,
+    /// The Bin ops the server answered since the first of `known`.
+    pub(super) settled: Vec<Settled>,
+    /// No answer came: said on the page until one does. Only for display: `error` is what stops saving.
+    pub(super) waiting: Option<String>,
+    /// Sent again by itself: how often in a row there was no answer, the pause that asks for, and when it ends.
+    pub(super) tries: usize,
+    pub(super) again_in: Option<f64>,
+    pub(super) again_at: Option<f64>,
     pub(super) error: Option<String>,
     /// The save or Bin op was refused because the sign-in ended or is somebody else's now (card 424):
     /// sent again once the page's own person is signed in again.
@@ -297,8 +312,8 @@ pub(in crate::home) struct Notes {
     pub(super) editor: Option<Editor>,
     /// The note deleted last, for the "Undo" line.
     pub(super) undo: Option<String>,
-    /// The note whose Undo is on the message bar now.
-    pub(super) undo_said: Option<String>,
+    /// The note whose Undo is on the message bar now, and the words said there.
+    pub(super) undo_said: Option<(String, &'static str)>,
     /// A delete-forever waiting for the confirm dialog's answer.
     pub(super) confirm: Option<Sure>,
     /// The shared New popup for a notebook (card 293 step 6; was the app's own naming dialog).
@@ -358,8 +373,12 @@ pub(in crate::home) struct Notes {
     pub(super) ops: Vec<ItemOp>,
     /// The first of `ops` is on its way to the server.
     pub(super) op_out: bool,
-    /// The server couldn't be reached for the first of `ops`: wait for "Try again".
+    /// The server couldn't be reached for the first of `ops` (it goes again after a pause) or refused it (wait for "Try again").
     pub(super) op_held: bool,
+    /// The first of `ops` was sent before and got no answer: the server may have done it.
+    pub(super) op_unsure: bool,
+    /// This opening of the notebook: an answer to an earlier one is dropped, also when it is the same notebook.
+    pub(super) opening: Rc<()>,
     /// Card 148 L1: each queued restore's note as it was when restored, to tell whether this tab typed into it since.
     pub(super) restored_as: Vec<(String, Content)>,
     /// Card 148 M1: a restore met a delete made in another tab, and text typed here since could not be saved.
@@ -386,6 +405,88 @@ pub(super) struct ItemOp {
     /// A restore names the server's `binned` time of the delete it undoes: if the note was binned
     /// again since (another tab), the server answers 409 instead of undoing that later delete.
     pub binned: Option<String>,
+    /// A delete: whether the server has the note's words. It never changes a note in its Bin by a save, so they go first.
+    pub words: Words,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Words {
+    Saved,
+    /// Something here wasn't saved when the note was deleted: the delete waits for a save begun after it.
+    Unsaved,
+    /// That save is on its way.
+    Sending,
+}
+
+/// A Bin op the server has done.
+#[derive(Clone, Debug)]
+pub(super) struct Settled {
+    note: String,
+    what: &'static str,
+    /// The note as the server has it since, if the answer said.
+    now: serde_json::Value,
+}
+
+impl Settled {
+    /// Does to `book` what the server did to its own.
+    fn apply(&self, book: &mut Notebook) {
+        if self.what == "forget" {
+            book.notes.retain(|n| n.id != self.note);
+            return;
+        }
+        let Some(n) = book.notes.iter_mut().find(|n| n.id == self.note) else { return };
+        if self.now.is_object() {
+            take_bin_fields(n, &self.now);
+        } else if self.what == "restore" {
+            n.state = if n.extra.get("from_state").is_some_and(|f| f == "archived") { State::Archived } else { State::Active };
+            n.extra.retain(|k, _| !BIN_FIELDS.contains(&k.as_str()));
+        }
+    }
+}
+
+/// The note's state and Bin fields as the server's copy `srv` has them.
+fn take_bin_fields(n: &mut Note, srv: &serde_json::Value) {
+    if let Some(state) = srv.get("state").cloned().and_then(|s| serde_json::from_value(s).ok()) {
+        n.state = state;
+    }
+    for k in BIN_FIELDS {
+        match srv.get(k) {
+            Some(x) => n.extra.insert(k.into(), x.clone()),
+            None => n.extra.remove(k),
+        };
+    }
+}
+
+/// The same note in all but `modified`: deleting and restoring a note here stamps it, on the server it doesn't.
+fn same_note(a: &Note, b: &Note) -> bool {
+    a == b || Note { modified: b.modified.clone(), ..a.clone() } == *b
+}
+
+/// Whether the server's notebook holds nothing that `known` doesn't.
+fn holds_nothing_new(server: &Notebook, known: &Notebook) -> bool {
+    server.format == known.format
+        && server.labels == known.labels
+        && server.extra == known.extra
+        && server.notes.len() == known.notes.len()
+        && server.notes.iter().zip(&known.notes).all(|(a, b)| same_note(a, b))
+}
+
+/// No server there: no answer at all, or a proxy's words for it.
+fn no_answer(status: u16) -> bool {
+    matches!(status, 0 | 502..=504)
+}
+
+impl Response {
+    /// The answer to a notebook's load or save that says no (`words`: why).
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(super) fn refused(status: u16, words: String, saves: bool) -> Self {
+        match status {
+            _ if saves && no_answer(status) => Self::Unreached(words),
+            _ if needs_sign_in(status) => Self::SignIn(words),
+            403 | 404 => Self::NotHere(words),
+            _ => Self::Failed(words),
+        }
+    }
 }
 
 /// What a note forgotten on the server says when a tab still had it (card 148 step 2d).
@@ -402,9 +503,6 @@ pub(super) const TYPED_NOT_SAVED: &str = "Your changes to this note were not sav
 
 /// Card 576: a Bin op is held for "Try again" and something else that worked took its error away.
 pub(super) const HELD: &str = "Your last changes aren't saved yet.";
-
-/// The Bin fields the server owns on each note (mirrors the server's list).
-const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_state"];
 
 impl Notes {
     /// A notebook's role words: who may rename, delete and share it.
@@ -491,11 +589,13 @@ impl Notes {
 
     /// An `api/notes` answer arrived (the browser side calls this; no network here, so the screens test it).
     pub(super) fn reply(&mut self, what: &str, status: u16, v: &serde_json::Value) {
+        // Without an answer nothing was refused: said, but what is typed is still saved by itself.
+        let not_done = |n: &mut Self, words: String| if no_answer(status) { n.waiting = Some(words) } else { n.error = Some(words) };
         let said = |v: &serde_json::Value, s: u16| {
             v["error"]
                 .as_str()
                 .map(str::to_string)
-                .unwrap_or_else(|| if s == 0 || s == 503 { UNREACHABLE.into() } else { "That didn't work. Nothing has been changed.".into() })
+                .unwrap_or_else(|| if no_answer(s) { UNREACHABLE.into() } else { "That didn't work. Nothing has been changed.".into() })
         };
         match what {
             "list" => {
@@ -535,7 +635,7 @@ impl Notes {
                     if what == "create" {
                         self.new_book = None;
                     }
-                    self.error = None;
+                    self.worked();
                     // The new row is not in the list yet: ask for the list, which then opens this one.
                     self.want = Some(id.to_string());
                     self.finding = true;
@@ -544,7 +644,7 @@ impl Notes {
                 _ => match self.new_book.as_mut().filter(|_| what == "create") {
                     // The popup stays open with the reason; Create again sends the same request.
                     Some(p) => p.failed(&said(v, status)),
-                    None => self.error = Some(said(v, status)),
+                    None => not_done(self, said(v, status)),
                 },
             },
             "rename" => match status {
@@ -552,10 +652,12 @@ impl Notes {
                     if let Some(name) = v["name"].as_str() {
                         self.name = name.to_string();
                     }
-                    self.error = None;
+                    self.worked();
                     self.todo.push(Todo::List);
                 }
-                _ => self.error = Some(said(v, status)),
+                _ if no_answer(status) => not_done(self, said(v, status)),
+                // Nothing here waits for it: said once, and it stops no save.
+                _ => self.said = Some(said(v, status)),
             },
             "delete" => match (status, v["bin"].as_str()) {
                 (200, Some(key)) => {
@@ -570,18 +672,21 @@ impl Notes {
                     // Nothing of that notebook waits any more, and a late answer to its op is not taken (card 576).
                     self.ops.clear();
                     self.restored_as.clear();
-                    (self.op_held, self.op_out, self.typed_lost) = (false, false, false);
+                    (self.op_held, self.op_out, self.op_unsure, self.typed_lost) = (false, false, false, false);
+                    self.answered();
+                    self.known.clear();
+                    self.settled.clear();
                     self.finding = true;
                     self.todo.push(Todo::List);
                     // The Bin now holds it: ask for the Bin too, so the Bin view and Undo agree.
                     self.todo.push(Todo::BinList);
                 }
-                _ => self.error = Some(said(v, status)),
+                _ => not_done(self, said(v, status)),
             },
             "forever" => {
                 match status {
-                    200 => self.error = None,
-                    _ => self.error = Some(said(v, status)),
+                    200 => self.worked(),
+                    _ => not_done(self, said(v, status)),
                 }
                 self.todo.push(Todo::BinList);
             }
@@ -630,6 +735,19 @@ impl Notes {
 /// What a notebook says when the server could not be reached (never "empty").
 pub(super) const UNREACHABLE: &str = "Notes can't be reached right now. Your notebooks are safe.";
 
+/// Somebody else saved the notebook since it was opened here.
+pub(super) const CHANGED_ELSEWHERE: &str = "A newer version of this notebook was saved elsewhere. What you typed is still here: copy it first, then reload the page to see the newer version.";
+
+/// How long (ms) a save, or reading the notebook again after a refused one, may take before it is given up and sent
+/// again: with `bytes` to carry also over a slow line, and twice as long for them after each try without an answer
+/// (`tries`, up to 16 times). A save that lands after that is known as this page's own.
+pub(super) fn time_for(bytes: usize, tries: usize) -> i32 {
+    15_000 + i32::try_from((bytes / 100) << tries.min(4)).unwrap_or(i32::MAX / 2)
+}
+
+/// The most that is remembered in `Notes::known`, in bytes.
+const KNOWN_MAX: usize = 75 << 20;
+
 /// How the open note is closed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Closing {
@@ -670,10 +788,47 @@ pub(super) fn empty_bin_url(tickets: &[String]) -> String {
 
 impl Notes {
     /// The bytes for a save; remembers them so the answer can tell whether anything changed meanwhile.
+    /// A note whose delete waits for this save is in it as it was before the delete.
     pub(super) fn begin_save(&mut self) -> Option<Vec<u8>> {
-        let bytes = self.book.as_ref().and_then(Notebook::to_bytes)?;
+        let bytes = if self.ops.is_empty() {
+            self.book.as_ref().and_then(Notebook::to_bytes)?
+        } else {
+            let mut book = self.book.clone()?;
+            for op in self.ops.iter_mut().filter(|o| o.words != Words::Saved) {
+                op.words = Words::Sending;
+                book.restore(&op.note, &now());
+                book.clear_bin_fields(&op.note);
+            }
+            book.to_bytes()?
+        };
         self.sent = Some(bytes.clone());
+        // Bounded: a long time offline with a large notebook must not fill the memory.
+        let this = (bytes.clone(), self.settled.len());
+        if self.known.last() != Some(&this) && self.known.iter().map(|k| k.0.len()).sum::<usize>() < KNOWN_MAX {
+            self.known.push(this);
+        }
         Some(bytes)
+    }
+
+    /// The server's notebook is `version` now, and holds `bytes`.
+    fn starts_from(&mut self, bytes: Option<Vec<u8>>, version: String) {
+        self.version = version;
+        self.settled.clear();
+        self.known = bytes.into_iter().map(|b| (b, 0)).collect();
+    }
+
+    /// Whether everything in the server's notebook (`bytes`) comes from here: what this page started from or a save of
+    /// its own, with the Bin ops the server answered since. Anything else is somebody else's.
+    fn knows(&self, bytes: &[u8]) -> bool {
+        let Ok(server) = Notebook::parse(bytes) else { return false };
+        self.known.iter().any(|(known, from)| {
+            Notebook::parse(known).is_ok_and(|mut known| {
+                for op in &self.settled[*from..] {
+                    op.apply(&mut known);
+                }
+                holds_nothing_new(&server, &known)
+            })
+        })
     }
 
     /// Applies the answers that arrived, in order (the browser side calls this; the screens test it). Answers
@@ -687,21 +842,45 @@ impl Notes {
                 self.reply_from(&from, what, *status, value);
             } else if self.answer_is_mine(&from, &response) {
                 self.pending = false;
+                if !matches!(response, Response::Unreached(_)) {
+                    self.answered();
+                }
                 match response {
                     Response::Opened(book, version) => {
                         self.newer = book.newer();
                         self.typed_lost = false;
+                        self.starts_from(book.to_bytes(), version);
                         self.book = Some(book);
-                        self.version = version;
                         opened = Some(self.id.clone());
                     }
                     Response::Saved(version) => {
-                        self.version = version;
                         // Only what was sent is saved: a change made while it was in flight stays dirty
                         // and the next tick sends it.
                         let now = self.book.as_ref().and_then(Notebook::to_bytes);
                         self.dirty = self.dirty && self.sent.is_some() && now.is_some() && now != self.sent;
+                        let sent = self.sent.take();
+                        self.starts_from(sent, version);
+                        for op in self.ops.iter_mut().filter(|o| o.words == Words::Sending) {
+                            op.words = Words::Saved;
+                        }
+                    }
+                    Response::Unreached(error) => {
                         self.sent = None;
+                        self.waits_for_sign_in = false;
+                        self.try_again_later(error);
+                    }
+                    Response::Newer(bytes, version) => {
+                        self.sent = None;
+                        self.waits_for_sign_in = false;
+                        // This page's own, of which only the answer was lost: go on from there (still `dirty`).
+                        // Anything else is somebody's: never written over.
+                        if version != self.version && self.knows(&bytes) {
+                            self.starts_from(Some(bytes), version);
+                        } else {
+                            self.known.clear();
+                            self.settled.clear();
+                            self.error = Some(CHANGED_ELSEWHERE.into());
+                        }
                     }
                     Response::Failed(error) => {
                         self.sent = None;
@@ -744,11 +923,16 @@ impl Notes {
     /// The save-problem bar's words. While something waits for the person it never goes, whatever took the error
     /// away since (card 576).
     pub(super) fn problem(&self) -> Option<&str> {
-        let waits = if self.typed_lost { Some(TYPED_NOT_SAVED) } else { self.op_held.then_some(HELD) };
-        self.error.as_deref().or(waits)
+        let lost = self.typed_lost.then_some(TYPED_NOT_SAVED);
+        self.error.as_deref().or(lost).or(self.waiting.as_deref()).or(self.op_held.then_some(HELD))
     }
 
-    /// Something unsent goes nowhere by itself: the bar says why ([`Self::problem`]).
+    /// A note deleted here isn't in the Bin yet: its words must be saved first, and the bar says why they aren't.
+    pub(super) fn delete_waits(&self) -> bool {
+        self.problem().is_some() && self.ops.iter().any(|o| o.words != Words::Saved)
+    }
+
+    /// Something unsent doesn't go now: the bar says why ([`Self::problem`]).
     fn stuck(&self) -> bool {
         self.unsent() && self.problem().is_some()
     }
@@ -769,9 +953,10 @@ impl Notes {
     }
 
     /// A save goes only once every queued Bin op is answered: ops first, so a save never runs ahead
-    /// of (or crosses) a delete or restore the person did before typing more.
+    /// of (or crosses) a delete or restore the person did before typing more. Only the deletes that wait
+    /// for this very save are still there then.
     pub(super) fn save_may_go(&self) -> bool {
-        !self.op_out && self.ops.is_empty()
+        !self.op_out && self.ops.iter().all(|o| o.words != Words::Saved)
     }
 
     /// Before leaving: words in the Take-a-note box and in the open note go into the notebook, as Add note
@@ -849,10 +1034,59 @@ impl Notes {
         }
     }
 
+    /// The server gave no answer: that is said (`words`), and after a pause (longer each time) the same goes again,
+    /// as "Try again" does.
+    fn try_again_later(&mut self, words: String) {
+        let waits = starbase_design::save::RETRY_SECS;
+        self.waiting = Some(words);
+        self.again_in = Some(waits[self.tries.min(waits.len() - 1)]);
+        self.tries += 1;
+    }
+
+    /// The server is there again, whatever it said.
+    fn answered(&mut self) {
+        self.tries = 0;
+        (self.waiting, self.again_in, self.again_at) = (None, None, None);
+    }
+
+    /// A pause before the next try is running.
+    fn pauses(&self) -> bool {
+        self.again_in.is_some() || self.again_at.is_some()
+    }
+
+    /// Something else the person asked for was done: an old message goes, unless it is about what still waits.
+    fn worked(&mut self) {
+        self.error = None;
+        if !self.pauses() {
+            self.waiting = None;
+        }
+    }
+
+    /// The pause of [`Self::try_again_later`] is over (`now`: seconds).
+    pub(super) fn again_due(&mut self, now: f64) -> bool {
+        if let Some(wait) = self.again_in.take() {
+            self.again_at = Some(now + wait);
+        }
+        !self.pending && !self.op_out && self.again_at.take_if(|at| *at <= now).is_some()
+    }
+
+    /// What to send this frame (`now`: seconds): a Bin op, or a save of these bytes (then on its way: `pending`).
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(super) fn sends_now(&mut self, now: f64) -> (Option<ItemOp>, Option<Vec<u8>>) {
+        let retry = self.again_due(now) | std::mem::take(&mut self.retry);
+        let (op, save) = self.next_send(retry);
+        let bytes = if save { self.begin_save() } else { None };
+        if bytes.is_some() {
+            (self.pending, self.error) = (true, None);
+        }
+        (op, bytes)
+    }
+
     /// What to send this frame (`retry` = "Try again" was clicked): the next queued Bin op first, and
     /// whether a save may go (only once no op is queued or out, never alongside one).
     pub(super) fn next_send(&mut self, retry: bool) -> (Option<ItemOp>, bool) {
         if retry {
+            (self.again_in, self.again_at) = (None, None);
             self.op_held = false;
             // What failed is being tried again: an old error must not stop the save that follows the ops.
             if !self.typed_lost {
@@ -861,12 +1095,35 @@ impl Notes {
         }
         let op = self.next_op();
         // M1: never a save from the stale version once typed text met a delete from another tab ("Try again" too).
-        let save = self.dirty && !self.pending && !self.typed_lost && self.save_may_go() && (self.error.is_none() || retry);
+        let save = self.dirty && !self.pending && !self.typed_lost && self.save_may_go() && !self.pauses() && (self.error.is_none() || retry);
         (op, save)
     }
 
     /// Queues one note's Bin op (the screens already changed the note here; the server's answer settles it).
+    /// `dirty` must still be as it was before a delete: it says whether the words have to be saved first.
     pub(super) fn queue_op(&mut self, note: &str, what: &'static str) {
+        if let Some(i) = self.ops.iter().position(|o| o.note == note && o.words != Words::Saved) {
+            match what {
+                // Undone before the server heard of it: nothing to undo there.
+                "restore" => {
+                    self.ops.remove(i);
+                    if let Some(book) = &mut self.book {
+                        book.clear_bin_fields(note);
+                    }
+                    return;
+                }
+                // Deleted forever: its words need no saving any more.
+                "forget" => self.ops[i].words = Words::Saved,
+                // Deleted already, and that still waits for the words.
+                _ => return,
+            }
+        }
+        // The answer to the delete can show a note in the Bin whose Undo is on its way already: once is enough.
+        let undoing = self.ops.iter().rfind(|o| o.note == note).is_some_and(|o| o.what == "restore");
+        if what == "restore" && undoing {
+            return;
+        }
+        let words = if what == "bin" && self.dirty { Words::Unsaved } else { Words::Saved };
         let binned = (what == "restore")
             .then(|| self.book.as_ref()?.notes.iter().find(|n| n.id == note)?.extra.get("binned")?.as_str().map(str::to_string))
             .flatten();
@@ -877,15 +1134,19 @@ impl Notes {
             self.restored_as.retain(|(id, _)| id != note);
             self.restored_as.push((note.to_string(), was));
         }
-        self.ops.push(ItemOp { note: note.to_string(), what, binned });
+        self.ops.push(ItemOp { note: note.to_string(), what, binned, words });
     }
 
     /// The op to send now, if any: one at a time, never while a save is in flight (each answer names the
-    /// version it started from, so the two never cross), and not while waiting for "Try again".
+    /// version it started from, so the two never cross), and not while waiting for "Try again". A delete that
+    /// waits for its note's words lets the others go first; it is always the last op of its note.
     pub(super) fn next_op(&mut self) -> Option<ItemOp> {
         if self.op_out || self.op_held || self.pending || self.id.is_empty() {
             return None;
         }
+        let i = self.ops.iter().position(|o| o.words == Words::Saved)?;
+        // The one that is out is always the first ([`Self::took_op`]).
+        self.ops[..=i].rotate_right(1);
         let op = self.ops.first().cloned()?;
         self.op_out = true;
         Some(op)
@@ -894,18 +1155,10 @@ impl Notes {
     /// Takes the note's state and Bin fields from an op's answer, if it carries the note.
     fn take_note(&mut self, id: &str, v: &serde_json::Value) {
         if let Some(book) = &mut self.book
-            && let Some(srv) = v["note"].as_object()
+            && v["note"].is_object()
             && let Some(n) = book.notes.iter_mut().find(|n| n.id == id)
         {
-            if let Some(state) = srv.get("state").cloned().and_then(|s| serde_json::from_value(s).ok()) {
-                n.state = state;
-            }
-            for k in BIN_FIELDS {
-                match srv.get(k) {
-                    Some(x) => n.extra.insert(k.into(), x.clone()),
-                    None => n.extra.remove(k),
-                };
-            }
+            take_bin_fields(n, &v["note"]);
         }
     }
 
@@ -961,9 +1214,7 @@ impl Notes {
         };
         if undone {
             book.restore(&op.note, &now());
-            if let Some(n) = book.notes.iter_mut().find(|n| n.id == op.note) {
-                n.extra.retain(|k, _| !BIN_FIELDS.contains(&k.as_str()));
-            }
+            book.clear_bin_fields(&op.note);
             self.ops.retain(|o| o.note != op.note);
             self.dirty = true;
         }
@@ -973,19 +1224,28 @@ impl Notes {
     /// The server answered the first queued op.
     fn took_op(&mut self, status: u16, v: &serde_json::Value) {
         self.op_out = false;
-        if status == 0 || status == 503 {
-            // Offline: keep it (and every op after it) for "Try again"; deleting is never lost.
-            self.op_held = true;
-            self.error = Some(UNREACHABLE.into());
+        if no_answer(status) {
+            // Offline: keep it (and every op after it), and send it again after a pause; deleting is never lost.
+            (self.op_held, self.op_unsure) = (true, true);
+            self.try_again_later(UNREACHABLE.into());
             return;
         }
+        self.answered();
         if self.ops.is_empty() {
             return;
         }
         let op = self.ops.remove(0);
+        let unsure = std::mem::take(&mut self.op_unsure);
+        // Undone already, and the first try got no answer: that one did it (or somebody else, and then the next save is told).
+        let undone = unsure && status == 409 && op.what == "restore" && v["note"].is_null();
+        if status == 200 || undone || (status == 404 && op.what == "forget") {
+            self.settled.push(Settled { note: op.note.clone(), what: op.what, now: v["note"].clone() });
+        }
         let kept = status == 404 && op.what != "forget" && self.keep_undone(&op);
+        // Deleted again here, and that delete still waits for a save: the note stays as it is here until then.
+        let deleted_again = self.ops.iter().any(|o| o.note == op.note && o.words != Words::Saved);
         // A second Undo still queued needs what it restored.
-        if op.what == "restore" && matches!(status, 200 | 404) && !self.ops.iter().any(|o| o.what == "restore" && o.note == op.note) {
+        if op.what == "restore" && (undone || matches!(status, 200 | 404)) && !self.ops.iter().any(|o| o.what == "restore" && o.note == op.note) {
             self.restored_as.retain(|(n, _)| *n != op.note);
         }
         match status {
@@ -997,7 +1257,9 @@ impl Notes {
                 {
                     self.version = e.to_string();
                 }
-                self.take_note(&op.note, v);
+                if !deleted_again {
+                    self.take_note(&op.note, v);
+                }
                 // A restore queued after this delete undoes exactly this delete: name the server's time for it.
                 if op.what == "bin"
                     && let Some(t) = v["note"]["binned"].as_str()
@@ -1006,8 +1268,13 @@ impl Notes {
                 {
                     next.binned = Some(t.to_string());
                 }
-                if self.error.as_deref() == Some(UNREACHABLE) {
-                    self.error = None;
+            }
+            _ if (undone || status == 404) && deleted_again => {}
+            _ if undone => {
+                if let Some(book) = &mut self.book {
+                    // The delete's answer may have shown it in the Bin again.
+                    book.restore(&op.note, &now());
+                    book.clear_bin_fields(&op.note);
                 }
             }
             404 if op.what == "forget" => {}
@@ -1035,7 +1302,7 @@ impl Notes {
                 // Keep it first in the queue and wait for "Try again", never drop it silently.
                 self.error = Some(v["error"].as_str().map(str::to_string).unwrap_or_else(|| "That didn't work. Nothing has been changed.".into()));
                 self.ops.insert(0, op);
-                self.op_held = true;
+                (self.op_held, self.op_unsure) = (true, unsure);
                 self.waits_for_sign_in = needs_sign_in(status);
             }
         }

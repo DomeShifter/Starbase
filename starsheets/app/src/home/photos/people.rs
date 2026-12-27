@@ -27,6 +27,8 @@ pub(in crate::home) struct FaceCard {
     pub grp: Option<i64>,
     /// How sure the computer is it is this person (0..100); None where the answer has none.
     pub sure: Option<u8>,
+    /// Card 654: the faces and files this one stands for, itself first; empty when that is one file.
+    pub copies: Vec<copies::FaceCopy>,
 }
 
 /// "Same person?": face `a` (alone or in a group) looks somewhat like person `person` (face `b`).
@@ -76,9 +78,12 @@ fn face_card(f: &Json) -> Option<FaceCard> {
         bx: [n(0), n(1), n(2), n(3)],
         grp: f["grp"].as_i64(),
         sure: f["sure"].as_u64().map(|n| n.min(100) as u8),
+        copies: copies::copies_of(f),
     })
 }
 
+#[path = "people_copies.rs"]
+mod copies;
 #[path = "people_face_menu.rs"]
 mod face_menu;
 #[path = "people_faces.rs"]
@@ -174,6 +179,8 @@ pub(in crate::home) struct People {
     /// The list's select mode (Select → tick cards → Merge into one / Hide).
     pub many: select::Many,
     pub(super) confirm: Option<Vec<i64>>,
+    /// The tile whose copies are listed in a window (card 654).
+    pub(super) copies: Option<FaceCard>,
     /// Card 240: Shift+click, "Not Sam…" with a name, Undo (people_fix.rs).
     pub fix: fix::Fix,
     /// "Not this person" (person page ⋮): clicking a face selects it, to take the selected ones
@@ -296,7 +303,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"fix": json!({"anchor": self.fix.anchor, "last": self.fix.last, "note": self.fix.note.as_ref().map(|n| &n.0), "dialog_photos": self.fix.photos, "name": self.fix.name}), "named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "restoring": self.state["restoring"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "instant": self.instant.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "sheet": self.sheets.test_state(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state), "page": self.pages.test_state()})
+        json!({"fix": json!({"anchor": self.fix.anchor, "last": self.fix.last, "note": self.fix.note.as_ref().map(|n| &n.0), "dialog_photos": self.fix.photos, "name": self.fix.name}), "named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "restoring": self.state["restoring"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "instant": self.instant.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "sheet": self.sheets.test_state(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "copies": self.copies.as_ref().map(FaceCard::files), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state), "page": self.pages.test_state()})
     }
 
     /// Which page People shows: loading, off, empty or the list (card 182 frames 7.3-7.5).
@@ -439,7 +446,7 @@ impl PhotoMode {
                 self.drop_choices();
             }
             let sent = self.alb.ppl.instant.era();
-            super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{id}"), move |v| {
+            super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{id}?copies=1"), move |v| {
                 Got::PeopleRead(sent, Box::new(Got::Opened(Tab::People, id, v)))
             });
         }
@@ -512,7 +519,11 @@ impl PhotoMode {
                 let g = match a {
                     Ok((200, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        Got::PersonIs(v["id"].as_str().map(str::to_string))
+                        let id = v["id"].as_str().map(str::to_string);
+                        match v["theirs"].as_u64() {
+                            None | Some(0) => Got::PersonIs(id),
+                            Some(n) => Got::OthersLeft(id, n as usize),
+                        }
                     }
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -779,7 +790,7 @@ impl PhotoMode {
         self.loading = true;
         let key = c.id.clone();
         self.alb.open = Some(c);
-        super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{key}"), move |v| Got::Opened(Tab::People, key, v));
+        super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{key}?copies=1"), move |v| Got::Opened(Tab::People, key, v));
     }
 
     /// The model download's progress and errors (the button itself is in the face recognition
@@ -1434,6 +1445,7 @@ impl PhotoMode {
             self.grid(ui, store);
         }
         self.not_dialog(ctx, store, c);
+        self.copies_window(ctx, store);
         self.fix_note(ctx, store);
     }
 }
@@ -1809,7 +1821,8 @@ mod tests {
     use super::*;
 
     fn question(face: i64) -> Question {
-        let fc = |f: i64| FaceCard { face: f, id: format!("f{f}"), v: "1".into(), bx: [0.1, 0.1, 0.2, 0.2], grp: None, sure: None };
+        let fc =
+            |f: i64| FaceCard { face: f, id: format!("f{f}"), v: "1".into(), bx: [0.1, 0.1, 0.2, 0.2], grp: None, sure: None, copies: Vec::new() };
         Question { face, person: "p1".into(), name: "Sam".into(), count: 2, faces: 1, a: fc(face), b: fc(100), was: [None, None], more: vec![] }
     }
 
@@ -2105,7 +2118,7 @@ mod tests {
     /// Verify of #183: an ignored group of 7 is one tile, not 7; loose faces are a tile each.
     #[test]
     fn marked_faces_are_one_tile_per_group() {
-        let f = |face: i64, grp: Option<i64>| FaceCard { face, id: "x".into(), v: "v".into(), bx: [0.0; 4], grp, sure: None };
+        let f = |face: i64, grp: Option<i64>| FaceCard { face, id: "x".into(), v: "v".into(), bx: [0.0; 4], grp, sure: None, copies: Vec::new() };
         let list: Vec<FaceCard> = (1..=7).map(|i| f(i, Some(1))).chain([f(20, None), f(21, Some(21)), f(30, None)]).chain([f(8, Some(1))]).collect();
         let tiles = mark_groups(&list);
         assert_eq!(tiles.iter().map(Vec::len).collect::<Vec<_>>(), [8, 1, 1, 1]);

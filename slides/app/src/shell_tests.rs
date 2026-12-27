@@ -213,6 +213,8 @@ pub(crate) struct FakeDrive {
     pub(crate) panel: std::cell::Cell<bool>,
     /// The presentation is still being fetched: every change is refused.
     pub(crate) opening: std::cell::Cell<bool>,
+    /// The file on the server.
+    pub(crate) file: RefCell<String>,
 }
 
 impl Drive for FakeDrive {
@@ -240,7 +242,7 @@ impl Drive for FakeDrive {
     fn say_not_open(&self) {}
     fn home(&self) {}
     fn file_id(&self) -> Option<String> {
-        Some("f1".into())
+        Some(self.file.borrow().clone())
     }
     fn history(&self) {
         self.histories.set(self.histories.get() + 1);
@@ -301,6 +303,7 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
                 histories: Default::default(),
                 panel: Default::default(),
                 opening: Default::default(),
+                file: RefCell::new("f1".into()),
             },
         ),
     );
@@ -631,6 +634,7 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                     histories: Default::default(),
                     panel: Default::default(),
                     opening: Default::default(),
+                    file: RefCell::new("f1".into()),
                 }),
                 egui::Rect::NOTHING,
             ),
@@ -856,3 +860,15 @@ fn the_slide_list_shows_its_scroll_bar_only_when_it_does_not_fit() {
 
 #[path = "pointer_tests.rs"]
 mod pointer_tests;
+
+/// Card 648: a double press of Print is known by its pages, so the same slides give the same ones.
+#[test]
+fn the_same_slides_print_as_the_same_pages() {
+    let mut session = Session::new();
+    session.execute("file.new", &json!({})).unwrap();
+    let doc = &session.active().unwrap().doc;
+    let pages = || starbase_design::browser_print::pages(&deckcraft_engine::cmd::file::save_bytes(doc, "pdf").unwrap());
+    let first = pages();
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    assert_eq!(first, pages());
+}

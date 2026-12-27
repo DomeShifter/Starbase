@@ -13,6 +13,7 @@ use starbase_design::ui::plural;
 
 use super::super::albums::Card;
 use super::super::{Got, PhotoMode};
+use super::copies::Count;
 use super::faces::Pages;
 use super::who_label;
 use crate::house;
@@ -25,6 +26,8 @@ pub const CHUNK: usize = 500;
 const UNDO_SECS: f64 = 30.0;
 /// "Undoing…" stays until its answer.
 const UNDOING_SECS: f64 = 3600.0;
+/// Answers this close together are one press (Hide for several people).
+const OTHERS_SECS: f64 = 3.0;
 
 /// One fixing job on many faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +72,8 @@ pub struct Fix {
     /// The last press, which the bar and its Undo are about, and how many there were.
     pub press: Option<Press>,
     pub presses: u64,
+    /// Faces left alone for another account in the last answers, and until when the next one adds to them.
+    pub others: Option<(usize, f64)>,
     /// The last press was refused (all or part): Retry brings the bar back.
     pub retried: bool,
     /// Test hook: the last job sent (act, faces or pictures, chunks, the name given).
@@ -78,12 +83,19 @@ pub struct Fix {
 /// The faces from place `a` to place `b` (either way round) that are here, at most [`CHUNK`].
 pub fn range_ids(pg: &Pages, a: usize, b: usize) -> Vec<i64> {
     let (lo, hi) = (a.min(b), a.max(b));
-    (lo..=hi).filter_map(|i| pg.face(i).map(|f| f.face)).take(CHUNK).collect()
+    let mut out = Vec::new();
+    for ids in (lo..=hi).filter_map(|i| pg.face(i).map(|f| f.ids())) {
+        if out.len() + ids.len() > CHUNK {
+            break; // never part of a tile
+        }
+        out.extend(ids);
+    }
+    out
 }
 
 /// "Select all on screen": every face the grid holds in places `shown`.
 pub fn shown_ids(pg: &Pages, shown: std::ops::Range<usize>) -> Vec<i64> {
-    shown.filter_map(|i| pg.face(i).map(|f| f.face)).collect()
+    shown.filter_map(|i| pg.face(i).map(|f| f.ids())).flatten().collect()
 }
 
 /// The remove call's body: with a name, the faces go straight to that person.
@@ -103,12 +115,16 @@ pub struct Press {
     to: String,
     /// Photos tab: the number of pictures it was about.
     pics: Option<usize>,
+    /// Faces tab: the tiles it was about, and their files (card 654).
+    tiles: Option<Count>,
     /// The name of each part, by which the server knows it again (at most [`CHUNK`] faces each).
     pub sends: Vec<String>,
     /// Parts without an answer.
     out: usize,
     changed: usize,
     left: usize,
+    /// Of `left`: another account has named them.
+    theirs: usize,
     refused: bool,
     undoing: bool,
 }
@@ -122,10 +138,12 @@ impl Default for Press {
             job: Job::Remove,
             to: String::new(),
             pics: None,
+            tiles: None,
             sends: Vec::new(),
             out: 0,
             changed: 0,
             left: 0,
+            theirs: 0,
             refused: false,
             undoing: false,
         }
@@ -135,26 +153,41 @@ impl Default for Press {
 impl Press {
     /// What the server did, once every part has answered.
     fn words(&self) -> String {
-        let left = match self.left {
+        let left = match self.left - self.theirs.min(self.left) {
             0 => String::new(),
             n => format!("{} had changed meanwhile and {} left alone.", n, if n == 1 { "was" } else { "were" }),
         };
+        let theirs = theirs_words(self.theirs);
+        let how = if self.theirs > 0 && self.job == Job::Remove { "To take out a wrong face, name this person first." } else { "" };
+        let left = [left.as_str(), &theirs, how].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         if self.changed == 0 {
             return format!("Nothing was changed. {left}").trim_end().to_string();
         }
-        let done = match self.pics.filter(|_| self.left == 0 && !self.refused) {
-            Some(n) => pics_words(n, &self.who, &self.to),
-            None => done_words(self.job, self.changed, &self.who, &self.to),
+        let all = self.left == 0 && !self.refused;
+        let done = match (self.pics, self.tiles) {
+            (Some(n), _) if all => pics_words(n, &self.who, &self.to),
+            (_, Some(n)) if all => done_words_of(self.job, &n.words(), &self.who, &self.to),
+            _ => done_words(self.job, self.changed, &self.who, &self.to),
         };
         format!("{done} {left}").trim_end().to_string()
+    }
+}
+
+/// What is said of `n` faces that another account of this server has named: never who, or which name.
+pub(super) fn theirs_words(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "1 was left as it is: someone else has named it.".into(),
+        n => format!("{n} were left as they are: someone else has named them."),
     }
 }
 
 /// The server's answer to one part of a press.
 #[derive(Debug)]
 pub enum Answer {
-    /// What the opened person is called now, faces changed, faces left alone.
-    Saved(Option<String>, usize, usize),
+    /// What the opened person is called now, faces changed, faces left alone, and how many of those
+    /// because another account named them.
+    Saved(Option<String>, usize, usize, usize),
     /// Why not, and what Retry sends (only when trying again can help).
     Refused(String, Option<(String, Json, &'static str)>),
 }
@@ -228,7 +261,11 @@ pub fn undone_words(r: &Result<Undone, String>, who: &str) -> String {
 
 /// The Undo bar's words.
 pub fn done_words(job: Job, n: usize, who: &str, to: &str) -> String {
-    let faces = plural(n as u64, "face", "faces");
+    done_words_of(job, &plural(n as u64, "face", "faces"), who, to)
+}
+
+/// The same for `faces` in words ("1 face (5 copies)").
+fn done_words_of(job: Job, faces: &str, who: &str, to: &str) -> String {
     match job {
         Job::Remove if to.trim().is_empty() => format!("Removed {faces} from {who}. They are now under Not named yet."),
         Job::Remove => format!("Moved {faces} from {who} to {}.", to.trim()),
@@ -245,9 +282,14 @@ impl PhotoMode {
         if ids.is_empty() {
             return;
         }
-        let bodies = ids.chunks(CHUNK).map(|p| if job == Job::Remove { remove_body("faces", json!(p), name) } else { json!({ "faces": p }) });
+        let count = self.alb.ppl.pages.count(ids.iter().copied());
+        let parts = self.alb.ppl.pages.parts(&ids);
+        let bodies = parts.iter().map(|p| if job == Job::Remove { remove_body("faces", json!(p), name) } else { json!({ "faces": p }) });
         self.press(ctx, store, c, job, name, None, bodies.collect());
-        self.alb.ppl.fix.last = json!({"act": job.act(), "faces": ids, "chunks": ids.chunks(CHUNK).len(), "name": name.trim()});
+        if let Some(p) = self.alb.ppl.fix.press.as_mut() {
+            p.tiles = Some(count);
+        }
+        self.alb.ppl.fix.last = json!({"act": job.act(), "faces": ids, "chunks": parts.len(), "name": name.trim()});
         let ppl = &mut self.alb.ppl;
         ppl.selected.clear();
         ppl.picking = false;
@@ -256,8 +298,8 @@ impl PhotoMode {
         ppl.faces.retain(|f| !ids.contains(&f.face));
         if job != Job::Confirm {
             // Shown at once: the counts drop by the faces taken out (the answer puts the true ones).
-            let gone = ids.len() as u64;
-            ppl.pages.lessen(ids.len());
+            let gone = count.files as u64;
+            ppl.pages.lessen(&ids);
             for p in ppl.named.iter_mut().chain(ppl.groups.iter_mut()).filter(|p| p.id == c.id) {
                 p.count = p.count.saturating_sub(gone);
             }
@@ -271,7 +313,7 @@ impl PhotoMode {
             ppl.pages.confirmed(&ids);
         }
         ppl.pages.drop_faces(&ids);
-        self.fix_bar(ctx, done_words(job, ids.len(), who_label(&c.name), name), UNDO_SECS);
+        self.fix_bar(ctx, done_words_of(job, &count.words(), who_label(&c.name), name), UNDO_SECS);
     }
 
     /// "Sam isn't in these…": this person's faces in the selected pictures leave (the server
@@ -337,7 +379,7 @@ impl PhotoMode {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                         let n = |k: &str| v[k].as_u64().map(|n| n as usize);
                         let changed = n("changed").or(v["faces"].as_array().map(Vec::len)).unwrap_or(asked);
-                        Answer::Saved(v["id"].as_str().map(str::to_string), changed, n("left").unwrap_or(0))
+                        Answer::Saved(v["id"].as_str().map(str::to_string), changed, n("left").unwrap_or(0), n("theirs").unwrap_or(0))
                     }
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -362,7 +404,9 @@ impl PhotoMode {
             p.out = p.out.saturating_sub(1);
             undoing = p.undoing;
             match &a {
-                Answer::Saved(_, changed, left) => (p.changed, p.left) = (p.changed + changed, p.left + left),
+                Answer::Saved(_, changed, left, theirs) => {
+                    (p.changed, p.left, p.theirs) = (p.changed + changed, p.left + left, p.theirs + theirs);
+                }
                 Answer::Refused(..) => p.refused = true,
             }
             if p.out == 0 && !p.undoing {
@@ -393,6 +437,15 @@ impl PhotoMode {
             }
             Answer::Refused(m, retry) => self.people_settled(ctx, store, Some(m), None, retry),
         }
+    }
+
+    /// Hide from the list or a person's menu left `n` faces that another account has named: said once, for
+    /// all the people of one press together (each has its own answer).
+    pub(in crate::home::photos) fn others_left(&mut self, ctx: &egui::Context, n: usize) {
+        let now = ctx.input(|i| i.time);
+        let before = self.alb.ppl.fix.others.filter(|o| now < o.1).map_or(0, |o| o.0);
+        self.alb.ppl.fix.others = Some((before + n, now + OTHERS_SECS));
+        self.say(ctx, theirs_words(before + n), None);
     }
 
     /// The Undo bar after a fix: Undo puts back what this press changed (the server knows what).
@@ -501,8 +554,9 @@ impl PhotoMode {
             return;
         }
         let who = who_label(&c.name).to_string();
+        let count = faces.as_ref().map(|ids| self.alb.ppl.pages.count(ids.iter().copied())).unwrap_or_default();
         let title = match (&faces, &pics) {
-            (Some(ids), _) => format!("Take {} out of {who}'s page?", plural(ids.len() as u64, "face", "faces")),
+            (Some(_), _) => format!("Take {} out of {who}'s page?", plural(count.faces as u64, "face", "faces")), // the copies: in the line below
             (None, Some(p)) => format!("Take {who}'s face out of {}?", plural(p.len() as u64, "picture", "pictures")),
             _ => unreachable!(),
         };
@@ -518,6 +572,10 @@ impl PhotoMode {
                 (None, false) => "They will be taken out of this group.".into(),
             };
             house::note(ui, &body);
+            if let Some(all) = count.counts_for() {
+                ui.add_space(house::XS);
+                house::note(ui, &all);
+            }
             if person {
                 ui.add_space(house::M);
                 ui.label(egui::RichText::new("Or say who they are (optional)").size(house::NOTE).color(theme::text_dim()));
@@ -526,7 +584,7 @@ impl PhotoMode {
             }
             ui.add_space(house::L);
             ui.horizontal(|ui| {
-                let n = faces.as_ref().map_or(0, Vec::len);
+                let n = count.faces;
                 let label = if n > 0 { format!("Remove {}", plural(n as u64, "face", "faces")) } else { "Remove".into() };
                 let y = ui.add(house::primary(&label));
                 house::target(ctx, "people:remove-yes", y.rect);
@@ -569,6 +627,22 @@ mod tests {
         let _ = pg.plan(0..200);
         pg.take_page(pg.generation, 0, Some(&json!({"total": n, "from": 0, "faces": faces, "version": "a"})));
         pg
+    }
+
+    #[test]
+    fn faces_another_account_named_are_said_apart_from_changed_ones() {
+        let p = |job, changed, left, theirs| Press { job, who: "Sam".into(), changed, left, theirs, ..Default::default() }.words();
+        assert_eq!(p(Job::Hide, 0, 1, 1), "Nothing was changed. 1 was left as it is: someone else has named it.");
+        assert_eq!(
+            p(Job::Hide, 0, 3, 2),
+            "Nothing was changed. 1 had changed meanwhile and was left alone. 2 were left as they are: someone else has named them."
+        );
+        assert_eq!(
+            p(Job::Remove, 0, 2, 2),
+            "Nothing was changed. 2 were left as they are: someone else has named them. To take out a wrong face, name this person first."
+        );
+        assert!(p(Job::Hide, 4, 2, 2).ends_with(" 2 were left as they are: someone else has named them."));
+        assert_eq!(p(Job::Hide, 0, 2, 0), "Nothing was changed. 2 had changed meanwhile and were left alone.", "as before");
     }
 
     #[test]

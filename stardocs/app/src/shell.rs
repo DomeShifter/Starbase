@@ -90,8 +90,13 @@ pub const MENU_LOOK: wordcraft_ui_egui::MenuLook = wordcraft_ui_egui::MenuLook {
             CONTEXT_WIDTH,
         )
     },
-    sep: |ui| starbase_design::ui::menu_divider(ui, starbase_design::ui::menu_line(crate::theme::is_dark()), ui.min_rect().width().max(1.0)),
+    // The person's own dictionary has its rows before some of them.
+    sep: |ui| crate::own_word_menu::divider(ui, context_divider),
 };
+
+fn context_divider(ui: &mut Ui) {
+    starbase_design::ui::menu_divider(ui, starbase_design::ui::menu_line(crate::theme::is_dark()), ui.min_rect().width().max(1.0));
+}
 
 /// A right-click menu's width: Sheets' cell menu's (320 px, icons and shortcuts).
 const CONTEXT_WIDTH: f32 = 320.0;
@@ -117,6 +122,7 @@ fn context_wording(label: &str) -> &str {
 
 /// One right-click row: the shared menu row Sheets' cell menu uses, with its icon and wording.
 pub(crate) fn context_row(label: &str, keys: &str) -> Button<'static> {
+    crate::own_word_menu::row(label);
     #[cfg(any(target_arch = "wasm32", test))]
     let keys = crate::keys_out::shown(keys);
     starbase_design::ui::menu_row_button(context_icon(label), context_wording(label), keys, menu_colours().text)
@@ -199,6 +205,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Cmd("OpenDocument format (.odt)", "stardocs.downloadAs", r#"{"ext":"odt"}"#, ""),
                     Cmd("Rich Text Format (.rtf)", "stardocs.downloadAs", r#"{"ext":"rtf"}"#, ""),
                     Cmd("PDF document (.pdf)", "file.exportPdf", NO, ""),
+                    Cmd("PDF, without names", "stardocs.withoutNames", r#"{"ext":"pdf"}"#, ""),
                     Cmd("Plain text (.txt)", "stardocs.downloadAs", r#"{"ext":"txt"}"#, ""),
                     Cmd("Web page (.html)", "stardocs.downloadAs", r#"{"ext":"html"}"#, ""),
                     Cmd("Markdown (.md)", "stardocs.downloadAs", r#"{"ext":"md"}"#, ""),
@@ -752,6 +759,8 @@ struct Flags {
     settings: bool,
     /// Asks for it at the colour of the pages.
     page_colour: bool,
+    /// Tools › AutoCorrect: Settings at what is corrected while typing.
+    corrections: bool,
     /// Asks for Insert › Emoji or Insert › Special characters.
     characters: Option<Half>,
     /// F7 in the search of Special characters asks for Spelling and grammar.
@@ -763,8 +772,8 @@ struct Flags {
     page_setup: bool,
     /// Asks for File › Document details.
     details: bool,
-    /// Asks for File › Download › Word, without names.
-    without_names: bool,
+    /// Asks for File › Download › Word (or PDF), without names.
+    without_names: Option<crate::without_names_window::Format>,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
     /// Asks for File › Save as template, or for a new document from the open template (card 629).
@@ -1231,6 +1240,8 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // Given to WordCraft by `Shell::settle_comments` on the next frame.
         (id, _) if Comments::from_id(id).is_some() => flags.comments = Comments::from_id(id).unwrap_or_default(),
         ("stardocs.shortcuts", _) => flags.shortcuts = true,
+        // WordCraft's own opens a window with switches of its own; ours are on the account.
+        ("tools.autocorrect", _) => flags.corrections = true,
         // WordCraft's own opens its search in the title bar, which Docs hasn't got.
         ("tools.search", _) => flags.search = true,
         ("stardocs.about", _) => starbase_design::about::open(ctx),
@@ -1247,7 +1258,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.pageBorder", _) => flags.page_border = true,
         ("stardocs.pageSetup", _) => flags.page_setup = true,
         ("stardocs.details", _) => flags.details = true,
-        ("stardocs.withoutNames", _) => flags.without_names = true,
+        ("stardocs.withoutNames", _) => flags.without_names = Some(crate::without_names_window::Format::of(&p)),
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app, ctx),
@@ -1900,6 +1911,8 @@ impl Shell {
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
+        crate::own_word_menu::before(app, ui.ctx());
+        crate::words::from_text(ui.ctx());
         crate::borders::install(&mut app.session);
         own_about(app, ui.ctx());
         // Special characters goes when a dialog or the version history opens.
@@ -2009,6 +2022,9 @@ impl Shell {
         if std::mem::take(&mut self.flags.page_colour) {
             self.settings.open_at(ui.ctx(), "docs.page", starbase_design::page_dark::ROW);
         }
+        if std::mem::take(&mut self.flags.corrections) {
+            self.settings.open_at(ui.ctx(), "docs.editing", starbase_design::corrections::ROW);
+        }
         self.settings.automatic = self.region.automatic(app);
         self.settings.ui(app, ui.ctx());
         // Chosen this very frame.
@@ -2031,8 +2047,8 @@ impl Shell {
             self.details.open(app, may);
         }
         self.details.ui(app, ui.ctx(), may);
-        if std::mem::take(&mut self.flags.without_names) {
-            self.without_names.open(app);
+        if let Some(format) = self.flags.without_names.take() {
+            self.without_names.open(app, format);
         }
         self.without_names.ui(app, ui.ctx(), link);
         if spelling_has_it {
@@ -2040,6 +2056,7 @@ impl Shell {
             app.canvas.want_focus = false;
         }
         self.region.settle(app, self.busy(app, ui.ctx()));
+        crate::corrections::settle(app);
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
         if let Some(half) = self.flags.characters.take() {
@@ -2411,7 +2428,7 @@ impl Shell {
         }
     }
 
-    /// Settings, Borders and shading, Page setup, Link, Document details, Word without names, Keyboard shortcuts or About
+    /// Settings, Borders and shading, Page setup, Link, Document details, Without names, Keyboard shortcuts or About
     /// is open: a window that covers the document.
     fn covered(&self, ctx: &egui::Context) -> bool {
         self.settings.is_open()
@@ -2421,6 +2438,7 @@ impl Shell {
             || self.details.is_open()
             || self.without_names.is_open()
             || self.shortcuts.open
+            || crate::words::dictionary_open()
             || starbase_design::about::is_open(ctx)
     }
 

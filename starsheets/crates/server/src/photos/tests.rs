@@ -829,6 +829,8 @@ mod months_tests;
 mod newer_index_tests;
 #[path = "open_lock_tests.rs"]
 mod open_lock_tests;
+#[path = "people_copies_tests.rs"]
+mod people_copies_tests;
 #[path = "people_merge_tests.rs"]
 mod people_merge_tests;
 #[path = "people_model_tests.rs"]
@@ -837,6 +839,8 @@ mod people_model_tests;
 mod people_offered_speed_tests;
 #[path = "people_offered_tests.rs"]
 mod people_offered_tests;
+#[path = "people_others_tests.rs"]
+mod people_others_tests;
 #[path = "people_page_tests.rs"]
 mod people_page_tests;
 #[path = "people_progress_tests.rs"]

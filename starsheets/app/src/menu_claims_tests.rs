@@ -269,7 +269,7 @@ fn downloads_hold_or_leave_out_hidden_rows_and_columns_as_they_say() {
     assert!(csv.contains("shown") && csv.contains("hiddencol") && csv.contains("hiddenrow"), "{csv}");
 
     says("File › Download › Microsoft Excel (.xlsx)", &["all sheets", "hidden rows and columns come too, still hidden"]);
-    for row in ["PDF (.pdf)", "Web page (.html)"] {
+    for row in ["PDF document (.pdf)", "Web page (.html)"] {
         says(&format!("File › Download › {row}"), &["hidden rows and columns are left out"]);
     }
     says("File › Download › Comma-separated values (.csv)", &["with its hidden rows and columns"]);

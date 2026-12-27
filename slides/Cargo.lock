@@ -1007,15 +1007,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "craft-web-host"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=fd5e2feff6ea25bed371a99cc732b3968d621505#fd5e2feff6ea25bed371a99cc732b3968d621505"
-dependencies = [
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "crc32fast"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4858,9 +4849,9 @@ name = "starslides"
 version = "0.18.1"
 dependencies = [
  "craft-web-api",
- "craft-web-host",
  "deckcraft-engine",
  "deckcraft-fonts",
+ "deckcraft-model",
  "deckcraft-render",
  "deckcraft-ui-egui",
  "eframe",

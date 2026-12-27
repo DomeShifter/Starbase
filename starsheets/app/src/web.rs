@@ -146,8 +146,6 @@ fn query() -> String {
 struct WebShell {
     app: SheetApp,
     inbox: Inbox,
-    /// Files dropped on the home screen, each with its own date (card 193 S4 data review 3).
-    drops: crate::home::Drops,
     shell: crate::shell::Shell,
     bottom: crate::bottom::Bottom,
     /// Conditional formatting, data validation, charts, named and protected ranges (panels.rs).
@@ -195,7 +193,6 @@ impl WebShell {
         WebShell {
             app,
             inbox,
-            drops: Default::default(),
             prefs,
             home: crate::home::Home::new(),
             error_tip: crate::errortip::ErrorTip,
@@ -284,23 +281,32 @@ impl eframe::App for WebShell {
         }
         let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
         for f in dropped {
-            let (inbox, drops) = (self.inbox.clone(), self.drops.clone());
-            let ctx = ctx.clone();
+            let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped.xlsx".into());
+            let shown = name.clone();
             // Card 193 S4 data review 3: a drop onto the home screen (an upload) carries the
-            // file's own date with its bytes; the fork's DroppedFile has no date, but its browser
-            // File does (`lastModified`; none = 0, unknown).
-            let modified = self.home.active.then(|| f.web_file().map_or(0, |w| w.last_modified() as u64));
+            // file's own date; the fork's DroppedFile has no date, but its browser File does
+            // (`lastModified`; none = 0, unknown).
+            let (size, modified) = f.web_file().map_or((0, 0), |w| (w.size() as u64, w.last_modified() as u64));
+            let read = async move {
+                let read = f.bytes_async().await;
+                if let Err(e) = &read {
+                    log::error!("couldn't read dropped file {shown}: {e}");
+                }
+                read.ok()
+            };
+            if self.home.active {
+                // Card 675: it goes to the folder open now, and is on the upload bar from now on.
+                // Reading a big file takes seconds, and another folder may be open by then.
+                let to = self.home.drop_target();
+                let read = Box::new(move |got: crate::store::GotRead| wasm_bindgen_futures::spawn_local(async move { got(read.await) }));
+                self.home.take_files(ctx, to, vec![crate::store::PickedFile::new(name, size, modified, read)]);
+                continue;
+            }
+            let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped.xlsx".into());
-                match f.bytes_async().await {
-                    Ok(bytes) => {
-                        match modified {
-                            Some(ms) => drops.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes, ms)),
-                            None => inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes)),
-                        }
-                        ctx.request_repaint();
-                    }
-                    Err(e) => log::error!("couldn't read dropped file {name}: {e}"),
+                if let Some(bytes) = read.await {
+                    inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes));
+                    ctx.request_repaint();
                 }
             });
         }
@@ -317,10 +323,6 @@ impl eframe::App for WebShell {
             let dropped: Vec<(String, Vec<u8>)> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
             for (name, bytes) in dropped {
                 self.home.upload(ctx, name, bytes, 0);
-            }
-            let dropped = std::mem::take(&mut *self.drops.lock().unwrap_or_else(|e| e.into_inner()));
-            for (name, bytes, modified) in dropped {
-                self.home.upload(ctx, name, bytes, modified);
             }
             crate::house::keep(ctx);
             return;
@@ -343,10 +345,6 @@ impl eframe::App for WebShell {
         self.share.logic(&self.app, ctx, &self.files);
         self.copyto.logic(&self.app, ctx, &self.files);
         take_menu_paste(&mut self.app);
-        // A drop made on the home screen whose bytes came after a spreadsheet opened: opened like
-        // any other drop here (its date goes with it, never kept for a later file).
-        let late = std::mem::take(&mut *self.drops.lock().unwrap_or_else(|e| e.into_inner()));
-        self.inbox.lock().unwrap_or_else(|e| e.into_inner()).extend(late.into_iter().map(|(name, bytes, _)| (name, bytes)));
         self.files.take_imports(&mut self.app, &self.inbox, ctx);
         self.webfonts.logic(&self.app, ctx);
         self.pdf_wait.tick(&mut self.app, &self.webfonts.asked, ctx);
@@ -449,6 +447,7 @@ impl eframe::App for WebShell {
             self.account.ui(&ctx);
             return;
         }
+        crate::spelling::from_text(&ui.ctx().clone());
         let open = (!self.home.active).then(|| self.app.session.active().map(|d| d.display_title())).flatten();
         set_tab_title(
             open.as_deref(),
@@ -474,7 +473,6 @@ impl eframe::App for WebShell {
         // Version history takes the whole window (versions.rs); the open file stays underneath.
         if self.files.history_open() {
             let ctx = ui.ctx().clone();
-            self.find.close(&ctx);
             self.files.history_ui(&mut self.app, ui);
             self.messages.ui(&mut self.app, &ctx);
             self.arrived.ui(&mut self.app, &ctx, Some(ctx.content_rect()));
@@ -485,6 +483,7 @@ impl eframe::App for WebShell {
         }
         // Which box had the keyboard as this frame began (see the check before the grid).
         let focus_at_start = ui.ctx().memory(|m| m.focused());
+        self.files.history_paste(ui.ctx());
         // Our panels first, so they sit above GridCraft's formula bar and grid.
         self.shell.ui(&mut self.app, ui);
         let focus_at_start = self.find.ui(&mut self.app, ui, focus_at_start);
@@ -513,6 +512,7 @@ impl eframe::App for WebShell {
         }
         crate::pasteprompt::before(&ctx);
         self.edit_menu.before(&mut self.app, &ctx);
+        self.files.history_keys(&ctx);
         crate::dvpanel::delete_key(&mut self.app);
         // Whether the grid gets this frame's keys: not when a box just let go of them, nor while
         // a dialog is showing (input.rs has the rules).
@@ -726,11 +726,7 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 log::error!("download of {name} failed: {e}");
             }
         })),
-        print: Some(Box::new(|bytes: &[u8]| {
-            if let Err(e) = print_pdf(bytes) {
-                log::error!("print failed: {e}");
-            }
-        })),
+        print: Some(Box::new(starbase_design::browser_print::print)),
         own_print_fonts: true,
         draw_letter: Some(crate::print_letters::drawer()),
         open_url: Some(Box::new(|url: &str| {
@@ -815,90 +811,6 @@ fn copy_html(ctx: &egui::Context, html: &str, text: &str) -> Result<(), String> 
     Ok(())
 }
 
-/// Opens `bytes` (a PDF) as an object URL in a hidden iframe and calls the iframe's own
-/// `print()` once it has finished loading — the standard way to drive the browser's native print
-/// dialog on a PDF without a download or a popup window the browser might block. The blob URL and
-/// the iframe are both cleaned up once the print dialog closes, so repeated prints don't leak
-/// them.
-fn print_pdf(bytes: &[u8]) -> Result<(), String> {
-    let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
-    let window = web_sys::window().ok_or("no window")?;
-    let document = window.document().ok_or("no document")?;
-
-    let iframe: web_sys::HtmlIFrameElement = document.create_element("iframe").map_err(js)?.dyn_into().map_err(|_| "not an iframe")?;
-    iframe.style().set_property("display", "none").map_err(js)?;
-    let body = document.body().ok_or("no body")?;
-
-    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
-    let opts = web_sys::BlobPropertyBag::new();
-    opts.set_type("application/pdf");
-    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(js)?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js)?;
-
-    if let Err(e) = body.append_child(&iframe) {
-        cleanup_print(&iframe, &url);
-        return Err(js(e));
-    }
-
-    // `onload` fires once the PDF has actually rendered inside the iframe;
-    // printing before that would show a blank page. Set the handler BEFORE
-    // `src` so a fast/cached load can't fire before we're listening.
-    let iframe_for_load = iframe.clone();
-    let url_for_cleanup = url.clone();
-    let on_load = wasm_bindgen::closure::Closure::once_into_js(move || {
-        iframe_for_load.set_onload(None);
-        if let Err(e) = print_loaded_pdf(&iframe_for_load, &url_for_cleanup) {
-            // Firefox shows a PDF in a frame with its own viewer, which a page may not ask to
-            // print ("Permission denied … cross-origin object"): open the PDF in a new tab
-            // instead, where the browser's print button is one click away (to-do row 70).
-            iframe_for_load.remove();
-            log::info!("printing in the page isn't allowed here ({e:?}); opening the PDF in a new tab");
-            let opened = web_sys::window().and_then(|w| w.open_with_url_and_target(&url_for_cleanup, "_blank").ok().flatten()).is_some();
-            if !opened {
-                log::error!("print failed: the browser blocked the new tab");
-            }
-            // The new tab has its own copy once loaded; let go of ours a minute later.
-            let url = url_for_cleanup.clone();
-            let revoke = wasm_bindgen::closure::Closure::once_into_js(move || {
-                web_sys::Url::revoke_object_url(&url).ok();
-            });
-            if let Some(w) = web_sys::window() {
-                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 60_000);
-            }
-        }
-    });
-    iframe.set_onload(Some(on_load.unchecked_ref()));
-    iframe.set_src(&url);
-    Ok(())
-}
-
-fn cleanup_print(iframe: &web_sys::HtmlIFrameElement, url: &str) {
-    // Both operations are idempotent: print can fail after dispatching `afterprint`.
-    web_sys::Url::revoke_object_url(url).ok();
-    iframe.remove();
-}
-
-fn print_loaded_pdf(iframe: &web_sys::HtmlIFrameElement, url: &str) -> Result<(), JsValue> {
-    let content_window = iframe.content_window().ok_or_else(|| JsValue::from_str("no print content window"))?;
-    let iframe_for_cleanup = iframe.clone();
-    let url_for_cleanup = url.to_owned();
-    let on_after_print = wasm_bindgen::closure::Closure::once(move || {
-        cleanup_print(&iframe_for_cleanup, &url_for_cleanup);
-    });
-    // Listen before `print()`, which can dispatch `afterprint` before it returns.
-    // A one-shot listener also releases the callback when the dialog closes or is cancelled.
-    let options = web_sys::AddEventListenerOptions::new();
-    options.set_once(true);
-    let callback = on_after_print.as_ref().unchecked_ref();
-    content_window.add_event_listener_with_callback_and_add_event_listener_options("afterprint", callback, &options)?;
-    if let Err(e) = content_window.print() {
-        let _ = content_window.remove_event_listener_with_callback("afterprint", callback);
-        return Err(e);
-    }
-    let _ = on_after_print.into_js_value();
-    Ok(())
-}
-
 fn mime_for(name: &str) -> &'static str {
     match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
         Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -917,9 +829,9 @@ fn mime_for(name: &str) -> &'static str {
 }
 
 /// The browser's file picker for pictures and videos: `accept="image/*,video/*" multiple`, which
-/// on a phone offers the camera roll and the camera. `got` is called for each file picked.
+/// on a phone offers the camera roll and the camera. `got` gets those picked.
 pub(crate) fn pick_media(got: crate::store::GotFile) {
-    pick(Some("image/*,video/*"), Some("starbase_photo_upload"), got);
+    pick(Some("image/*,video/*"), Some("starbase_photo_upload"), true, got);
 }
 
 /// Pictures on the computer's clipboard (index.html `__sbPasteImages`): from the Ctrl+V paste
@@ -1002,16 +914,56 @@ pub(crate) fn can_read_clipboard() -> bool {
 /// The browser's file picker for any kind of file. `got` is called for each file picked.
 /// Asks for one picture file of the given types (the avatar editor).
 pub(crate) fn pick_picture(types: &str, got: Box<dyn Fn(String, Vec<u8>)>) {
-    pick(Some(types), Some("starbase_avatar_upload"), Box::new(move |name, bytes, _modified| got(name, bytes)));
+    let got: std::rc::Rc<dyn Fn(String, Vec<u8>)> = std::rc::Rc::from(got);
+    pick(
+        Some(types),
+        Some("starbase_avatar_upload"),
+        false,
+        Box::new(move |files| {
+            for file in files {
+                let (got, name) = (got.clone(), file.name.clone());
+                file.read(Box::new(move |bytes| {
+                    if let Some(bytes) = bytes {
+                        got(name, bytes);
+                    }
+                }));
+            }
+        }),
+    );
 }
 
 pub(crate) fn pick_any(got: crate::store::GotFile) {
-    pick(None, None, got);
+    pick(None, None, true, got);
+}
+
+/// The same for one file only.
+pub(crate) fn pick_one(got: crate::store::GotFile) {
+    pick(None, None, false, got);
+}
+
+/// A picked file's bytes; `None` when the browser can't read it (open in another program, moved
+/// since it was picked, too big): the caller says so by name (card 675).
+async fn read_file(file: &web_sys::File) -> crate::store::FileRead {
+    match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+        Ok(buf) => Some(js_sys::Uint8Array::new(&buf).to_vec()),
+        Err(e) => {
+            log::error!("couldn't read picked file {}: {e:?}", file.name());
+            None
+        }
+    }
+}
+
+/// A file of the browser's, to be read when it is asked for. Its own date goes with it (card 193 S4
+/// data review 3).
+fn picked(name: String, file: web_sys::File) -> crate::store::PickedFile {
+    let (size, modified) = (file.size() as u64, file.last_modified() as u64);
+    let read = Box::new(move |got: crate::store::GotRead| wasm_bindgen_futures::spawn_local(async move { got(read_file(&file).await) }));
+    crate::store::PickedFile::new(name, size, modified, read)
 }
 
 /// The browser's folder picker: `got` gets every file in the chosen folder at once, named by its path
 /// from the folder picked (`Pics/2024/a.jpg`).
-pub(crate) fn pick_folder(got: Box<dyn Fn(crate::store::PickedFolder)>) {
+pub(crate) fn pick_folder(got: crate::store::GotFile) {
     use wasm_bindgen::closure::Closure;
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
     let Some(input) = doc.create_element("input").ok().and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
@@ -1022,30 +974,21 @@ pub(crate) fn pick_folder(got: Box<dyn Fn(crate::store::PickedFolder)>) {
     if let Some(body) = doc.body() {
         let _ = body.append_child(&input);
     }
-    let got: std::rc::Rc<dyn Fn(crate::store::PickedFolder)> = std::rc::Rc::from(got);
     let i2 = input.clone();
     let done = Closure::<dyn FnMut()>::new(move || {
         let files = i2.files();
         i2.remove();
         let Some(files) = files else { return };
-        let got = got.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let mut all = Vec::new();
-            for n in 0..files.length() {
-                let Some(file) = files.get(n) else { continue };
+        let all: Vec<_> = (0..files.length())
+            .filter_map(|n| files.get(n))
+            .map(|file| {
                 let rel = js_sys::Reflect::get(&file, &JsValue::from_str("webkitRelativePath")).ok().and_then(|v| v.as_string()).unwrap_or_default();
-                let name = if rel.is_empty() { file.name() } else { rel };
-                if let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
-                    // Card 193: the date is part of "the same file" when an upload resumes; it
-                    // goes with this file's bytes.
-                    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
-                    all.push((name, bytes, file.last_modified() as u64));
-                }
-            }
-            if !all.is_empty() {
-                got(all);
-            }
-        });
+                picked(if rel.is_empty() { file.name() } else { rel }, file)
+            })
+            .collect();
+        if !all.is_empty() {
+            got(all);
+        }
     });
     let _ = input.add_event_listener_with_callback("change", done.as_ref().unchecked_ref());
     let _ = input.add_event_listener_with_callback("cancel", done.as_ref().unchecked_ref());
@@ -1053,9 +996,9 @@ pub(crate) fn pick_folder(got: Box<dyn Fn(crate::store::PickedFolder)>) {
     input.click();
 }
 
-/// A hidden `<input type=file multiple>` clicked at once (inside the user's click), read with
+/// A hidden `<input type=file>` (several files when `many`) clicked at once (inside the user's click), read with
 /// `Blob.arrayBuffer`. (The `rfd` crate's picker opened in Firefox but never delivered the files.)
-fn pick(accept: Option<&str>, id: Option<&str>, got: crate::store::GotFile) {
+fn pick(accept: Option<&str>, id: Option<&str>, many: bool, got: crate::store::GotFile) {
     use wasm_bindgen::closure::Closure;
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
     let Some(input) = doc.create_element("input").ok().and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
@@ -1063,8 +1006,8 @@ fn pick(accept: Option<&str>, id: Option<&str>, got: crate::store::GotFile) {
     if let Some(accept) = accept {
         input.set_accept(accept);
     }
-    // Every chooser takes several files; the picture editor (avatar.rs) takes one.
-    input.set_multiple(id != Some("starbase_avatar_upload"));
+    // The picture editor (avatar.rs) and "Upload new version" take one.
+    input.set_multiple(many);
     let _ = input.set_attribute("style", "display:none");
     if let Some(id) = id {
         let _ = input.set_attribute("id", id);
@@ -1072,20 +1015,12 @@ fn pick(accept: Option<&str>, id: Option<&str>, got: crate::store::GotFile) {
     if let Some(body) = doc.body() {
         let _ = body.append_child(&input);
     }
-    let got: std::rc::Rc<dyn Fn(String, Vec<u8>, u64)> = std::rc::Rc::from(got);
     let i2 = input.clone();
     let done = Closure::<dyn FnMut()>::new(move || {
         if let Some(files) = i2.files() {
-            for n in 0..files.length() {
-                let Some(file) = files.get(n) else { continue };
-                let got = got.clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    if let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
-                        let bytes = js_sys::Uint8Array::new(&buf).to_vec();
-                        // The file's own date goes with its bytes (card 193 S4 data review 3).
-                        got(file.name(), bytes, file.last_modified() as u64);
-                    }
-                });
+            let all: Vec<_> = (0..files.length()).filter_map(|n| files.get(n)).map(|file| picked(file.name(), file)).collect();
+            if !all.is_empty() {
+                got(all);
             }
         }
         i2.remove();

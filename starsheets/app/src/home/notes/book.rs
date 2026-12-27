@@ -31,6 +31,9 @@ pub(super) fn shade(name: &str, dark: bool) -> Option<[u8; 3]> {
     COLOURS.iter().find(|c| c.0 == name).map(|c| starbase_design::parts(if dark { c.2 } else { c.1 }))
 }
 
+/// The Bin fields the server owns on each note (mirrors the server's list).
+pub(super) const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_state"];
+
 type Extra = serde_json::Map<String, serde_json::Value>;
 
 pub(in crate::home) fn is_notebook(name: &str) -> bool {
@@ -292,9 +295,24 @@ impl Notebook {
         true
     }
 
-    /// Deleting a note moves it to the notebook's own bin, where it stays until the bin is emptied.
+    /// Deleting a note moves it to the notebook's own bin, where it stays until the bin is emptied. Where it was is
+    /// kept as the server does.
     pub(super) fn bin(&mut self, id: &str, now: &str) -> bool {
-        self.set_state(id, State::Active, State::Binned, now) || self.set_state(id, State::Archived, State::Binned, now)
+        let archived = self.set_state(id, State::Archived, State::Binned, now);
+        if !archived && !self.set_state(id, State::Active, State::Binned, now) {
+            return false;
+        }
+        if let Some(note) = self.get_mut(id) {
+            note.extra.insert("from_state".into(), if archived { "archived" } else { "active" }.into());
+        }
+        true
+    }
+
+    /// A note that isn't in the Bin carries none of its fields.
+    pub(super) fn clear_bin_fields(&mut self, id: &str) {
+        if let Some(note) = self.get_mut(id) {
+            note.extra.retain(|k, _| !BIN_FIELDS.contains(&k.as_str()));
+        }
     }
 
     /// Back to where it was deleted from (the server's `from_state`: the wall, or the Archive).
@@ -350,7 +368,8 @@ impl Notebook {
         true
     }
 
-    /// Renames a label in the list and on every note that has it. The new name must be free.
+    /// Renames a label in the list and on every note that has it. The new name must be free. A note in the Bin stays
+    /// as it is: the server changes nothing there either.
     pub(super) fn rename_label(&mut self, old: &str, new: &str, now: &str) -> bool {
         let new = new.trim();
         if new.is_empty() || new.chars().count() > MAX_LABEL || new == old || !self.labels.iter().any(|l| l == old) {
@@ -362,7 +381,7 @@ impl Notebook {
         for label in self.labels.iter_mut().filter(|l| *l == old) {
             *label = new.to_string();
         }
-        for note in self.notes.iter_mut().filter(|n| n.labels.iter().any(|l| l == old)) {
+        for note in self.notes.iter_mut().filter(|n| n.state != State::Binned && n.labels.iter().any(|l| l == old)) {
             for label in &mut note.labels {
                 if label == old {
                     *label = new.to_string();
@@ -373,13 +392,13 @@ impl Notebook {
         true
     }
 
-    /// Takes a label out of the list and off every note (the notes stay).
+    /// Takes a label out of the list and off every note (the notes stay), except in the Bin, as for a rename.
     pub(super) fn delete_label(&mut self, name: &str, now: &str) -> bool {
         if !self.labels.iter().any(|l| l == name) {
             return false;
         }
         self.labels.retain(|l| l != name);
-        for note in self.notes.iter_mut().filter(|n| n.labels.iter().any(|l| l == name)) {
+        for note in self.notes.iter_mut().filter(|n| n.state != State::Binned && n.labels.iter().any(|l| l == name)) {
             note.labels.retain(|l| l != name);
             note.modified = now.into();
         }
@@ -667,8 +686,8 @@ mod tests {
         let ids = |book: &Notebook, v: View| book.shown(v, &all).iter().map(|n| n.id.clone()).collect::<String>();
         assert_eq!((ids(&book, View::Notes), ids(&book, View::Archive), ids(&book, View::Bin)), ("cb".into(), "a".into(), String::new()));
         assert!(book.bin("a", "t4") && book.restore("a", "t4"), "an archived note can be deleted");
-        assert!(!book.unarchive("a", "t5"), "a restored note is on the wall");
-        assert!(book.archive("a", "t5") && book.unarchive("a", "t6") && !book.unarchive("a", "t7"));
+        assert_eq!(book.get("a").unwrap().state, State::Archived, "back where it was");
+        assert!(!book.archive("a", "t5") && book.unarchive("a", "t6") && !book.unarchive("a", "t7"));
         assert!(book.bin("b", "t7") && book.bin("c", "t8"));
         assert_eq!(ids(&book, View::Bin), "cb");
         assert!(book.restore("b", "t9") && !book.restore("b", "t9"));

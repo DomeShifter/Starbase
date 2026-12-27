@@ -710,6 +710,8 @@ pub mod account;
 pub mod avatar_pic;
 pub mod fonts;
 pub use fonts::DEFAULT_FONT;
+#[cfg(feature = "egui")]
+pub mod browser_print;
 /// Card 495: where a comment goes in changed text.
 pub mod comment_place;
 #[cfg(test)]
@@ -784,6 +786,9 @@ pub mod browser_file;
 #[cfg(all(test, feature = "history-client"))]
 mod browser_file_tests;
 pub mod browser_keys;
+/// What is corrected while typing (card 627); no egui.
+#[cfg(feature = "settings")]
+pub mod corrections;
 /// Card 403: the message and Reload button a crashed page shows; plain page elements, no egui.
 pub mod crash;
 #[cfg(test)]

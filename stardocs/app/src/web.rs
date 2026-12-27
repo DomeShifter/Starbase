@@ -4,7 +4,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use starbase_design::browser_file::query_param;
 use wasm_bindgen::JsCast as _;
 use wordcraft_engine::Session;
 use wordcraft_ui_egui::async_saves::{AsyncSaves, SaveOutcome};
@@ -30,7 +29,7 @@ pub fn start() {
             return;
         };
         // Card 355 S3d: a public link opens a read-only viewer that shares nothing with the app
-        // below (no link, save, preview, preferences, grammar, host bridge): decided FIRST.
+        // below (no link, save, preview, preferences, grammar): decided FIRST.
         let location = web_sys::window().map(|w| w.location());
         let (search, hash) = location.map(|l| (l.search().unwrap_or_default(), l.hash().unwrap_or_default())).unwrap_or_default();
         if let Some(token) = crate::public::token_from(&search, &hash) {
@@ -38,21 +37,9 @@ pub fn start() {
             return;
         }
         starbase_design::page_person::install();
-        // Host modes (`craft-web-host`): `?host=parent`, a same-origin page framing WordCraft, opens documents in
-        // it and stores what it saves (`host`); unframed there is no parent, so that URL on its
-        // own stays the normal app with downloads. `data-host="page"` on the canvas opts a page
-        // in instead: it runs WordCraft in its own document and talks over DOM `CustomEvent`s
-        // on the canvas (`host`). The host guards leaving the page, so this one doesn't.
-        // Opened from the Starbase home screen (`?file=` / `?new=`): the server keeps the file
-        // (server.rs) and no host page is involved.
-        let from_server = query_param("file").is_some() || query_param("new").is_some();
-        let bridge = if from_server { None } else { crate::host::Bridge::detect(&canvas) };
-        let app_bridge = bridge.clone();
         let dirty = Rc::new(Cell::new(false));
         let saves = AsyncSaves::default();
-        if bridge.is_none()
-            && let Err(e) = guard_unload(dirty.clone(), saves.clone())
-        {
+        if let Err(e) = guard_unload(dirty.clone(), saves.clone()) {
             log::error!("no unsaved-changes guard: {e}");
         }
         if let Err(e) = send_preview_on_leave() {
@@ -89,8 +76,7 @@ pub fn start() {
                     // An English browser's paper and units are those of the account's English (card 630).
                     let spelling = starbase_design::settings_view::spell_text();
                     crate::account_region::set(&mut region, &starbase_design::settings_view::spell_parts(spelling.as_deref()).1);
-                    // In host mode the parent sends the document to edit; no sample meanwhile.
-                    let sample = app_bridge.is_none() && query().contains("sample");
+                    let sample = query().contains("sample");
                     let mut doc = if sample { wordcraft_engine::sample::sample_document() } else { wordcraft_engine::blank_document(&region) };
                     if !sample {
                         crate::shell::docs_defaults(&mut doc); // Roboto 12 pt
@@ -103,9 +89,6 @@ pub fn start() {
                     let mut services = services(inbox.clone(), cc.egui_ctx.clone(), dirty, saves.clone(), messages.clone(), pdf_wait.clone());
                     if let Some(link) = &link {
                         link.connect(&mut services);
-                    }
-                    if let Some(bridge) = &app_bridge {
-                        bridge.connect(&mut services, inbox.clone(), cc.egui_ctx.clone());
                     }
                     let control = crate::api::install(cc.egui_ctx.clone());
                     egui_extras::install_image_loaders(&cc.egui_ctx);
@@ -148,18 +131,9 @@ pub fn start() {
                         crate::shell::docs_defaults(&mut doc);
                         app.session.set_document(doc);
                     }
-                    let mut prefs = crate::prefs::PrefsSync::new(stored).without_words(words_left.unwrap_or_default());
+                    let prefs = crate::prefs::PrefsSync::new(stored).without_words(words_left.unwrap_or_default());
                     // No document to show: start on File › Home, as the desktop app does (#766).
                     // StarDocs opens on a blank document, as Google Docs does (no File › Home page).
-                    // The host's name for the user signs this visit's work, but isn't stored as the
-                    // browser's own preference, which a visit outside the host would restore.
-                    if app_bridge.is_some()
-                        && let Some(author) = query_param("author")
-                    {
-                        let own = app.session.author.clone();
-                        crate::host::Bridge::set_author(&mut app, &author);
-                        prefs.keep_own_author(&app.session.author, &own);
-                    }
                     if let Some(link) = &link {
                         link.owns(app.session.document_id());
                         link.open();
@@ -185,7 +159,7 @@ pub fn start() {
                         pdf_wait,
                         prefs,
                         shell: crate::shell::Shell::default(),
-                        plain_who: (link.is_none() && app_bridge.is_none()).then(|| crate::server::Link::ask_who_plain(cc.egui_ctx.clone())),
+                        plain_who: link.is_none().then(|| crate::server::Link::ask_who_plain(cc.egui_ctx.clone())),
                         link,
                         test,
                         dark,
@@ -198,13 +172,6 @@ pub fn start() {
             .await;
         if result.is_ok() {
             crash.started(|target, name, mut heard| runner.add_event_listener::<web_sys::Event>(target, name, move |_, _| heard()).is_ok());
-        }
-        // Ready only once the runner is up: starting can still fail after the app is made.
-        if let Some(bridge) = &bridge {
-            match &result {
-                Ok(()) => bridge.post_ready(),
-                Err(e) => bridge.post_failed(&format!("{e:?}")),
-            }
         }
         if let Some(el) = document.get_element_by_id(LOADING_ID) {
             match result {
@@ -634,7 +601,10 @@ fn services(
         pick_save: Some(Box::new(|name: &str| Some(name.to_string()))),
         async_saves: Some(saves.clone()),
         download: Some(Box::new(move |path: &str, bytes: &[u8]| download(&saves, &save_ctx, path, bytes))),
-        print: Some(Box::new(print_pdf)),
+        print: Some(Box::new(|pdf: &[u8]| {
+            starbase_design::browser_print::print(pdf);
+            Ok(())
+        })),
         hold_pdf: Some(Box::new(move |ask| {
             if ask.emoji {
                 crate::bundled_fonts::want_emoji_now();
@@ -999,74 +969,6 @@ fn trigger_anchor_download(window: &web_sys::Window, name: &str, bytes: &[u8]) -
         web_sys::Url::revoke_object_url(&url).ok();
     });
     window.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 10_000).map_err(js)?;
-    Ok(())
-}
-
-/// The hidden iframe the last print loaded its PDF into.
-const PRINT_FRAME_ID: &str = "wordcraft-print-frame";
-
-/// Opens `bytes` (a PDF) as an object URL in a hidden iframe and calls the
-/// iframe's own `print()` once it has finished loading — this is the
-/// standard way to drive the browser's native print dialog on a PDF without
-/// a download or a popup window the browser might block. The previous
-/// print's iframe and object URL are removed first, so only one copy of the
-/// document's PDF stays in the page (the last one may still be printing).
-fn print_pdf(bytes: &[u8]) -> Result<(), String> {
-    let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
-    let window = web_sys::window().ok_or("no window")?;
-    let document = window.document().ok_or("no document")?;
-
-    if let Some(old) = document.get_element_by_id(PRINT_FRAME_ID) {
-        if let Ok(frame) = old.clone().dyn_into::<web_sys::HtmlIFrameElement>() {
-            let src = frame.src();
-            if src.starts_with("blob:") {
-                web_sys::Url::revoke_object_url(&src).ok();
-            }
-        }
-        old.remove();
-    }
-
-    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
-    let opts = web_sys::BlobPropertyBag::new();
-    opts.set_type("application/pdf");
-    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(js)?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js)?;
-
-    let iframe: web_sys::HtmlIFrameElement =
-        match document.create_element("iframe").map_err(js).and_then(|e| e.dyn_into().map_err(|_| "not an iframe".to_string())) {
-            Ok(f) => f,
-            Err(e) => {
-                web_sys::Url::revoke_object_url(&url).ok();
-                return Err(e);
-            }
-        };
-    iframe.set_id(PRINT_FRAME_ID);
-    let attached = iframe
-        .style()
-        .set_property("display", "none")
-        .map_err(js)
-        .and_then(|()| document.body().ok_or_else(|| "no body".to_string()))
-        .and_then(|body| body.append_child(&iframe).map_err(js));
-    if let Err(e) = attached {
-        iframe.remove();
-        web_sys::Url::revoke_object_url(&url).ok();
-        return Err(e);
-    }
-
-    // `onload` fires once the PDF has actually rendered inside the iframe;
-    // printing before that would show a blank page. Set the handler BEFORE
-    // `src` so a fast/cached load can't fire before we're listening.
-    let iframe_for_load = iframe.clone();
-    let on_load = wasm_bindgen::closure::Closure::once_into_js(move || {
-        if let Some(w) = iframe_for_load.content_window() {
-            // Ignore errors: some browsers (notably Firefox with a built-in
-            // PDF viewer) print fine but report a benign cross-origin-style
-            // error back on this call.
-            let _ = w.print();
-        }
-    });
-    iframe.set_onload(Some(on_load.unchecked_ref()));
-    iframe.set_src(&url);
     Ok(())
 }
 

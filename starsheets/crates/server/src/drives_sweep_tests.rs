@@ -400,6 +400,10 @@ fn every_body_id_read_is_counted() {
         ("photos/maproute.rs", 1),
         ("photos/people.rs", 3),
         ("photos/people_merge.rs", 3),
+        // 2: card 654, the list of a face's copies (GET people/ID/faces). It writes `files` into its own answer
+        // and counts them there, never a body. The ids are the caller's own `vis` (people::visible), each
+        // judged through sharing::Access before; a copy the caller can't see is in no list and no number.
+        ("photos/people_page.rs", 2),
         ("photos/routes.rs", 2),
         // 8: card 355 S7 member_view reads `["id"]` of the OWNER'S stored album rows to find the one named by
         // the reader's own stored notice key (never a request body). It returns a name only when the reader

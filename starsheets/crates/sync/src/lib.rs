@@ -319,9 +319,9 @@ impl InputLocale {
         let (date, time) = (Some(self.date.as_str()).filter(|s| !s.is_empty()), Some(self.time.as_str()).filter(|s| !s.is_empty()));
         let datetime = date.zip(time).map(|(d, t)| format!("{d} {t}"));
         parse::set_input_locale(self.day_first, date, time, datetime.as_deref(), self.number.as_deref());
-        if let (Some(d), Some(g)) = (self.decimal, self.group) {
-            parse::set_number_separators(d, g);
-        }
+        // Without its own: the usual ones, never those somebody else left on this thread.
+        let (decimal, group) = self.decimal.zip(self.group).unwrap_or(('.', ','));
+        parse::set_number_separators(decimal, group);
         LOCALE.with(|l| *l.borrow_mut() = self.clone());
     }
     /// The locale last applied on this thread.
@@ -395,11 +395,7 @@ pub fn apply_cmd(s: &mut Session, sheet: usize, sel: &Selection, id: &str, param
     let view_uid = d.wb.sheets.get(view_sheet).map(|sh| sh.uid.get());
     d.wb.set_active_sheet(sheet);
     d.selection = sel.clone();
-    let own = InputLocale::current();
-    let switch = own != *locale;
-    if switch {
-        locale.apply();
-    }
+    let theirs = locale.enter();
     // Someone else's change is applied in a view-only tab too.
     let read_only = std::mem::take(&mut s.read_only);
     // Their tab's own rule judged who may delete a comment thread (card 400), not this one's.
@@ -407,9 +403,7 @@ pub fn apply_cmd(s: &mut Session, sheet: usize, sel: &Selection, id: &str, param
     let result = s.execute(id, params.clone());
     s.read_only = read_only;
     s.thread_rule = thread_rule;
-    if switch {
-        own.apply();
-    }
+    drop(theirs);
     s.ui_requests.truncate(requests);
     if let Some(d) = s.active_mut() {
         d.undo = undo;
@@ -916,6 +910,11 @@ pub fn fingerprint(wb: &Workbook) -> String {
     }
     h.json(&wb.names);
     h.bytes(&(wb.styles.len() as u64).to_le_bytes());
+    // How a text file writes a new date (card 668): a tab with another region must take the server's copy.
+    if wb.csv_date.is_some() || wb.csv_cut {
+        h.bytes(b"text file");
+        h.json(&(&wb.csv_date, wb.csv_cut));
+    }
     // What IMPORTRANGE shows is data the server delivered, the same for every tab (unlike other
     // formula results): a tab holding another snapshot must notice.
     if !wb.imports.is_empty() {
@@ -1390,6 +1389,7 @@ pub mod boardcolumns;
 pub mod boardfields;
 pub mod clash;
 pub mod queue;
+pub mod region;
 pub mod slowsheet;
 pub mod taken;
 pub mod textmerge;

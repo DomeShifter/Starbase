@@ -44,6 +44,9 @@ appdata). Restoring, and rebuilding on a new server from a backup:
 [Docker guide, Backups](docker.md#backups); with this template the restored data folder must
 belong to `nobody:users` (`chown -R 99:100 …`).
 
+On a new server, don't use the old server's backups folder: Starbase would delete some of the backups in
+it. Read [Rebuild from a backup](docker.md#server-lost-rebuild-from-a-backup) first.
+
 ## Updating
 
 Unraid shows *update ready* on the Docker page when a new `latest` image is out: click it.

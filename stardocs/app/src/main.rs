@@ -13,11 +13,6 @@
 //! browser file picker (bytes arrive through `Services::inbox`); Save and Export download.
 //! Preferences (theme, interface size, editing options…) are kept in `localStorage` (`prefs`).
 //! URL flags: `?sample` opens the sample document.
-//! `?host=parent` (inside an `<iframe>`) talks to a same-origin parent page instead: it sends the
-//! document to open and stores what WordCraft saves (`host`). A page can also host WordCraft in
-//! its own document (no iframe) with `data-host="page"` on the canvas, talking over DOM
-//! `CustomEvent`s on the canvas. `&author=` names the user for comments and tracked changes in
-//! either host mode.
 // Windows release builds are windowed programs: no console window opens beside them.
 // `--version`/`--help` join the terminal that started them (starbase_connect::attach_terminal).
 #![recursion_limit = "256"] // the test hook's json! in shell.rs has grown past the default
@@ -33,6 +28,7 @@ mod bundled_fonts;
 mod character_pictures;
 mod characters;
 mod columns;
+mod corrections;
 // Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
@@ -107,6 +103,7 @@ mod web;
 // The account's own spelling words (words.rs): the bookkeeping builds natively for its tests.
 // English spelling from the shared dictionaries (downloaded on the web, not built in).
 mod dict;
+mod own_word_menu;
 mod settings_window;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "sent and read in the browser and the tests"))]
 mod words;
@@ -140,6 +137,8 @@ mod about_tests;
 mod columns_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+#[cfg(test)]
+mod corrections_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod help_menu_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

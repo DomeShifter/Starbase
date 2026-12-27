@@ -48,6 +48,8 @@ struct World {
     hold: Cell<bool>,
     /// The bin of picture `a` waits for its answer.
     hold_bin: Cell<bool>,
+    /// Faces that are one face in copies of one photo (card 654): one tile for who asks with `copies=1`.
+    same: RefCell<Vec<Vec<i64>>>,
     server: Rc<FakeServer>,
 }
 
@@ -68,6 +70,29 @@ impl World {
     fn faces(&self, key: &str) -> Vec<Value> {
         let face = |id: &str, f: i64| json!({"face": f, "id": id, "v": format!("v{id}"), "box": [0.1, 0.1, 0.2, 0.2], "suggest": null, "grp": null});
         self.here(key).into_iter().flat_map(|(id, fs)| fs.iter().map(move |f| face(id, *f))).collect()
+    }
+
+    /// The Faces tab's list: each photo once.
+    fn tiles(&self, key: &str) -> Vec<Value> {
+        let mut faces = self.faces(key);
+        for t in self.same.borrow().iter() {
+            let (mine, mut rest): (Vec<Value>, Vec<Value>) = faces.into_iter().partition(|f| t.contains(&f["face"].as_i64().unwrap()));
+            if let Some(mut shown) = mine.first().cloned() {
+                let copies: Vec<Value> = mine
+                    .into_iter()
+                    .map(|mut f| {
+                        f["files"] = json!([f["id"]]);
+                        f
+                    })
+                    .collect();
+                if copies.len() > 1 {
+                    shown["copies"] = json!(copies);
+                }
+                rest.push(shown);
+            }
+            faces = rest;
+        }
+        faces
     }
 
     /// `GET people/ID` of the page's person.
@@ -93,10 +118,10 @@ impl World {
                     "v": format!("v{id}"), "taken": "2024-05-01T10:00:00", "width": 300, "height": 200, "starred": self.starred.borrow().contains(*id)})
             })
             .collect();
-        let faces = self.faces(key);
+        let (faces, tiles) = (self.faces(key), self.tiles(key));
         Reply::Json(
             200,
-            json!({"id": key, "name": self.name(key), "waiting": 0, "faces_total": faces.len(), "photos_total": photos.len(), "to_check": self.to_check.get(),
+            json!({"id": key, "name": self.name(key), "waiting": 0, "faces_total": tiles.len(), "photos_total": photos.len(), "to_check": self.to_check.get(),
                 "sure_line": 60, "version": format!("{:?}", here), "cover": faces[0], "faces": faces, "photos": photos}),
         )
     }
@@ -136,6 +161,9 @@ impl World {
     }
 }
 
+#[path = "person_copies_tests.rs"]
+mod copies;
+
 fn body(r: &Req) -> Value {
     serde_json::from_slice(r.body.as_deref().unwrap_or_default()).unwrap_or_default()
 }
@@ -151,6 +179,10 @@ fn two_people() -> (Rc<World>, Driver) {
 }
 
 fn page_with(key: &'static str, pics: Vec<Pic>, bob: Vec<Pic>) -> (Rc<World>, Driver) {
+    page_same(key, pics, bob, Vec::new())
+}
+
+fn page_same(key: &'static str, pics: Vec<Pic>, bob: Vec<Pic>, same: Vec<Vec<i64>>) -> (Rc<World>, Driver) {
     let server = FakeServer::new();
     let w = Rc::new(World {
         key,
@@ -168,6 +200,7 @@ fn page_with(key: &'static str, pics: Vec<Pic>, bob: Vec<Pic>) -> (Rc<World>, Dr
         refuse_bin: Default::default(),
         hold: Default::default(),
         hold_bin: Default::default(),
+        same: RefCell::new(same),
         server: server.clone(),
     });
     server.on(
@@ -187,7 +220,7 @@ fn page_with(key: &'static str, pics: Vec<Pic>, bob: Vec<Pic>) -> (Rc<World>, Dr
         server.on_fn(Method::Get, &format!("api/photos/people/{key}"), move |_| if x.hold.get() { Reply::Hold } else { x.person_of(key) });
         let x = w.clone();
         server.on_fn(Method::Get, &format!("api/photos/people/{key}/faces"), move |_| {
-            let f = x.faces(key);
+            let f = x.tiles(key);
             Reply::Json(200, json!({"total": f.len(), "from": 0, "sort": "sure", "version": "f", "faces": f}))
         });
     }
@@ -1367,4 +1400,76 @@ fn faces_that_changed_meanwhile_are_counted_in_the_bar() {
     answer(&mut d, &w, "api/photos/people/p1/confirm", 200, json!({"id": "p1", "changed": 0, "left": 1}));
     assert!(painted(&d, "Nothing was changed. 1 had changed meanwhile and was left alone."));
     assert!(!on_screen(&d, "message-bar:action"));
+}
+
+/// Hide in the page's menu when the server left `theirs` faces to another account; the page after it.
+fn hidden_with_left(theirs: usize) -> Driver {
+    let (w, mut d) = page_of("p1");
+    w.server.on(Method::Post, "api/photos/people/faces/ignore", json!({"changed": 0, "left": theirs, "theirs": theirs, "record": null}));
+    press(&mut d, "people:more");
+    press(&mut d, "people:menu-hide");
+    d.frames(6);
+    assert_eq!(w.server.sent(Method::Post, "api/photos/people/faces/ignore").len(), 1);
+    d
+}
+
+// One page per test: a second one in the same test draws its first frame without fonts.
+#[test]
+fn hide_says_nothing_when_nothing_was_left() {
+    assert!(!painted(&hidden_with_left(0), "someone else"));
+}
+
+#[test]
+fn hide_says_one_was_left_for_someone_else() {
+    says(&hidden_with_left(1), "1 was left as it is: someone else has named it.");
+}
+
+#[test]
+fn hide_says_what_was_left_for_someone_else() {
+    says(&hidden_with_left(5), "5 were left as they are: someone else has named them.");
+}
+
+/// "Not a face" in a card's right-click menu is about the whole person: what the server left is said
+/// in the words of Hide.
+#[test]
+fn not_a_face_on_a_card_says_what_was_left_for_someone_else() {
+    let (w, mut d) = two_people();
+    w.server.on(Method::Post, "api/photos/people/p1/notface", json!({"id": "p1", "changed": 0, "left": 3, "theirs": 3, "record": null}));
+    press(&mut d, "people:back");
+    d.frames(4);
+    let c = house::targets(&d.h.ctx)["person:0"].clone();
+    let at = egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32);
+    d.h.event(egui::Event::PointerMoved(at));
+    d.h.step();
+    for pressed in [true, false] {
+        d.h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        d.h.step();
+    }
+    d.frames(3);
+    press(&mut d, "people:ctx-notface");
+    d.frames(6);
+    let sent = w.server.sent(Method::Post, "api/photos/people/p1/notface");
+    assert_eq!(sent.iter().map(body).collect::<Vec<_>>(), [json!({})]);
+    says(&d, "3 were left as they are: someone else has named them.");
+}
+
+/// Hide for several people in the list: one message with the sum of all the answers.
+#[test]
+fn hide_for_several_people_says_the_sum_once() {
+    let (w, mut d) = two_people();
+    for (key, n) in [("p1", 4), ("p2", 2)] {
+        w.server.on(
+            Method::Post,
+            &format!("api/photos/people/{key}/ignore"),
+            json!({"id": key, "changed": 0, "left": n, "theirs": n, "record": null}),
+        );
+    }
+    press(&mut d, "people:back");
+    d.frames(4);
+    press(&mut d, "people:select");
+    press(&mut d, "person:0");
+    press(&mut d, "person:1");
+    press(&mut d, "people:select-hide");
+    d.frames(6);
+    says(&d, "6 were left as they are: someone else has named them.");
 }

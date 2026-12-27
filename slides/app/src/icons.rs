@@ -76,6 +76,8 @@ static ICONS: &[(&str, &[u8])] = icons!(
     "flip_to_back",
     "aspect_ratio",
     "close",
+    "edit",
+    "spellcheck",
     "note_add",
     "text_fields",
     "shapes",
@@ -85,6 +87,8 @@ static ICONS: &[(&str, &[u8])] = icons!(
     "wallpaper",
     "dashboard",
     "animation",
+    "match_case",
+    "tune",
 );
 
 /// Whether `name` is one of ours (the tests check every name the shell uses).

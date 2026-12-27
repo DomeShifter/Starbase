@@ -8,7 +8,7 @@ use super::{
     state::*,
 };
 use crate::{
-    files::{Method, enc, fetch},
+    files::{Method, enc, fetch_with_timeout},
     home::{
         Home, appurl,
         header::{self, Workspace},
@@ -99,29 +99,44 @@ impl Notes {
         self.pending = true;
         self.error = None;
         let (inbox, ctx, from) = (self.inbox.clone(), ctx.clone(), self.id.clone());
+        let saves = method == Method::Put;
+        let opening = std::rc::Rc::downgrade(&self.opening);
+        // A save that hangs must not hold back the ones after it.
+        let limit = saves.then(|| time_for(bytes.as_ref().map_or(0, Vec::len), self.tries));
         wasm_bindgen_futures::spawn_local(async move {
-            let response = match fetch(method, &url, bytes, version).await {
+            let response = match fetch_with_timeout(method, &url, bytes, version, limit).await {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
-                Ok((409, _, _)) => {
-                    Err("A newer version of this notebook was saved elsewhere. What you typed is still here: copy it first, then reload the page to see the newer version."
-                        .into())
-                }
-                Ok((status, _, bytes)) => {
-                    let words = crate::home::said(&serde_json::from_slice(&bytes).unwrap_or_default(), status);
-                    if status == 401 {
-                        crate::account::ask_sign_in();
-                    }
-                    match status {
-                        _ if needs_sign_in(status) => Ok(Response::SignIn(words)),
-                        403 | 404 => Ok(Response::NotHere(words)),
-                        _ => Err(words),
-                    }
-                }
+                // Changed since: by somebody else, or by this page when only the answer was lost.
+                Ok((409, _, _)) if saves => Ok(Self::as_it_is(&url, limit).await),
+                Ok((status, _, bytes)) => Ok(Self::refused(status, &bytes, saves)),
+                Err(error) if saves => Ok(Response::Unreached(error)),
                 Err(error) => Err(error),
             };
+            if opening.strong_count() == 0 {
+                return; // left meanwhile
+            }
             inbox.borrow_mut().push_back((from, response.unwrap_or_else(Response::Failed)));
             ctx.request_repaint();
         });
+    }
+
+    fn refused(status: u16, bytes: &[u8], saves: bool) -> Response {
+        if status == 401 {
+            crate::account::ask_sign_in();
+        }
+        Response::refused(status, crate::home::said(&serde_json::from_slice(bytes).unwrap_or_default(), status), saves)
+    }
+
+    /// The notebook as the server has it now.
+    async fn as_it_is(url: &str, limit: Option<i32>) -> Response {
+        match fetch_with_timeout(Method::Get, url, None, None, limit).await {
+            Ok((200, headers, bytes)) => match headers.get("ETag").ok().flatten() {
+                Some(version) => Response::Newer(bytes, version.trim_matches('"').into()),
+                None => Response::Failed(super::state::CHANGED_ELSEWHERE.into()),
+            },
+            Ok((status, _, bytes)) => Self::refused(status, &bytes, true),
+            Err(error) => Response::Unreached(error),
+        }
     }
 
     fn accept_reply(&mut self) {
@@ -145,12 +160,17 @@ impl Notes {
     /// An `api/notes` call whose answer (any status) goes to [`Notes::reply`] as `what`.
     fn call(&mut self, ctx: &egui::Context, what: &'static str, method: Method, url: String, body: Option<serde_json::Value>) {
         let (inbox, ctx, from) = (self.inbox.clone(), ctx.clone(), self.id.clone());
+        let opening = std::rc::Rc::downgrade(&self.opening);
         let bytes = body.map(|b| b.to_string().into_bytes());
         wasm_bindgen_futures::spawn_local(async move {
-            let response = match fetch(method, &url, bytes, None).await {
+            let limit = (what == "item").then(|| time_for(0, 0));
+            let response = match fetch_with_timeout(method, &url, bytes, None, limit).await {
                 Ok((status, _, bytes)) => Response::Reply(what, status, serde_json::from_slice(&bytes).unwrap_or_default()),
                 Err(_) => Response::Reply(what, 0, serde_json::Value::Null),
             };
+            if what == "item" && opening.strong_count() == 0 {
+                return; // left meanwhile
+            }
             inbox.borrow_mut().push_back((from, response));
             ctx.request_repaint();
         });
@@ -198,8 +218,7 @@ impl Notes {
 
     /// Saves the whole file, naming the version it started from: if someone else saved first the
     /// server refuses (409) and nothing of theirs is overwritten.
-    fn save(&mut self, ctx: &egui::Context) {
-        let Some(bytes) = self.begin_save() else { return };
+    fn save(&mut self, ctx: &egui::Context, bytes: Vec<u8>) {
         self.request(ctx, Method::Put, format!("api/notes/{}", enc(&self.id)), Some(bytes), Some(self.version.clone()), |_, bytes| {
             let value = serde_json::from_slice(&bytes).map_err(|_| "Could not read the saved notebook version.")?;
             Ok(Response::Saved(Self::get_string(&value, "etag")?))
@@ -220,7 +239,6 @@ impl Notes {
         }
         self.signed_in(crate::account::came_back());
         let mut exit = None;
-        let save = std::mem::take(&mut self.retry);
         let w = ctx.content_rect().width();
         let narrow = w < crate::foldertree::DRAWER_BELOW;
         if !narrow {
@@ -285,7 +303,7 @@ impl Notes {
         if let Some(destination) = gone {
             return Some(destination);
         }
-        let (op, save_now) = self.next_send(save);
+        let (op, save) = self.sends_now(ctx.input(|i| i.time));
         if let Some(op) = op {
             let mut url = format!("api/notes/{}/items/{}/{}", enc(&self.id), enc(&op.note), op.what);
             if let Some(b) = &op.binned {
@@ -293,8 +311,11 @@ impl Notes {
             }
             self.call(&ctx, "item", Method::Post, url, None);
         }
-        if save_now {
-            self.save(&ctx);
+        if let Some(bytes) = save {
+            self.save(&ctx, bytes);
+        }
+        if let Some(at) = self.again_at {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - ctx.input(|i| i.time)).max(0.05)));
         }
         if let Some(destination) = self.confirm_close.clone() {
             let (mut close, mut keep) = (false, false);
@@ -348,7 +369,7 @@ impl Notes {
         });
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding, "notHere": self.not_here.as_ref().map(|n| format!("{:?}", n.1)),
-            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "waitsForSignIn": self.waits_for_sign_in, "typed_lost": self.typed_lost,
+            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "waiting": self.waiting, "waitsForSignIn": self.waits_for_sign_in, "typed_lost": self.typed_lost,
             "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.new_book.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,

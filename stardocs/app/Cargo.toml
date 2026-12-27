@@ -68,6 +68,11 @@ starbase-spell = { path = "../../starsheets/crates/spell", features = ["pretend"
 egui_kittest = { workspace = true }
 egui = { workspace = true, features = ["default_fonts"] }
 sha2 = { workspace = true }
+# Reads a finished PDF back: its packed parts and its page text (without_names_pdf_tests.rs). All are in the build already.
+miniz_oxide = { workspace = true }
+hayro-syntax = "0.7.2"
+hayro-interpret = { version = "0.7.0", default-features = false, features = ["embed-fonts"] }
+hayro-cmap = "0.1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The account's own spelling words: /api/words client shared with Sheets (words.rs).
@@ -75,10 +80,8 @@ starbase-spell = { path = "../../starsheets/crates/spell", features = ["web"] }
 # Grammar checking (grammar.rs): the messages to the shared background checker. Harper itself is
 # NOT in this app: it is the separate /spell/grammar/ wasm file (starsheets/crates/grammar-worker).
 starbase-grammar = { path = "../../starsheets/crates/grammar", features = ["web"] }
-# The host messages (storytold/craft-libs): one contract and one bridge for the web builds.
 # The page command API (storytold/craft-libs#413): window.wordcraft over the control channel.
 craft-web-api = { git = "https://github.com/storytold/craft-libs", rev = "fd5e2feff6ea25bed371a99cc732b3968d621505", version = "0.1.0" }
-craft-web-host = { git = "https://github.com/storytold/craft-libs", rev = "fd5e2feff6ea25bed371a99cc732b3968d621505", version = "0.1.0" }
 # `glow` draws with WebGL2 only: wgpu + naga (WebGPU) cost 0.6 MB of the brotli download, and
 # WordCraft's interface paints nothing wgpu-specific (docs/research/wordcraft-trim.md).
 eframe = { workspace = true, features = ["default_fonts", "glow", "accesskit"] }
@@ -86,4 +89,4 @@ rfd = { workspace = true }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlAnchorElement", "HtmlIFrameElement", "Blob", "BlobPropertyBag", "Url", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MediaQueryList", "Storage", "MessageEvent", "UrlSearchParams", "CustomEvent", "CustomEventInit", "Request", "RequestInit", "RequestCredentials", "Response", "Headers", "History", "HtmlTextAreaElement", "HtmlDocument", "Navigator", "Clipboard", "KeyboardEvent"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MediaQueryList", "Storage", "MessageEvent", "UrlSearchParams", "CustomEvent", "CustomEventInit", "Request", "RequestInit", "RequestCredentials", "Response", "Headers", "History", "HtmlTextAreaElement", "HtmlDocument", "Navigator", "Clipboard", "KeyboardEvent"] }

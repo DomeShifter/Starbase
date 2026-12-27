@@ -2409,6 +2409,24 @@ fn pdf_comparison_ignores_every_clock_made_field_and_nothing_else() {
     assert_ne!(without_pdf_clock(&a), without_pdf_clock(&c), "a real content change still shows");
 }
 
+/// Card 648: a double press of Print is known by its pages, also when the clock's second turns in between.
+#[test]
+fn a_second_later_the_print_is_of_the_same_pages() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "one");
+    h.state_mut().app.session.doc.core.created.clear();
+    let pdf = |h: &mut Harness<'static, Win>| h.state_mut().app.session.print_pdf(&json!({})).unwrap().0;
+    let first = pdf(&mut h);
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    let later = pdf(&mut h);
+    assert_ne!(first, later, "control: the time is in it");
+    let pages = starbase_design::browser_print::pages;
+    assert_eq!(pages(&first), pages(&later));
+    type_text(&mut h, " two");
+    assert!(body_text(&mut h).contains("one two"), "control: it is in the document");
+    assert_ne!(pages(&first), pages(&pdf(&mut h)), "a change is other pages");
+}
+
 #[test]
 fn marks_never_reach_the_saved_file_or_the_pdf() {
     let mut h = find_window();
@@ -2698,9 +2716,14 @@ fn s574_file_settings_opens_over_the_document() {
 
 /// A stand-in for the server's word list, answering through `words::step` as the browser does.
 fn serve(server: &mut starbase_spell::own_words::Words) {
+    serve_with(server, "The Qzclick word");
+}
+
+/// The same with `text` as the document's: a new word is kept as it is written there.
+pub(crate) fn serve_with(server: &mut starbase_spell::own_words::Words, text: &str) {
     use starbase_spell::word_sync::{List, Op};
     let mut answer = None;
-    while let Some(op) = crate::words::step(answer.take(), || "The Qzclick word".into()) {
+    while let Some(op) = crate::words::step(answer.take(), || text.into()) {
         let did = match op {
             Op::Read | Op::New { .. } => Default::default(),
             Op::Change { change, .. } => starbase_spell::own_words::apply(server, &change, Some("2026-12-25")),
@@ -2735,6 +2758,7 @@ fn open_spelling(h: &mut Harness<'static, Win>) {
 #[test]
 fn s574_words_added_and_removed_in_settings_reach_the_open_document_and_the_server() {
     use crate::words::Browser;
+    let _alone = crate::words::alone_with_the_list();
     crate::dict::install_embedded();
     crate::words::start_again();
     let mut server: starbase_spell::own_words::Words = [("qzaccount".to_string(), starbase_spell::own_words::Entry::new("Qzaccount"))].into();

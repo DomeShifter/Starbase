@@ -131,6 +131,7 @@ mod newfile;
 mod noapp_literal_tests;
 mod notes;
 mod oidc;
+mod old_previews;
 #[cfg(test)]
 mod own_format_tests;
 mod page_person;
@@ -173,6 +174,7 @@ mod template_copy;
 mod testapp;
 #[cfg(test)]
 mod testapp_tests;
+mod text_region;
 mod thumbs;
 #[cfg(test)]
 mod try_limit_names_tests;
