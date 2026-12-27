@@ -197,18 +197,23 @@ def folder(s):
 
 def on_screen(s, words, shot):
     """From the click on: when Drive's message with `words` is first and last on the screen (seconds), and what else was seen."""
-    t0, first, last, seen = time.time(), None, None, None
+    t0, first, last, seen, trail = time.time(), None, None, None, []
     while time.time() - t0 < 60 and (last is None or time.time() - last < 1.5):
         try:
             n, drawn = note(s), "message-bar" in targets(s)
-        except Exception:  # the page is on its way to Drive
-            n, drawn = {}, False
+            now = [s.snapshot("screen"), n["text"], drawn]
+        except Exception as e:  # the page is on its way to Drive
+            n, drawn, now = {}, False, repr(e)[:90]
+        if not trail or trail[-1][1] != now:
+            trail.append([round(time.time() - t0, 1), now])
         if drawn and words in str(n.get("text")):
             last = time.time()
             if first is None:
                 first, seen = last, n
                 s.shot(shot)
         s.pg.wait_for_timeout(100)
+    if not first:
+        print("never seen:", words, trail, s.pg.url, flush=True)
     return first and round(first - t0, 1), first and round(last - first, 1), seen
 
 
@@ -293,13 +298,13 @@ def others(o, name):
         for fid in (mine, ours):
             s.open(path=f"/?file={fid}&test")
             time.sleep(3)
-            pick(s, "File", "Move to bin", settle=0)
+            s.need(pick(s, "File", "Move to bin", settle=0), "the row is pressed", sorted(targets(s))[:40])
             what, called = ("shared by itself", file) if fid == mine else ("in a shared folder", together)
             after, stays, seen = on_screen(s, f"{called}.xlsx\u201d moved to bin", f"card639s-{name}-owners-bin-{'own' if fid == mine else 'folder'}")
             check(f"{name}: {what}: Drive says it went to the bin, and offers no Undo", seen and not seen["undo"] and not seen["over it"], seen)
             check(f"{name}: {what}: it stays long enough to read (4 s)", stays and stays >= 3.4, f"first seen {after} s after the click, on the screen {stays} s")
             check(f"{name}: {what}: what ada shared is said after it", s.wait_for(lambda: "with you" in str(s.snapshot("message_bar")), 5), s.snapshot("message_bar"))
-            s.need(not listed(s, fid), "it is in ada's bin")
+            s.need(s.pg.request.get(f"{s.base}/api/files/{fid}").status != 200, "it is in ada's bin")
 
 
 def slides(s, name):
@@ -347,8 +352,9 @@ def main():
     ap.add_argument("--testn")
     ap.add_argument("--browser")
     ap.add_argument("--pictures", action="store_true")
+    ap.add_argument("--bob", action="store_true", help="only somebody else's files")
     o = ap.parse_args()
-    for theme in ("light", "dark"):
+    for theme in () if o.bob else ("light", "dark"):
         with Session(o.browser, testn=o.testn, outdir="shots", theme=theme) as s:
             with s.setup("sign in"):
                 s.sign_in("ada", "adapassword")
