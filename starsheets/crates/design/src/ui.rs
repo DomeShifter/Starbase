@@ -79,10 +79,12 @@ mod scroll_bars;
 pub use scroll_bars::*;
 pub mod size_box;
 pub mod step_box;
+mod tick_list;
+pub use tick_list::tick_list;
 #[cfg(test)]
 mod step_box_tests;
 pub use section_head::{HeadIcons, HeadItem, HeadSelection, SectionHead, SectionHeadOut, section_head, sort_pill, toggle_switch, view_pill};
-pub use size_box::{SIZE_BOX_LABEL, SizeBoxOut, SizeShown, size_box};
+pub use size_box::{SIZE_BOX_LABEL, SizeBoxOut, SizeShown, size_box, size_list};
 pub use step_box::{StepBox, StepBoxOut, step_box};
 pub mod folder_picker;
 pub use folder_picker::*;
@@ -1700,7 +1702,17 @@ pub fn status_chip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, labe
 /// colour with an icon and one line of text, e.g. "You can view this folder. To add or change
 /// files, ask Sam, who owns it."
 pub fn notice_strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str) -> Response {
-    Frame::NONE
+    strip(ui, look, icon, words, None).0
+}
+
+/// [`notice_strip`] with a button after the words: its place, and whether it was clicked.
+pub fn notice_strip_button(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str, button: &str) -> (Rect, bool) {
+    strip(ui, look, icon, words, Some(button)).1.map_or((Rect::NOTHING, false), |b| (b.rect, b.clicked()))
+}
+
+fn strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str, button: Option<&str>) -> (Response, Option<Response>) {
+    let mut pressed = None;
+    let r = Frame::NONE
         .fill(look.hover)
         .corner_radius(radius::BUTTON)
         .inner_margin(Margin::symmetric(12, 10))
@@ -1708,19 +1720,38 @@ pub fn notice_strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, wor
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
+                if button.is_some() {
+                    // The words stand in the middle of the button's height.
+                    ui.set_min_height(size::BUTTON_HEIGHT);
+                }
                 if let Some(img) = icon {
                     ui.add(img.fit_to_exact_size(vec2(16.0, 16.0)));
                 }
                 ui.add(copyable(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
+                if let Some(b) = button {
+                    ui.add_space(space::S);
+                    pressed = Some(ui.add(secondary_button(look, b)));
+                }
             });
         })
-        .response
+        .response;
+    (r, pressed)
 }
 
 #[cfg(test)]
 mod reason_tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn a_strips_words_stand_in_the_middle_of_its_button() {
+        let mut h = Harness::builder().with_size(vec2(600.0, 90.0)).build_ui(|ui| {
+            notice_strip_button(ui, &Look::LIGHT, None, "This is a template.", "New document from it");
+        });
+        h.run();
+        let (words, button) = (h.get_by_label("This is a template.").rect(), h.get_by_label("New document from it").rect());
+        assert!((words.center().y - button.center().y).abs() < 1.5, "{words:?} {button:?}");
+    }
 
     /// The segmented switch: one part per label, a click on the other part reports it.
     #[test]
@@ -1804,7 +1835,7 @@ pub struct ToolbarItem<'a> {
 /// What [`overflow_toolbar`] did this frame, for the caller's test hook.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToolbarOut {
-    /// How many items (from the left) are in the bar.
+    /// How many items are in the bar.
     pub shown: usize,
     /// How many items went into the menu.
     pub hidden: usize,
@@ -1812,27 +1843,35 @@ pub struct ToolbarOut {
     pub more: Option<egui::Rect>,
 }
 
-/// How many of the `widths` (left to right, each including its trailing gap) fit in `room` pixels.
-/// All of them when they fit; otherwise as many as fit in `room - more`, the rest overflowing from
-/// the last item backwards. Items are whole units, so groups are never cut. Never fewer than one
-/// when there is anything to show: "..." alone would hide every tool. An unmeasured item (width
-/// 0 or less) counts as [`GUESSED_ITEM_WIDTH`].
-pub fn fit_count(widths: &[f32], room: f32, more: f32) -> usize {
+/// Which of the `widths` (left to right, each including its trailing gap) stay in `room` pixels.
+/// All of them when they fit; otherwise as many as fit in `room - more`: the ones in `first` leave
+/// first, in that order, then the others from the last item backwards. Items are whole units, so
+/// groups are never cut. Never fewer than one when there is anything to show: "..." alone would hide
+/// every tool. An unmeasured item (width 0 or less) counts as [`GUESSED_ITEM_WIDTH`].
+pub fn fitting(widths: &[f32], room: f32, more: f32, first: &[usize]) -> Vec<bool> {
     let w = |x: f32| if x > 0.0 { x } else { GUESSED_ITEM_WIDTH };
-    let total: f32 = widths.iter().map(|x| w(*x)).sum();
-    if total <= room {
-        return widths.len();
+    let mut stays = vec![true; widths.len()];
+    let mut used: f32 = widths.iter().map(|x| w(*x)).sum();
+    if used <= room {
+        return stays;
     }
-    let room = room - more;
-    let mut used = 0.0;
-    let n = widths
-        .iter()
-        .take_while(|x| {
-            used += w(**x);
-            used <= room
-        })
-        .count();
-    n.max(1.min(widths.len()))
+    let mut left = widths.len();
+    for i in first.iter().copied().chain((0..widths.len()).rev()) {
+        if used <= room - more || left <= 1 {
+            break;
+        }
+        if let (Some(stay @ true), Some(x)) = (stays.get_mut(i), widths.get(i)) {
+            *stay = false;
+            used -= w(*x);
+            left -= 1;
+        }
+    }
+    stays
+}
+
+/// How many of the `widths` stay when they leave from the last one backwards ([`fitting`]).
+pub fn fit_count(widths: &[f32], room: f32, more: f32) -> usize {
+    fitting(widths, room, more, &[]).into_iter().filter(|stays| *stays).count()
 }
 
 /// A toolbar that lays its `items` out left to right and, when the width runs out, moves the last
@@ -1842,15 +1881,30 @@ pub fn fit_count(widths: &[f32], room: f32, more: f32) -> usize {
 /// egui's memory under `id_salt`; the first frame uses guesses and repaints when a width changed,
 /// so a wrong guess lasts one frame. Clicks on hidden items act exactly like the bar's.
 pub fn overflow_toolbar(ui: &mut Ui, look: &Look, id_salt: &str, reserve_right: f32, items: &mut [ToolbarItem<'_>]) -> ToolbarOut {
+    overflow_toolbar_by(ui, look, id_salt, reserve_right, &[], items)
+}
+
+/// [`overflow_toolbar`] in which the items at the places in `first` leave the bar before the others do
+/// ([`fitting`]). In the menu all of them stand in the order of the bar.
+pub fn overflow_toolbar_by(
+    ui: &mut Ui,
+    look: &Look,
+    id_salt: &str,
+    reserve_right: f32,
+    first: &[usize],
+    items: &mut [ToolbarItem<'_>],
+) -> ToolbarOut {
     let id = ui.scope_id().with(("overflow_toolbar", id_salt));
     let before: Option<Vec<f32>> = ui.data(|d| d.get_temp(id));
     let mut widths = before.clone().unwrap_or_default();
     widths.resize(items.len(), 0.0);
     let room = ui.available_width() - reserve_right;
-    let shown = fit_count(&widths, room, MORE_WIDTH);
+    let stays = fitting(&widths, room, MORE_WIDTH, first);
+    let in_bar = |i: usize| stays.get(i).copied().unwrap_or(true);
+    let shown = stays.iter().filter(|s| **s).count();
     let mut out = ToolbarOut { shown, hidden: items.len() - shown, more: None };
     ui.horizontal(|ui| {
-        for (i, it) in items.iter_mut().take(shown).enumerate() {
+        for (i, it) in items.iter_mut().enumerate().filter(|(i, _)| in_bar(*i)) {
             let x = ui.cursor().left();
             (it.draw)(ui, Place::Bar);
             widths[i] = ui.cursor().left() - x;
@@ -1858,7 +1912,7 @@ pub fn overflow_toolbar(ui: &mut Ui, look: &Look, id_salt: &str, reserve_right: 
         if shown < items.len() {
             let menu = |ui: &mut Ui| {
                 menu_style(ui, look, 320.0);
-                for it in items.iter_mut().skip(shown) {
+                for (_, it) in items.iter_mut().enumerate().filter(|(i, _)| !in_bar(*i)) {
                     (it.draw)(ui, Place::Menu);
                 }
             };
@@ -2394,6 +2448,17 @@ mod tests {
         assert!(q.height() >= size::ROW_HEIGHT - 0.5 && q.width() >= size::ROW_HEIGHT - 0.5, "{q:?}");
         assert!(p.width() < BUTTON_MIN_WIDTH, "min_size replaces the usual minimum width: {p:?}");
         assert_eq!(danger_button(&Look::LIGHT, "Delete forever").label(), "Delete forever");
+    }
+
+    #[test]
+    fn the_items_named_first_leave_before_the_last_ones() {
+        let w = [50.0; 5];
+        let stay = |room| fitting(&w, room, 30.0, &[1, 3]);
+        assert_eq!(stay(250.0), [true; 5]);
+        assert_eq!(stay(249.0), [true, false, true, true, true]);
+        assert_eq!(stay(180.0), [true, false, true, false, true]);
+        assert_eq!(stay(130.0), [true, false, true, false, false], "then from the right");
+        assert_eq!(stay(10.0), [true, false, false, false, false], "one always stays");
     }
 
     #[test]

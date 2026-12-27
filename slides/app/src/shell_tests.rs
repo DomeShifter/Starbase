@@ -56,16 +56,8 @@ fn every_menu_command_exists() {
 
 #[test]
 fn every_icon_the_window_uses_exists() {
-    let src = include_str!("shell.rs");
+    // The toolbar's own are in `shell/tools_tests.rs`.
     let mut missing = Vec::new();
-    for (i, _) in src.match_indices("icon_button(ui, \"").chain(src.match_indices("tool(ui, pal, \"")) {
-        let rest = &src[i..];
-        let start = rest.find('"').unwrap_or(0) + 1;
-        let name = &rest[start..start + rest[start..].find('"').unwrap_or(0)];
-        if !crate::icons::has(name) {
-            missing.push(name.to_string());
-        }
-    }
     for name in ["add", "undo", "redo", "slideshow", "check", "arrow_right", "comment", "shapes", "text_fields", "arrow_selector_tool"] {
         if !crate::icons::has(name) {
             missing.push(name.to_string());

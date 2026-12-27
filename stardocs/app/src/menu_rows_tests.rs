@@ -78,7 +78,8 @@ fn rows_about_the_file_go_by_the_persons_rights() {
 /// Card 623's fault, looked for everywhere: a row without settings that runs and nothing happens.
 #[test]
 fn a_row_without_settings_does_something_or_is_grey() {
-    // Rows whose work is outside this window: another tab, the server, the clipboard, the browser.
+    // Rows whose work is outside this window: another tab, the server, the clipboard, the browser,
+    // the computer's voice (on a busy machine its answer comes later than these frames).
     const OUTSIDE: &[&str] = &[
         "file.open",
         "file.print",
@@ -87,12 +88,14 @@ fn a_row_without_settings_does_something_or_is_grey() {
         "stardocs.rename",
         "stardocs.download",
         "stardocs.makeCopy",
+        "stardocs.saveTemplate",
         "edit.copy",
         "edit.paste",
         "edit.pasteText",
         "view.fullScreen",
         "insert.picture",
         "ui.changePicture",
+        "review.readAloud",
     ];
     // Already so in a new document, or nothing there to act on.
     const NOTHING_YET: &[&str] = &[

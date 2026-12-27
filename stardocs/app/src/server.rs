@@ -56,6 +56,7 @@ use crate::opening::{self, Got};
 use crate::own_format;
 use crate::save_answer::{Mode, Told, copy_in_own_files, refused, told};
 use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
+use crate::template::Want;
 use crate::versions::Req;
 pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with, sign_out};
 use starbase_design::browser_file::{
@@ -64,6 +65,7 @@ use starbase_design::browser_file::{
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
+use starbase_design::ui::new_dialog::{NewAsk, Purpose};
 use starbase_design::ui::not_open::{KeptHere, SOMEBODY_ELSE, Why};
 use starbase_design::ui::version_client as vc;
 use starbase_design::unsent::{Browser, GONE, Kept, Whose, owner, person};
@@ -155,7 +157,10 @@ struct State {
     /// File › New (card 293 S8): the folders and files the popup's Save in / name check use, the
     /// tab opened on Create, and the server's answer waiting for the popup.
     new_listing: Option<(Vec<String>, Vec<(String, String)>)>,
-    new_result: Option<Result<(String, String, bool), String>>,
+    /// The answer to the request with this token.
+    new_result: Option<(String, Result<(String, String, bool), String>)>,
+    /// The Word templates in that listing (id, folder, name), once the popup now open has it.
+    own_templates: Option<Vec<(String, String, String)>>,
     /// The server's id for the file; `None` until a new document's first save.
     id: Option<String>,
     /// The folder a new document goes into (and the home screen returns to).
@@ -231,8 +236,10 @@ struct State {
     /// Counts the times the document was (or is being) read again: a save reply whose comment ids
     /// are for an earlier one is not taken.
     generation: u64,
-    /// File › Make a copy waits for the save on its way (the copy is made from the server's file).
-    copy_pending: bool,
+    /// What waits for the save on its way: it is made from the server's file.
+    after_save: crate::template::AfterSave<web_sys::Window>,
+    /// Nothing on screen has to be saved, as of the last frame or the save made since.
+    clean: bool,
     /// What is on the page; `cycle` counts its changes. `held`: it was not the file in the last
     /// frame, so Viewing is on.
     page: Page,
@@ -424,32 +431,58 @@ impl Link {
     /// <name>", beside it, or in your own folder when you can't add files to its folder) and
     /// the copy opens in a new tab.
     pub fn make_copy(&self, app: &mut WordApp) {
-        self.state.borrow_mut().copy_pending = true;
+        self.state.borrow_mut().after_save.copy();
+        self.save_first(app);
+    }
+
+    /// Saves what is on screen, for what is made of the file on the server.
+    fn save_first(&self, app: &mut WordApp) {
         if (app.session.dirty || self.id().is_none()) && !self.view_only() && !self.previewing() {
             self.save_now(app);
         }
+        self.state.borrow_mut().clean = !app.session.dirty;
         self.ctx.request_repaint();
     }
 
-    /// The copy, once nothing is left to save (see [`Self::make_copy`]).
-    fn copy_when_saved(&self, app: &WordApp) {
-        let go = {
-            let s = self.state.borrow();
-            if !s.copy_pending || s.saves.busy() {
-                return;
+    /// What waits for the document's save, once it is there (see [`crate::template::AfterSave`]).
+    fn after_save(&self, clean: bool) {
+        let on_server = self.id().is_some();
+        loop {
+            let next = {
+                let mut s = self.state.borrow_mut();
+                let now = crate::template::Now {
+                    busy: s.saves.busy(),
+                    failing: s.saves.kept().is_some(),
+                    on_server,
+                    clean: clean || s.view_only || s.page != Page::Live,
+                };
+                s.after_save.next(now)
+            };
+            match next {
+                None => return,
+                Some((Want::Copy, true)) => self.copy_file(),
+                Some((Want::Copy, false)) => self.news("Couldn't make a copy: the document isn't saved yet".to_string()),
+                Some((Want::Make(mut ask, tab), true)) => {
+                    // A `.doc` is a file of ours only since that save.
+                    if ask.as_template {
+                        ask.template = Purpose::file_key(&self.id().unwrap_or_default());
+                    }
+                    self.send_new(ask, tab);
+                }
+                Some((Want::Make(ask, tab), false)) => {
+                    if let Some(t) = tab {
+                        let _ = t.close();
+                    }
+                    let words = crate::template::not_saved(ask.as_template).to_string();
+                    self.state.borrow_mut().new_result = Some((ask.token, Err(words)));
+                    self.ctx.request_repaint();
+                }
             }
-            s.saves.kept().is_none() && s.id.is_some() && (!app.session.dirty || s.view_only || s.page != Page::Live)
-        };
-        if !go {
-            // Not saved (a save that failed, or a new document never saved): say so, no copy.
-            let failing = self.state.borrow().saves.kept().is_some();
-            if failing || !app.session.dirty {
-                self.state.borrow_mut().copy_pending = false;
-                self.news("Couldn't make a copy: the document isn't saved yet".to_string());
-            }
-            return;
         }
-        self.state.borrow_mut().copy_pending = false;
+    }
+
+    /// The server's copy of the file, in a new tab.
+    fn copy_file(&self) {
         let Some(id) = self.id() else { return };
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
@@ -958,6 +991,7 @@ impl Link {
             let s = self.state.borrow();
             (s.folder.clone(), s.me.as_ref().map(|m| m.1.clone()).unwrap_or_default())
         };
+        self.state.borrow_mut().own_templates = None;
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &api("api/files"), None, None).await {
@@ -965,7 +999,12 @@ impl Link {
                 let s = |x: &serde_json::Value, k: &str| x[k].as_str().unwrap_or("").to_string();
                 let folders = v["folders"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
                 let files = v["files"].as_array().into_iter().flatten().map(|f| (s(f, "folder"), s(f, "name"))).collect();
-                link.state.borrow_mut().new_listing = Some((folders, files));
+                let templates = v["files"].as_array().into_iter().flatten().map(|f| (s(f, "id"), s(f, "folder"), s(f, "name")));
+                let templates = templates.filter(|(_, _, n)| crate::template::strip_words(n, false, false).is_some()).collect();
+                let mut st = link.state.borrow_mut();
+                st.new_listing = Some((folders, files));
+                st.own_templates = Some(templates);
+                drop(st);
                 link.ctx.request_repaint();
             }
         });
@@ -977,11 +1016,38 @@ impl Link {
         self.state.borrow().new_listing.clone().unwrap_or_default()
     }
 
+    /// The Word templates this person can see (id, folder, name), once listed for the popup now open.
+    pub fn own_templates(&self) -> Option<Vec<(String, String, String)>> {
+        self.state.borrow().own_templates.clone()
+    }
+
     /// Create pressed: open the blank tab on the click itself (so the browser allows it), make the
     /// file on the server, then point that tab at it (see [`Self::take_new_result`]).
-    pub fn create_in_new_tab(&self, ask: starbase_design::ui::new_dialog::NewAsk) {
+    /// A template, or a document from the open template, is made of this file: it is saved first.
+    pub fn create_new(&self, app: &mut WordApp, ask: NewAsk) {
         // The tab belongs to this request alone (a later Create can never take it over).
-        let tab = web_sys::window().and_then(|w| w.open_with_url_and_target("about:blank", "_blank").ok().flatten());
+        let blank = || web_sys::window().and_then(|w| w.open_with_url_and_target("about:blank", "_blank").ok().flatten());
+        let tab = if ask.as_template { None } else { blank() };
+        if ask.as_template || self.id().is_some_and(|id| ask.template == Purpose::file_key(&id)) {
+            self.state.borrow_mut().after_save.make(ask, tab);
+            self.save_first(app);
+            // Already saved: now, for with the new tab in front there may be no next frame.
+            self.after_save(!app.session.dirty);
+        } else {
+            self.send_new(ask, tab);
+        }
+    }
+
+    /// The popup gave up or was closed: a request still waiting for the save is not sent. True when there was one.
+    pub fn forget_make(&self) -> bool {
+        let Some((_, tab)) = self.state.borrow_mut().after_save.forget_make() else { return false };
+        if let Some(t) = tab {
+            let _ = t.close();
+        }
+        true
+    }
+
+    fn send_new(&self, ask: NewAsk, tab: Option<web_sys::Window>) {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let made = match fetch("POST", &api(&ask.query()), None, None).await {
@@ -993,6 +1059,7 @@ impl Link {
                     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                     Err(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))
                 }
+                Err(_) if ask.as_template => Err(starbase_design::ui::new_dialog::OFFLINE_SAVE.to_string()),
                 Err(_) => Err(starbase_design::ui::new_dialog::OFFLINE.to_string()),
             };
             let made = match (made, tab) {
@@ -1010,13 +1077,13 @@ impl Link {
                     Err(e)
                 }
             };
-            link.state.borrow_mut().new_result = Some(made);
+            link.state.borrow_mut().new_result = Some((ask.token, made));
             link.ctx.request_repaint();
         });
     }
 
-    /// The server's answer to [`Self::create_in_new_tab`], once: (id, name, a tab was opened) or the words.
-    pub fn take_new_result(&self) -> Option<Result<(String, String, bool), String>> {
+    /// The server's answer to [`Self::create_new`], once: the request's token, and (id, name, a tab was opened) or the words.
+    pub fn take_new_result(&self) -> Option<(String, Result<(String, String, bool), String>)> {
         self.state.borrow_mut().new_result.take()
     }
 
@@ -1188,7 +1255,9 @@ impl Link {
         }
         self.look_for_unsent();
         self.send_when_free(app);
-        self.copy_when_saved(app);
+        let clean = !app.session.dirty;
+        self.state.borrow_mut().clean = clean;
+        self.after_save(clean);
         self.rename_import(app);
         {
             let mut s = self.state.borrow_mut();
@@ -1829,7 +1898,12 @@ impl Link {
         if s.saved == Saved::Saving && !s.saves.unsaved() {
             s.saved = Saved::Done;
         }
+        let clean = s.clean;
         drop(s);
+        // The new document's tab is in front: this page gets no frames (and no typing) until it is looked at again.
+        if web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden()) {
+            self.after_save(clean);
+        }
         self.ctx.request_repaint();
     }
 

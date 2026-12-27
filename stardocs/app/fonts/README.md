@@ -45,6 +45,13 @@ Noto Emoji (monochrome), Copyright The Noto Project Authors, SIL Open Font Licen
 (https://github.com/google/fonts, `ofl/notoemoji`), unmodified (the copy egui bundles). Added by
 `bundled_fonts.rs` as the page's emoji fallback.
 
+## emoji/NotoColorEmoji-b8e25ea68db82f9e.ttf (card 625)
+
+Noto Color Emoji 2.057 (COLRv1: drawings, not pictures), Copyright The Noto Project Authors, SIL Open Font
+License 1.1 (`emoji/LICENSE-OFL-NotoColorEmoji.txt`, https://github.com/googlefonts/noto-emoji), unmodified.
+5.0 MB, 2.4 MB as sent (brotli). Fetched only when a document has an emoji. The name ends in the first 16 digits of
+the file's SHA-256, so that a browser may keep it for a year: a new version gets its own name.
+
 ## web/ (card 283: fetched on demand, never at start)
 
 Word and Google Docs stand-ins, built by `build_web_fonts.py` from google/fonts at one pinned commit

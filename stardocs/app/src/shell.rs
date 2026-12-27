@@ -187,11 +187,13 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("New document", "file.new", NO, ""),
             Cmd("Open", "file.open", NO, "Ctrl+O"),
             Cmd("Make a copy", "stardocs.makeCopy", NO, ""),
+            Cmd("Save as template", "stardocs.saveTemplate", NO, ""),
             Sep,
             Sub(
                 "Download",
                 &[
                     Cmd("Microsoft Word (.docx)", "stardocs.download", NO, ""),
+                    Cmd("Word, without names", "stardocs.withoutNames", NO, ""),
                     Cmd("OpenDocument format (.odt)", "stardocs.downloadAs", r#"{"ext":"odt"}"#, ""),
                     Cmd("Rich Text Format (.rtf)", "stardocs.downloadAs", r#"{"ext":"rtf"}"#, ""),
                     Cmd("PDF document (.pdf)", "file.exportPdf", NO, ""),
@@ -630,7 +632,6 @@ const STYLES: &[(&str, &str)] = &[
     ("Heading 2", "Heading 2"),
     ("Heading 3", "Heading 3"),
 ];
-const SIZES: &[f64] = &[8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 24.0, 30.0, 36.0, 48.0, 60.0, 72.0, 96.0];
 const ZOOMS: &[u32] = &[50, 75, 90, 100, 125, 150, 200];
 /// Google Docs' first palette row and its brighter row, enough for a prototype.
 const COLOURS: &[&str] = &[
@@ -690,6 +691,7 @@ pub struct Shell {
     pub(crate) page_setup: crate::page_setup::PageSetup,
     pub(crate) link_window: crate::link_window::LinkWindow,
     pub(crate) details: crate::details::Details,
+    pub(crate) without_names: crate::without_names_window::WithoutNames,
     /// The account's English, for paper and units, while a window with lengths is open.
     pub(crate) region: crate::account_region::Waiting,
     /// Alt+/: the shared command search (crates/cmdsearch).
@@ -763,8 +765,13 @@ struct Flags {
     page_setup: bool,
     /// Asks for File › Document details.
     details: bool,
+    /// Asks for File › Download › Word, without names.
+    without_names: bool,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
+    /// Asks for File › Save as template, or for a new document from the open template (card 629).
+    save_template: bool,
+    from_template: bool,
     /// Asks for File › Version history: the panel, or the Name current version dialog.
     history: bool,
     name_version: bool,
@@ -1084,6 +1091,8 @@ fn row_greyed(app: &WordApp, link: Option<&Link>, id: &str) -> bool {
         || for_editors(id) && link.is_some_and(|l| l.view_only() || l.comment_only())
         // The page isn't the file.
         || id == "stardocs.details" && link.is_some_and(Link::previewing)
+        // No document on the page yet.
+        || id == "stardocs.withoutNames" && !crate::without_names_window::ready(link)
 }
 
 /// Whether a menu command is greyed out, as Docs greys what doesn't apply where the caret is:
@@ -1181,6 +1190,7 @@ fn is_own(id: &str) -> bool {
             | "stardocs.download"
             | "stardocs.downloadAs"
             | "stardocs.makeCopy"
+            | "stardocs.saveTemplate"
             | "stardocs.rename"
             | "stardocs.bin"
             | "stardocs.settings"
@@ -1239,6 +1249,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.pageBorder", _) => flags.page_border = true,
         ("stardocs.pageSetup", _) => flags.page_setup = true,
         ("stardocs.details", _) => flags.details = true,
+        ("stardocs.withoutNames", _) => flags.without_names = true,
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app, ctx),
@@ -1286,6 +1297,8 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
             app.session.set_document(doc);
         }
         ("file.open", Some(link)) => link.home(),
+        ("stardocs.saveTemplate", Some(_)) => flags.save_template = true,
+        ("stardocs.saveTemplate", None) => app.status(crate::template::NO_SERVER),
         // File › Make a copy: the server's copy (or, on this computer, the file's) in a new tab or
         // window; without either, a download of the copy.
         ("stardocs.makeCopy", Some(link)) => link.make_copy(app),
@@ -1660,6 +1673,7 @@ impl Shell {
             "styles": self.styles.state(app),
             "link": self.link_window.state(),
             "details": self.details.state(),
+            "withoutNames": self.without_names.state(),
             "commentsPanel": {
                 "open": self.comments_side.0,
                 "width": self.comments_side.1,
@@ -1724,6 +1738,26 @@ impl Shell {
         self.new_popup = Some(starbase_design::ui::editor_new::EditorNew::open(NewKind::Document, folder, root, &token));
     }
 
+    /// File › Save as template, or (`from_it`) a new document from the open template: `file` is its id and name.
+    pub(crate) fn open_template(&mut self, folder: &str, root: &str, file: (&str, &str), from_it: bool) {
+        use starbase_design::ui::editor_new::EditorNew;
+        let (id, name) = file;
+        let token = new_token();
+        self.new_popup =
+            Some(if from_it { EditorNew::from_template(root, &token, id, name) } else { EditorNew::save_template(folder, root, &token, id, name) });
+    }
+
+    /// The strip above an open template.
+    fn template_strip(&mut self, ui: &mut Ui, link: Option<&Link>) {
+        let Some(link) = link.filter(|l| !l.previewing()) else { return };
+        let Some(words) = crate::template::strip_words(&link.name(), link.view_only(), link.comment_only()) else { return };
+        ui.add_space(6.0);
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let (at, clicked) = starbase_design::ui::notice_strip_button(ui, look, crate::icons::icon("description"), words, crate::template::FROM_IT);
+        target(ui.ctx(), "template:from-it", at);
+        self.flags.from_template |= clicked;
+    }
+
     /// The file is made. If the browser blocked its tab, the "Made … Open" bar offers it (card 293, test 30).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only the browser makes the file; tests call it"))]
     pub(crate) fn new_made(&mut self, ctx: &egui::Context, id: &str, name: &str, opened: bool) {
@@ -1735,7 +1769,7 @@ impl Shell {
 
     /// The New popup, each frame while it is open; Create goes to the server link (browser only).
     #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables, reason = "only the browser has a server to ask"))]
-    fn new_popup_ui(&mut self, ctx: &egui::Context, link: Option<&Link>) {
+    fn new_popup_ui(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>) {
         use starbase_design::ui::editor_new::{EditorListing, EditorOut};
         #[cfg(target_arch = "wasm32")]
         if starbase_design::ui::editor_new::made_open_clicked(ctx)
@@ -1744,10 +1778,17 @@ impl Shell {
             link.open_file_tab(&id);
         }
         let Some(mut n) = self.new_popup.take() else { return };
+        // Opened from the strip, the page would take the keyboard back from the name (as after any click on the bars).
+        app.canvas.want_focus = false;
+        app.canvas.focused = false;
         #[cfg(target_arch = "wasm32")]
         let (folders, files) = link.map(Link::new_listing).unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
         let (folders, files): (Vec<String>, Vec<(String, String)>) = (Vec::new(), Vec::new());
+        #[cfg(target_arch = "wasm32")]
+        if let Some(own) = link.and_then(Link::own_templates) {
+            n.offer(&own);
+        }
         let l = EditorListing { folders: &folders, files: &files };
         let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
         let out = n.show(ctx, look, &|name, _| crate::icons::icon(name), &l);
@@ -1755,20 +1796,38 @@ impl Shell {
             target(ctx, name, *rect);
         }
         match out {
-            EditorOut::Cancel => return,
+            EditorOut::Cancel => {
+                #[cfg(target_arch = "wasm32")]
+                link.map(Link::forget_make);
+                return;
+            }
             #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables, reason = "only the browser makes the file"))]
             EditorOut::Create(ask) =>
             {
                 #[cfg(target_arch = "wasm32")]
                 if let Some(link) = link {
-                    link.create_in_new_tab(ask);
+                    link.create_new(app, ask);
                 }
             }
             EditorOut::Nothing => {}
         }
         #[cfg(target_arch = "wasm32")]
-        if let Some(r) = link.and_then(Link::take_new_result) {
+        if let Some(link) = link
+            && !n.state.creating()
+            && link.forget_make()
+        {
+            // The popup gave up while the document was still being saved: nothing was sent, nothing will be.
+            n.not_sent();
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((token, r)) = link.and_then(Link::take_new_result)
+            && n.answers(&token)
+        {
             match r {
+                Ok((_, name, _)) if matches!(n.state.purpose, starbase_design::ui::new_dialog::Purpose::SaveTemplate { .. }) => {
+                    crate::template::made(ctx, &name);
+                    return;
+                }
                 Ok((id, name, opened)) => {
                     self.new_made(ctx, &id, &name, opened);
                     return;
@@ -1848,6 +1907,7 @@ impl Shell {
             // Google Docs' viewer. Only someone who may edit can leave Viewing.
             let may_edit = !link.is_some_and(Link::view_only) && !app.session.view.commenting;
             self.toolbar(app, ui, may_edit);
+            self.template_strip(ui, link);
         });
         // Card 177 B4: where the toolbar ends, for the "being moved" band.
         {
@@ -1874,7 +1934,7 @@ impl Shell {
         #[cfg(not(target_arch = "wasm32"))]
         let on_server = false;
         self.share.notices(ui.ctx(), on_server);
-        self.new_popup_ui(ui.ctx(), link);
+        self.new_popup_ui(app, ui.ctx(), link);
         self.custom_colour(app, ui.ctx());
         if std::mem::take(&mut self.flags.shortcuts) {
             self.shortcuts.open = true;
@@ -1896,6 +1956,15 @@ impl Shell {
                 None => link.new_document(),
                 #[cfg(target_arch = "wasm32")]
                 None => {}
+            }
+        }
+        let from_it = std::mem::take(&mut self.flags.from_template);
+        if (std::mem::take(&mut self.flags.save_template) || from_it)
+            && let Some(link) = link
+        {
+            match link.new_place() {
+                Some((folder, root)) => self.open_template(&folder, &root, (&link.id().unwrap_or_default(), &link.name()), from_it),
+                None => app.status(crate::template::NO_SERVER),
             }
         }
         self.emoji.ui(app, ui.ctx());
@@ -1932,6 +2001,10 @@ impl Shell {
             self.details.open(app, may);
         }
         self.details.ui(app, ui.ctx(), may);
+        if std::mem::take(&mut self.flags.without_names) {
+            self.without_names.open(app);
+        }
+        self.without_names.ui(app, ui.ctx(), link);
         if spelling_has_it {
             // The window that closed asked for it on the page.
             app.canvas.want_focus = false;
@@ -1951,7 +2024,8 @@ impl Shell {
             target(ui.ctx(), &name, rect);
         }
         let over = self.window_over(ui.ctx());
-        self.after_window.end(app, ui.ctx(), over, self.link_window.just_closed() || self.details.just_closed());
+        let closed = self.link_window.just_closed() || self.details.just_closed() || self.without_names.just_closed();
+        self.after_window.end(app, ui.ctx(), over, closed);
         self.flags.sync(before);
     }
 
@@ -2308,13 +2382,15 @@ impl Shell {
         }
     }
 
-    /// Settings, Borders and shading, Page setup, Link, Document details, Keyboard shortcuts or About is open: a window that covers the document.
+    /// Settings, Borders and shading, Page setup, Link, Document details, Word without names, Keyboard shortcuts or About
+    /// is open: a window that covers the document.
     fn covered(&self, ctx: &egui::Context) -> bool {
         self.settings.is_open()
             || self.borders.is_open()
             || self.page_setup.is_open()
             || self.link_window.is_open()
             || self.details.is_open()
+            || self.without_names.is_open()
             || self.shortcuts.open
             || starbase_design::about::is_open(ctx)
     }
@@ -3686,7 +3762,7 @@ fn drop_menu(ui: &mut Ui, text: &str, width: f32, add: impl FnOnce(&mut Ui)) -> 
 fn size_box(app: &mut WordApp, ui: &mut Ui, size: f64) {
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
     let shown = if size > 0.0 { starbase_design::ui::SizeShown::Size(size) } else { starbase_design::ui::SizeShown::Mixed };
-    let out = starbase_design::ui::size_box(ui, look, shown, SIZES);
+    let out = starbase_design::ui::size_box(ui, look, shown);
     if let Some(v) = out.chosen {
         run(app, "format.size", json!({ "size": v }));
     }

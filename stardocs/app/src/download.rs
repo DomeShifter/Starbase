@@ -18,15 +18,24 @@ use crate::server::Link;
 /// Writes the document as `ext` and hands it to the download, named after the document
 /// (`prefix` before the name: "Copy of "). Returns the name it was given.
 pub fn download_as(app: &mut WordApp, link: Option<&Link>, ext: &str, prefix: &str) -> Result<String, String> {
+    let name = name(app, link, ext, prefix);
+    let opts = wordcraft_engine::cmd::file::export_options(&app.session, &serde_json::json!({}));
+    let bytes = wordcraft_engine::io::save_bytes_with(&name, &app.session.doc, None, &opts)?;
+    hand_over(app, &name, &bytes).map(|()| name)
+}
+
+/// What a downloaded copy is called: the document's name with another ending.
+pub fn name(app: &WordApp, link: Option<&Link>, ext: &str, prefix: &str) -> String {
     let stem = match link.map(Link::name).filter(|n| !n.is_empty()) {
         Some(n) => n.rsplit_once('.').map_or(n.as_str(), |(s, _)| s).to_string(),
         None => app.title_stem(),
     };
-    let name = format!("{prefix}{stem}.{ext}");
-    let opts = wordcraft_engine::cmd::file::export_options(&app.session, &serde_json::json!({}));
-    let bytes = wordcraft_engine::io::save_bytes_with(&name, &app.session.doc, None, &opts)?;
+    format!("{prefix}{stem}.{ext}")
+}
+
+pub fn hand_over(app: &WordApp, name: &str, bytes: &[u8]) -> Result<(), String> {
     match &app.services.download {
-        Some(download) => download(&name, &bytes).map(|()| name),
+        Some(download) => download(name, bytes),
         None => Err("downloads are unavailable here".into()),
     }
 }

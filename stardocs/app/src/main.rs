@@ -59,6 +59,10 @@ mod mystyles;
 mod page_setup;
 mod paper_marks;
 mod pasting;
+#[cfg(any(target_arch = "wasm32", test))]
+mod pdf_wait;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pdf_wait_tests;
 mod prefs;
 #[cfg(any(target_arch = "wasm32", test))]
 mod public;
@@ -68,10 +72,14 @@ mod spelling_panel;
 mod style_match;
 mod styles_panel;
 mod synonyms;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the waiting is the browser's; tests call it"))]
+mod template;
 mod theme;
 mod versions;
 #[cfg(any(target_arch = "wasm32", test))]
 mod who;
+mod without_names;
+mod without_names_window;
 mod wordcount;
 
 mod opening;
