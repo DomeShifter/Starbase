@@ -276,7 +276,7 @@ async fn the_owner_inside_a_share_sees_shared_with_me() {
 
 /// Card 318: every "being moved" refusal the sweep below makes bob hit, by name. The guard test
 /// (`card318_every_busy_refusal_goes_through_place`) ties each store call site to these.
-const CARD318_ROWS: [&str; 17] = [
+const CARD318_ROWS: [&str; 18] = [
     "save file",
     "rename file",
     "delete file",
@@ -292,6 +292,7 @@ const CARD318_ROWS: [&str; 17] = [
     "upload start",
     "file sharing",
     "folder sharing",
+    "document from a template",
     "batch bin",
     "batch move",
 ];
@@ -314,6 +315,11 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
     // bob's own file, which is not moving: only the check on the folder it goes INTO can refuse it.
     let up = send(&app, &ip, "POST", "/api/files?name=Own.rtf&as_is=1&folder=bob", &bob, &[], b"{\\rtf1 hi}".to_vec()).await;
     let own_letter = up.json["id"].as_str().unwrap_or_else(|| panic!("upload Own.rtf: {}", up.json)).to_string();
+    // Card 629: a template inside the moving folder, which bob may use.
+    let word = crate::template_copy::tests::file(&[]);
+    let up = send(&app, &ip, "POST", &format!("/api/files?name=Club.dotx&as_is=1&folder={into}"), &ann, &[], word).await;
+    let club = up.json["id"].as_str().unwrap_or_else(|| panic!("upload Club.dotx: {}", up.json)).to_string();
+    let from_club = format!("/api/new?kind=doc&name=Mine&template=file:{club}&token=tpl-card318");
     pause_next(&app.store);
     let job = move_as_job(&app.store, "folders/move?path=ann/Private&to=ann/Work");
     wait_job_copying(&app.store, &job);
@@ -347,6 +353,11 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
         no_leak(&r, what);
         assert_eq!((r.status, r.json["error"].as_str()), (409, Some(SOMETHING_MOVING)), "card 318 {what}: {}", r.json);
     }
+    // This one only reads the file: its own fixed words, which name nothing.
+    names.push("document from a template");
+    let r = send(&app, &ip, "POST", &from_club, &bob, &[], vec![]).await;
+    no_leak(&r, "document from a template");
+    assert_eq!((r.status, r.json["error"].as_str()), (409, Some(crate::newfile::TRY_AGAIN)), "card 629: {}", r.json);
     for (what, body) in [
         ("batch bin", json!({"op": "bin", "ids": [beach]})),
         ("batch move", json!({"op": "move", "folder": "ann/Private/Holiday 2026", "ids": [day]})),
@@ -388,6 +399,10 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
     let saved = send(&app, &ip, "POST", &format!("/api/files/{letter}/docx"), &bob, &[], b"PK\x03\x04 docx".to_vec()).await;
     no_leak(&saved, "first save as .docx, after the move");
     assert_eq!((saved.status, saved.json["name"].as_str()), (201, Some("Letter.docx")), "{}", saved.json);
+    // Card 629, the same control: the move over, the same request makes bob's document.
+    let mine = send(&app, &ip, "POST", &from_club, &bob, &[], vec![]).await;
+    no_leak(&mine, "document from a template, after the move");
+    assert_eq!((mine.status, mine.json["name"].as_str()), (201, Some("Mine.docx")), "{}", mine.json);
     let all = send(&app, &ip, "GET", "/api/files", &ann, &[], vec![]).await;
     let made = all.json["files"].as_array().unwrap().iter().filter(|f| f["name"].as_str().is_some_and(|n| n.ends_with(".docx"))).count();
     assert_eq!(made, 1, "only the save after the move made a file: {}", all.json);
@@ -400,7 +415,7 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
 /// safe sentence, `place::busy`) is the real stop, this is the tripwire.
 #[test]
 fn card318_every_busy_refusal_goes_through_place() {
-    const SITES: [(&str, usize, &[&str]); 7] = [
+    const SITES: [(&str, usize, &[&str]); 8] = [
         (
             "store.rs",
             8,
@@ -423,6 +438,7 @@ fn card318_every_busy_refusal_goes_through_place() {
         ("store/batch_move.rs", 2, &["batch move"]),
         ("store/transfer.rs", 2, &["move file out"]),
         ("gate.rs", 2, &["file sharing", "folder sharing"]),
+        ("newfile.rs", 1, &["document from a template"]),
         ("place.rs", 0, &[]),
     ];
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
