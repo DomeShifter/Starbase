@@ -989,7 +989,8 @@ async fn your_own_new_password_ends_the_link_only_where_the_password_can_be_used
             auth::link(&app.store, who, &f.issuer, &format!("sub-{who}")).unwrap();
             let before = auth::login_hash(&app.store, who).map(|(_, h)| h);
             // Made with the password, before the server was told "single sign-on only".
-            let (s, other) = (auth::new_session(&app.store, who).unwrap(), auth::new_session(&app.store, who).unwrap());
+            let made = || format!("{}={}", crate::COOKIE, auth::new_session(&app.store, who).unwrap());
+            let (s, other) = (made(), made());
             let g = send(&app, "POST", "/api/me", &s, json!({"current_password": "the old password", "password": "a brand new one"})).await;
             assert_eq!(g.status, 200, "{who}, only={only}: {:?}", g.json);
             assert_ne!(auth::login_hash(&app.store, who).map(|(_, h)| h), before, "{who}, only={only}: the password is the new one");
