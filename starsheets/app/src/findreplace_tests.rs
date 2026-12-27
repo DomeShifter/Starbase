@@ -1,6 +1,6 @@
 //! Card 645, slice 0: Replace changes nothing the person can't see. One row per kind of cell, each
-//! through Replace and through Replace all, pressed in the window: what the cell holds after
-//! (kind, value and number format) and what the window says.
+//! through Replace and through Replace all, pressed in the Find bar: what the cell holds after
+//! (kind, value and number format) and what the bar says.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -32,12 +32,16 @@ fn window(find: &str, with: &str, commands: &[(&str, Json)]) -> Window {
         session.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
     }
     let app = SheetApp::new(session, Services::default());
-    let f = FindReplace { open: true, find: find.into(), with: with.into(), ..Default::default() };
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1200.0, 800.0))
-        .allow_missing_glyphs()
-        .with_accessibility_check(false)
-        .build_ui_state(|ui, (app, f): &mut (SheetApp, FindReplace)| f.ui(app, ui.ctx()), (app, f));
+    let mut f = FindReplace::default();
+    f.strip.open(true);
+    (f.strip.find, f.strip.with) = (find.into(), with.into());
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+        |ui, (app, f): &mut (SheetApp, FindReplace)| {
+            f.ui(app, ui, None);
+            f.after_page(app, &ui.ctx().clone());
+        },
+        (app, f),
+    );
     h.run_steps(3);
     h
 }
@@ -275,6 +279,8 @@ fn replace_all_counts_the_cells_it_changed_and_names_the_others() {
         ("sheet.hide", json!({"sheet": 1})),
     ];
     let mut h = window("cat", "dog", &set);
+    // The bar starts at this sheet.
+    h.state_mut().1.scope = 1;
     press(&mut h, "Replace all");
     for (sheet, at, want) in [
         (0, "A2", Text("dog")),
@@ -310,7 +316,7 @@ fn replace_leaves_what_stands_under_a_merged_cell() {
     says(&h, "all", "1 cell changed. 1 left alone: 1 under a merged cell.");
 }
 
-/// Searches "Specific range", this one; its box moves the buttons down.
+/// Searches "Range", this one.
 fn within(h: &mut Window, range: &str) {
     h.state_mut().1.scope = 2;
     h.state_mut().1.range = range.into();
@@ -321,7 +327,7 @@ fn within(h: &mut Window, range: &str) {
 #[test]
 fn a_range_that_is_not_there_changes_nothing() {
     for range in ["Shet2!A1:A9", "Nowhere!A1", "", "A1:", "cats"] {
-        for button in ["Find", "Replace", "Replace all"] {
+        for button in ["Next match", "Replace", "Replace all"] {
             let mut h = window("cat", "dog", &[("cell.set", json!({"cell": "A1", "input": "cat"}))]);
             within(&mut h, range);
             press(&mut h, button);
@@ -360,7 +366,8 @@ fn replace_says_why_and_goes_on_to_the_next() {
     ];
     let mut h = window("3", "4", &set);
     press(&mut h, "Replace");
-    says(&h, "one", "Left alone: a rounded number. Result 2 of 2.");
+    says(&h, "one", "Left alone: a rounded number.");
+    says(&h, "and the next", "2 of 2");
     press(&mut h, "Replace");
     assert!(holds(&h, 0, "A2", &Text("4 cats")), "{}", cell(&h, 0, "A2"));
     silent(&h, "alone");
@@ -420,9 +427,9 @@ fn the_window_says_that_others_are_here() {
     says(&h, "others, after", "Others are in this file too.");
 }
 
-/// Many reasons at once: two lines at most, the largest one is named, and the pointer shows them all.
+/// Many reasons at once: every one is written out, inside the bar.
 #[test]
-fn the_longest_sentence_takes_two_lines() {
+fn the_longest_sentence_is_written_in_full() {
     use super::{Done, Why};
     let all = [
         Why::HiddenSheet,
@@ -444,13 +451,9 @@ fn the_longest_sentence_takes_two_lines() {
     let left = all.iter().enumerate().map(|(i, w)| (*w, 1200 + i)).collect();
     h.state_mut().1.done = Some(Done { changed: 12_345, left, wrote: vec![], seen: None });
     h.run_steps(2);
-    let height = h.get_by_label_contains("12345 cells changed.").rect().height();
-    assert!(height < 2.5 * crate::house::BODY * 1.4, "{height} points high is more than two lines");
-    assert!(h.query_by_label_contains("1212 errors").is_some(), "the largest of the others is named");
-    assert!(h.query_by_label_contains("for other reasons").is_some());
-    silent(&h, "1200 on hidden sheets");
-    h.get_by_label_contains("12345 cells changed.").hover();
-    h.run_steps(90);
-    assert!(h.query_by_label_contains("1200 on hidden sheets").is_some(), "the pointer shows every reason");
-    assert!(h.query_by_label_contains("thousands mark: change those by typing.").is_some());
+    let r = h.get_by_label_contains("12345 cells changed.").rect();
+    assert!(r.left() >= 0.0 && r.right() <= 1200.0, "{r:?}");
+    for part in ["1200 on hidden sheets", "1212 errors", "thousands mark: change those by typing."] {
+        assert!(h.query_by_label_contains(part).is_some(), "{part}");
+    }
 }

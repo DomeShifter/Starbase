@@ -12,6 +12,9 @@ publish = false
 # Bake the en-GB and en-US data into the binary (desktop builds, tests). The web build leaves
 # it off and fetches data/<lang>/spelling.{aff,dic} the first time a word is checked.
 embed = []
+# Languages that don't exist, for the tests of every crate that reads the table (src/pretend.rs).
+# Only ever in [dev-dependencies]; it refuses to compile for the browser.
+pretend = []
 # The browser side (src/web.rs): the fetch calls for the dictionaries and /api/words. The
 # answer-reading helpers there are always built (and tested natively); the apps' wasm builds turn this on.
 web = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]

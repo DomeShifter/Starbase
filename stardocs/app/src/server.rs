@@ -62,7 +62,7 @@ use starbase_design::browser_file::{
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
-use starbase_design::ui::new_dialog::{NewAsk, Purpose};
+use starbase_design::ui::new_dialog::NewAsk;
 use starbase_design::ui::not_open::{KeptHere, SOMEBODY_ELSE, Why};
 use starbase_design::ui::version_client as vc;
 use starbase_design::unsent::{Browser, GONE, Kept, Whose, owner, person};
@@ -427,8 +427,10 @@ impl Link {
 
     /// Saves what is on screen, for what is made of the file on the server.
     fn save_first(&self, app: &mut WordApp) {
-        if (app.session.dirty || self.id().is_none()) && !self.view_only() && !self.previewing() {
-            self.save_now(app);
+        let busy = self.state.borrow().saves.busy();
+        if crate::template::save_at_click(app.session.dirty, self.id().is_some(), busy) && !self.view_only() && !self.previewing() {
+            self.state.borrow_mut().dirty_since = None;
+            crate::shell::run(app, "file.save", serde_json::json!({}));
         }
         self.state.borrow_mut().clean = !app.session.dirty;
         self.ctx.request_repaint();
@@ -452,13 +454,7 @@ impl Link {
                 None => return,
                 Some((Want::Copy, true)) => self.copy_file(),
                 Some((Want::Copy, false)) => self.news("Couldn't make a copy: the document isn't saved yet".to_string()),
-                Some((Want::Make(mut ask, tab), true)) => {
-                    // A `.doc` is a file of ours only since that save.
-                    if ask.as_template {
-                        ask.template = Purpose::file_key(&self.id().unwrap_or_default());
-                    }
-                    self.send_new(ask, tab);
-                }
+                Some((Want::Make(ask, tab), true)) => self.send_new(crate::template::of_open_file(ask, &self.id().unwrap_or_default()), tab),
                 Some((Want::Make(ask, tab), false)) => {
                     if let Some(t) = tab {
                         let _ = t.close();
@@ -1007,12 +1003,13 @@ impl Link {
 
     /// Create pressed: open the blank tab on the click itself (so the browser allows it), make the
     /// file on the server, then point that tab at it (see [`Self::take_new_result`]).
-    /// A template, or a document from the open template, is made of this file: it is saved first.
-    pub fn create_new(&self, app: &mut WordApp, ask: NewAsk) {
+    /// A template, or a document from the open template, is made of this file: it is saved first (`from_page`: see
+    /// [`crate::template::is_of_open_file`]).
+    pub fn create_new(&self, app: &mut WordApp, ask: NewAsk, from_page: bool) {
         // The tab belongs to this request alone (a later Create can never take it over).
         let blank = || web_sys::window().and_then(|w| w.open_with_url_and_target("about:blank", "_blank").ok().flatten());
         let tab = if ask.as_template { None } else { blank() };
-        if ask.as_template || self.id().is_some_and(|id| ask.template == Purpose::file_key(&id)) {
+        if crate::template::is_of_open_file(&ask, from_page, self.id().as_deref()) {
             self.state.borrow_mut().after_save.make(ask, tab);
             self.save_first(app);
             // Already saved: now, for with the new tab in front there may be no next frame.

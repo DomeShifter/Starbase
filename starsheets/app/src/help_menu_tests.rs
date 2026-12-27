@@ -145,6 +145,7 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("File › Open (Ctrl+O)", "files.rs takes it, in the browser's page only"),
     ("View › Full screen (F11)", "the browser's own"),
     ("Tools › Suggestion controls › Smart Fill (Ctrl+Alt+Y)", "needs a column to fill: smartfill_quiet_tests presses it"),
+    ("Grid › Next match (F3)", "opens the Find bar, which this window hasn't got: findstrip_tests presses it"),
 ];
 
 /// All that a key may change: the workbook, what is selected, the open windows and what other parts of

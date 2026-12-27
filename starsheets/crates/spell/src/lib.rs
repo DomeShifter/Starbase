@@ -2,8 +2,8 @@
 //!
 //! The engine is craft-proof (the WordCraft family's Hunspell reader and suggester, the same
 //! code Docs already ships). This crate adds what Starbase needs on top:
-//! - a [`Language`]: UK English (the default) or US English;
-//! - one language's data loaded at a time, from text, so the web build can fetch
+//! - a [`Language`]: a row of the one table ([`languages`]), UK English (the default) or US English;
+//! - one language's data loaded at a time, from its files, so the web build can fetch
 //!   `data/<lang>/spelling.{aff,dic}` the first time it is needed ([`Speller::from_hunspell`]);
 //!   with the `embed` feature the data is built in instead ([`Speller::embedded`]);
 //! - ignore rules ([`Options`]): numbers, web and email addresses, ALL CAPS, and (for Sheets
@@ -11,7 +11,10 @@
 //! - a modern-words add-on ([`MODERN_WORDS`] plus craft-i18n's supplement) and the user's own
 //!   words ([`Speller::set_user_words`]), both matched without regard to case.
 
+pub mod languages;
 pub mod own_words;
+#[cfg(any(test, feature = "pretend"))]
+pub mod pretend;
 pub mod thesaurus;
 pub mod web;
 pub mod word_lists;
@@ -21,6 +24,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use craft_proof::affix::AffixDict;
+pub use languages::Language;
+use languages::Reader;
 
 /// Starbase's own add-on list (`data/modern-words.txt`).
 pub const MODERN_WORDS: &str = include_str!("../data/modern-words.txt");
@@ -36,67 +41,6 @@ pub const SCOWL_NOTICE_EN_US: &str = include_str!("../data/en-us/LICENCE-SCOWL.t
 
 /// Longest word the checker looks at; longer runs (hashes, pasted junk) are left alone.
 pub const MAX_WORD_CHARS: usize = 64;
-
-/// A spelling language.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Language {
-    /// British English, `-ise` spellings (organise, colour). James's default.
-    #[default]
-    EnGb,
-    /// American English (organize, color).
-    EnUs,
-}
-
-impl Language {
-    pub const ALL: [Language; 2] = [Language::EnGb, Language::EnUs];
-
-    /// BCP 47 tag: `en-GB`, `en-US`.
-    pub fn code(self) -> &'static str {
-        match self {
-            Language::EnGb => "en-GB",
-            Language::EnUs => "en-US",
-        }
-    }
-
-    /// Name for a settings list.
-    pub fn label(self) -> &'static str {
-        match self {
-            Language::EnGb => "English (UK)",
-            Language::EnUs => "English (US)",
-        }
-    }
-
-    /// The name written out, for the drop-downs in Settings.
-    pub fn name(self) -> &'static str {
-        match self {
-            Language::EnGb => "British English (UK)",
-            Language::EnUs => "American English (US)",
-        }
-    }
-
-    /// Parse a stored tag (`en-GB`, `en_gb`, `en-us`…); anything else is `None`.
-    pub fn from_code(code: &str) -> Option<Language> {
-        match code.trim().to_ascii_lowercase().replace('_', "-").as_str() {
-            "en-gb" | "en-uk" => Some(Language::EnGb),
-            "en-us" | "en" => Some(Language::EnUs),
-            _ => None,
-        }
-    }
-
-    /// Folder of this language's files under `data/` (and under the web build's static
-    /// `spell/` folder): `en-gb`, `en-us`.
-    pub fn dir(self) -> &'static str {
-        match self {
-            Language::EnGb => "en-gb",
-            Language::EnUs => "en-us",
-        }
-    }
-
-    /// Paths of the `.aff` and `.dic` files relative to the data folder.
-    pub fn data_files(self) -> (String, String) {
-        (format!("{}/spelling.aff", self.dir()), format!("{}/spelling.dic", self.dir()))
-    }
-}
 
 /// What the checker skips.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,20 +85,22 @@ fn list_words(text: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 impl Speller {
-    /// Build from a language's Hunspell `.aff` and `.dic` text (what the browser fetched).
-    pub fn from_hunspell(lang: Language, aff: &str, dic: &str) -> Result<Speller, String> {
-        let dict = AffixDict::from_hunspell_english(aff, dic, &[])?;
-        let extra = list_words(MODERN_WORDS).chain(list_words(CRAFT_EXTRA)).collect();
+    /// Build from a language's Hunspell `.aff` and `.dic` files (what the browser fetched).
+    pub fn from_hunspell(lang: Language, aff: &[u8], dic: &[u8]) -> Result<Speller, String> {
+        let row = lang.row();
+        let (aff, dic) = (row.encoding.read(aff), row.encoding.read(dic));
+        let dict = match row.reader {
+            Reader::English => AffixDict::from_hunspell_english(&aff, &dic, &[])?,
+            Reader::General => AffixDict::from_hunspell(&aff, &dic, &[])?,
+        };
+        let extra = row.extra.iter().flat_map(|l| list_words(l)).collect();
         Ok(Speller { lang, dict, extra, user: HashMap::new() })
     }
 
     /// The built-in data for `lang` (feature `embed`, and tests).
     #[cfg(any(test, feature = "embed"))]
     pub fn embedded(lang: Language) -> Speller {
-        let (aff, dic) = match lang {
-            Language::EnGb => (include_str!("../data/en-gb/spelling.aff"), include_str!("../data/en-gb/spelling.dic")),
-            Language::EnUs => (include_str!("../data/en-us/spelling.aff"), include_str!("../data/en-us/spelling.dic")),
-        };
+        let (aff, dic) = lang.row().files;
         Speller::from_hunspell(lang, aff, dic).expect("the embedded dictionary parses")
     }
 
@@ -186,9 +132,7 @@ impl Speller {
         if has(w) {
             return true;
         }
-        const ENDINGS: [(&str, &str); 10] =
-            [("'s", ""), ("s", ""), ("es", ""), ("ies", "y"), ("ed", ""), ("ed", "e"), ("ing", ""), ("ing", "e"), ("er", ""), ("ers", "")];
-        ENDINGS.iter().any(|(end, add)| w.strip_suffix(end).is_some_and(|stem| !stem.is_empty() && has(&format!("{stem}{add}"))))
+        self.lang.row().endings.iter().any(|(end, add)| w.strip_suffix(end).is_some_and(|stem| !stem.is_empty() && has(&format!("{stem}{add}"))))
     }
 
     /// Is `word` spelt right, ignoring the skip rules?
@@ -197,11 +141,10 @@ impl Speller {
         if self.dict.check(&w) || self.in_lists(&w.to_lowercase()) {
             return true;
         }
-        // Possessive: James's, Starbase's.
-        if let Some(base) = w.strip_suffix("'s").or_else(|| w.strip_suffix("'S"))
-            && !base.is_empty()
-            && self.known(base)
-        {
+        // What the language puts against a word: James's, Starbase's; French l'heure.
+        let row = self.lang.row();
+        let bare = row.after.iter().filter_map(|a| cut_end(&w, a)).chain(row.before.iter().filter_map(|b| cut_front(&w, b)));
+        if bare.into_iter().any(|base| !base.is_empty() && self.known(base)) {
             return true;
         }
         // Hyphenated: right when every part is.
@@ -260,6 +203,18 @@ impl Speller {
         out.truncate(n);
         out
     }
+}
+
+/// `w` without `end` (small letters), in whatever case it is written.
+fn cut_end<'a>(w: &'a str, end: &str) -> Option<&'a str> {
+    let (base, tail) = w.split_at_checked(w.len().checked_sub(end.len())?)?;
+    (tail.to_lowercase() == end).then_some(base)
+}
+
+/// `w` without `front` (small letters), in whatever case it is written.
+fn cut_front<'a>(w: &'a str, front: &str) -> Option<&'a str> {
+    let (head, base) = w.split_at_checked(front.len())?;
+    (head.to_lowercase() == front).then_some(base)
 }
 
 /// `w` with `like`'s capitalisation (first letter or all caps).

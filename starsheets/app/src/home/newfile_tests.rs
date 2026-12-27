@@ -294,7 +294,7 @@ fn s7_templates_live_in_the_popup_not_the_menu() {
     assert!(h.query_by_label("From a template…").is_none(), "the gallery row is gone");
     h.get_all_by_label("New document").last().unwrap().click();
     settle(&mut h);
-    for card in ["Blank", "CV", "Letter", "Meeting notes"] {
+    for card in ["Blank", "CV", "Letter", "Meeting notes", "Report"] {
         h.get_by_label(card);
     }
     h.get_by_label("CV").click();

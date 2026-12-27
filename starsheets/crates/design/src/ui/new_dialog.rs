@@ -24,6 +24,10 @@ pub const SLOW: &str = "Starbase is slow to answer. Still trying…";
 pub const OFFLINE: &str = "Could not reach Starbase. Nothing was lost: press Create to try again.";
 /// [`OFFLINE`] where the button reads Save.
 pub const OFFLINE_SAVE: &str = "Could not reach Starbase. Nothing was lost: press Save to try again.";
+/// The popup gave up while the open document was still being saved, so nothing was asked of Starbase yet.
+pub const STILL_SAVING: &str = "This template is still being saved. Press Create to try again.";
+/// [`STILL_SAVING`] for Save as template.
+pub const STILL_SAVING_DOCUMENT: &str = "This document is still being saved. Press Save to try again.";
 pub const NEW_TAB: &str = "Opens in a new tab";
 /// The popup's width on a wide window; below [`BIG_DIALOG_NARROW`] it fills the window.
 pub const NEW_DIALOG_WIDTH: f32 = 540.0;
@@ -146,6 +150,11 @@ impl Purpose {
     /// The words when Starbase did not answer: [`OFFLINE`], naming the button that is there.
     pub fn offline(&self) -> &'static str {
         if self.saves_template() { OFFLINE_SAVE } else { OFFLINE }
+    }
+
+    /// The words when the open document's own save took too long: [`STILL_SAVING`].
+    pub fn still_saving(&self) -> &'static str {
+        if self.saves_template() { STILL_SAVING_DOCUMENT } else { STILL_SAVING }
     }
 }
 

@@ -6,7 +6,7 @@
     (names:add), Done adds a name (snapshot namedRanges grows by 1); close x (names:close) shuts it.
  2. protected ranges: "Protected ranges" -> protect:panel; protect:add, Done; close x.
  3. chart: Alt+/ "Chart" inserts a chart and opens chart:panel; tab:Customise then tab:Setup (shared tabs); chart:close.
- 4. find: Ctrl+F shows the bar (findbar:prev/next/more/close); findbar:more opens the dialog (find:find, find:done).
+ 4. find: Ctrl+F shows the bar (find:box/prev/next/options/close); find:open-replace adds Replace (find:with, find:all); find:close closes it.
  5. sheet tab: tab:<name> and tab:menu:<name> targets; the menu rows 'Duplicate' and 'Delete' are targets.
 Run: sheets_panels_rest_input.py --testn N"""
 import argparse, os, sys, time
@@ -63,9 +63,9 @@ def run(s, br, res):
     s.click_text("tab:Setup"); time.sleep(1)
     s.click_text("chart:close"); rec("chart: close x shuts the panel", poll(lambda: "chart:panel" not in tg(), 5))
     # 4 find
-    s.key("ctrl+f"); rec("find: bar shows its buttons", poll(lambda: all(k in tg() for k in ("findbar:text", "findbar:prev", "findbar:next", "findbar:more", "findbar:close"))))
-    s.click_text("findbar:more"); rec("find: dialog opens", poll(lambda: "find:find" in tg() and "find:done" in tg()))
-    s.shot(f"{br}-find-dialog"); s.click_text("find:done"); rec("find: Done closes the dialog", poll(lambda: "find:find" not in tg(), 5))
+    s.key("ctrl+f"); rec("find: bar shows its buttons", poll(lambda: all(k in tg() for k in ("find:box", "find:prev", "find:next", "find:options", "find:close"))))
+    s.click_text("find:open-replace"); rec("find: Replace opens", poll(lambda: "find:with" in tg() and "find:all" in tg()))
+    s.shot(f"{br}-find-dialog"); s.click_text("find:close"); rec("find: the cross closes the bar", poll(lambda: "find:box" not in tg(), 5))
     # 5 sheet tab menu
     tabs = [k for k in tg() if k.startswith("tab:menu:")]
     rec("tabs: tab and menu-arrow targets exist", bool(tabs) and tabs[0].replace("tab:menu:", "tab:") in tg())

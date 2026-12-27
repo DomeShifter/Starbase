@@ -100,16 +100,14 @@ def run(b, base):
             check(False, f"{b}: notes: opening the card did not show notes:note-title")
 
         s.pg.set_viewport_size({"width": 1280, "height": 800})
-        # Sheets: find bar box (bar stays), then the find/replace dialog box (dialog stays)
+        # Sheets: the Find bar (card 645) is closed by one Escape from either box, also while typing: its cross says "Close (Esc)".
         s.open("sheets"); time.sleep(4); s.pg.mouse.click(640, 400); time.sleep(0.5)
-        s.pg.keyboard.press("Control+f"); time.sleep(1.5)
-        # the find BAR keeps its Escape = close (its tooltip says "Close (Esc)"); only the dialog box is a typing box
-        s.pg.keyboard.press("Escape"); time.sleep(1)
-        s.pg.keyboard.press("Control+h"); time.sleep(1.5)
-        if "find:find" in tg(s):
-            box_cycle(s, b, "sheets-find-replace", "find:with", "find:find")
-        else:
-            check(False, f"{b}: Ctrl+H did not open the find/replace dialog")
+        for box in ("find:box", "find:with"):
+            s.pg.keyboard.press("Control+h"); time.sleep(1.5)
+            check(box in tg(s), f"{b}: Ctrl+H opens the Find bar ({box})")
+            s.click_text(box); s.pg.keyboard.type("abc", delay=40); time.sleep(0.6)
+            s.pg.keyboard.press("Escape"); time.sleep(1.2)
+            check("find:box" not in tg(s), f"{b}: one Escape in {box} closes the bar")
 
 
 def main():

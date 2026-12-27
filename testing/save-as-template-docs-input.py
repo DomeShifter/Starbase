@@ -5,9 +5,12 @@ save    : letters typed, then at once File > Save as template: they are in the t
 strip   : letters typed in an open template, then its button: they are in the new document, in My files, in a new tab;
 offer   : File > New document has the card of my own template, and makes a document of it;
 slow    : the save hangs, the window gives up, Cancel, the save lands: no template (a slow save alone does make one: `late`);
+behind  : typed again while a save hangs, then at once the strip's button and Enter: the new tab is in front, and both words are in its document;
+clash   : somebody else changed the template meanwhile: the new document is made of what was on this screen (now a conflicted copy);
 failed  : the save is refused: no document, the empty tab is gone, the window says why;
 viewer  : bob may only view the template: the strip says so, and he makes his own document of it;
-pictures: light and dark, 1200 and 1440 px."""
+pictures: light and dark, 1200 and 1440 px.
+Names of cases after the script run only those."""
 import html, io, json, os, re, sys, time, traceback, urllib.parse, zipfile
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 from starbase_ui import Session  # noqa: E402
@@ -127,6 +130,7 @@ def main():
     res = {}
 
     def case(name, fn):
+        if sys.argv[1:] and name not in sys.argv[1:]: return
         try:
             fn(); res[name] = True
         except Exception as e:  # noqa: BLE001
@@ -227,6 +231,88 @@ def main():
             time.sleep(5)
             assert not named(s, name + ".dotx"), "a cancelled one is not made"
         case("slow", slow)
+
+        # A browser that is driven by a script goes on calling a page behind another tab visible, and gives it a frame now
+        # and then. So this case says so itself: from the new tab on, `document.hidden` is true and no frame comes.
+        BEHIND = """(() => { const raf = window.requestAnimationFrame.bind(window), held = [];
+            window.requestAnimationFrame = f => raf(t => window.__behind ? held.push(f) : f(t));
+            Object.defineProperty(document, 'hidden', { get: () => !!window.__behind });
+            const open = window.open.bind(window);
+            window.open = (...a) => { const tab = open(...a); if (window.__armed) window.__behind = true; return tab };
+            window.__heldFrames = () => held.length })()"""
+
+        def behind():
+            s.pg.add_init_script(BEHIND)
+            name = s.unique("Behind")  # the window proposes the template's own name: no time to type another
+            doc(s, upload(s, name + ".dotx", "ada", "template"))
+            seen, released = [], []
+            def put(route):
+                if route.request.method != "PUT" or released: return route.fallback()
+                seen.append(route)
+            pat = re.compile(r"/api/files/")
+            s.pg.route(pat, put)
+            wait_target(s, "template:from-it")
+            at, tab = targets(s)["template:from-it"], None
+            try:
+                type_at_start(s, "EARLIER ")
+                for _ in range(40):
+                    if seen: break
+                    s.pg.wait_for_timeout(250)  # not time.sleep: the held request is only heard of in here
+                assert seen, "INVALID: no first save on its way"
+                t0 = time.time()
+                s.pg.keyboard.type("SINCE ")
+                s.pg.mouse.move(at[0], at[1]); s.pg.mouse.down(); s.pg.mouse.up()
+                for _ in range(20):
+                    if "new:create" in targets(s): break
+                    s.pg.wait_for_timeout(50)
+                else: raise AssertionError("INVALID: the window did not open")
+                with s.ctx.expect_page() as opened:
+                    s.pg.evaluate("window.__armed = true")
+                    s.pg.keyboard.press("Enter")
+                    took = time.time() - t0
+                tab = opened.value; time.sleep(3)
+                assert s.pg.evaluate("document.hidden"), "INVALID: the page still gets frames"
+                assert not named(s, name + ".docx"), "nothing before the save"
+            finally:
+                released.append(True)
+                for r in seen: r.continue_()
+            try:
+                got = until(lambda: named(s, name + ".docx"), 20)
+                print(f"  [{br}] behind: {took:.1f} s from the letters to Enter, {s.pg.evaluate('window.__heldFrames()')} frames held", flush=True)
+                assert took < 1.8, "INVALID: so slow that the document saved itself first"
+                assert got, "made while the page is behind the new tab"
+                text = text_of(s, got[0]["id"])
+                assert "EARLIER" in text and "SINCE" in text, f"both words are in it: {text!r}"
+                assert until(lambda: got[0]["id"] in tab.url, 15), tab.url
+            finally:
+                s.pg.unroute(pat); tab.close(); s.pg.bring_to_front()
+        case("behind", behind)
+
+        def clash():
+            stem = s.unique("Clash")
+            mine = upload(s, stem + ".dotx", "ada", "template")
+            doc(s, mine)
+            version = next(f for f in files(s) if f["id"] == mine)["version"]
+            other = docx("template")
+            r = s.ctx.request.put(f"{s.base}/api/files/{mine}", data=other, headers={"If-Match": version})
+            assert r.status == 200, f"INVALID: the other change: {r.status} {r.text()[:200]}"
+            click_target(s, "template:from-it")
+            wait_target(s, "new:name")
+            s.key("Escape")
+            type_at_start(s, "ONSCREEN ")
+            at = targets(s)["template:from-it"]
+            s.pg.mouse.move(at[0], at[1], steps=3); s.pg.wait_for_timeout(100)
+            s.pg.mouse.down(); s.pg.wait_for_timeout(60); s.pg.mouse.up()
+            copies = lambda: [f for f in files(s) if "conflicted copy" in f["name"] and stem in f["name"]]
+            wait_target(s, "new:name")
+            assert until(copies, 15), "INVALID: no conflicted copy while the window is open"
+            name = s.unique("From clash"); fill(s, name)
+            with s.ctx.expect_page() as tab:
+                click_target(s, "new:create")
+            got = until(lambda: named(s, name + ".docx"))
+            assert got and "ONSCREEN" in text_of(s, got[0]["id"]), "made of what was on the screen"
+            tab.value.close()
+        case("clash", clash)
 
         def failed():
             doc(s, tpl)
