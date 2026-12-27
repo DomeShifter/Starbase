@@ -1016,6 +1016,28 @@ fn a_refused_value_not_read_yet_holds_the_page() {
     assert!(arrived::unread_changes());
 }
 
+/// Card 679: a change was refused before Move to bin is chosen. Its words are only in the message, so the file stays
+/// until that one is closed, also when an older message is in front of it.
+#[test]
+fn move_to_bin_waits_until_a_refused_change_is_read() {
+    let mut h = page();
+    arrives(&h, LATE);
+    arrived::refused(&h.state().app, "Locked.", "Locked.\nNot put in: B2 (\u{201c}v\u{201d})".into(), None);
+    h.step();
+    for left in [1, 0] {
+        assert!(!crate::shell::settle_for_bin(&mut h.state_mut().app, false), "{left} more after this one");
+        let (_, said) = h.state_mut().app.message.take().expect("it says why");
+        assert!(said.starts_with("Not moved to the bin: a change you typed was not saved."), "{said}");
+        h.step();
+        close(&mut h);
+        // A second click straight after would count as a double-click, which closes only one.
+        h.run_steps(60);
+        assert_eq!(waiting(&h), left);
+    }
+    assert!(!arrived::unread_changes(), "closed");
+    assert!(crate::shell::settle_for_bin(&mut h.state_mut().app, false));
+}
+
 /// The Find bar on the same page (card 645).
 #[path = "findstrip_tests.rs"]
 mod find_strip;

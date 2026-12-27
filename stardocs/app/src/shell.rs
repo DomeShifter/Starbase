@@ -717,6 +717,8 @@ pub struct Shell {
     restart: Option<String>,
     /// The dialog has just opened: its box takes the keyboard.
     restart_focus: bool,
+    /// Move to bin is asking, saving or on its way (card 679).
+    bin_open: bool,
     /// Insert › Emoji and Insert › Special characters: the panel beside the text (cards 625, 626, characters.rs).
     pub(crate) characters: crate::characters::Characters,
     /// How many toolbar groups didn't fit and are in the ⋮ menu.
@@ -1290,7 +1292,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         }
         ("stardocs.rename", None) => run(app, "ui.dialog:renameDocument", json!({})),
         // To the Bin, then Drive (the shared call Sheets uses too).
-        ("stardocs.bin", Some(link)) => link.move_to_bin(),
+        ("stardocs.bin", Some(link)) => link.move_to_bin(app),
         ("stardocs.bin", None) => app.status("Move to bin needs a Starbase server"),
         ("stardocs.settings", _) if cfg!(any(target_arch = "wasm32", test)) => flags.settings = true,
         ("stardocs.settings", _) => app.status("Settings are in Starbase Drive"),
@@ -1991,6 +1993,7 @@ impl Shell {
             self.restart_focus = true;
         }
         self.restart_numbering(app, ui.ctx());
+        self.bin_open = link.is_some_and(|l| l.bin_ui(app, ui.ctx(), |window| to_bin_window(ui.ctx(), window)));
         if std::mem::take(&mut self.flags.new_here)
             && let Some(link) = link
         {
@@ -2432,6 +2435,7 @@ impl Shell {
     /// is open: a window that covers the document.
     fn covered(&self, ctx: &egui::Context) -> bool {
         self.settings.is_open()
+            || self.bin_open
             || self.borders.is_open()
             || self.page_setup.is_open()
             || self.link_window.is_open()
@@ -3344,6 +3348,16 @@ pub(crate) fn save_bars(ctx: &egui::Context, link: &Link, typing: bool) {
     if let Some(r) = out.bar {
         target(ctx, "save:moving-bar", r);
     }
+}
+
+/// The windows of Move to bin (card 679).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
+pub(crate) fn to_bin_window(ctx: &egui::Context, window: starbase_design::to_bin::Window) -> starbase_design::ui::Confirm {
+    let (answer, rects) = starbase_design::to_bin::draw(ctx, starbase_design::ui::Look::pick(crate::theme::is_dark()), window);
+    for (rect, which) in rects.into_iter().zip(["cancel", "ok"]) {
+        target(ctx, &format!("tobin:{which}"), rect);
+    }
+    answer
 }
 
 /// Remembers where a menu or menu entry was drawn, for the test hook's `targets`: real-click

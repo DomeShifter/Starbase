@@ -341,6 +341,17 @@ fn nav_end(ctx: &egui::Context) {
     });
 }
 
+/// The windows of Move to bin from inside the open file (card 679).
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn to_bin(ctx: &egui::Context, window: starbase_design::to_bin::Window) -> ui::Confirm {
+    crate::input::note_modal(ctx);
+    let (answer, rects) = starbase_design::to_bin::draw(ctx, &look(), window);
+    for (rect, which) in rects.into_iter().zip(["cancel", "ok"]) {
+        target(ctx, &format!("tobin:{which}"), rect);
+    }
+    answer
+}
+
 /// The shared "can't be undone" dialog: Cancel and a red `action` button. `name` names its two
 /// buttons for the test hook (`<name>:cancel`, `<name>:ok`).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
