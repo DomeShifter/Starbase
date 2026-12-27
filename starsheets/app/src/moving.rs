@@ -112,6 +112,22 @@ impl Watch {
     }
 }
 
+/// Asks whether this person can open the file; `None`: no telling (no network, somebody else signed in).
+#[cfg(target_arch = "wasm32")]
+pub fn ask_whether_there(ctx: &egui::Context, id: &str, out: Rc<RefCell<Option<Option<bool>>>>) {
+    let (ctx, url) = (ctx.clone(), format!("api/files/{}/sharing", enc(id)));
+    wasm_bindgen_futures::spawn_local(async move {
+        let there = match fetch(Method::Get, &url, None, None).await {
+            Ok((_, headers, _)) if starbase_design::page_person::answered_other(&headers) => None,
+            Ok((200, ..)) => Some(true),
+            Ok((403 | 404, ..)) => Some(false),
+            _ => None,
+        };
+        *out.borrow_mut() = Some(there);
+        ctx.request_repaint();
+    });
+}
+
 /// Asks for the drives list and stores the read-only text naming this file's drive. A failed
 /// read leaves the text unset: the plain "View only" stays (the file is read-only either way).
 #[cfg(target_arch = "wasm32")]

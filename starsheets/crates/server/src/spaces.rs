@@ -267,7 +267,15 @@ pub fn note_changed(store: &Store, file: &str, username: &str) -> io::Result<()>
 
 /// Who last changed `file` (username) and when (Unix seconds), where known.
 pub fn last_change(store: &Store, file: &str) -> Option<(String, i64)> {
-    let all = store.load_json(&changed_path(store));
+    change_in(&store.load_json(&changed_path(store)), file)
+}
+
+/// [`last_change`] from memory while nothing changed, for what is asked at every opening and saving.
+pub(crate) fn last_change_kept(store: &Store, file: &str) -> Option<(String, i64)> {
+    change_in(&store.load_json_kept(&changed_path(store)), file)
+}
+
+fn change_in(all: &Map<String, Value>, file: &str) -> Option<(String, i64)> {
     let v = all.get(file)?;
     Some((v.get("by")?.as_str()?.to_string(), v.get("at").and_then(Value::as_i64).unwrap_or(0)))
 }

@@ -633,7 +633,11 @@ pub fn note_alias(c: &Connection, old: &str, new: &str, by: &str) -> rusqlite::R
     if old == new {
         return Ok(false);
     }
-    note_if(c, &format!("alias:{old}"), Value::String(new.to_string()), by, &cleared(c)?)
+    let cl = cleared(c)?;
+    // The face is at `new` now: after a turn and a turn back, `new` leads nowhere else any more
+    // (two lines that lead to each other would mean no face at all).
+    note_if(c, &format!("alias:{new}"), Value::Null, by, &cl)?;
+    note_if(c, &format!("alias:{old}"), Value::String(new.to_string()), by, &cl)
 }
 
 /// Card 332 S7: choices taken in from the file that wait for their face (parked, not applied),

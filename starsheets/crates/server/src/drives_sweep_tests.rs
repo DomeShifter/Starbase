@@ -546,15 +546,18 @@ fn raw_path_of_only_where_allowed() {
     let mut found = Vec::new();
     walk(&top, &top, &mut found);
     found.sort();
-    // live.rs 9 (card 303 8a): `live_role` resolves the file's place now itself, before the access
+    // live.rs (card 303 8a): `live_role` resolves the file's place now itself, before the access
     // view, and judges a drive file by the member role there (no access for a non-member). A
     // recheck finds the place once per room (`recheck_place`, no `.path_of`) and passes it in.
+    // 8 since card 640: the two looks of `save_file` are one closure, `find`, for the room's own file; one of them is
+    // the room's look for its own file (live_away.rs).
     // publiclink.rs 1 (card 355 S3a, was 2): `live_path` alone, with the id saved in the link entry the
     // token found; nothing in the request names it (publicview_a_token_reaches_only_its_own_file).
-    let allowed: Vec<(String, usize)> = [("imports.rs", 1), ("live.rs", 9), ("preview.rs", 1), ("publiclink.rs", 1), ("sharing.rs", 1)]
-        .iter()
-        .map(|(f, n)| (f.to_string(), *n))
-        .collect();
+    let allowed: Vec<(String, usize)> =
+        [("imports.rs", 1), ("live.rs", 7), ("live_away.rs", 1), ("preview.rs", 1), ("publiclink.rs", 1), ("sharing.rs", 1)]
+            .iter()
+            .map(|(f, n)| (f.to_string(), *n))
+            .collect();
     assert_eq!(found, allowed, "a raw store.path_of call was added or removed: use Access::path_for for ids from a request");
 }
 
