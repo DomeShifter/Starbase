@@ -370,7 +370,7 @@ fn our_own_list_is_known_by_its_size_and_time() {
     fs::File::options().write(true).open(&f).unwrap().set_modified(SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
     store.keep_version(&id, &f).unwrap();
     assert_eq!(names(), ["", ""]);
-    fs::write(&f, b"them").unwrap();
+    fs::write(&f, b"others").unwrap();
     store.keep_version(&id, &f).unwrap();
     assert_eq!(names(), [AS_IT_CAME, "", ""]);
     let _ = fs::remove_dir_all(&dir);

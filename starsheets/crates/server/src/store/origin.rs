@@ -6,6 +6,7 @@
 //! can a document the server put a comment in (it still names Word): for those the store notes what
 //! Starbase wrote last (`Store::note_wrote`).
 
+use serde_json::{Value, json};
 use std::io::{Read, Seek};
 use std::path::Path;
 
@@ -47,20 +48,28 @@ pub(super) fn is_package(file: &[u8]) -> bool {
 }
 
 /// What `Store::note_wrote` notes of our own writing: nothing when the file says so itself.
-pub(super) fn note_of(file: &[u8]) -> String {
-    if says_ours(std::io::Cursor::new(file)) == Some(true) { String::new() } else { hash(file) }
+/// `sha` is its hash, when that is known already; `at` its size and time on the disk (`Store::version_of`).
+pub(super) fn note_of(file: &[u8], sha: Option<&str>, at: &str) -> Value {
+    if says_ours(std::io::Cursor::new(file)) == Some(true) {
+        return json!("");
+    }
+    json!({"sha": sha.map_or_else(|| hash(file), str::to_string), "at": at})
 }
 
 /// Whether what the file holds came from outside. `wrote`: what was noted of our last writing; `first`:
 /// nothing is kept of the file yet. A file that can't say who wrote it, with a history from before that was
-/// noted, is not called one from outside: Starbase may well have written it.
-pub(super) fn from_outside(path: &Path, wrote: Option<&str>, first: bool) -> bool {
+/// noted, is not called one from outside: Starbase may well have written it. With the size and time (`at`) it
+/// had when we wrote it, it is not read at all: this runs at every save, while everybody waits.
+pub(super) fn from_outside(path: &Path, wrote: Option<&Value>, at: &str, first: bool) -> bool {
+    if wrote.is_some_and(|w| w["at"] == at) {
+        return false;
+    }
     let says = std::fs::File::open(path).ok().and_then(says_ours);
     if says == Some(true) || is_own_file(path) {
         return false;
     }
     match wrote {
-        Some(wrote) => wrote.is_empty() || !std::fs::read(path).is_ok_and(|file| hash(&file) == wrote),
+        Some(wrote) => !wrote["sha"].as_str().is_some_and(|sha| std::fs::read(path).is_ok_and(|file| hash(&file) == sha)),
         None => says == Some(false) || first,
     }
 }

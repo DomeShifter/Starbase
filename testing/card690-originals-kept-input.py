@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Card 690: a spreadsheet from outside keeps its first version, "As it came". Real input, plain http.
+"""Card 690: a spreadsheet from outside keeps its first version, "Original, as uploaded". Real input, plain http.
 An Excel file is uploaded with New > Upload file in Drive and opened in Sheets; A1 is changed twice. Version history
-shows "As it came" on the first version and on no other; that version opens; Restore brings the file back byte for byte.
+shows "Original, as uploaded" on the first version and on no other; that version opens; Restore brings the file back byte for byte.
 The file is made here with Excel's name in it: no real Excel wrote it.
 Run: starbase-browser-kit run JOB testing/card690-originals-kept-input.py [firefox]"""
 import io
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, dig  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-CAME = "As it came"
+CAME = "Original, as uploaded"
 
 
 def excel_file(text):

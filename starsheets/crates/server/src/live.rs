@@ -2513,7 +2513,7 @@ fn save_file(
         return Err(SaveError::Outside);
     }
     let version = app.store.version_of(&full).ok();
-    app.store.note_wrote(id, &full, &bytes);
+    app.store.note_wrote_as(id, &full, &bytes, Some(&shown.sha));
     points::saved(&app.store, id, &shown, seq);
     if let Some(who) = editor {
         let _ = crate::spaces::note_changed(&app.store, id, who);

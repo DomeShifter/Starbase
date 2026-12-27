@@ -1,6 +1,6 @@
 //! Card 499 slice 00: Docs drops some of Word's tracked changes (rows, cells, styles) when it
 //! saves. So its first save over a Word file from outside keeps the file as a version named
-//! "As it came", which is never thinned out, also when that file replaced one with a history.
+//! "Original, as uploaded", which is never thinned out, also when that file replaced one with a history.
 //! Not for what Docs wrote: the file itself says who did (`docProps/app.xml`).
 //! Card 690: the same for every file Sheets, Docs and Slides save, not only Word's.
 
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::tests::{cookie_of, owned, post, send};
 use crate::{Shared, auth};
 
-const CAME: &str = "As it came";
+const CAME: &str = "Original, as uploaded";
 
 /// A `.docx` saying `text` with a tracked row, and this `docProps/app.xml` (none when empty).
 fn file(text: &str, app: &str) -> Vec<u8> {
@@ -518,6 +518,28 @@ async fn a_half_kept_original_is_kept_whole_at_the_next_save() {
     assert_eq!(v.iter().filter(|n| n.ends_with(".tmp")).count(), 0, "{v:?}");
     let kept = v.iter().find(|n| n.ends_with(".docx")).unwrap();
     assert_eq!(std::fs::read(d.folder(&id).join(kept)).unwrap(), word("tutor"));
+}
+
+/// The name earlier releases gave ("As it came") goes on working: that version stays, and what it holds isn't
+/// named a second time.
+#[tokio::test]
+async fn a_version_with_the_earlier_name_stays() {
+    let d = Desk::new().await;
+    let id = d.upload("Essay.docx", &word("tutor")).await;
+    d.page_save(&id, &docs("one")).await;
+    let f = d.folder(&id).join("versions.json");
+    let before = std::fs::read_to_string(&f).unwrap();
+    assert_eq!(before.matches(CAME).count(), 1);
+    std::fs::write(&f, before.replace(CAME, "As it came")).unwrap();
+    for t in ["two", "three"] {
+        d.age(&id, 9);
+        d.page_save(&id, &docs(t)).await;
+    }
+    assert_eq!(d.save(&d.boss, &id, &word("tutor")).await, 200);
+    d.page_save(&id, &docs("four")).await;
+    let names: Vec<String> = d.names(&id).await.into_iter().filter(|n| !n.is_empty()).collect();
+    assert_eq!(names, ["As it came"]);
+    assert!(d.kept(&id).await.contains(&word("tutor")));
 }
 
 /// `zip` with `part` holding `words`, in place of the one it may have.
