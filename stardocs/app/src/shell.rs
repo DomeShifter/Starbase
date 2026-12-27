@@ -192,6 +192,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 "Download",
                 &[
                     Cmd("Microsoft Word (.docx)", "stardocs.download", NO, ""),
+                    Cmd("Word, without names", "stardocs.withoutNames", NO, ""),
                     Cmd("OpenDocument format (.odt)", "stardocs.downloadAs", r#"{"ext":"odt"}"#, ""),
                     Cmd("Rich Text Format (.rtf)", "stardocs.downloadAs", r#"{"ext":"rtf"}"#, ""),
                     Cmd("PDF document (.pdf)", "file.exportPdf", NO, ""),
@@ -690,6 +691,7 @@ pub struct Shell {
     pub(crate) page_setup: crate::page_setup::PageSetup,
     pub(crate) link_window: crate::link_window::LinkWindow,
     pub(crate) details: crate::details::Details,
+    pub(crate) without_names: crate::without_names_window::WithoutNames,
     /// The account's English, for paper and units, while a window with lengths is open.
     pub(crate) region: crate::account_region::Waiting,
     /// Alt+/: the shared command search (crates/cmdsearch).
@@ -763,6 +765,8 @@ struct Flags {
     page_setup: bool,
     /// Asks for File › Document details.
     details: bool,
+    /// Asks for File › Download › Word, without names.
+    without_names: bool,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
     /// Asks for File › Version history: the panel, or the Name current version dialog.
@@ -1084,6 +1088,8 @@ fn row_greyed(app: &WordApp, link: Option<&Link>, id: &str) -> bool {
         || for_editors(id) && link.is_some_and(|l| l.view_only() || l.comment_only())
         // The page isn't the file.
         || id == "stardocs.details" && link.is_some_and(Link::previewing)
+        // No document on the page yet.
+        || id == "stardocs.withoutNames" && !crate::without_names_window::ready(link)
 }
 
 /// Whether a menu command is greyed out, as Docs greys what doesn't apply where the caret is:
@@ -1239,6 +1245,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.pageBorder", _) => flags.page_border = true,
         ("stardocs.pageSetup", _) => flags.page_setup = true,
         ("stardocs.details", _) => flags.details = true,
+        ("stardocs.withoutNames", _) => flags.without_names = true,
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app, ctx),
@@ -1660,6 +1667,7 @@ impl Shell {
             "styles": self.styles.state(app),
             "link": self.link_window.state(),
             "details": self.details.state(),
+            "withoutNames": self.without_names.state(),
             "commentsPanel": {
                 "open": self.comments_side.0,
                 "width": self.comments_side.1,
@@ -1932,6 +1940,10 @@ impl Shell {
             self.details.open(app, may);
         }
         self.details.ui(app, ui.ctx(), may);
+        if std::mem::take(&mut self.flags.without_names) {
+            self.without_names.open(app);
+        }
+        self.without_names.ui(app, ui.ctx(), link);
         if spelling_has_it {
             // The window that closed asked for it on the page.
             app.canvas.want_focus = false;
@@ -1951,7 +1963,8 @@ impl Shell {
             target(ui.ctx(), &name, rect);
         }
         let over = self.window_over(ui.ctx());
-        self.after_window.end(app, ui.ctx(), over, self.link_window.just_closed() || self.details.just_closed());
+        let closed = self.link_window.just_closed() || self.details.just_closed() || self.without_names.just_closed();
+        self.after_window.end(app, ui.ctx(), over, closed);
         self.flags.sync(before);
     }
 
@@ -2301,13 +2314,15 @@ impl Shell {
         }
     }
 
-    /// Settings, Borders and shading, Page setup, Link, Document details, Keyboard shortcuts or About is open: a window that covers the document.
+    /// Settings, Borders and shading, Page setup, Link, Document details, Word without names, Keyboard shortcuts or About
+    /// is open: a window that covers the document.
     fn covered(&self, ctx: &egui::Context) -> bool {
         self.settings.is_open()
             || self.borders.is_open()
             || self.page_setup.is_open()
             || self.link_window.is_open()
             || self.details.is_open()
+            || self.without_names.is_open()
             || self.shortcuts.open
             || starbase_design::about::is_open(ctx)
     }
