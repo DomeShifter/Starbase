@@ -276,7 +276,7 @@ async fn the_owner_inside_a_share_sees_shared_with_me() {
 
 /// Card 318: every "being moved" refusal the sweep below makes bob hit, by name. The guard test
 /// (`card318_every_busy_refusal_goes_through_place`) ties each store call site to these.
-const CARD318_ROWS: [&str; 18] = [
+const CARD318_ROWS: [&str; 19] = [
     "save file",
     "rename file",
     "delete file",
@@ -295,6 +295,7 @@ const CARD318_ROWS: [&str; 18] = [
     "document from a template",
     "batch bin",
     "batch move",
+    "batch copy",
 ];
 
 /// Card 318 sweep: while ann's `Private` moves, bob (who has only `Holiday 2026` inside it) tries
@@ -312,6 +313,9 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
     let into = enc("ann/Private/Holiday 2026");
     let up = send(&app, &ip, "POST", &format!("/api/files?name=Letter.rtf&as_is=1&folder={into}"), &ann, &[], b"{\\rtf1 hi}".to_vec()).await;
     let letter = up.json["id"].as_str().unwrap_or_else(|| panic!("upload Letter.rtf: {}", up.json)).to_string();
+    // Card 586: a picture he may copy into his own files.
+    let up = send(&app, &ip, "POST", &format!("/api/files?name=Wave.jpg&as_is=1&folder={into}"), &ann, &[], b"wave".to_vec()).await;
+    let wave = up.json["id"].as_str().unwrap_or_else(|| panic!("upload Wave.jpg: {}", up.json)).to_string();
     // bob's own file, which is not moving: only the check on the folder it goes INTO can refuse it.
     let up = send(&app, &ip, "POST", "/api/files?name=Own.rtf&as_is=1&folder=bob", &bob, &[], b"{\\rtf1 hi}".to_vec()).await;
     let own_letter = up.json["id"].as_str().unwrap_or_else(|| panic!("upload Own.rtf: {}", up.json)).to_string();
@@ -361,6 +365,7 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
     for (what, body) in [
         ("batch bin", json!({"op": "bin", "ids": [beach]})),
         ("batch move", json!({"op": "move", "folder": "ann/Private/Holiday 2026", "ids": [day]})),
+        ("batch copy", json!({"op": "copy", "folder": "bob", "ids": [wave]})),
     ] {
         names.push(what);
         let started = post(&app, &ip, "/api/files/batch", &bob, body).await;
@@ -415,7 +420,7 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
 /// safe sentence, `place::busy`) is the real stop, this is the tripwire.
 #[test]
 fn card318_every_busy_refusal_goes_through_place() {
-    const SITES: [(&str, usize, &[&str]); 8] = [
+    const SITES: [(&str, usize, &[&str]); 9] = [
         (
             "store.rs",
             8,
@@ -436,6 +441,7 @@ fn card318_every_busy_refusal_goes_through_place() {
         ("store/uploads.rs", 2, &["upload start"]),
         ("store/batch.rs", 1, &["batch bin"]),
         ("store/batch_move.rs", 2, &["batch move"]),
+        ("store/batch_copy.rs", 3, &["batch copy"]),
         ("store/transfer.rs", 2, &["move file out"]),
         ("gate.rs", 2, &["file sharing", "folder sharing"]),
         ("newfile.rs", 1, &["document from a template"]),

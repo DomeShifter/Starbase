@@ -245,33 +245,38 @@ fn flush(r: &fs::File, w: &fs::File) -> io::Result<()> {
 
 /// One file, in pieces, counting bytes; stops on Cancel. Keeps the modified time and mode.
 fn copy_file(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
-    use std::io::{Read, Write};
     let meta = fs::metadata(src)?;
-    let mut r = fs::File::open(src)?;
-    let mut w = fs::File::create(dst)?;
+    copy_open(&mut fs::File::open(src)?, &meta, dst, run).map_err(|(_, e)| e)
+}
+
+/// [`copy_file`] for a file already open. An error says whether it came from reading it (true).
+fn copy_open(r: &mut fs::File, meta: &fs::Metadata, dst: &Path, run: &Run) -> Result<(), (bool, io::Error)> {
+    use std::io::{Read, Write};
+    let write = |e| (false, e);
+    let mut w = fs::File::create(dst).map_err(write)?;
     let mut buf = vec![0u8; 1 << 20];
     let mut unflushed = 0u64;
     loop {
         if run.cancelled() {
-            return Err(io::Error::other(CANCELLED));
+            return Err(write(io::Error::other(CANCELLED)));
         }
-        let n = r.read(&mut buf)?;
+        let n = r.read(&mut buf).map_err(|e| (true, e))?;
         if n == 0 {
             break;
         }
         #[cfg(test)]
-        tests::fault(run, n as u64)?;
-        w.write_all(&buf[..n])?;
+        tests::fault(run, n as u64).map_err(write)?;
+        w.write_all(&buf[..n]).map_err(write)?;
         run.done.fetch_add(n as u64, Relaxed);
         unflushed += n as u64;
         if unflushed >= FLUSH_EVERY {
-            flush(&r, &w)?;
+            flush(r, &w).map_err(write)?;
             unflushed = 0;
             #[cfg(test)]
             run.flushes.fetch_add(1, Relaxed);
         }
     }
-    flush(&r, &w)?;
+    flush(r, &w).map_err(write)?;
     drop(w);
     let _ = fs::set_permissions(dst, meta.permissions());
     if let Ok(t) = meta.modified() {
@@ -279,8 +284,67 @@ fn copy_file(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
     }
     run.files_done.fetch_add(1, Relaxed);
     #[cfg(test)]
-    tests::after_file(run)?;
+    tests::after_file(run).map_err(write)?;
     Ok(())
+}
+
+/// A copy place for one chunk of a job that has its own record (store/batch_copy.rs). Known by the
+/// job's id from the start, so that Cancel reaches it ([`cancel_run`]); given back when dropped.
+pub(super) struct Place {
+    id: String,
+    run: Arc<Run>,
+    slot: Option<Slot>,
+}
+
+impl Place {
+    pub(super) fn new(store: &Store, id: &str) -> Place {
+        let run = Arc::new(Run { root: store.root.clone(), ticket: TICKETS.fetch_add(1, Relaxed), ..Run::default() });
+        #[cfg(test)]
+        {
+            *lock(&run.knobs) = tests::knobs_for(&store.root);
+        }
+        lock(&RUNS).insert(id.to_string(), run.clone());
+        Place { id: id.to_string(), run, slot: None }
+    }
+    /// Waits for a place among the [`MAX_RUNNING`]; false = cancelled meanwhile.
+    pub(super) fn wait(&mut self) -> bool {
+        self.slot = Slot::take(&self.run).ok();
+        if self.slot.is_some() {
+            self.run.set("copying");
+        }
+        self.slot.is_some()
+    }
+    /// Whether `total` bytes fit on the disk of `dir`. Err = what is free for them there.
+    pub(super) fn room(&self, dir: &Path, total: u64) -> Result<(), u64> {
+        room(&self.run, dir, total).map_err(|(free, kept)| free.saturating_sub(kept))
+    }
+    pub(super) fn copy(&self, from: &mut fs::File, meta: &fs::Metadata, to: &Path) -> Result<(), (bool, io::Error)> {
+        copy_open(from, meta, to, &self.run)
+    }
+    pub(super) fn cancelled(&self) -> bool {
+        self.run.cancelled()
+    }
+    /// Tests: the job's thread is to stop here, as a killed server would.
+    #[cfg(test)]
+    pub(super) fn killed(&self) -> bool {
+        lock(&self.run.knobs).killed
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        // The phase first, as in [`start`]: never a third one copying.
+        self.run.set("finishing");
+        self.slot = None;
+        lock(&RUNS).remove(&self.id);
+    }
+}
+
+/// Cancel: the run `id`, if one copies now, stops in the middle of its file.
+pub(super) fn cancel_run(id: &str) {
+    if let Some(run) = lock(&RUNS).get(id) {
+        run.cancel.store(true, Relaxed);
+    }
 }
 
 /// A file or folder (links never followed or copied), counting progress. A copy leaves out what
@@ -433,11 +497,20 @@ fn plain(e: &io::Error, what: &str, name: &str) -> String {
 /// The pre-walk and free-space check every copy job shares: needs its size + [`MARGIN`] + what
 /// other running jobs to the same disk still have to write.
 fn count_and_check(run: &Run, src: &Path, dest_dir: &Path, name: &str, without: Without) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
     let list = listing(src, without).map_err(|e| plain(&e, "copy", name))?;
     let total: u64 = list.values().filter(|v| !v.0).map(|v| v.1).sum();
-    run.total.store(total, Relaxed);
     run.files.store(list.values().filter(|v| !v.0).count() as u64, Relaxed);
+    room(run, dest_dir, total).map_err(|(free, _)| {
+        let folder = dest_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        format!("Not enough space in {} for {} ({} needed, {} free).", quoted(&folder), quoted(name), gb(total), gb(free))
+    })
+}
+
+/// Notes what `run` is going to write (`total` bytes in `dest_dir`) and checks that there is room for
+/// it. Err = what is free, and how much of that must stay free or is another job's.
+fn room(run: &Run, dest_dir: &Path, total: u64) -> Result<(), (u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    run.total.store(total, Relaxed);
     let dev = fs::metadata(dest_dir).ok().map(|m| m.dev());
     *lock(&run.dev) = dev;
     let others: u64 =
@@ -446,13 +519,8 @@ fn count_and_check(run: &Run, src: &Path, dest_dir: &Path, name: &str, without: 
     let free = lock(&run.knobs).free.or_else(|| free_bytes(dest_dir));
     #[cfg(not(test))]
     let free = free_bytes(dest_dir);
-    if let Some(free) = free
-        && free < total + MARGIN + others
-    {
-        let folder = dest_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        return Err(format!("Not enough space in {} for {} ({} needed, {} free).", quoted(&folder), quoted(name), gb(total), gb(free)));
-    }
-    Ok(())
+    let kept = MARGIN + others;
+    free.filter(|free| *free < total + kept).map_or(Ok(()), |free| Err((free, kept)))
 }
 
 // ------------------------------------------------------------ Bin put-back (first user)

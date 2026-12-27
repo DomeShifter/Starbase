@@ -161,8 +161,8 @@ async fn access_sweep_jobs() {
         assert_ne!(put_bytes(&w, "ann", "POST", &format!("{base}/{real}/cancel"), b"").await.status, 404, "ann reaches her own {kind} cancel");
         for u in ["eve", "cam", "vic", "bob", "anon"] {
             for q in ["", "?who=ann"] {
-                for (m, tail) in [("GET", ""), ("POST", "/cancel"), ("POST", "")] {
-                    if kind == "transfer" && tail.is_empty() && m == "POST" {
+                for (m, tail) in [("GET", ""), ("POST", "/cancel"), ("POST", "/there"), ("POST", "")] {
+                    if kind == "transfer" && (tail == "/there" || tail.is_empty() && m == "POST") {
                         continue;
                     }
                     let a = put_bytes(&w, u, m, &format!("{base}/{real}{tail}{q}"), b"{}").await;
