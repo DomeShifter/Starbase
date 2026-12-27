@@ -11,14 +11,14 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 use crate::{
-    Ask, LINK_FRESH_SECS, Shared, auth, blocking, cookie_token, error, field, guard, json_with_cookies, named_cookie, oidc, oidc_cookie,
+    App, Ask, LINK_FRESH_SECS, Shared, auth, blocking, cookie_token, error, field, guard, json_with_cookies, named_cookie, oidc, oidc_cookie,
     please_sign_in, see_other, send_json, session_cookies, slow, store, too_many, wrong,
 };
 
 /// With STARBASE_OIDC_ONLY only owners may sign in with a password: anyone else without their link
 /// couldn't sign in at all. Whatever ends a link (Unlink, the owner's Remove link, a new password from
 /// the owner) asks here first; Err says why not. `own`: said to the person whose account it is.
-pub(crate) fn may_lose_link(app: &Shared, user: &auth::User, own: bool) -> Result<(), String> {
+pub(crate) fn may_lose_link(app: &App, user: &auth::User, own: bool) -> Result<(), String> {
     if user.owner || !app.oidc.as_ref().is_some_and(|o| o.cfg.only) {
         return Ok(());
     }
