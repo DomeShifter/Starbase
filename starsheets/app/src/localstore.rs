@@ -621,6 +621,12 @@ impl LocalStore {
     }
 }
 
+/// A file on this computer, picked or dropped, for an upload.
+pub(crate) fn picked_file(p: &Path) -> crate::store::PickedFile {
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::store::PickedFile::here(name, fs::read(p).ok(), modified_of(p))
+}
+
 impl Store for LocalStore {
     fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done) {
         let id = self.next.get();
@@ -678,13 +684,11 @@ impl Store for LocalStore {
 
     fn pick_files(&self, got: crate::store::GotFile) {
         // The Drive keeps any kind of file, as on a server.
-        let picked = rfd::FileDialog::new().pick_files().unwrap_or_default();
-        for p in picked {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if let Ok(bytes) = fs::read(&p) {
-                got(name, Some(bytes), modified_of(&p));
-            }
-        }
+        got(rfd::FileDialog::new().pick_files().unwrap_or_default().iter().map(|p| picked_file(p)).collect());
+    }
+
+    fn pick_one(&self, got: crate::store::GotFile) {
+        got(rfd::FileDialog::new().pick_file().iter().map(|p| picked_file(p)).collect());
     }
 
     fn download(&self, name: &str, bytes: &[u8]) -> Result<(), String> {

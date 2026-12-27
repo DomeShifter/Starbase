@@ -780,8 +780,6 @@ impl LocalFiles {
 /// The desktop window: the home screen (Starbase Drive) or a spreadsheet, framed as on the web.
 struct NativeShell {
     app: SheetApp,
-    /// Files dropped on the home screen, each with its own date (card 193 S4 data review 3).
-    drops: crate::home::Drops,
     home: Option<crate::home::Home>,
     files: LocalFiles,
     title: String,
@@ -811,7 +809,6 @@ impl NativeShell {
     fn new(app: SheetApp, home: Option<crate::home::Home>, files: LocalFiles) -> NativeShell {
         NativeShell {
             app,
-            drops: Default::default(),
             home,
             files,
             title: String::new(),
@@ -886,10 +883,6 @@ impl eframe::App for NativeShell {
         }
         if let Some(home) = &mut self.home {
             home.logic(ctx);
-            let dropped = std::mem::take(&mut *self.drops.lock().unwrap_or_else(|e| e.into_inner()));
-            for file in dropped {
-                home.take_drop(ctx, file);
-            }
             crate::house::keep(ctx);
             return;
         }
@@ -911,13 +904,9 @@ impl eframe::App for NativeShell {
             if p.as_os_str().is_empty() {
                 continue;
             }
-            if let Some(home) = &self.home {
-                if let Ok(bytes) = std::fs::read(&p) {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let modified = crate::localstore::modified_of(&p);
-                    let file = crate::home::Dropped { to: home.drop_target(), name, bytes: Some(bytes), modified };
-                    self.drops.lock().unwrap_or_else(|e| e.into_inner()).push(file);
-                }
+            if let Some(home) = &mut self.home {
+                let to = home.drop_target();
+                home.take_files(ctx, to, vec![crate::localstore::picked_file(&p)]);
                 continue;
             }
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

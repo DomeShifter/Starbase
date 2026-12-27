@@ -2046,7 +2046,7 @@ impl PhotoMode {
                 let empty_rect = ui.available_rect_before_wrap();
                 self.bg_menu(ui, empty_rect);
                 if house::empty_state(ui, Some("photo_library"), "No photos yet", "Upload some to this folder.", Some("Upload")) {
-                    self.upload_pick(&ui.ctx().clone(), store);
+                    self.upload_pick(&ui.ctx().clone(), store, self.folder.clone());
                 }
                 self.empty_offers_ui(ui, store);
             }

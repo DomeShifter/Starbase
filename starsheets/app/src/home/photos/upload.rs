@@ -32,9 +32,14 @@ impl Uploads {
 
 impl PhotoMode {
     /// Opens the device's picker (pictures and videos).
-    pub(in crate::home) fn upload_pick(&self, ctx: &egui::Context, store: &Backend) {
+    pub(in crate::home) fn upload_pick(&self, ctx: &egui::Context, store: &Backend, _folder: Option<String>) {
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
-        store.pick_media(Box::new(move |name, bytes, modified| PhotoMode::push(&inbox, &ctx, Got::Picked(name, bytes, modified))));
+        store.pick_media(Box::new(move |files| {
+            for file in files {
+                let (inbox, ctx, name, modified) = (inbox.clone(), ctx.clone(), file.name.clone(), file.modified);
+                file.read(Box::new(move |bytes| PhotoMode::push(&inbox, &ctx, Got::Picked(name, bytes, modified))));
+            }
+        }));
     }
 
     /// Paste: the pictures on the computer's clipboard (`from_key`: the Ctrl+V paste event's).
@@ -61,7 +66,7 @@ impl PhotoMode {
         self.up.batch.pump(ctx, store, now, move |id, r| PhotoMode::push(&inbox, &c2, Got::Uploaded(id, r)));
         // Resume after a reload: the same files picked again carry on from the server's offset.
         if self.up.batch.take_want_pick() {
-            self.upload_pick(ctx, store);
+            self.upload_pick(ctx, store, None);
         }
         if self.up.batch.take_saved() {
             // The new pictures reach the index a moment after the upload answers (the first listing

@@ -50,12 +50,19 @@ impl Home {
     /// Picks files from this computer and uploads them into `folder` (as they are), on the shared
     /// upload bar (card 193: one bar, big files in pieces that resume after a break).
     pub(super) fn upload_files_to(&self, ctx: &egui::Context, folder: &str) {
+        let (inbox, ctx, to) = (self.inbox.clone(), ctx.clone(), super::DropTo::Drive(folder.to_string()));
+        self.store.pick_files(Box::new(move |files| {
+            inbox.borrow_mut().push(Reply::Picked(to.clone(), files));
+            ctx.request_repaint();
+        }));
+    }
+
+    /// Picks a folder from this computer and uploads it into `folder`, its sub-folders too.
+    #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+    pub(super) fn upload_folder_to(&self, ctx: &egui::Context, folder: &str) {
         let (inbox, ctx, folder) = (self.inbox.clone(), ctx.clone(), folder.to_string());
-        self.store.pick_files(Box::new(move |name, bytes, modified| {
-            inbox.borrow_mut().push(match bytes {
-                Some(bytes) => Reply::UploadFiles(vec![(folder.clone(), name, bytes, modified)]),
-                None => Reply::NotUploaded(vec![(name, super::upload_batch::UNREAD.into())]),
-            });
+        self.store.pick_folder(Box::new(move |files| {
+            inbox.borrow_mut().push(Reply::PickedFolder(folder.clone(), files));
             ctx.request_repaint();
         }));
     }
@@ -99,8 +106,7 @@ impl Home {
             }
             #[cfg(target_arch = "wasm32")]
             if house::menu_row(ui, Some("drive_folder_upload"), "Upload folder", "", true) {
-                let (store, inbox, ctx, folder) = (self.store.clone(), self.inbox.clone(), ui.ctx().clone(), folder.clone());
-                self.store.pick_folder(Box::new(move |files| folder_upload::start(store.clone(), inbox.clone(), ctx.clone(), folder.clone(), files)));
+                self.upload_folder_to(ui.ctx(), &folder);
             }
             house::menu_sep(ui);
             if house::menu_row(ui, Some("create_new_folder"), "New folder", "", true) {
@@ -172,7 +178,7 @@ impl Home {
                         let url = format!("api/folders?path={}&name=New%20folder", enc(folder));
                         call(&self.store, &self.inbox, ui.ctx(), Method::Post, url, None, |b| Reply::NewFolder(super::chosen_folder::Dir::made(&b)));
                     }
-                    (PhotoNew::Upload, _) => self.photos.upload_pick(ui.ctx(), &self.store),
+                    (PhotoNew::Upload, _) => self.photos.upload_pick(ui.ctx(), &self.store, folder.map(str::to_string)),
                     (PhotoNew::Folder, None) => {}
                 }
             }

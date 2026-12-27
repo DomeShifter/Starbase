@@ -841,24 +841,12 @@ impl Home {
                 reload_history(&self.store, &self.inbox, ctx, id, None);
             }
             history::Act::Upload => {
-                let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
                 // A new version is not a resumable upload: the date is not used (and kept nowhere).
-                self.store.pick_files(Box::new(move |name, bytes, _modified| {
-                    let Some(bytes) = bytes else {
-                        let words = format!("{name} was not uploaded: it {}. The file here is unchanged.", super::upload_batch::UNREAD);
-                        inbox.borrow_mut().push(Reply::Error(words));
-                        ctx2.request_repaint();
-                        return;
-                    };
-                    let (s, i, c, d) = (store.clone(), inbox.clone(), ctx2.clone(), id2.clone());
-                    // Uploading a new version is a deliberate replace: `*` says so to the server.
-                    call_any_if(&store, &inbox, &ctx2, Method::Put, format!("api/files/{id2}"), Some(bytes), Some("*".into()), move |r| match r {
-                        Ok(_) => {
-                            reload_history(&s, &i, &c, &d, None);
-                            refresh_after(Vec::new())
-                        }
-                        Err((_, e)) => Reply::Error(e),
-                    });
+                let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
+                self.store.pick_files(Box::new(move |files| {
+                    for file in files {
+                        send_version(&store, &inbox, &ctx2, &id2, file);
+                    }
                 }));
             }
         }
@@ -1030,6 +1018,28 @@ fn move_folders(
     shown: impl Fn(&str) -> bool,
 ) -> (Vec<crate::folderpick::Folder>, Option<String>) {
     starbase_design::ui::move_file::move_folders(&move_rows(folders), full, moving, cut, shown)
+}
+
+/// Puts a picked file over file `id`, as its newest version.
+fn send_version(store: &Backend, inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::Context, id: &str, file: crate::store::PickedFile) {
+    let (store, inbox, ctx, id, name) = (store.clone(), inbox.clone(), ctx.clone(), id.to_string(), file.name.clone());
+    file.read(Box::new(move |bytes| {
+        let Some(bytes) = bytes else {
+            let words = format!("{name} was not uploaded: it {}. The file here is unchanged.", super::upload_batch::UNREAD);
+            inbox.borrow_mut().push(Reply::Error(words));
+            ctx.request_repaint();
+            return;
+        };
+        let (s, i, c, d) = (store.clone(), inbox.clone(), ctx.clone(), id.clone());
+        // Uploading a new version is a deliberate replace: `*` says so to the server.
+        call_any_if(&store, &inbox, &ctx, Method::Put, format!("api/files/{id}"), Some(bytes), Some("*".into()), move |r| match r {
+            Ok(_) => {
+                reload_history(&s, &i, &c, &d, None);
+                refresh_after(Vec::new())
+            }
+            Err((_, e)) => Reply::Error(e),
+        });
+    }));
 }
 
 /// Asks again for a file's version list (after a restore or a new version), or with `before`

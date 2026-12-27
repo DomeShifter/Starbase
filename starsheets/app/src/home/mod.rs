@@ -136,7 +136,7 @@ pub(crate) use photos::said;
 pub(crate) use photos::scan::ScanNow as PhotosScan;
 mod dropped;
 #[cfg_attr(not(test), allow(unused_imports))]
-pub(crate) use dropped::{DropTo, Dropped, Drops};
+pub(crate) use dropped::DropTo;
 mod animated;
 mod commands;
 #[cfg(test)]
@@ -322,6 +322,12 @@ enum Reply {
     /// Files of an uploaded folder, each with the Drive folder it goes into (card 193).
     /// Files to upload: folder, name, bytes, last-modified time (ms; 0 = unknown).
     UploadFiles(Vec<(String, String, Vec<u8>, u64)>),
+    /// Files just picked, and where they go.
+    Picked(DropTo, Vec<crate::store::PickedFile>),
+    /// The files of a folder just picked, and the folder they go into.
+    PickedFolder(String, Vec<crate::store::PickedFile>),
+    /// A picked or dropped file that was read: where to, name, bytes, last-modified time.
+    Taken(DropTo, String, crate::store::FileRead, u64),
     /// Files that can't be uploaded: name, and why in plain words (card 675).
     NotUploaded(Vec<(String, String)>),
     /// A copy was made or runs as a job (the server's answer); `photos`: pasted into the Photos
@@ -2499,6 +2505,9 @@ impl Home {
                     }
                     ctx.request_repaint();
                 }
+                Reply::Picked(to, files) => self.take_files(ctx, to, files),
+                Reply::PickedFolder(base, files) => self.take_folder(ctx, &base, files),
+                Reply::Taken(to, name, bytes, modified) => self.taken(ctx, to, name, bytes, modified),
                 Reply::NotUploaded(files) => {
                     for (name, why) in files {
                         self.uploads.leave_out(name, why);

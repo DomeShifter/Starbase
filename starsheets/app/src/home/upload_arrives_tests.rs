@@ -1,13 +1,14 @@
 //! Card 675: every file of an upload to Drive arrives, or the person is told which didn't and why.
 //! The home screen runs against the shared driver's fake server, which logs what was saved where.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use serde_json::json;
 
 use super::driver::{Driver, FakeServer, Reply};
-use super::{DropTo, Dropped, folder_upload};
-use crate::store::{FileRead, Method, PickedFolder};
+use super::{DropTo, history};
+use crate::store::{FileRead, GotRead, Method, PickedFile};
 
 /// A Drive with the folders ada/A, ada/B (mine) and team/Look (I may only view it). A made folder
 /// gets the path asked for; a file sent is saved.
@@ -48,16 +49,51 @@ fn some(b: &[u8]) -> FileRead {
 }
 
 fn upload_folder(d: &mut Driver, base: &str, files: &[(&str, FileRead)]) {
-    let files: PickedFolder = files.iter().map(|(n, b)| (n.to_string(), b.clone(), 7)).collect();
-    let (store, inbox, ctx) = (d.home().store.clone(), d.home().inbox.clone(), d.h.ctx.clone());
-    folder_upload::start(store, inbox, ctx, base.into(), files);
-    d.frames(12);
+    let ctx = d.h.ctx.clone();
+    d.home().upload_folder_to(&ctx, base);
+    pick(d, files.iter().map(|(n, b)| here(n, b.clone())).collect());
+    d.frames(8);
+}
+
+/// A file that is read at once (modified at 7).
+fn here(name: &str, bytes: FileRead) -> PickedFile {
+    PickedFile::here(name.into(), bytes, 7)
+}
+
+/// The person picks these files in the picker that is open.
+fn pick(d: &mut Driver, files: Vec<PickedFile>) {
+    d.server.picker.borrow().as_ref().expect("a file picker is open")(files);
+    d.frames(8);
+}
+
+/// Files whose read gives no answer until the test does ([`Reads::answer`]).
+#[derive(Clone, Default)]
+struct Reads(Rc<RefCell<Vec<(String, GotRead)>>>);
+
+impl Reads {
+    fn file(&self, name: &str, size: u64) -> PickedFile {
+        let (reads, n) = (self.0.clone(), name.to_string());
+        PickedFile::new(name.into(), size, 7, Box::new(move |got| reads.borrow_mut().push((n, got))))
+    }
+    fn answer(&self, d: &mut Driver, name: &str, bytes: FileRead) {
+        let i = self.0.borrow().iter().position(|(n, _)| n == name).unwrap_or_else(|| panic!("{name} is not being read"));
+        let (_, got) = self.0.borrow_mut().remove(i);
+        got(bytes);
+        d.frames(8);
+    }
 }
 
 fn dropped(d: &mut Driver, to: DropTo, name: &str, bytes: FileRead) {
     let ctx = d.h.ctx.clone();
-    d.home_mut().take_drop(&ctx, Dropped { to, name: name.into(), bytes, modified: 7 });
+    d.home_mut().take_files(&ctx, to, vec![here(name, bytes)]);
     d.frames(8);
+}
+
+/// New > Upload file.
+fn upload_file(d: &mut Driver) {
+    d.click("New");
+    d.frames(1);
+    d.click_last("Upload file");
 }
 
 // ---- 1: a file the browser can't read
@@ -66,16 +102,8 @@ fn dropped(d: &mut Driver, to: DropTo, name: &str, bytes: FileRead) {
 fn a_picked_file_that_cant_be_read_is_counted_and_named() {
     let s = server();
     let mut d = Driver::at_folder(&s, "ada/A");
-    d.click("New");
-    d.frames(1);
-    d.click_last("Upload file");
-    {
-        let picker = s.picker.borrow();
-        let got = picker.as_ref().expect("the file picker opened");
-        got("fine.txt".into(), some(b"1"), 7);
-        got("busy.docx".into(), None, 7);
-    }
-    d.frames(8);
+    upload_file(&mut d);
+    pick(&mut d, vec![here("fine.txt", some(b"1")), here("busy.docx", None)]);
     assert_eq!(saved(&s), ["ada/A/fine.txt"]);
     d.expect_text("Uploaded 1 of 2 · 1 left out");
     d.expect_text("couldn't be read by your browser");
@@ -108,9 +136,8 @@ fn a_photo_that_cant_be_read_is_named_on_the_photos_bar() {
     let s = server();
     let mut d = Driver::photos(&s);
     let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
-    d.home().photos.upload_pick(&ctx, &store);
-    s.picker.borrow().as_ref().expect("the photo picker opened")("cloud-only.jpg".into(), None, 7);
-    d.frames(4);
+    d.home().photos.upload_pick(&ctx, &store, None);
+    pick(&mut d, vec![here("cloud-only.jpg", None)]);
     let left: Vec<&str> = d.home().photos.up.batch.refused.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(left, ["cloud-only.jpg"]);
 }
@@ -240,4 +267,229 @@ fn a_refused_top_folder_sends_nothing() {
     assert_eq!(made(&s).len(), 1);
     d.expect_text("Uploaded 0 of 2 · 2 left out");
     d.expect_text("P/a.txt, P/Q/b.txt");
+}
+
+// ---- 1 (again): a file counts from the pick or the drop, not from when it is read
+
+/// Three quick files beside one whose read takes long: nobody is told that everything is uploaded.
+#[test]
+fn a_file_still_being_read_is_counted_and_holds_the_page() {
+    let s = server();
+    let mut d = Driver::at_folder(&s, "ada/A");
+    let slow = Reads::default();
+    upload_file(&mut d);
+    pick(&mut d, vec![here("a.txt", some(b"1")), slow.file("film.mkv", 5), here("b.txt", some(b"2")), here("c.txt", some(b"3"))]);
+    assert_eq!(saved(&s), ["ada/A/a.txt", "ada/A/b.txt", "ada/A/c.txt"], "the others don't wait for it");
+    d.expect_text("Uploading 3 of 4 · 1 still being read");
+    d.expect_text("film.mkv");
+    d.expect_no_text("Uploaded");
+    assert!(d.home().holds_work(), "the page doesn't start itself again now");
+    slow.answer(&mut d, "film.mkv", some(b"12345"));
+    assert_eq!(saved(&s).len(), 4);
+    d.expect_text("Uploaded 4 of 4");
+    assert!(!d.home().holds_work());
+}
+
+#[test]
+fn a_dropped_file_counts_from_the_drop() {
+    let s = server();
+    let mut d = Driver::at_folder(&s, "ada/A");
+    let (slow, ctx) = (Reads::default(), d.h.ctx.clone());
+    d.home_mut().take_files(&ctx, DropTo::Drive("ada/A".into()), vec![slow.file("film.mkv", 5)]);
+    assert!(d.home().holds_work(), "at once, before another frame");
+    d.frames(4);
+    d.expect_text("Uploading 0 of 1 · 1 still being read");
+    slow.answer(&mut d, "film.mkv", None);
+    d.expect_text("Uploaded 0 of 1 · 1 left out");
+    assert!(!d.home().holds_work());
+}
+
+/// The folder is listed again with the files that are there, also while another is still being read.
+#[test]
+fn a_held_read_does_not_keep_the_saved_files_out_of_the_list() {
+    let s = server();
+    let mut d = Driver::at_folder(&s, "ada/A");
+    let slow = Reads::default();
+    let before = s.sent(Method::Get, "api/files").len();
+    upload_file(&mut d);
+    pick(&mut d, vec![here("a.txt", some(b"1")), slow.file("film.mkv", 5)]);
+    assert_eq!(saved(&s), ["ada/A/a.txt"]);
+    assert!(s.sent(Method::Get, "api/files").len() > before, "listed again");
+}
+
+/// A read that never answers: Cancel ends it, the file is named, and a late answer changes nothing.
+#[test]
+fn cancel_ends_a_read_that_never_answers() {
+    let s = server();
+    let mut d = Driver::at_folder(&s, "ada/A");
+    let slow = Reads::default();
+    upload_file(&mut d);
+    pick(&mut d, vec![here("a.txt", some(b"1")), slow.file("film.mkv", 5)]);
+    d.click("Cancel");
+    d.frames(4);
+    d.expect_text("Uploaded 1 of 2 · 1 left out");
+    d.expect_text("film.mkv");
+    d.expect_text("you cancelled");
+    assert!(!d.home().holds_work());
+    slow.answer(&mut d, "film.mkv", some(b"12345"));
+    assert_eq!(saved(&s), ["ada/A/a.txt"]);
+    d.click("Clear");
+    d.frames(4);
+    d.expect_no_text("film.mkv");
+}
+
+/// Upload folder: one read that hangs keeps no other file back, and its own folder waits for it.
+#[test]
+fn a_held_read_in_a_folder_keeps_no_other_file_back() {
+    let s = server();
+    let mut d = Driver::at_folder(&s, "ada/A");
+    let (slow, ctx) = (Reads::default(), d.h.ctx.clone());
+    d.home().upload_folder_to(&ctx, "ada/A");
+    pick(&mut d, vec![slow.file("P/Late/film.mkv", 5), here("P/a.txt", some(b"1")), here("P/Two/b.txt", some(b"2"))]);
+    d.frames(8);
+    assert_eq!(saved(&s), ["ada/A/P/Two/b.txt", "ada/A/P/a.txt"]);
+    assert_eq!(made(&s), ["ada/A/P", "ada/A/P/Two"], "no folder yet for a file that may never come");
+    d.expect_text("Uploading 2 of 3 · 1 still being read");
+    assert!(d.home().holds_work());
+    slow.answer(&mut d, "P/Late/film.mkv", some(b"12345"));
+    d.frames(8);
+    assert_eq!(saved(&s), ["ada/A/P/Late/film.mkv", "ada/A/P/Two/b.txt", "ada/A/P/a.txt"]);
+    assert_eq!(made(&s), ["ada/A/P", "ada/A/P/Two", "ada/A/P/Late"], "each folder once");
+    d.expect_text("Uploaded 3 of 3");
+}
+
+#[test]
+fn cancel_ends_a_held_read_in_a_folder_and_names_it_by_its_path() {
+    let s = server();
+    let mut d = Driver::at_folder(&s, "ada/A");
+    let (slow, ctx) = (Reads::default(), d.h.ctx.clone());
+    d.home().upload_folder_to(&ctx, "ada/A");
+    pick(&mut d, vec![slow.file("P/Late/film.mkv", 5), here("P/a.txt", some(b"1"))]);
+    d.click("Cancel");
+    d.frames(4);
+    d.expect_text("Uploaded 1 of 2 · 1 left out");
+    d.expect_text("P/Late/film.mkv");
+    slow.answer(&mut d, "P/Late/film.mkv", some(b"12345"));
+    assert_eq!(saved(&s), ["ada/A/P/a.txt"]);
+    assert_eq!(made(&s), ["ada/A/P"], "no folder for it either");
+}
+
+/// A folder that is refused while one of its files is still being read: that file is named at once.
+#[test]
+fn a_refused_folder_names_its_files_that_are_still_being_read() {
+    let s = secret(|| Reply::Json(403, json!({"error": "You can only view that."})));
+    let mut d = Driver::at_folder(&s, "ada/A");
+    let (slow, ctx) = (Reads::default(), d.h.ctx.clone());
+    d.home().upload_folder_to(&ctx, "ada/A");
+    pick(&mut d, vec![slow.file("P/Secret/film.mkv", 5), here("P/Secret/a.txt", some(b"1")), here("P/b.txt", some(b"2"))]);
+    d.frames(8);
+    assert_eq!(saved(&s), ["ada/A/P/b.txt"]);
+    d.expect_text("Uploaded 1 of 3 · 2 left out");
+    slow.answer(&mut d, "P/Secret/film.mkv", some(b"12345"));
+    assert_eq!(saved(&s), ["ada/A/P/b.txt"]);
+}
+
+// ---- 2: Photos' picker
+
+/// The folder open at the pick, not the one open when the bytes are there; and it counts at once.
+#[test]
+fn a_picked_photo_goes_to_the_folder_open_at_the_pick() {
+    let s = server();
+    let mut d = Driver::photos(&s);
+    let (slow, ctx, store) = (Reads::default(), d.h.ctx.clone(), d.home().store.clone());
+    d.home().photos.upload_pick(&ctx, &store, Some("ada/A".into()));
+    pick(&mut d, vec![slow.file("hut.jpg", 5)]);
+    assert_eq!(d.home().photos.up.batch.total(), 1);
+    assert!(d.home().holds_work());
+    slow.answer(&mut d, "hut.jpg", some(b"12345"));
+    assert_eq!(saved(&s), ["ada/A/hut.jpg"]);
+}
+
+// ---- 3: Resume after a reload
+
+/// The server holds a part of ada/A/big.bin (10 bytes, modified at 111) from before the reload; the
+/// screen shows ada/B. Resume is clicked.
+fn resuming(start: fn() -> Reply) -> (Rc<FakeServer>, Driver) {
+    let s = server();
+    let part = json!({"upload": "u1", "key": "ada/A/big.bin:10:111~old.1", "folder": "ada/A", "name": "big.bin", "size": 10, "offset": 4});
+    s.on(Method::Get, "api/files/uploads", json!({"uploads": [part]}));
+    s.on_fn(Method::Post, "api/files/uploads", move |_| start());
+    let mut d = Driver::at_folder(&s, "ada/B");
+    d.frames(4);
+    d.expect_text("1 upload waiting to resume");
+    d.click("Resume");
+    d.frames(2);
+    (s, d)
+}
+
+/// The folders asked for when an upload in pieces starts.
+fn started(s: &FakeServer) -> Vec<String> {
+    s.sent(Method::Post, "api/files/uploads").iter().map(|r| r.query("folder").unwrap_or_default().replace("%2F", "/")).collect()
+}
+
+fn big(modified: u64) -> PickedFile {
+    PickedFile::here("big.bin".into(), some(b"0123456789"), modified)
+}
+
+#[test]
+fn a_resumed_file_goes_on_in_its_own_folder() {
+    let (s, mut d) = resuming(|| Reply::Json(200, json!({"upload": "u1", "offset": 4, "size": 10})));
+    s.on(Method::Put, "api/files/uploads/*", json!({"id": "f1"}));
+    pick(&mut d, vec![big(111)]);
+    assert_eq!(started(&s), ["ada/A"]);
+    assert!(saved(&s).is_empty(), "nothing in the folder that is open: {:?}", saved(&s));
+    d.expect_text("Uploaded 1 of 1");
+}
+
+/// The file changed since: it starts again, still in the upload's own folder.
+#[test]
+fn a_changed_file_starts_again_in_the_uploads_own_folder() {
+    let (s, mut d) = resuming(|| Reply::Hold);
+    pick(&mut d, vec![big(222)]);
+    let went: Vec<String> = started(&s).into_iter().chain(saved(&s)).collect();
+    assert!(went == ["ada/A"] || went == ["ada/A/big.bin"], "{went:?}");
+}
+
+#[test]
+fn a_resume_into_a_folder_that_is_gone_or_refused_says_so() {
+    let cases: [(fn() -> Reply, &str); 2] = [
+        (|| Reply::Json(404, json!({"error": "That folder is gone."})), "That folder is gone."),
+        (|| Reply::Json(403, json!({"error": "You can only view that."})), "You can only view that."),
+    ];
+    for (answer, words) in cases {
+        let (s, mut d) = resuming(answer);
+        pick(&mut d, vec![big(111)]);
+        assert_eq!(started(&s), ["ada/A"]);
+        assert!(saved(&s).is_empty(), "nowhere else: {:?}", saved(&s));
+        d.expect_text(words);
+    }
+}
+
+/// Another file than the ones that wait: it is not put anywhere, and that is said.
+#[test]
+fn a_file_picked_at_resume_that_none_waits_for_is_named() {
+    let (s, mut d) = resuming(|| Reply::Hold);
+    pick(&mut d, vec![here("other.bin", some(b"1"))]);
+    assert!(saved(&s).is_empty() && started(&s).is_empty(), "{:?}", saved(&s));
+    d.expect_text("other.bin");
+    d.expect_text("1 left out");
+    d.expect_text("1 upload waiting to resume");
+}
+
+// ---- 4: Upload new version
+
+/// One file is one new version: the picker takes one, and of several handed over none is used.
+#[test]
+fn a_new_version_is_one_file() {
+    let s = server();
+    let mut d = Driver::at_folder(&s, "ada/A");
+    let ctx = d.h.ctx.clone();
+    d.home_mut().version_act(&ctx, "f9", history::Act::Upload);
+    assert!(s.picks_one.get(), "the picker takes one file");
+    pick(&mut d, vec![here("a.docx", some(b"1")), here("b.docx", some(b"2"))]);
+    assert!(s.sent(Method::Put, "api/files/f9").is_empty(), "none of them");
+    d.expect_text("Pick one file");
+    d.home_mut().version_act(&ctx, "f9", history::Act::Upload);
+    pick(&mut d, vec![here("a.docx", some(b"1"))]);
+    assert_eq!(s.sent(Method::Put, "api/files/f9").len(), 1);
 }
