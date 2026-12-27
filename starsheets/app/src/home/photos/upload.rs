@@ -4,17 +4,24 @@
 //! with exactly the same bytes is reported as a duplicate and not saved again (the server's
 //! `skip_dup=1`, crates/server/src/store.rs).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use egui::Ui;
 #[cfg(any(test, target_arch = "wasm32"))]
 use serde_json::{Value as Json, json};
 
 use super::{Got, PhotoMode};
 use crate::home::upload_batch::UploadBatch;
-use crate::store::Backend;
+use crate::store::{Backend, PickedFile};
+
+type Picked = (Option<String>, Vec<PickedFile>);
 
 #[derive(Default)]
 pub(in crate::home) struct Uploads {
     pub batch: UploadBatch,
+    /// Files just picked, not taken up yet: the folder they go to (`None`: picked at Resume).
+    picked: Rc<RefCell<Vec<Picked>>>,
     /// Where the "+ New" button (whose menu has Upload photos) was drawn (centre, test hook).
     // Only the web test hook reads it.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -22,6 +29,11 @@ pub(in crate::home) struct Uploads {
 }
 
 impl Uploads {
+    /// Files that only this page holds: starting it again would lose them.
+    pub fn holds_files(&self) -> bool {
+        self.batch.holds_files() || !self.picked.borrow().is_empty()
+    }
+
     #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         let mut v = self.batch.test_state();
@@ -31,10 +43,32 @@ impl Uploads {
 }
 
 impl PhotoMode {
-    /// Opens the device's picker (pictures and videos).
-    pub(in crate::home) fn upload_pick(&self, ctx: &egui::Context, store: &Backend) {
-        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
-        store.pick_media(Box::new(move |name, bytes, modified| PhotoMode::push(&inbox, &ctx, Got::Picked(name, bytes, modified))));
+    /// Opens the device's picker (pictures and videos). They go to `folder`, else the folder shown
+    /// now: the bytes come later, and another one may be open by then (card 675).
+    pub(in crate::home) fn upload_pick(&self, ctx: &egui::Context, store: &Backend, folder: Option<String>) {
+        self.pick(ctx, store, Some(folder.or_else(|| self.folder.clone()).unwrap_or_default()));
+    }
+
+    fn pick(&self, ctx: &egui::Context, store: &Backend, to: Option<String>) {
+        let (picked, ctx) = (self.up.picked.clone(), ctx.clone());
+        store.pick_media(Box::new(move |files| {
+            picked.borrow_mut().push((to.clone(), files));
+            ctx.request_repaint();
+        }));
+    }
+
+    /// Files picked or dropped for `to` (`None`: picked at Resume, each goes to its upload's own
+    /// folder). They are on the bar at once, before any of them is read.
+    pub(in crate::home) fn upload_take(&mut self, ctx: &egui::Context, to: Option<&str>, files: Vec<PickedFile>) {
+        for file in files {
+            let id = match to {
+                Some(folder) => self.up.batch.expect(folder, &file.name, &file.name, file.size, file.modified, true),
+                None => self.up.batch.expect_resumed(&file.name, file.size, file.modified, true),
+            };
+            let Some(id) = id else { continue };
+            let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+            file.read(Box::new(move |bytes| PhotoMode::push(&inbox, &ctx, Got::Read(id, bytes))));
+        }
     }
 
     /// Paste: the pictures on the computer's clipboard (`from_key`: the Ctrl+V paste event's).
@@ -45,7 +79,7 @@ impl PhotoMode {
         store.paste_pictures(from_key, Box::new(move |got| PhotoMode::push(&inbox, &ctx, Got::OsPaste(folder, got))));
     }
 
-    /// A file came from the picker: line it up.
+    /// A file whose bytes are here: line it up.
     pub(in crate::home) fn upload_add(&mut self, folder: &str, name: String, bytes: Vec<u8>, modified: u64) {
         self.up.batch.add(folder, name, bytes, modified, true);
     }
@@ -57,11 +91,15 @@ impl PhotoMode {
 
     /// Starts what can start; asks for the grid again when the line is empty.
     pub(super) fn upload_pump(&mut self, ctx: &egui::Context, store: &Backend, folder: Option<&str>, now: f64) {
+        let picked = std::mem::take(&mut *self.up.picked.borrow_mut());
+        for (to, files) in picked {
+            self.upload_take(ctx, to.as_deref(), files);
+        }
         let (inbox, c2) = (self.inbox.clone(), ctx.clone());
         self.up.batch.pump(ctx, store, now, move |id, r| PhotoMode::push(&inbox, &c2, Got::Uploaded(id, r)));
         // Resume after a reload: the same files picked again carry on from the server's offset.
         if self.up.batch.take_want_pick() {
-            self.upload_pick(ctx, store);
+            self.pick(ctx, store, None);
         }
         if self.up.batch.take_saved() {
             // The new pictures reach the index a moment after the upload answers (the first listing
