@@ -304,7 +304,7 @@ fn house_words_only_drawable_characters() {
     assert!(found.is_empty(), "house words: {} problem(s): {}", found.len(), found.join(" ## "));
 }
 
-/// The Docs and Slides sources (their user strings and the emoji picker's list). Listed with include_str! because a
+/// The Docs and Slides sources (their user strings). Listed with include_str! because a
 /// build slot only receives the files a test names that way (starsheets-check.sh); `the_docs_slides_list_is_complete`
 /// keeps the list honest wherever the whole repo is present.
 const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
@@ -347,6 +347,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/borders.rs", include_str!("../../../stardocs/app/src/borders.rs")),
     ("stardocs/app/src/borders_window.rs", include_str!("../../../stardocs/app/src/borders_window.rs")),
     ("stardocs/app/src/bundled_fonts.rs", include_str!("../../../stardocs/app/src/bundled_fonts.rs")),
+    ("stardocs/app/src/character_pictures.rs", include_str!("../../../stardocs/app/src/character_pictures.rs")),
     ("stardocs/app/src/characters.rs", include_str!("../../../stardocs/app/src/characters.rs")),
     ("stardocs/app/src/columns.rs", include_str!("../../../stardocs/app/src/columns.rs")),
     ("stardocs/app/src/comment_ids.rs", include_str!("../../../stardocs/app/src/comment_ids.rs")),
@@ -356,7 +357,6 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/details.rs", include_str!("../../../stardocs/app/src/details.rs")),
     ("stardocs/app/src/dict.rs", include_str!("../../../stardocs/app/src/dict.rs")),
     ("stardocs/app/src/download.rs", include_str!("../../../stardocs/app/src/download.rs")),
-    ("stardocs/app/src/emoji.rs", include_str!("../../../stardocs/app/src/emoji.rs")),
     ("stardocs/app/src/find_row.rs", include_str!("../../../stardocs/app/src/find_row.rs")),
     ("stardocs/app/src/grammar.rs", include_str!("../../../stardocs/app/src/grammar.rs")),
     ("stardocs/app/src/host.rs", include_str!("../../../stardocs/app/src/host.rs")),
@@ -444,11 +444,11 @@ fn the_docs_slides_list_is_complete() {
 }
 
 /// Card 373 slice 2: Docs and Slides draw with their own bundled faces (Arimo, Noto Emoji, Inter) on top of the
-/// house chain; no string they show, and no emoji the Docs picker offers, may need a glyph none of them has.
+/// house chain; no string they show may need a glyph none of them has.
 #[test]
 fn docs_and_slides_only_drawable_characters() {
     let files = docs_slides_files();
-    assert!(files.iter().any(|(n, _)| n.ends_with("stardocs/app/src/emoji.rs")), "the emoji picker source is missing: the scan is blind");
+    assert!(files.iter().any(|(n, _)| n.ends_with("stardocs/app/src/shell.rs")), "no Docs source found: the scan is blind");
     assert!(files.iter().any(|(n, _)| n.starts_with("slides/")), "no Slides source found: the scan is blind");
     let mut has = font_check_with(&[
         include_bytes!("../../../stardocs/app/fonts/Arimo-Regular.ttf") as &[u8],
@@ -456,7 +456,7 @@ fn docs_and_slides_only_drawable_characters() {
         include_bytes!("../../../slides/app/fonts/Inter-Regular.ttf") as &[u8],
     ]);
     assert!(has('a') && !has('\u{10FFFF}'), "the font check is blind: it must draw 'a' and not U+10FFFF");
-    // positive control: an emoji the picker offers and the bundled emoji font draws
+    // positive control: an emoji the bundled emoji font draws
     assert!(has('\u{1F44D}'), "the font check is blind: the thumbs up must be drawable");
     let found = problems(&files, &mut has);
     assert!(found.is_empty(), "docs/slides: {} problem(s): {}", found.len(), found.join(" ## "));
