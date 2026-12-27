@@ -224,6 +224,8 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
             let (app, v2) = (app.clone(), v.clone());
             let done = crate::lockstat::spawn_blocking(move || {
                 let _turn = turn;
+                #[cfg(test)]
+                let _busy = old_previews::watch::Busy::new();
                 // A broken file must never cost more than its dark preview.
                 let make = std::panic::AssertUnwindSafe(|| old_previews::made(&app.store, &path, &v2, &light));
                 (std::panic::catch_unwind(make).ok().flatten(), light)

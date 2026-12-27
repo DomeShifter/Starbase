@@ -62,6 +62,49 @@ fn docx(document: Vec<u8>, more: &[(&str, Vec<u8>)]) -> Vec<u8> {
     zip_of(&all)
 }
 
+/// A part or a list in a zip by hand: `sig`, then these numbers of two bytes.
+fn record(sig: &[u8; 4], numbers: &[u16]) -> Vec<u8> {
+    sig.iter().copied().chain(numbers.iter().flat_map(|n| n.to_le_bytes())).collect()
+}
+
+fn low_high(n: usize) -> [u16; 2] {
+    [(n & 0xFFFF) as u16, (n >> 16) as u16]
+}
+
+/// A Word file whose `parts` parts are all the same `size` packed bytes, which unpack to nothing.
+fn shared(parts: usize, size: usize) -> Vec<u8> {
+    let mut data = [0, 0, 0, 0xFF, 0xFF].repeat(size / 5);
+    data.extend([1, 0, 0, 0xFF, 0xFF]);
+    let [l, h] = low_high(data.len());
+    let name = "word/document.xml";
+    let mut out = record(b"PK\x03\x04", &[20, 0, 8, 0, 0x21, 0, 0, l, h, 0, 0, name.len() as u16, 0]);
+    out.extend(name.bytes());
+    out.extend(data);
+    let (start, mut list) = (out.len(), vec![]);
+    for i in 0..parts {
+        let name = if i == 0 { name.to_string() } else { format!("word/part{i}.xml") };
+        list.extend(record(b"PK\x01\x02", &[20, 20, 0, 8, 0, 0x21, 0, 0, l, h, 0, 0, name.len() as u16, 0, 0, 0, 0, 0, 0, 0, 0]));
+        list.extend(name.bytes());
+    }
+    out.extend(&list);
+    out.extend(end_of_list(parts, list.len(), start));
+    out
+}
+
+fn end_of_list(parts: usize, size: usize, start: usize) -> Vec<u8> {
+    let ([a, b], [c, d]) = (low_high(size), low_high(start));
+    record(b"PK\x05\x06", &[0, 0, parts as u16, parts as u16, a, b, c, d, 0])
+}
+
+/// `file` with `n` wrong ends after its own, each of which sends a reader through the whole list again.
+fn wrong_ends(mut file: Vec<u8>, n: usize) -> Vec<u8> {
+    let at = file.len() - 22;
+    let number = |i: usize, len: usize| file[at + i..at + i + len].iter().rev().fold(0, |n, b| n << 8 | usize::from(*b));
+    let wrong = end_of_list(number(10, 2) + 1, number(12, 4), number(16, 4));
+    file.extend(wrong.repeat(n));
+    file
+}
+
 fn plain() -> Vec<u8> {
     docx(part("document", &format!("<w:body>{TEXT}</w:body>")), &[])
 }
@@ -206,6 +249,9 @@ async fn any_doubt_keeps_the_light_preview() {
             let names: Vec<String> = (0..2000).map(|i| format!("word/{i}.xml")).collect();
             docx(doc(""), &names.iter().map(|n| (n.as_str(), vec![])).collect::<Vec<_>>())
         }),
+        ("parts that share their bytes", "a.docx", shared(3, 200_000)),
+        ("many ends of the list", "a.docx", wrong_ends(plain(), 300)),
+        ("a list for very big files", "a.docx", [b"PK\x06\x06".to_vec(), plain()].concat()),
         ("no zip", "a.docx", b"doc".to_vec()),
         ("half a zip", "a.docx", cut),
         ("a spoilt zip", "a.docx", spoilt),
@@ -295,6 +341,8 @@ async fn a_folder_of_old_documents_at_once() {
     for g in all {
         assert!(is_dark_of(&g.await.unwrap(), 40));
     }
+    let most = crate::old_previews::watch::MOST.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(most, 1, "one at a time");
 }
 
 /// The file, or its light preview, changed while this one was being made: not under the old version.
@@ -310,4 +358,44 @@ async fn a_document_saved_meanwhile_gets_none() {
     assert!(made(&one.version(), &light(40)).is_some());
     std::fs::remove_file(one.app.store.full("Letter.docx")).unwrap();
     assert!(made(&v, &light(40)).is_none(), "gone");
+}
+
+/// Another file put in its place while the preview is made: neither the one read nor the one there now may be another version.
+#[tokio::test]
+async fn both_the_file_read_and_the_file_there_now_are_this_version() {
+    let one = One::new("Letter.docx", &plain());
+    let full = one.app.store.full("Letter.docx");
+    let swap = |bytes: Vec<u8>| {
+        let (new, full) = (one.app.store.root.join("new"), full.clone());
+        std::fs::write(&new, bytes).unwrap();
+        let v = one.app.store.version_of(&new).unwrap();
+        crate::old_previews::watch::MEANWHILE.set(Some(Box::new(move || std::fs::rename(new, full).unwrap())));
+        v
+    };
+    let made = |version: &str| crate::old_previews::made(&one.app.store, "Letter.docx", version, &light(40));
+    let read = one.version();
+    let there = swap(body(TEXT));
+    assert!(made(&read).is_none(), "another version is there now");
+    assert_eq!(one.version(), there);
+    let newer = swap(body(&TEXT.repeat(2)));
+    assert!(made(&newer).is_none(), "an older version was read");
+    assert_eq!(one.version(), newer);
+    assert!(made(&newer).is_some());
+}
+
+/// The limits are never in the way of an ordinary document: every template of Starbase's own, and odd but honest ones.
+#[tokio::test]
+async fn ordinary_documents_are_within_the_limits() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../templates/files");
+    let mut all: Vec<_> =
+        std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "docx")).collect();
+    all.sort();
+    assert!(all.len() >= 10);
+    let mut docs: Vec<_> = all.iter().map(|p| (p.display().to_string(), std::fs::read(p).unwrap())).collect();
+    docs.push(("one part of 200 KB that unpacks to nothing".into(), shared(1, 200_000)));
+    docs.push(("one wrong end after the right one".into(), wrong_ends(plain(), 1)));
+    for (what, bytes) in docs {
+        let one = One::new("Letter.docx", &bytes);
+        assert!(crate::old_previews::made(&one.app.store, "Letter.docx", &one.version(), &light(40)).is_some(), "{what}");
+    }
 }

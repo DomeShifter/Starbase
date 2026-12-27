@@ -41,6 +41,8 @@ pub fn made(store: &Store, path: &str, version: &str, light: &[u8]) -> Option<Ve
         return None;
     }
     let dark = turned(light)?;
+    #[cfg(test)]
+    watch::meanwhile();
     // Read without the store's lock: what was read is still this version, and so is the file there now.
     let same = Store::file_version(&file.metadata().ok()?) == version && store.version_of(&store.safe_file(path)?).is_ok_and(|v| v == version);
     same.then_some(dark)
@@ -122,6 +124,39 @@ fn turned(light: &[u8]) -> Option<Vec<u8>> {
         p.0 = [r, g, b, 255];
     }
     png_of(&image::DynamicImage::ImageRgba8(img)).ok()
+}
+
+/// For the tests: something that happens to the file while its preview is made, and how many are made at once.
+#[cfg(test)]
+pub(crate) mod watch {
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    thread_local! {
+        pub(crate) static MEANWHILE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+    static NOW: AtomicUsize = AtomicUsize::new(0);
+    pub(crate) static MOST: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn meanwhile() {
+        if let Some(act) = MEANWHILE.with(|m| m.borrow_mut().take()) {
+            act();
+        }
+    }
+
+    /// Counted from here until it is dropped.
+    pub(crate) struct Busy;
+    impl Busy {
+        pub(crate) fn new() -> Busy {
+            MOST.fetch_max(NOW.fetch_add(1, SeqCst) + 1, SeqCst);
+            Busy
+        }
+    }
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            NOW.fetch_sub(1, SeqCst);
+        }
+    }
 }
 
 /// The grey of Docs' usual dark page.
