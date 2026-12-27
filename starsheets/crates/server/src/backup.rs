@@ -73,7 +73,7 @@ pub fn load(base: &Path) -> Map<String, Value> {
 /// a key that then couldn't be saved.
 pub fn settings_readable(base: &Path) -> Result<(), String> {
     let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    read_settings(base).map(|_| ()).map_err(|e| e.to_string())
+    read_settings(base).map(|_| ())
 }
 
 pub fn enabled(settings: &Map<String, Value>) -> bool {
@@ -82,18 +82,16 @@ pub fn enabled(settings: &Map<String, Value>) -> bool {
 
 /// Caller holds FILE. No file is no settings yet; one that can't be read is an error, never "none":
 /// it may hold the only copy of the recovery key.
-fn read_settings(base: &Path) -> std::io::Result<Map<String, Value>> {
+fn read_settings(base: &Path) -> Result<Map<String, Value>, String> {
     let path = settings_path(base);
-    let bad = |e: String| {
+    let bad = |e: &dyn std::fmt::Display| {
         eprintln!("backup: settings {}: {e}", path.display());
-        std::io::Error::other(
-            "Starbase can't read its backup settings (.starsheets-backup.json in its data folder). Repair that file, or move it somewhere safe: it may hold your recovery key.",
-        )
+        "Starbase can't read its backup settings (.starsheets-backup.json in its data folder). Repair that file, or move it somewhere safe: it may hold your recovery key.".to_string()
     };
     let mut s = match std::fs::read(&path) {
-        Ok(b) => serde_json::from_slice::<Map<String, Value>>(&b).map_err(|e| bad(e.to_string()))?,
+        Ok(b) => serde_json::from_slice::<Map<String, Value>>(&b).map_err(|e| bad(&e))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-        Err(e) => return Err(bad(e.to_string())),
+        Err(e) => return Err(bad(&e)),
     };
     if let Some(unsaved) = UNSAVED.lock().unwrap_or_else(|e| e.into_inner()).get(base) {
         s.extend(unsaved.clone());
@@ -105,7 +103,7 @@ fn read_settings(base: &Path) -> std::io::Result<Map<String, Value>> {
 /// only by the server's own user: it holds the recovery key.
 pub fn update(base: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> std::io::Result<()> {
     let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut s = read_settings(base)?;
+    let mut s = read_settings(base).map_err(std::io::Error::other)?;
     change(&mut s);
     let saved = write_settings(base, &s);
     let mut unsaved = UNSAVED.lock().unwrap_or_else(|e| e.into_inner());
@@ -271,13 +269,13 @@ fn all_own(snaps: &[SnapshotFile], made: &HashSet<String>) -> bool {
     snaps.iter().all(|sn| made.contains(&time_of(sn)))
 }
 
-/// Pieces no backup needed at the last freeing of space: still there for about a day, and taken
-/// back at the next one if a backup does use them. The index doesn't have them meanwhile.
+/// Pieces no backup needed at an earlier freeing of space: still there, and if a backup does use
+/// them after all, rustic takes them back in two later ones. The index doesn't have them meanwhile.
 fn waiting<S: rustic_core::Open>(repo: &Repository<S>, packs: &HashSet<String>) -> Result<HashSet<String>, String> {
     let mut all = HashSet::new();
     for f in repo.stream_files::<IndexFile>().map_err(|e| failed("index files", e))? {
         let (_, f) = f.map_err(|e| failed("index file", e))?;
-        for p in f.packs_to_delete.iter().filter(|p| packs.contains(&*p.id.to_hex())) {
+        for p in f.packs_to_delete.iter().chain(&f.packs_to_recover).filter(|p| packs.contains(&*p.id.to_hex())) {
             all.extend(p.blobs.iter().map(|b| b.id.to_string()));
         }
     }
@@ -633,7 +631,7 @@ pub fn start(base: &Path) -> Result<Run, String> {
     // Changing the master switch and admitting new work cannot race. Turning backups off
     // leaves already admitted work to finish.
     let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    if !enabled(&read_settings(base).map_err(|e| e.to_string())?) {
+    if !enabled(&read_settings(base)?) {
         return Err(DISABLED.into());
     }
     reserve(base, "A backup is running already.")

@@ -781,11 +781,17 @@ fn space_is_freed_later_when_the_folder_holds_others_backups() {
     let source = PathList::from_iter([their_files.clone()]).sanitize().unwrap();
     let so = SnapshotOptions::default().host(HOST.to_string());
     let sn = theirs.backup(&BackupOptions::default().as_path(PathBuf::from(AS_PATH)), &source, so.to_snapshot().unwrap()).unwrap();
-    // This server's next night.
-    let said = run_one(&fx.base, &fx.root).unwrap();
-    assert!(!said.contains("damaged"), "{said}");
-    let l = list(&fx.base).unwrap();
-    assert!(l.iter().any(|b| b["id"] == json!(sn.id.to_string())), "their backup was written over: {l:?}");
+    // This server's next nights: the first freeing of space finds the pieces in use, and rustic
+    // takes them back at one a day later.
+    for night in 1..=2 {
+        let said = run_one(&fx.base, &fx.root).unwrap();
+        assert!(!said.contains("damaged"), "night {night}: {said}");
+        let l = list(&fx.base).unwrap();
+        let there = l.iter().find(|b| b["id"] == json!(sn.id.to_string()));
+        assert!(there.is_some_and(|b| b["damaged"].is_null()), "night {night}: their backup was written over or marked: {l:?}");
+    }
+    // The tests can't wait a day: freeing at once takes them back at once.
+    prune(&open(fx.to.to_str().unwrap(), &key).unwrap(), true).unwrap();
     let back = fx.base.join("theirs-back");
     let (n, skipped, _) = restore_skipping(&fx.base, &sn.id.to_string(), "ann", &back, &|_| None).unwrap();
     assert_eq!((n, skipped.len()), (1, 0));
