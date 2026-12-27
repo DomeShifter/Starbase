@@ -373,6 +373,25 @@ fn joining_leaves_a_file_with_a_password_alone() {
     assert_eq!(j.refused(&save("v2", b""), LIVE), Refused::Copy, "never over their file");
 }
 
+/// The file with one part changed.
+fn with_part(bytes: &[u8], name: &str, change: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let names: Vec<String> = zip.file_names().map(str::to_string).collect();
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for n in names {
+        let mut part = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name(&n).unwrap(), &mut part).unwrap();
+        if n == name {
+            let new = change(std::str::from_utf8(&part).unwrap());
+            assert_ne!(new.as_bytes(), part, "control: {name} is changed");
+            part = new.into_bytes();
+        }
+        out.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut out, &part).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
 /// Every part of the file by name. The time of saving is left out: two saves can be a second apart.
 fn parts(bytes: &[u8]) -> BTreeMap<String, String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
@@ -542,6 +561,65 @@ fn joining_her_new_comment_reworded_there() {
     assert_eq!(said(&s.doc), ["Better"]);
 }
 
+/// A comment made in Word is written in another way by our program: that isn't something she did to it.
+#[test]
+fn joining_an_old_comment_from_word_is_no_change() {
+    let ours = bob(&file("One two three"), |b| _ = comment_on(b, "One", "Old"));
+    let start = with_part(&ours, "word/comments.xml", |xml| xml.replace("<w:t", r#"<w:proofErr w:type="spellStart"/><w:t"#));
+    let mut s = session(&start, "Ada");
+    s.random_comment_ids = true;
+    let mut j = Joins::default();
+    j.read("v1", start.clone());
+    comment_on(&mut s, "two", "Mine");
+    let sent = save("v1", &saved(&mut s));
+    let old = |bytes: &[u8]| comments_in(bytes).unwrap().into_iter().find(|c| c.words == ["Old"]).unwrap();
+    assert_ne!(old(&start), old(&sent.bytes), "control: it is written in another way");
+    let server = bob(&start, |b| _ = comment_on(b, "three", "New"));
+    assert_eq!(j.put_in(&mut s, &newer(sent, "v2", &server), &[]), Ok(Taken::default()));
+    assert_eq!(said(&s.doc), ["Mine", "New", "Old"]);
+}
+
+/// Of two things she did to comments the file has one: somebody else did the same, or her save got there and the
+/// other was taken back. Nobody knows, so a copy.
+#[test]
+fn joining_when_the_file_has_half_of_what_she_did() {
+    let start = bob(&file("One two three"), |b| {
+        comment_on(b, "One", "A");
+        comment_on(b, "two", "B");
+    });
+    let mut s = session(&start, "Ada");
+    let mut j = Joins::default();
+    j.read("v1", start.clone());
+    let ids: Vec<u32> = s.doc.comments.keys().copied().collect();
+    let delete = |s: &mut Session, id: u32| _ = s.run("review.deleteComment", &json!({ "id": id })).unwrap();
+    ids.iter().for_each(|id| delete(&mut s, *id));
+    let sent = save("v1", &saved(&mut s));
+    let server = bob(&start, |b| delete(b, ids[0]));
+    assert!(j.put_in(&mut s, &newer(sent, "v2", &server), &[]).is_err());
+}
+
+/// Both did something else to one comment, so the file shows it neither as it was nor as she has it.
+#[test]
+fn joining_when_nothing_tells_whether_a_save_got_there() {
+    let start = bob(&file("One two three"), |b| _ = comment_on(b, "two", "Old"));
+    let resolve = |s: &mut Session| _ = s.run("review.resolveComment", &json!({ "id": first_id(s), "value": true })).unwrap();
+    for lost in [true, false] {
+        let mut s = session(&start, "Ada");
+        let mut j = Joins::default();
+        j.read("v1", start.clone());
+        resolve(&mut s);
+        let sent = save("v1", &saved(&mut s));
+        if lost {
+            j.heard(&sent, &no_answer());
+        }
+        let server = bob(&start, |b| edit(b, first_id(b), "Better"));
+        assert_eq!(j.put_in(&mut s, &newer(sent, "v2", &server), &[]).is_err(), lost);
+        if !lost {
+            assert_eq!(notes(&s.doc).into_values().collect::<Vec<_>>(), [("Better".to_string(), true)]);
+        }
+    }
+}
+
 /// Which answers leave it open whether the server has the save, and until when that matters.
 #[test]
 fn joining_remembers_saves_without_a_definite_answer() {
@@ -641,7 +719,9 @@ fn check_once(n: &Notes, ctx: &str) {
 
 /// Adds, rewords, deletes, resolves or opens again. The comment it was done to.
 fn comment_work(s: &mut Session, d: &mut Dice, words: &str) -> Option<u32> {
-    let ids: Vec<u32> = s.doc.comments.keys().copied().collect();
+    // By their words, not their random numbers: a seed is the same run every time.
+    let mut ids: Vec<u32> = s.doc.comments.keys().copied().collect();
+    ids.sort_by_key(|id| s.doc.plain_text(StoryRef::Part(s.doc.comments[id].part)));
     let what = d.roll(6);
     if what < 2 || ids.is_empty() {
         let on = ["two", "five", "eight"][d.roll(3) as usize];
@@ -748,7 +828,9 @@ fn joining_random_page_and_server() {
                     }
                     Err(why) => {
                         let sent = notes(&opened(&newer.save.bytes));
-                        let one = [&page, &sent].iter().any(|h| there.keys().chain(h.keys()).chain(known.keys()).any(|id| touched(&known, h, *id) && touched(&known, &there, *id)));
+                        let one = [&page, &sent].iter().any(|h| {
+                            there.keys().chain(h.keys()).chain(known.keys()).any(|id| touched(&known, h, *id) && touched(&known, &there, *id))
+                        });
                         match () {
                             () if known_text != there_text => of_their_text += 1,
                             () if unsure => of_a_lost_answer += 1,
@@ -848,7 +930,10 @@ fn joining_random_page_and_server() {
     );
     println!("{tally}");
     if rounds >= 60 {
-        assert!(joined > 0 && by_deadline > 0 && same > 0 && unsure_joined > 0 && of_their_text > 0 && of_a_lost_answer > 0, "the test looks at too little: {tally}");
+        assert!(
+            joined > 0 && by_deadline > 0 && same > 0 && unsure_joined > 0 && of_their_text > 0 && of_a_lost_answer > 0,
+            "the test looks at too little: {tally}"
+        );
         assert!(of_many_rounds == 0 && joined > 2 * (of_their_text + of_a_lost_answer + of_one_comment), "too many copies: {tally}");
     }
 }

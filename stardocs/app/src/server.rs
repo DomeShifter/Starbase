@@ -310,6 +310,7 @@ impl Link {
         let link = Self { state, ctx };
         link.ask_who();
         link.watch_store();
+        link.watch_hidden();
         Some(link)
     }
 
@@ -1344,12 +1345,42 @@ impl Link {
             }
             Err(why) => {
                 log::info!("not only comments: {why}");
-                let link = self.clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    let answer = link.conflicted(&newer.save).await;
-                    link.send_on(newer.save, Some(answer)).await;
-                });
+                self.make_copy(newer.save);
             }
+        }
+    }
+
+    /// `save` was refused and has been on its way since: it becomes a "(conflicted copy)" now.
+    fn make_copy(&self, save: Save) {
+        let link = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let answer = link.conflicted(&save).await;
+            link.send_on(save, Some(answer)).await;
+        });
+    }
+
+    fn watch_hidden(&self) {
+        let link = self.clone();
+        let changed = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+            if hidden() {
+                link.out_of_sight();
+            }
+        });
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            let _ = doc.add_event_listener_with_callback("visibilitychange", wasm_bindgen::JsCast::unchecked_ref(changed.as_ref()));
+        }
+        // It lives as long as the page.
+        changed.forget();
+    }
+
+    /// The tab was hidden: no frame comes in which the newer file could go into the document, so a save
+    /// whose words this browser couldn't keep doesn't wait for one.
+    fn out_of_sight(&self) {
+        let refused = self.state.borrow().joins.refused_save().cloned();
+        if let Some(save) = refused.filter(|save| !self.waits(save))
+            && self.state.borrow_mut().joins.take().is_some()
+        {
+            self.make_copy(save);
         }
     }
 
@@ -2002,6 +2033,7 @@ impl Link {
         let said = reason(answer.as_ref().copied().unwrap_or(0), &body);
         let step = {
             let mut s = self.state.borrow_mut();
+            s.joins.heard(save, &answer);
             let who = Who { first_save: importing.is_some(), commenter: mode == Mode::Comment, restoring: restoring(s.restoring, s.restored) };
             let step = next(answer, &said, who);
             s.kept.answered(matches!(step, Next::Offline(_)));

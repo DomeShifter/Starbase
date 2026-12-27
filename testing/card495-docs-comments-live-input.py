@@ -8,18 +8,22 @@ WANTED: one document with her words and his comment, on its words; no "(conflict
   typing : bob's comment lands while ada types in the same paragraph and doesn't stop: every letter is there, in
     order, and the comment is on her page within seconds; Undo and Redo keep it.
   resolve : bob answers his comment and resolves it.
-  offline : ada's page is offline while both work.
+  offline : ada's page is offline while he comments; then the same save is sent again.
+  offlinemore : she writes on while offline. No try had an answer, so nobody knows which of them the server has.
+    WANTED: a "(conflicted copy)" with all her words, his comment in the document.
+  lost : her save is stored and its answer lost, he comments, she adds a comment. WANTED: a copy that has it.
   text : somebody else changes the TEXT: a "(conflicted copy)", as ever, and nobody's words are lost.
   killed : her save is refused for his comment while her tab is in the background (nothing is drawn there), and the
     tab dies. WANTED: her words are offered when she opens the document again, and Send saves them.
   killedolder : the same with an older version on her page.
   noroom : the same, and the browser's store is full. WANTED: a "(conflicted copy)" at once, as before 1b2.
+  noroomlater : the store is full too, and the tab goes to the background when his comment waits already. WANTED: the same.
   reworded : one person in two tabs gives one comment other words in each. WANTED: a copy; both wordings are there.
   older, restore : his comment waits for her mouse button; she looks at an older version and goes back (or restores
     it). WANTED: back: one document with both; restored: her words in a copy, nothing lost.
   demoted : his comment waits; she may only view from now on. WANTED: the file is as he left it, her words stay in
     her browser.
-FAILS without slice 1b2 (all but "text"): every such save makes a "(conflicted copy)".
+FAILS without slice 1b2 (all but "text", "offlinemore" and "lost"): every such save makes a "(conflicted copy)".
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, socket, sys, time, traceback, zipfile
 
@@ -27,7 +31,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["later", "between", "answers", "typing", "resolve", "offline", "text", "killed", "killedolder", "noroom", "reworded", "older", "restore", "demoted"]
+CASES = ["later", "between", "answers", "typing", "resolve", "offline", "offlinemore", "lost", "text", "killed", "killedolder", "noroom", "noroomlater", "reworded", "older", "restore", "demoted"]
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
 # As in card546-docs-offline-truth-input.py: to the last character.
@@ -75,6 +79,11 @@ def on(b, text):
             m = re.search(rf'<w:commentRangeStart [^>]*w:id="{i}"/>(.*?)<w:commentRangeEnd [^>]*w:id="{i}"/>', part(b, "word/document.xml"), re.S)
             return words(m[1]) if m else ""
     return None
+
+
+def times(b, text):
+    """How many comments of the file say `text`."""
+    return sum(text in words(body) for body in re.findall(r"<w:comment [^>]*>(.*?)</w:comment>", part(b, "word/comments.xml"), re.S))
 
 
 class Page:
@@ -161,11 +170,14 @@ class Two:
     def files(self):
         return [f["name"] for f in self.owner.get(self.s.base + "/api/files").json()["files"] if self.stem in f["name"]]
 
+    def bob_reads_again(self):
+        self.bob.pg.close(run_before_unload=False)
+        self.bob = Page(self.s, "bob", self.bob.ctx, self.fid)
+
     def bob_reads(self):
         """His page is of before her last save: he loads the file as it is now. The server takes what a commenter does only on
         the newest version. The numbers of the comments on his page."""
-        self.bob.pg.close(run_before_unload=False)
-        self.bob = Page(self.s, "bob", self.bob.ctx, self.fid)
+        self.bob_reads_again()
         ids = [c["id"] for c in self.s.snapshot("balloons") or [] if "id" in c]
         self.s.need(bool(ids), "bob's page shows his comment")
         return ids
@@ -199,6 +211,7 @@ class Two:
         r["one document, no copy"] = self.files() == [f"{self.stem}.docx"]
         for says, words_on in comments.items():
             r[f"comment: {says}"] = (on(self.bytes(), says) or "").startswith(words_on)
+            r[f"once in the file: {says}"] = times(self.bytes(), says) == 1
         r["her page says Saved"] = self.comes(self.ada.saved)
         r["still the same page"] = self.ada.pg.evaluate("window.samePage === true")
         r["his comments are on her page"] = self.comes(lambda: len(s.snapshot("balloons") or []) >= 1, 10)
@@ -216,6 +229,7 @@ class Two:
             k.press("Control+y")
         self.res["redone and saved"] = self.comes(lambda: text in self.text())
         self.res["his comments after Redo"] = all((on(self.bytes(), c) or "").startswith(w) for c, w in comments.items())
+        self.res["each once after Undo and Redo"] = all(times(self.bytes(), c) == 1 for c in comments)
         self.res["still one document"] = len(self.files()) == 1
 
 
@@ -264,7 +278,7 @@ def answers(d):
     d.s.need(d.comes(lambda: on(d.bytes(), "An answer") is not None), "the answer is in the file")
     d.ada.type(" ADAONE")
     d.wanted("memory ADAONE in", {"Forget this one": "Sleep"})
-    d.res["the answer is there"] = on(d.bytes(), "An answer") is not None
+    d.res["the answer is there"] = times(d.bytes(), "An answer") == 1
     ids = d.bob_reads()
     d.s.hook("review.deleteComment", id=ids[0])
     d.s.need(d.comes(lambda: on(d.bytes(), "Forget this one") is None), "bob deleted his comment")
@@ -317,21 +331,72 @@ def resolve(d):
     d.ada.type(" ADATWO")
     d.res["her next words"] = d.comes(lambda: "memory ADAONE ADATWO in" in d.text())
     d.res["still resolved"] = done()
-    d.res["the answer is there"] = on(d.bytes(), "It is") is not None
+    d.res["the answer is there"] = times(d.bytes(), "It is") == 1 and times(d.bytes(), "Is this right?") == 1
     d.res["one document"] = len(d.files()) == 1
 
 
-def offline(d):
+def goes_offline(d):
     d.caret_after_memory()
     d.ada.ctx.set_offline(True)
     d.ada.type(" ADAONE")
     d.res["her page says Offline"] = d.comes(lambda: d.ada.says()["saved"] == "offline", 30)
     d.bob_says("Meanwhile")
+
+
+def offline(d):
+    goes_offline(d)
+    d.ada.ctx.set_offline(False)
+    d.wanted("memory ADAONE in", {"Meanwhile": "Sleep"})
+    d.undo_redo("memory ADAONE in", {"Meanwhile": "Sleep"})
+
+
+def in_a_copy(d, text, comments):
+    """Her words and comments are in a copy, and his comment in the document, each once."""
+    s = d.s
+    d.res["a copy"] = d.comes(lambda: len(d.files()) == 2)
+    d.res["it is said"] = "conflicted copy" in (d.ada.says()["notice"] or "")
+    d.res["her page says Saved"] = d.comes(d.ada.saved)
+    mine = [f for f in d.owner.get(s.base + "/api/files").json()["files"] if d.stem in f["name"] and f["id"] != d.fid]
+    copy = lambda: d.owner.get(f"{s.base}/api/files/{mine[0]['id']}").body() if mine else word_file()  # noqa: E731
+    d.res["her words are in the copy"] = d.comes(lambda: text in words(part(copy(), "word/document.xml")))
+    for says in comments:
+        d.res[f"once in the copy: {says}"] = d.comes(lambda: times(copy(), says) == 1)  # noqa: B023
+    d.res["his comment, once in the document"] = times(d.bytes(), "Meanwhile") == 1
+    print("  files:", d.files(), "| ada reads:", d.ada.says(), flush=True)
+
+
+def offlinemore(d):
+    goes_offline(d)
     d.ada.type(" ADATWO")
     d.ada.pg.wait_for_timeout(3000)
     d.ada.ctx.set_offline(False)
-    d.wanted("memory ADAONE ADATWO in", {"Meanwhile": "Sleep"})
-    d.undo_redo("memory ADAONE ADATWO in", {"Meanwhile": "Sleep"})
+    in_a_copy(d, "memory ADAONE ADATWO in", [])
+
+
+def lost(d):
+    """The server stores her save, and the answer never comes."""
+    pg, gone = d.ada.pg, []
+    d.caret_after_memory()
+
+    def swallow(route):
+        if route.request.method != "PUT":
+            route.continue_()
+        elif gone:
+            route.abort()  # no try reaches the server until bob has commented
+        else:
+            gone.append(route.fetch().status)
+            route.abort()
+
+    pg.route(f"**/api/files/{d.fid}", swallow)
+    d.ada.type(" ADAONE")
+    d.s.need(d.comes(lambda: gone == [200] and "memory ADAONE in" in d.text()), "her save is stored, its answer is lost", gone)
+    d.bob_reads_again()
+    d.bob_says("Meanwhile")
+    d.ada.comment("Her remark", 9)
+    d.ada.pg.wait_for_timeout(3000)
+    pg.unroute(f"**/api/files/{d.fid}")
+    in_a_copy(d, "memory ADAONE in", ["Her remark"])
+    d.res["her remark is still on her page"] = len(d.s.snapshot("balloons") or []) >= 1
 
 
 def text(d):
@@ -448,6 +513,19 @@ def noroom(d):
     d.res["nothing could be kept"] = d.ada.pg.evaluate(COPIES) == 0
     d.res["a copy with her words, the tab still in the background"] = any("ADAONE" in t for t in all_words(d)) and len(d.files()) == 2
     d.res["his comment is in the file"] = on(d.bytes(), "Meanwhile") is not None
+
+
+def noroomlater(d):
+    """The newer file is here and waits for her mouse button; only then the tab goes to the background."""
+    d.ada.front()
+    print("  the store refuses with", d.ada.pg.evaluate(FILL), flush=True)
+    pg = his_comment_waits(d)
+    d.res["nothing could be kept"] = pg.evaluate(COPIES) == 0
+    front = background(d)
+    pg.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    d.s.wait_for(lambda: front.wait_for_timeout(50) or len(d.files()) == 2, 20, 0.2)
+    d.res["a copy with her words, the tab still in the background"] = any("ADAONE" in t for t in all_words(d)) and len(d.files()) == 2
+    d.res["his comment, once in the document"] = times(d.bytes(), "Meanwhile") == 1 and "ADAONE" not in d.text()
 
 
 def reworded(d):

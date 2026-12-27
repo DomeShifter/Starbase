@@ -7,12 +7,15 @@
 //! else waits for it: the refused save counts as on its way until then, and this browser keeps its words
 //! ([`may_wait`]): a tab in the background never comes to that pause, and may be closed there.
 
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use starbase_design::save::Reply;
 use wordcraft_engine::Session;
 use wordcraft_engine::doc::Document;
 
 use crate::comment_merge::{Taken, take_in};
-use crate::comments_only::only_comments_differ;
+use crate::comments_only::{Comment, comments_in, only_comments_differ};
 use crate::saves::{Answer, Page, Save};
 
 /// Nothing typed, clicked or scrolled for so long (seconds) is a pause.
@@ -91,14 +94,25 @@ pub struct Hands {
 pub struct Joins {
     /// The file as this page last read or stored it: its version and bytes.
     start: Option<(String, Vec<u8>)>,
+    /// Saves that ended without a definite answer: the version each was made on, and its bytes in short.
+    /// Only those made on `start` matter ([`Joins::made_on`]): the server stores a save only over the very
+    /// version it was made on, however late it comes.
+    unanswered: Vec<(String, u64)>,
     newer: Option<(Newer, f64)>,
     rounds: u32,
+}
+
+fn in_short(bytes: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
 }
 
 impl Joins {
     /// The file was read and is on the page.
     pub fn read(&mut self, version: &str, bytes: Vec<u8>) {
         self.start = Some((version.to_string(), bytes));
+        self.unanswered.retain(|(made_on, _)| made_on == version);
     }
 
     /// A save of this page is the file now.
@@ -113,7 +127,40 @@ impl Joins {
     }
 
     /// The server's answer to `save`, or that none came.
-    pub fn heard(&mut self, _save: &Save, _answer: &Result<u16, String>) {}
+    pub fn heard(&mut self, save: &Save, answer: &Result<u16, String>) {
+        // The server's own "done" or "no" is definite; that it is broken, or took too long, is not.
+        let definite = matches!(answer, Ok(200..=299 | 400..=407 | 409..=499));
+        let this = (save.base.clone(), in_short(&save.bytes));
+        if !definite && !self.unanswered.contains(&this) {
+            self.unanswered.push(this);
+        }
+    }
+
+    /// THE RULE: the file somebody commented on is `start` or the refused save itself, whichever of them
+    /// the newer file shows; when another save had no answer it may be that one, so it is a copy.
+    ///
+    /// Taken for the wrong one, what this person did to a comment since would count as undone there.
+    fn made_on<'a>(&'a self, newer: &'a Newer) -> Result<&'a [u8], String> {
+        let (version, start) = self.start.as_ref().ok_or("the file as it was isn't known")?;
+        let (start, sent) = (start.as_slice(), newer.save.bytes.as_slice());
+        let mine = in_short(sent);
+        let mut lost = self.unanswered.iter().filter(|(made_on, _)| made_on == version).peekable();
+        let had_no_answer = lost.peek().is_some();
+        if lost.any(|(_, bytes)| *bytes != mine) {
+            return Err("another save had no answer, and may be what they commented on".into());
+        }
+        match (only_comments_differ(start, &newer.bytes), only_comments_differ(sent, &newer.bytes)) {
+            (true, false) => Ok(start),
+            (false, true) => Ok(sent),
+            (false, false) => Err("more than comments differs".into()),
+            (true, true) => match shows(start, sent, &newer.bytes)? {
+                (true, true) => Err("only part of what was done to comments here is in the file".into()),
+                (true, false) => Ok(sent),
+                (false, false) if had_no_answer => Err("a save had no answer, and nothing tells whether it is in the file".into()),
+                (false, _) => Ok(start),
+            },
+        }
+    }
 
     /// `save` was refused: the file has changed.
     pub fn refused(&self, save: &Save, page: Page) -> Refused {
@@ -147,6 +194,11 @@ impl Joins {
         self.newer.is_some()
     }
 
+    /// The save that the newer file was in the way of, while it waits.
+    pub fn refused_save(&self) -> Option<&Save> {
+        self.newer.as_ref().map(|(newer, _)| &newer.save)
+    }
+
     pub fn take(&mut self) -> Option<Newer> {
         self.newer.take().map(|(newer, _)| newer)
     }
@@ -154,17 +206,34 @@ impl Joins {
     /// Puts the comments of `newer` into the document; from then on the page's content is made on that
     /// version. `Err`: nothing has changed.
     pub fn put_in(&mut self, s: &mut Session, newer: &Newer, replying: &[u32]) -> Result<Taken, String> {
-        let (_, start) = self.start.as_ref().ok_or("the file as it was isn't known")?;
-        // The answer to this very save was lost, and then somebody commented on it. Only when the file has
-        // more than other comments: else the save was refused for certain, and counting it as the file would
-        // let a comment reworded there go over the same one reworded here.
-        let got_there = !only_comments_differ(start, &newer.bytes);
-        let made_on = if got_there { &newer.save.bytes } else { start };
-        let taken = take_in(s, made_on, &newer.bytes, replying)?;
+        let taken = take_in(s, self.made_on(newer)?, &newer.bytes, replying)?;
         self.read(&newer.version, newer.bytes.clone());
         self.rounds += 1;
         Ok(taken)
     }
+}
+
+/// `sent` changed only comments. Whether `newer` has something it did to them, and whether it lacks
+/// something. A comment that somebody else changed as well says neither, but a new one that is there at all
+/// can only have come with `sent`.
+fn shows(start: &[u8], sent: &[u8], newer: &[u8]) -> Result<(bool, bool), String> {
+    let by_number = |bytes: &[u8]| Ok::<BTreeMap<u32, Comment>, String>(comments_in(bytes)?.into_iter().map(|c| (c.number, c)).collect());
+    let ours = wordcraft_engine::io::save_bytes("start.docx", &wordcraft_engine::io::open_bytes("start.docx", start)?)?;
+    // A file from Word says the same words in another way than our program does.
+    let (start, ours, sent, newer) = (by_number(start)?, by_number(&ours)?, by_number(sent)?, by_number(newer)?);
+    let (mut has, mut lacks) = (false, false);
+    for id in start.keys().chain(sent.keys()) {
+        let (was, here, there) = (start.get(id), sent.get(id), newer.get(id));
+        if here == was || here == ours.get(id) {
+            continue;
+        }
+        if there == here || (was.is_none() && there.is_some()) {
+            has = true;
+        } else if there == was || there == ours.get(id) {
+            lacks = true;
+        }
+    }
+    Ok((has, lacks))
 }
 
 /// The page's document as File > Save writes it, but without posting what is still being typed in a reply
