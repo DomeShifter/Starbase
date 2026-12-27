@@ -204,6 +204,16 @@ fn s634_two_words_after_each_other_undo_takes_the_last() {
     assert_eq!(server(&h), ["nv"]);
 }
 
+/// A word that can't be kept is never called added: the book says why.
+#[test]
+fn s634_a_word_the_book_does_not_take() {
+    let mut h = on("", true, &["Kita"]);
+    click(&mut h, "Add to dictionary");
+    assert!(message_bar::current(&h.ctx).is_none());
+    assert!(h.state_mut().book.take_news().is_some());
+    assert_eq!(server(&h), ["Kita"]);
+}
+
 /// Nobody could read the list: it isn't an empty one, and nothing is offered to take out of it.
 #[test]
 fn s634_a_list_that_cannot_be_read() {

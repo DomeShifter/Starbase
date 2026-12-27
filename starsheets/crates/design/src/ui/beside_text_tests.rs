@@ -65,6 +65,8 @@ fn s634_typing_goes_on_after_a_click_on_the_message() {
         click_and_type(&mut h, button, "b");
         assert_eq!(h.state().text, "ab", "{button}");
         assert!(message_bar::current(&h.ctx).is_none(), "{button}: clicked");
+        click_and_type(&mut h, "Elsewhere", "c");
+        assert_eq!(h.state().text, "ab", "{button}: only for that click");
     }
 }
 

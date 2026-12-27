@@ -11,6 +11,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own, re
  lost     Docs: the server adds the word but its answer never comes; Undo still takes it out on the server.
  typing   each app: after Undo, after closing the message and after My dictionary, what is typed at once goes on in the
           text, at the caret.
+ refused  each app: the server refuses the word; the message says it was not added and why, and it stays marked.
  cross    a word added in Docs is known in Slides and in a card; taken out in the card, Docs marks it again.
  view     Docs, somebody who may only look: their own dictionary still works, the document is the same.
  pictures the menu and the message in each app, light and dark, 1200 and 1440.
@@ -24,7 +25,7 @@ from starbase_ui import Session, set_theme
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-CASES = (ARGS[0] if ARGS else "docs,slides,kanban,sheets,typing,cross,lost,view,pictures").split(",")
+CASES = (ARGS[0] if ARGS else "docs,slides,kanban,sheets,typing,refused,cross,lost,view,pictures").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 res = []
 PRE = {"docs": "context: word:", "slides": "word:", "kanban": "kanban:spell:", "sheets": "spell:word:"}
@@ -37,7 +38,7 @@ def run(case):
         letters = lambda: "".join(chr(97 + b % 26) for b in secrets.token_bytes(6))
         own, new = "Qq" + letters(), "qz" + letters()
         # Slides knows a word of theirs only as it is kept, not with an "s" at its end.
-        line = f"House {own}{'' if 'slides' in case or case in ('pictures', 'cross') else 's'} {new} two"
+        line = f"House {own}{'' if 'slides' in case or case in ('pictures', 'cross', 'refused') else 's'} {new} two"
 
         def rec(what, ok, d=""):
             res.append(bool(ok))
@@ -363,6 +364,24 @@ def run(case):
             rec("Undo takes it out on the server as well", on_account(), words())
             time.sleep(4)
             rec("and it stays out", words() == [], words())
+            return
+
+        if case == "refused":
+            pg.route(re.compile("/api/words"), lambda x: x.continue_() if x.request.method == "GET" else x.fulfill(
+                status=400, content_type="application/json", body=json.dumps({"error": "Your dictionary is full."})))
+            for app in ("docs", "slides", "kanban", "sheets"):
+                with s.setup():
+                    a = App(app)
+                    a.open(new if app == "sheets" else line)
+                    want = "Add to Dictionary" if app == "docs" else "add"
+                    a.pre = "context: " if app == "docs" else a.pre
+                s.need(a.menu(want), f"{app}: a marked word", list(tg())[-20:])
+                press(a.pre + want)
+                rec(f"{app}: the message says it was not added, and why", says_any(bar, "not added to your dictionary. Your dictionary is full"), bar())
+                s.shot(f"{BR}-{app}-refused")
+                rec(f"{app}: nothing on the account", words() == [], words())
+                if app != "sheets":
+                    rec(f"{app}: it is marked again", a.menu(want), list(tg())[-20:])
             return
 
         if case == "cross":
