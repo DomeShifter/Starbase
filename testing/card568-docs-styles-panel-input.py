@@ -114,6 +114,8 @@ def one(br, theme, base, testn):
         why = [r["why"] for r in panel()["list"]["rows"]]
         check("each heading says what differs", why == ["Size 20, red, centred", "Italic", "Font Arial"], why)
         shot("open")
+        x = [targets()[f"styles:show{n}"][0] for n in range(3)]
+        check("the rows stand straight under each other", max(x) - min(x) < 1, x)
         click("styles:close"); check("the cross shuts it", not panel().get("open"), panel())
         click("toolbar:style"); click("Styles")
         says("the toolbar's style menu opens it too", "3 of 5 look different from their style")

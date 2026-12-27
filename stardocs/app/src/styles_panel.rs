@@ -414,16 +414,17 @@ impl Draw<'_> {
             self.dim(ui, "A formatting change is suggested here");
         }
         ui.add_space(space::XS);
-        ui.horizontal(|ui| {
-            let small = |pill: ui::Pill| pill.min_size(egui::Vec2::ZERO).exact_height(size::ROW_HEIGHT);
-            // The words of a button without a line stand where the lines above start.
-            ui.add_space(-space::L);
-            self.pressed(ui, small(ui::text_button(self.look, "Show")), &format!("styles:show{n}"), None, Act::Show(n), act);
-            if self.refused.is_none() && !row.waiting {
-                let pill = small(ui::secondary_button(self.look, "Make it match"));
-                self.pressed(ui, pill, &format!("styles:match{n}"), self.why, Act::Match(n), act);
-            }
-        });
+        let small = |pill: ui::Pill| pill.min_size(egui::Vec2::ZERO).exact_height(size::ROW_HEIGHT);
+        let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::ROW_HEIGHT), egui::Sense::hover());
+        // "Show" has no line round it: its word stands where the lines above start. A place of its own, so that
+        // the next heading doesn't move along.
+        let place = place.with_min_x(place.left() - space::L);
+        let line = &mut ui.new_child(egui::UiBuilder::new().id_salt(("styles", n)).max_rect(place).layout(Layout::left_to_right(Side::Center)));
+        self.pressed(line, small(ui::text_button(self.look, "Show")), &format!("styles:show{n}"), None, Act::Show(n), act);
+        if self.refused.is_none() && !row.waiting {
+            let pill = small(ui::secondary_button(self.look, "Make it match"));
+            self.pressed(line, pill, &format!("styles:match{n}"), self.why, Act::Match(n), act);
+        }
         ui.add_space(space::M);
     }
 }

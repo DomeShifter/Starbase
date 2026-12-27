@@ -386,6 +386,19 @@ fn make_all_match_is_one_undo_step() {
     assert_eq!(summary(&mut h), "3 of 4 look different from their style");
 }
 
+/// Each heading's words and buttons start at the same line down the list, and inside the panel.
+#[test]
+fn the_rows_stand_straight_under_each_other() {
+    let h = opened(three());
+    let left = |label: &str| h.query_all(By::new().label(label)).map(|n| n.rect().left()).collect::<Vec<_>>();
+    let words: Vec<f32> = ["Heading 2", "Italic", "Red", "Centred", "Size 31"].iter().flat_map(|w| left(w)).filter(|x| *x > 900.0).collect();
+    assert!(words.len() >= 3, "{words:?}");
+    assert!(words.iter().all(|x| (x - words[0]).abs() < 0.5), "{words:?}");
+    let shows = left("Show");
+    assert_eq!(shows.len(), 3);
+    assert!(shows.iter().all(|x| (x - shows[0]).abs() < 0.5), "{shows:?}");
+}
+
 /// The next heading moves up under the pointer: the second click isn't for it.
 #[test]
 fn a_double_click_changes_one_heading() {
