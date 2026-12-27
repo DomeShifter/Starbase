@@ -617,3 +617,55 @@ fn notes_kept_leaving_asks_while_the_changes_cannot_be_saved() {
     assert!(!leave(&mut n, Leave::Drive));
     assert!(n.confirm_close.is_some() && n.leave_after_save.is_none(), "asked at once");
 }
+
+/// Typed in the open note, then its own "Delete": the words go to the Bin with it, and Undo has them.
+#[test]
+fn notes_typed_then_deleted_in_the_open_note_keeps_the_words() {
+    let press_delete = |n: Notes| {
+        let mut h = Harness::builder().with_size(egui::vec2(700.0, 700.0)).build_ui_state(|ui, n: &mut Notes| n.edit_ui(ui.ctx()), n);
+        h.run_steps(2);
+        h.get_by_label("Delete").click();
+        h.run_steps(2);
+        h.into_state()
+    };
+    let mut n = press_delete(typing());
+    let a = n.book.as_ref().unwrap().get("a").unwrap();
+    assert_eq!((a.text.as_str(), a.state), (TYPED, State::Binned));
+    assert_eq!(n.undo.as_deref(), Some("a"));
+    sends_it(&mut n);
+    // Nothing typed: deleted at once.
+    let mut n = typing();
+    n.editor = Some(Editor::of(n.book.as_ref().unwrap().get("a").unwrap()));
+    let mut n = press_delete(n);
+    assert_eq!(n.next_send(false).0.map(|o| o.what), Some("bin"));
+    // Emptied of all its words: it goes as it was.
+    let mut n = typing();
+    let e = n.editor.as_mut().unwrap();
+    (e.title, e.text) = (String::new(), String::new());
+    let n = press_delete(n);
+    let a = n.book.as_ref().unwrap().get("a").unwrap();
+    assert_eq!((a.title.as_str(), a.text.as_str(), a.state), ("Milk", "words", State::Binned));
+}
+
+/// "Move to bin" on the wall while something typed isn't saved: the save goes first. Nothing unsaved: at once.
+#[test]
+fn notes_typed_then_deleted_on_the_wall_saves_first() {
+    for typed in [false, true] {
+        let mut n = typing();
+        n.editor = None;
+        if typed {
+            n.book.as_mut().unwrap().notes[0].text = TYPED.into();
+            n.dirty = true;
+        }
+        let mut h = body(n);
+        h.get_by_label("Move to bin").click();
+        h.run_steps(2);
+        let mut n = h.into_state();
+        assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Binned, "gone from the wall at once");
+        if typed {
+            sends_it(&mut n);
+        } else {
+            assert_eq!(n.next_send(false).0.map(|o| o.what), Some("bin"));
+        }
+    }
+}
