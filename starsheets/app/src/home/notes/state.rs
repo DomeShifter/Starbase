@@ -280,9 +280,6 @@ pub(in crate::home) struct Notes {
     pub(super) known: Vec<(Vec<u8>, usize)>,
     /// The Bin ops the server answered since the first of `known`.
     pub(super) settled: Vec<Settled>,
-    /// Notes in the Bin that say something else there than here, both this page's own: what was typed last was not saved
-    /// before the delete. As the server has them; no save changes them there.
-    pub(super) binned_as: Vec<Note>,
     /// No answer came: said on the page until one does. Only for display: `error` is what stops saving.
     pub(super) waiting: Option<String>,
     /// Sent again by itself: how often in a row there was no answer, the pause that asks for, and when it ends.
@@ -463,16 +460,6 @@ fn take_bin_fields(n: &mut Note, srv: &serde_json::Value) {
 /// The same note in all but `modified`: deleting and restoring a note here stamps it, on the server it doesn't.
 fn same_note(a: &Note, b: &Note) -> bool {
     a == b || Note { modified: b.modified.clone(), ..a.clone() } == *b
-}
-
-/// The same note, wherever it is: on the wall, archived or in the Bin.
-fn same_words(a: &Note, b: &Note) -> bool {
-    let bare = |n: &Note| {
-        let mut n = Note { state: State::Active, ..n.clone() };
-        n.extra.retain(|k, _| !BIN_FIELDS.contains(&k.as_str()));
-        n
-    };
-    same_note(&bare(a), &bare(b))
 }
 
 /// Whether the server's notebook holds nothing that `known` doesn't.
@@ -687,7 +674,6 @@ impl Notes {
                     self.answered();
                     self.known.clear();
                     self.settled.clear();
-                    self.binned_as.clear();
                     self.finding = true;
                     self.todo.push(Todo::List);
                     // The Bin now holds it: ask for the Bin too, so the Bin view and Undo agree.
@@ -834,31 +820,12 @@ impl Notes {
         let Ok(server) = Notebook::parse(bytes) else { return false };
         self.known.iter().any(|(known, from)| {
             Notebook::parse(known).is_ok_and(|mut known| {
-                for own in &self.binned_as {
-                    if let Some(n) = known.notes.iter_mut().find(|n| n.id == own.id && n.state == State::Binned) {
-                        *n = own.clone();
-                    }
-                }
                 for op in &self.settled[*from..] {
                     op.apply(&mut known);
                 }
                 holds_nothing_new(&server, &known)
             })
         })
-    }
-
-    /// The server put a note in the Bin, as `srv`. If it says something else than here, that is remembered, but only
-    /// when those are words this page had or sent itself: anybody else's must show as a change.
-    fn binned_there(&mut self, srv: &serde_json::Value) {
-        let Ok(srv) = serde_json::from_value::<Note>(srv.clone()) else { return };
-        let at = |n: &Note| n.id == srv.id && same_words(n, &srv);
-        let differs = self.book.as_ref().and_then(|b| b.get(&srv.id)).is_some_and(|n| !same_words(n, &srv));
-        let own =
-            differs && (self.binned_as.iter().any(at) || self.known.iter().any(|(k, _)| Notebook::parse(k).is_ok_and(|k| k.notes.iter().any(at))));
-        self.binned_as.retain(|n| n.id != srv.id);
-        if own {
-            self.binned_as.push(srv);
-        }
     }
 
     /// Applies the answers that arrived, in order (the browser side calls this; the screens test it). Answers
@@ -880,7 +847,6 @@ impl Notes {
                         self.newer = book.newer();
                         self.typed_lost = false;
                         self.starts_from(book.to_bytes(), version);
-                        self.binned_as.clear();
                         self.book = Some(book);
                         opened = Some(self.id.clone());
                     }
@@ -1255,9 +1221,6 @@ impl Notes {
         let unsure = std::mem::take(&mut self.op_unsure);
         // Undone already, and the first try got no answer: that one did it (or somebody else, and then the next save is told).
         let undone = unsure && status == 409 && op.what == "restore" && v["note"].is_null();
-        if status == 200 && op.what == "bin" {
-            self.binned_there(&v["note"]);
-        }
         if status == 200 || undone || (status == 404 && op.what == "forget") {
             self.settled.push(Settled { note: op.note.clone(), what: op.what, now: v["note"].clone() });
         }
