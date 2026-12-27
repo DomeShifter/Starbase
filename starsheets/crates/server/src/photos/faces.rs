@@ -536,6 +536,53 @@ struct Left {
     decided: bool,
 }
 
+const LEFT: &str = "SELECT id, emb, person, hidden, fk, auto, thumb = ?3, x, y, w, h,
+    person IS NOT NULL OR hidden IN (3, 4) OR id IN (SELECT face FROM face_not), thumb FROM faces WHERE model = ?2";
+
+fn left_row(r: &rusqlite::Row) -> rusqlite::Result<Left> {
+    let place = [r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?];
+    Ok(Left {
+        id: r.get(0)?,
+        emb: blob_to_emb(&r.get::<_, Vec<u8>>(1)?),
+        person: r.get(2)?,
+        hidden: r.get(3)?,
+        fk: r.get(4)?,
+        auto: r.get(5)?,
+        place: r.get::<_, bool>(6)?.then_some(place),
+        decided: r.get(11)?,
+    })
+}
+
+/// The picture `hash` has the key `thumb` now, and another account still has it at an earlier key (only
+/// one of the two edited theirs). What was decided about its faces there stays there, and counts here
+/// too: for each face of `found` the one to copy from, one with somebody first. Shared drives are nobody's
+/// own, and without a sign-in there are no accounts.
+fn decided_elsewhere(c: &Connection, hash: &str, model: &str, thumb: &str, found: &[Found]) -> rusqlite::Result<Vec<Option<Left>>> {
+    let mut st = c.prepare_cached(&format!(
+        "{LEFT} AND hash = ?1 AND thumb != ?3 AND EXISTS (SELECT 1 FROM person_names WHERE user != '')
+         AND EXISTS (SELECT 1 FROM photos o JOIN photos m WHERE COALESCE(o.thumb, o.hash) = +faces.thumb AND COALESCE(m.thumb, m.hash) = ?3
+           AND substr(o.path, 1, instr(o.path, '/')) != substr(m.path, 1, instr(m.path, '/')) AND substr(o.path, 1, 1) != '+' AND substr(m.path, 1, 1) != '+')"
+    ))?;
+    let mut at: std::collections::BTreeMap<String, Vec<Left>> = Default::default();
+    for r in st.query_map(params![hash, model, thumb], |r| Ok((r.get(12)?, left_row(r)?)))? {
+        let (key, l) = r?;
+        at.entry(key).or_default().push(l);
+    }
+    let mut out: Vec<Option<Left>> = found.iter().map(|_| None).collect();
+    for left in at.into_values() {
+        let same = same_as(&left, found, thresholds(model).auto);
+        let mut left: Vec<Option<Left>> = left.into_iter().map(Some).collect();
+        for (out, i) in out.iter_mut().zip(same) {
+            let new = i.and_then(|i| left[i].take()).filter(|l| l.decided);
+            let rank = |l: &Option<Left>| l.as_ref().map(|l| (l.person.is_some(), l.auto == 0));
+            if rank(&new) > rank(out) {
+                *out = new;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Which face of `left` each face of `found` is, each at most once. In the same picture the face
 /// in the same place is the same face (when it is like it at all). The others go by likeness, the most alike pair first over
 /// all pairs: a face nobody named that is there again is itself, and never takes the name of one
@@ -586,29 +633,20 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
             // what was decided meanwhile is with the faces of the key it leaves now.
             super::same_faces::look_again(c, model, h, thumb)?;
         }
-        let mut st = c.prepare(
-            "SELECT id, emb, person, hidden, fk, auto, thumb = ?3, x, y, w, h, person IS NOT NULL OR hidden IN (3, 4) OR id IN (SELECT face FROM face_not)
-             FROM faces WHERE model = ?2
-             AND (thumb = ?3 OR hash = ?1 AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb))",
-        )?;
-        let left: Vec<Left> = st
-            .query_map(params![hash, model, thumb], |r| {
-                let place = [r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?];
-                Ok(Left {
-                    id: r.get(0)?,
-                    emb: blob_to_emb(&r.get::<_, Vec<u8>>(1)?),
-                    person: r.get(2)?,
-                    hidden: r.get(3)?,
-                    fk: r.get(4)?,
-                    auto: r.get(5)?,
-                    place: r.get::<_, bool>(6)?.then_some(place),
-                    decided: r.get(11)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut st = c.prepare(&format!(
+            "{LEFT} AND (thumb = ?3 OR hash = ?1 AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb))"
+        ))?;
+        let left: Vec<Left> = st.query_map(params![hash, model, thumb], left_row)?.collect::<rusqlite::Result<_>>()?;
+        let copies = match &hash {
+            Some(h) => decided_elsewhere(c, h, model, thumb, faces)?,
+            None => Vec::new(),
+        };
+        let mut copied = Vec::new();
         let same = same_as(&left, faces, thresholds(model).auto);
-        for (f, same) in faces.iter().zip(&same) {
+        for (n, (f, same)) in faces.iter().zip(&same).enumerate() {
             let inherit = same.map(|i| &left[i]);
+            // What was decided about this picture itself goes first.
+            let copy = copies.get(n).and_then(Option::as_ref).filter(|_| !inherit.is_some_and(|l| l.decided));
             let bx = [f.x, f.y, f.w, f.h];
             let hidden = marked
                 .iter()
@@ -616,7 +654,7 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
                 .max_by(|a, b| overlap(a.0, bx).total_cmp(&overlap(b.0, bx)))
                 .map_or(0, |m| m.1);
             // A guess stays a guess: only a face given by hand is an example for new ones.
-            let (person, hidden, auto) = match inherit {
+            let (person, hidden, auto) = match copy.or(inherit) {
                 Some(l) if l.decided => (l.person, if hidden == 0 { l.hidden } else { hidden }, l.auto),
                 // Taken out of its group (2) is an answer too.
                 Some(l) => (None, if hidden == 0 { l.hidden } else { hidden }, 0),
@@ -628,6 +666,14 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
             )?;
             let id = c.last_insert_rowid();
             super::same_faces::came(c, id, late)?;
+            if let Some(l) = copy {
+                c.execute(
+                    "INSERT OR REPLACE INTO face_confirmed(face, person) SELECT ?1, person FROM face_confirmed WHERE face = ?2",
+                    params![id, l.id],
+                )?;
+                c.execute("INSERT OR IGNORE INTO face_not(face, person) SELECT ?1, person FROM face_not WHERE face = ?2", params![id, l.id])?;
+                copied.push(id);
+            }
             if let Some(l) = inherit {
                 // Its decisions follow it: the old face's line identity now means this face.
                 if let Some(old) = &l.fk {
@@ -652,6 +698,7 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
         }
         // Choices from the decisions file waiting for these faces are theirs now (card 332).
         super::decisions_apply::arrived(c, thumb)?; // s6b3-keep
+        decisions_ix::note_faces(c, &copied, "")?;
         c.execute("INSERT OR REPLACE INTO faces_done(thumb, model, detect) VALUES(?1, ?2, ?3)", params![thumb, model, DETECT_VERSION])?;
         Ok(())
     })();

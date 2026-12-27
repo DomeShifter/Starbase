@@ -8,10 +8,10 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::people_merge_tests::{Ids, list, name, post, setup};
-use super::people_undo_tests::{Ix, open, rng};
+use super::people_undo_tests::{Ix, M, open, rng};
 use crate::Shared;
 use crate::photos::Photos;
-use crate::photos::faces::{self, Undo, Who};
+use crate::photos::faces::{self, Found, Undo, Who};
 use crate::photos::people_page::MoveTo;
 
 /// Everything about faces and names, for "nothing changed".
@@ -627,4 +627,114 @@ fn whose_a_face_is_is_looked_up_by_index() {
     });
     assert!(plan.iter().filter(|l| l.contains("photos_thumb_key") || l.contains("photos_hash")).count() == 2, "{plan:?}");
     assert!(!plan.iter().any(|l| l.contains("SCAN f") || l.contains("SCAN n") || l.contains("SCAN p")), "{plan:?}");
+}
+
+/// The faces of the picture at `key` as the scan finds them: Ann-like, and somebody else beside her.
+fn scan(t: &Ix, key: &str, who: &[[f32; 4]]) {
+    let found: Vec<Found> = who
+        .iter()
+        .enumerate()
+        .map(|(i, e)| Found { x: 0.1 + 0.4 * i as f32, y: 0.1, w: 0.2, h: 0.2, score: 0.95, px: 80.0, emb: e.to_vec() })
+        .collect();
+    t.with(|ix| faces::keep(ix, key, M, &found));
+}
+
+/// (person, given by hand, mark) of each face at `key`.
+fn at(t: &Ix, key: &str) -> Vec<(Option<i64>, bool, i64)> {
+    t.with(|ix| {
+        let mut st = ix.conn().prepare("SELECT person, auto = 0, hidden FROM faces WHERE thumb = ?1 ORDER BY x")?;
+        st.query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+    })
+}
+
+const MUM: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+const SISTER: [f32; 4] = [0.9, 0.3, 0.0, 0.0];
+
+/// A picture of two that Ada and Bob both have, unedited; Mum is a person both of them named.
+fn both_have_it() -> (Ix, i64) {
+    let t = open();
+    for who in ["ada", "bob"] {
+        photo(&t, &format!("{who}/1"), "h", "h");
+    }
+    scan(&t, "h", &[MUM, SISTER]);
+    let first: i64 = t.with(|ix| ix.conn().query_row("SELECT MIN(id) FROM faces", [], |r| r.get(0)));
+    let p = t.person("", &[first], &[]);
+    call(&t, "ada", p, "Mum");
+    call(&t, "bob", p, "Ann");
+    (t, p)
+}
+
+/// One of them turns the picture, whichever: it is still Mum in both, and nobody took her from the other.
+#[test]
+fn a_turn_keeps_the_names_of_both() {
+    for who in ["ada", "bob"] {
+        let (t, p) = both_have_it();
+        let before = at(&t, "h");
+        photo(&t, &format!("{who}/1"), "h", "h|turned");
+        scan(&t, "h|turned", &[MUM, SISTER]);
+        assert_eq!(at(&t, "h"), before, "{who} turned it: the other one's is as it was");
+        assert_eq!(at(&t, "h|turned"), [(Some(p), true, 0), (None, true, 0)], "{who} turned it, and Mum's sister is not Mum");
+        let lines: i64 = t.with(|ix| {
+            ix.conn().query_row("SELECT COUNT(*) FROM decision_line WHERE k LIKE 'face:%|h|turned|%' AND v LIKE '%sid%'", [], |r| r.get(0))
+        });
+        let alias: i64 = t.with(|ix| ix.conn().query_row("SELECT COUNT(*) FROM decision_line WHERE k LIKE 'alias:%'", [], |r| r.get(0)));
+        assert_eq!((lines, alias), (1, 0), "a line of its own, and none that leads the other's away");
+        // The other one turns it too: their faces come along as ever.
+        let other = if who == "ada" { "bob" } else { "ada" };
+        photo(&t, &format!("{other}/1"), "h", "h|other");
+        scan(&t, "h|other", &[MUM, SISTER]);
+        assert_eq!(at(&t, "h|other"), [(Some(p), true, 0), (None, true, 0)]);
+    }
+}
+
+/// What came with the copy: a Yes, "not Sam", hidden; a guess stays a guess.
+#[test]
+fn a_turn_takes_marks_and_answers_along() {
+    let (t, p) = both_have_it();
+    let ids: Vec<i64> = t.with(|ix| ix.conn().prepare("SELECT id FROM faces ORDER BY x")?.query_map([], |r| r.get(0))?.collect());
+    t.with(|ix| {
+        faces::confirmed_table(ix.conn())?;
+        ix.conn().execute("UPDATE faces SET auto = 1 WHERE id = ?1", [ids[0]])?;
+        ix.conn().execute("INSERT INTO face_confirmed(face, person) VALUES(?1, ?2)", [ids[0], p])?;
+        ix.conn().execute("INSERT INTO face_not(face, person) VALUES(?1, ?2)", [ids[1], p])?;
+        ix.conn().execute("UPDATE faces SET hidden = 3 WHERE id = ?1", [ids[1]])
+    });
+    photo(&t, "ada/1", "h", "h|turned");
+    scan(&t, "h|turned", &[MUM, SISTER]);
+    assert_eq!(at(&t, "h|turned"), [(Some(p), false, 0), (None, true, 3)]);
+    let count = |sql: &str| t.with(|ix| ix.conn().query_row(sql, [p], |r| r.get::<_, i64>(0)));
+    assert_eq!(count("SELECT COUNT(*) FROM face_confirmed WHERE person = ?1"), 2);
+    assert_eq!(count("SELECT COUNT(*) FROM face_not WHERE person = ?1"), 2);
+}
+
+/// Ada turned it and said that isn't Mum; she turns it once more: Bob's untouched copy doesn't bring Mum back.
+#[test]
+fn what_was_decided_about_the_turned_picture_goes_first() {
+    let (t, p) = both_have_it();
+    photo(&t, "ada/1", "h", "h|90");
+    scan(&t, "h|90", &[MUM, SISTER]);
+    let hers: i64 = t.with(|ix| ix.conn().query_row("SELECT id FROM faces WHERE thumb = 'h|90' AND person = ?1", [p], |r| r.get(0)));
+    assert_eq!(t.act("ada", p, "remove", "s", &[hers]).faces, [hers]);
+    photo(&t, "ada/1", "h", "h|180");
+    scan(&t, "h|180", &[MUM, SISTER]);
+    assert_eq!(at(&t, "h|180")[0].0, None);
+    assert_eq!(at(&t, "h")[0].0, Some(p), "Bob's");
+}
+
+/// One account with two copies, a shared drive, or no accounts at all: as before, the new key's faces
+/// are new. Bob's name is elsewhere.
+#[test]
+fn without_another_account_at_the_old_key_nothing_is_copied() {
+    for (one, two, user) in [("ada/1", "ada/2", "bob"), ("ada/1", "+all/2", "bob"), ("+all/1", "ada/2", "bob"), ("Pics/1", "Old/2", "")] {
+        let t = open();
+        photo(&t, one, "h", "h");
+        photo(&t, two, "h", "h");
+        scan(&t, "h", &[MUM]);
+        let id: i64 = t.with(|ix| ix.conn().query_row("SELECT id FROM faces", [], |r| r.get(0)));
+        let p = t.person("", &[id], &[]);
+        call(&t, user, p, "Mum");
+        photo(&t, one, "h", "h|turned");
+        scan(&t, "h|turned", &[MUM]);
+        assert_eq!((at(&t, "h"), at(&t, "h|turned")), (vec![(Some(p), true, 0)], vec![(None, true, 0)]), "{one} {two}");
+    }
 }
