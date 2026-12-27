@@ -798,4 +798,4 @@ fn result(new: &str, to: &str) -> Value {
 
 #[cfg(test)]
 #[path = "batch_copy_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -37,8 +37,13 @@ fn folder_id(store: &Store, path: &str) -> String {
     store.synced_folders().unwrap().into_iter().find(|(_, p)| p == path).unwrap_or_else(|| panic!("no {path}")).0
 }
 
+thread_local! {
+    /// The folder that is a disk of its own, for [`Store::disk_of`].
+    pub(super) static OTHER_DISK: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 /// A copy job of bob's on record, its thread not started.
-fn planted(store: &Store, ids: &[String]) -> String {
+pub(crate) fn planted(store: &Store, ids: &[String]) -> String {
     let extra = json!({
         "state": COPYING, "account": crate::auth::account_id(store, "bob"), "folder": "bob/Copies",
         "folder_id": folder_id(store, "bob/Copies"), "again": false, "turn": 1, "there": {}, "locked": {}, "in_photos": false,
@@ -312,5 +317,51 @@ fn whatever_happens_in_between_bob_gets_only_what_he_may() {
             assert_eq!(fs::read_to_string(store.full(at)).unwrap(), format!("shared {k:03}"), "seed {seed}: the original");
         }
         no_stage(&store);
+    }
+}
+
+/// The space check counts only the files that will be copied, and with their edits.
+#[test]
+fn the_space_check_counts_only_what_will_be_copied() {
+    let (store, mut ids) = world(BIN_CHUNK + 1);
+    fs::write(store.full("bob/film.mp4"), vec![0u8; 8 << 20]).unwrap();
+    fs::write(store.full("ann/Private/film.mp4"), vec![1u8; 9 << 20]).unwrap();
+    ids.push(id_of(&store, "bob/film.mp4"));
+    ids.push(id_of(&store, "ann/Private/film.mp4"));
+    let free = Some((1 << 30) + (4 << 20));
+    transfer::tests::next_job(&store, transfer::tests::Knobs { free, ..Default::default() });
+    let id = planted(&store, &ids);
+    let mut round = Round::default();
+    assert!(store.copy_step(&id, &mut round).expect("there is room for what will be copied"));
+    let r = run(&store, &id);
+    assert_eq!((count(&r, "results"), count(&r, "failed")), (BIN_CHUNK + 1, 2), "{}", r["failed"]);
+    let (store, ids) = world(1);
+    fs::write(store.full("ann/Trip/p000.jpg.xmp"), vec![b' '; 8 << 20]).unwrap();
+    transfer::tests::next_job(&store, transfer::tests::Knobs { free, ..Default::default() });
+    let e = store.copy_step(&planted(&store, &ids), &mut Round::default()).expect_err("no room for the edits");
+    assert!(told_of(&e).is_some_and(|t| t.space.is_some_and(|(needed, _)| needed > 8 << 20)), "{e}");
+}
+
+/// A folder in one's own files may be a disk of its own: the hidden files go there too, as high as that
+/// disk reaches, or no copy could get its name.
+#[test]
+fn hidden_files_lie_on_the_disk_of_the_folder() {
+    for (disk, at) in [(None, "bob"), (Some("bob/Disk"), "bob/Disk"), (Some("bob/Disk/Copies"), "bob/Disk/Copies")] {
+        let (store, ids) = world(2);
+        fs::create_dir_all(store.full("bob/Disk/Copies")).unwrap();
+        let id = planted(&store, &ids);
+        let mut r = rec(&store, &id);
+        r["folder"] = json!("bob/Disk/Copies");
+        r["folder_id"] = json!(folder_id(&store, "bob/Disk/Copies"));
+        store.save_batch(&id, &r).unwrap();
+        OTHER_DISK.with(|d| *d.borrow_mut() = disk.map(str::to_string));
+        let Plan::Copy(chunk, place) = store.copy_plan(&id).unwrap() else { panic!("nothing to copy") };
+        drop(place);
+        for i in &chunk.items {
+            assert_eq!(i.stage.rsplit_once('/').unwrap().0, at, "{disk:?}");
+        }
+        assert_eq!(count(&run(&store, &id), "results"), 2, "{disk:?}");
+        OTHER_DISK.with(|d| *d.borrow_mut() = None);
+        assert_eq!(names(&store, "bob/Disk/Copies"), ["p000.jpg", "p001.jpg"]);
     }
 }

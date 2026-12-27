@@ -30,7 +30,7 @@ use super::*;
 use std::collections::HashSet;
 
 #[path = "batch_copy.rs"]
-mod copies;
+pub(super) mod copies;
 #[path = "batch_move.rs"]
 pub(crate) mod moves;
 
