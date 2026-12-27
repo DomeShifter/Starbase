@@ -87,6 +87,8 @@ mod serverfile;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod about_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod capitals_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod comment_window_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;

@@ -170,6 +170,13 @@ const NEW_KEYS: [(&str, &str); 4] = [
     ("Format › Text › Strikethrough", "Ctrl+Shift+X"),
 ];
 
+/// Rows that weren't there before. The capitals had only a key, which is the Find bar's now (card 645).
+const ADDED: [(&str, &str, &str, &str); 3] = [
+    ("Format › Text › Capitalisation › lowercase", "format.case", r#"{"mode":"lower"}"#, ""),
+    ("Format › Text › Capitalisation › UPPERCASE", "format.case", r#"{"mode":"upper"}"#, ""),
+    ("Format › Text › Capitalisation › Title Case", "format.case", r#"{"mode":"title"}"#, ""),
+];
+
 /// Row, command, settings, keys of the five menus now.
 fn now() -> Vec<[String; 4]> {
     let mut out = Vec::new();
@@ -193,6 +200,7 @@ fn each_row_still_runs_its_own_command() {
             let keys = NEW_KEYS.iter().find(|(r, _)| *r == row).map_or(*keys, |(_, k)| *k);
             [row, id, params, keys].map(str::to_string)
         })
+        .chain(ADDED.iter().map(|(row, id, params, keys)| [*row, *id, *params, *keys].map(str::to_string)))
         .collect();
     want.sort();
     assert_eq!(now(), want);
@@ -369,7 +377,7 @@ pub(crate) fn row<'h>(h: &'h Deck, name: &'h str) -> egui_kittest::Node<'h> {
         .unwrap_or_else(|| panic!("no row {name}"))
 }
 
-fn open_menu(h: &mut Deck, path: &[&str]) {
+pub(crate) fn open_menu(h: &mut Deck, path: &[&str]) {
     h.get_by_label(path[0]).click();
     steps(h, 4);
     for name in &path[1..] {

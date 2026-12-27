@@ -116,13 +116,19 @@ fn rank(slide: &Slide, shape: Option<ShapeId>) -> usize {
     }
 }
 
-/// In an object that isn't shown on the slide, or in a group that isn't.
+/// In an object that isn't shown on the slide, in a group that isn't, or in a cell under a merged one.
 fn unseen(doc: &Presentation, m: &FindMark) -> bool {
     fn walk(shapes: &[Shape], id: ShapeId, depth: usize) -> Option<bool> {
         let mut all = shapes.iter().filter(|_| depth < 64);
         all.find_map(|s| if s.id == id { Some(s.hidden) } else { walk(s.children(), id, depth + 1).map(|h| h || s.hidden) })
     }
-    m.shape.zip(doc.slide(m.slide)).and_then(|(id, s)| walk(&s.shapes, id, 0)).unwrap_or(false)
+    m.shape.zip(doc.slide(m.slide)).is_some_and(|(id, s)| {
+        let cell = m.cell.zip(find_shape(&s.shapes, id)).and_then(|((r, c), sh)| match &sh.kind {
+            ShapeKind::Table(t) => t.rows.get(r)?.cells.get(c),
+            _ => None,
+        });
+        walk(&s.shapes, id, 0).unwrap_or(false) || cell.is_some_and(deckcraft_model::Cell::is_covered)
+    })
 }
 
 fn place(doc: &Presentation, m: &FindMark) -> At {
@@ -226,7 +232,10 @@ impl Find {
         } else if asked.handed_over {
             self.closed(app, &ctx);
         }
-        self.quiet_enter(app, &ctx);
+        // In a dialog Enter is OK.
+        if !with.covered {
+            self.quiet_enter(app, &ctx);
+        }
     }
 
     fn strip_ui(&mut self, app: &mut SlideApp, ui: &mut Ui, with: &Around<'_>, stepped: i32) {

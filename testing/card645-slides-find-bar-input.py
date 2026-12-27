@@ -9,7 +9,9 @@
  6. Zoomed in, the match is inside the page.
  7. A real click on the slide, then Delete with nothing selected; then a click on the box and Delete does delete it.
  8. A slideshow closes the bar.
-Then with bob, who may only view: he finds, has no Replace, and the command says no.
+Then with bob, who may only view: he finds, has no Replace, and the command says no; the capitals are grey for him.
+11. Format > Text > Capitalisation, in place of the old Shift+F3: grey with only the cursor in a word; with two words
+    selected it changes those and one Ctrl+Z brings them back; the menu search finds it. The same rows as in Docs.
 Pictures: 1280 and 700 wide, light and dark, with Replace, beside the bar of Sheets: as high, the same parts in the same order.
 Run: starbase-browser-kit run JOB testing/card645-slides-find-bar-input.py [firefox]"""
 import copy
@@ -190,6 +192,7 @@ def run(browser, base):
         time.sleep(1.0)
         print(f"SBK browser: {browser}", flush=True)
         viewer(s, ok)
+    capitals(browser, base, ok)
     for theme in ("light", "dark"):
         pictures(browser, base, theme, ok)
     return wrong
@@ -222,6 +225,96 @@ def viewer(s, ok):
         said = e
     time.sleep(0.6)
     ok("9. the command refuses too", "only view" in str(said) and "cow" not in " ".join(texts(bob)), said)
+    bob.pg.keyboard.press("Escape")
+    time.sleep(0.4)
+    bob.hook("slide.go", index=0)
+    bob.hook("edit.selectAll")
+    time.sleep(0.4)
+    was, at = texts(bob), open_capitals(bob)
+    bob.pg.mouse.move(*at[1])
+    time.sleep(1.2)
+    bob.shot("viewer-capitals")
+    bob.click_xy(*at[1], settle=0.6)
+    shut(bob)
+    ok("9. the capitals are grey for a viewer", texts(bob) == was, texts(bob))
+
+
+CAPITALS = ["lowercase", "UPPERCASE", "Title Case"]
+
+
+def open_capitals(s):
+    """Format > Text > Capitalisation, opened with the mouse; the middles of its rows."""
+    middle = lambda name: next((r for n, r in (s.snapshot("targets") or {}).items() if n in (name, f"item:{name}")), None)
+    s.click_text("menu:Format")
+    for name in ("Text", "Capitalisation"):
+        s.need(s.wait_for(lambda: middle(name), secs=6), f"the menu has {name}", sorted(s.snapshot("targets") or {}))
+        time.sleep(0.4)
+        s.click_xy(*middle(name)[:2], settle=0.8)
+    s.wait_for(lambda: middle(CAPITALS[-1]), secs=6)
+    return [(middle(n) or [None, None])[:2] for n in CAPITALS]
+
+
+def shut(s):
+    for _ in range(3):
+        s.pg.keyboard.press("Escape")
+        time.sleep(0.3)
+
+
+def capitals(browser, base, ok):
+    with Session(browser, base=base, outdir=os.environ.get("SBK_SHOTS", "shots"), theme="light") as s:
+        s.pg.set_viewport_size({"width": 1280, "height": 800})
+        with s.setup():
+            s.sign_in("ada")
+            fill(s)
+        first = lambda: texts(s)[0].strip()
+
+        def words(keys):
+            """Into the box of slide 1 with the keyboard: the cursor at the start, then `keys`."""
+            s.hook("slide.go", index=0)
+            s.hook("edit.selectAll")
+            s.hook("text.edit")
+            time.sleep(0.4)
+            for k in ("Control+Home", *keys):
+                s.pg.keyboard.press(k)
+                time.sleep(0.15)
+            time.sleep(0.4)
+
+        two = ["Control+ArrowRight", "Control+Shift+ArrowRight", "Control+Shift+ArrowRight"]
+        for name, want in zip(CAPITALS[1:], ("cat AND DOG", "cat And Dog")):
+            words(two)
+            at = open_capitals(s)
+            if name == CAPITALS[1]:
+                s.shot(f"{browser}-capitals-slides")
+            s.click_xy(*at[CAPITALS.index(name)], settle=0.8)
+            ok(f"11. {name} changes the selected words", first() == want, first())
+            words([])
+            s.key("ctrl+z", settle=0.8)
+            ok(f"11. {name}: one Ctrl+Z brings them back", first() == TEXTS[0], first())
+
+        words(["ArrowRight"])
+        at = open_capitals(s)
+        s.pg.mouse.move(*at[1])
+        time.sleep(1.2)
+        s.shot(f"{browser}-capitals-grey")
+        s.click_xy(*at[1], settle=0.6)
+        shut(s)
+        ok("11. only the cursor in a word: grey, nothing changed", first() == TEXTS[0], first())
+
+        words(two)
+        s.key("alt+slash", settle=1.0)
+        s.pg.keyboard.type("uppercase", delay=60)
+        time.sleep(0.8)
+        s.shot(f"{browser}-capitals-search")
+        s.pg.keyboard.press("Enter")
+        time.sleep(0.8)
+        ok("11. the menu search finds it", first() == "cat AND DOG", first())
+
+        s.open("docs")
+        s.need(s.wait_for(lambda: "menu:Format" in (s.snapshot("targets") or {}), secs=40), "a document is open")
+        there = open_capitals(s)
+        s.shot(f"{browser}-capitals-docs")
+        same = lambda rows: [(round(x - rows[0][0]), round(y - rows[0][1])) for x, y in rows]
+        ok("11. the rows stand as in Docs", all(x for x, _ in there + at) and same(there) == same(at), (at, there))
 
 
 def parts(s):

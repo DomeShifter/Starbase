@@ -299,6 +299,15 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Sep,
                     Cmd("Increase font size", "format.grow", NO, "Ctrl+Shift+."),
                     Cmd("Decrease font size", "format.shrink", NO, "Ctrl+Shift+,"),
+                    // The rows of Docs. The engine's Shift+F3 did this; that key is the Find bar's now (card 645).
+                    Sub(
+                        "Capitalisation",
+                        &[
+                            Cmd("lowercase", CAPITALS, r#"{"mode":"lower"}"#, ""),
+                            Cmd("UPPERCASE", CAPITALS, r#"{"mode":"upper"}"#, ""),
+                            Cmd("Title Case", CAPITALS, r#"{"mode":"title"}"#, ""),
+                        ],
+                    ),
                 ],
             ),
             Sub(
@@ -1031,7 +1040,15 @@ impl Shell {
                     // The desktop program opens files on this computer.
                     let icon = menu_icon(path, id, label);
                     let label = if *id == "slides.home" && drive.is_some_and(|d| d.desktop()) { "Open…" } else { *label };
-                    let r = ui.add_enabled(enabled, row(ui, icon, label, keys, width, pal));
+                    let mut r = ui.add_enabled(enabled, row(ui, icon, label, keys, width, pal));
+                    if *id == CAPITALS {
+                        let looks = drive.is_some_and(|d| d.view_only());
+                        r = r.on_disabled_hover_text(if looks {
+                            "You can view this presentation but not change it"
+                        } else {
+                            "Select some text first"
+                        });
+                    }
                     target(ui.ctx(), &format!("item:{label}"), r.rect);
                     if r.clicked() {
                         self.run(app, drive, id, params(p));
@@ -1124,7 +1141,8 @@ impl Shell {
                 _ => true,
             };
         }
-        deckcraft_ui_egui::ribbon::enabled(app, id)
+        // The engine would change the word the caret is in, and say yes to a box without words.
+        (id != CAPITALS || words_picked(app)) && deckcraft_ui_egui::ribbon::enabled(app, id)
     }
 
     /// Whether a ticked entry is on now.
@@ -1355,6 +1373,17 @@ fn search_entries(app: &SlideApp) -> Vec<SearchEntry> {
         .collect();
     out.extend(rest);
     out
+}
+
+/// The engine's command for capitals.
+const CAPITALS: &str = "format.case";
+
+/// Words are selected, or a box that has some.
+fn words_picked(app: &SlideApp) -> bool {
+    app.session.active().is_some_and(|d| match &d.selection.text {
+        Some(t) => t.anchor != t.caret,
+        None => d.selected_shapes().iter().any(|s| s.text.as_ref().is_some_and(|t| !t.text().trim().is_empty())),
+    })
 }
 
 /// The facts for the text beside the name.

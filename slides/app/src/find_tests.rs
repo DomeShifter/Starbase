@@ -215,6 +215,37 @@ fn no_key_after_closing_changes_the_box() {
     assert_eq!(again.state().0.app.session.active().unwrap().doc.slides.len(), 4, "control: Enter makes a slide again");
 }
 
+/// With one slide an arrow key moves nothing, but it is a key for the page: Enter is the page's again.
+#[test]
+fn an_arrow_key_gives_enter_back_to_a_single_slide() {
+    let after = [(None, 1), (Some("ArrowDown"), 2), (Some("ArrowUp"), 2), (Some("ArrowLeft"), 2), (Some("ArrowRight"), 2)];
+    for (key, slides) in after {
+        let mut h = harness_on_server(false);
+        run(&mut h, "shape.insert", json!({"preset": "rect", "rect": [80, 60, 300, 80], "text": "a cat"}));
+        press(&mut h, &["Ctrl+F", "\"cat"]);
+        assert_eq!(count(&h), "1 of 1", "control");
+        press(&mut h, &["Escape"]);
+        key.into_iter().for_each(|k| press(&mut h, &[k]));
+        press(&mut h, &["Enter"]);
+        assert_eq!(h.state().0.app.session.active().unwrap().doc.slides.len(), slides, "{key:?}");
+    }
+}
+
+/// Enter is a dialog's OK, also right after a search.
+#[test]
+fn enter_after_closing_is_still_a_dialogs() {
+    let mut h = cats();
+    press(&mut h, &["Ctrl+F", "\"cat", "Escape"]);
+    run(&mut h, "app.dialog", json!({"id": "slideSize"}));
+    steps(&mut h, 4);
+    assert!(h.state().0.app.dialog.is_some(), "control: Page setup is open");
+    press(&mut h, &["Enter"]);
+    assert!(h.state().0.app.dialog.is_none(), "Enter pressed OK");
+    let before = all(&h);
+    press(&mut h, &["Enter"]);
+    assert_eq!(all(&h), before, "and the next one still makes no slide");
+}
+
 /// With the bar still open and the keyboard on the page.
 #[test]
 fn nor_with_the_bar_open() {
@@ -371,6 +402,24 @@ fn a_match_in_a_hidden_object_is_named() {
     assert_eq!(said(&h), "6 replaced, 2 in hidden objects.");
 }
 
+/// A cell under a merged one, as an imported file can have it, shows nothing either.
+#[test]
+fn a_match_under_a_merged_cell_is_named() {
+    let mut h = cats();
+    press(&mut h, &["Ctrl+F", "\"cat"]);
+    (0..4).for_each(|_| press(&mut h, &["Enter"]));
+    assert_eq!(count(&h), "5 of 6", "control");
+    change(&mut h, |d| {
+        for s in &mut Arc::make_mut(&mut d.slides[2]).shapes {
+            if let ShapeKind::Table(t) = &mut s.kind {
+                t.rows.iter_mut().flat_map(|r| &mut r.cells).filter(|c| c.text.text() == "Cat").for_each(|c| c.v_merge = true);
+            }
+        }
+    });
+    steps(&mut h, 40);
+    assert_eq!(count(&h), "5 of 6, in a hidden object");
+}
+
 /// Somebody else edits, moves or deletes what is shown: Replace changes nothing nobody has seen.
 #[test]
 fn a_match_that_changed_or_is_gone_is_not_replaced() {
@@ -393,6 +442,31 @@ fn a_match_that_changed_or_is_gone_is_not_replaced() {
         press(&mut h, &["Escape", "Delete", "Enter"]);
         assert_eq!(all(&h), before, "{what}: and no key changes it");
     }
+}
+
+/// Whole words: "cat" became "cats", which still has the old letters in the old place. Replace before the
+/// count is made again changes nothing, and shows no error of the engine.
+#[test]
+fn a_word_that_grew_is_not_replaced_before_the_next_count() {
+    let mut h = cats();
+    press(&mut h, &["Ctrl+H", "\"cat"]);
+    h.get_by_label("Options").click();
+    steps(&mut h, 4);
+    h.get_by_label("Whole words").click();
+    steps(&mut h, 4);
+    press(&mut h, &["Escape", "Ctrl+H", "Tab", "\"cow", "Shift+Tab", "Enter"]);
+    let was = count(&h);
+    assert!(was.contains(" of 5"), "control: whole words only: {was}");
+    let slide = slide(&h);
+    change(&mut h, |d| {
+        Arc::make_mut(&mut d.slides[slide]).shapes.last_mut().unwrap().text = Some(TextBody::from_text(["cats and dog", "a cats"][slide]))
+    });
+    steps(&mut h, 1);
+    assert_eq!(count(&h), was, "control: not counted again yet");
+    let before = all(&h);
+    h.get_by_label("Replace").click();
+    steps(&mut h, 2);
+    assert_eq!((all(&h), said(&h).as_str()), (before, ""));
 }
 
 /// The person went to another slide: Replace shows a match first.
