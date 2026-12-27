@@ -562,6 +562,7 @@ async fn another_drives_damaged_record_stops_no_copy() {
     let other = w.ok("cem", "POST", "/api/drives", json!({"name": "Other"})).await["id"].as_str().unwrap().to_string();
     w.put(&format!("+{other}/in.jpg"), &picture(50));
     w.put("bob/own.jpg", &picture(51));
+    w.scan();
     let ids = w.ids(&["ann/Trip/a.jpg", "bob/own.jpg", "ann/ZZSECRETup/private.jpg"]);
     let inside = w.id(&format!("+{other}/in.jpg"));
     std::fs::write(w.store().full(&format!("+{other}/.drive.json")), b"{\"format\": 1,").unwrap();
@@ -578,7 +579,7 @@ async fn another_drives_damaged_record_stops_no_copy() {
 async fn copies_show_in_photos_in_a_folder_it_never_looked_at() {
     let w = world("newfolder").await;
     w.put("bob/Fresh/x.txt", b"x");
-    w.store().synced_index().unwrap();
+    w.scan();
     let job = w.started("bob", "bob/Fresh", &w.ids(&["ann/Trip/a.jpg"])).await;
     let v = w.ended("bob", &job).await;
     assert_eq!((&v["copied"], &v["in_photos"]), (&json!(1), &json!(true)), "{v}");
