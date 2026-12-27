@@ -82,6 +82,22 @@ def click_target(s, name):
     s.click_text(name)
 
 
+def pick_card(s, name):
+    """Clicks a template's card; the wheel brings it in sight first, as with many templates it is further down."""
+    card = f"new:card:{name}"
+    wait_target(s, card)
+    x, y = targets(s)["new:card:Blank"]
+    for _ in range(40):
+        end = targets(s)["new:create"][1] - 60
+        if targets(s)[card][1] < end:
+            break
+        s.pg.mouse.move(x, y)
+        s.pg.mouse.wheel(0, 120)
+        time.sleep(0.4)
+    assert targets(s)[card][1] < end, "the card comes in sight"
+    s.click_text(card)
+
+
 def doc(s, fid):
     s.open("docs", path=f"/docs/?file={fid}&test")
     assert until(lambda: TEXT in (s.snapshot("text") or ""), 60), "the document opens"
@@ -163,7 +179,7 @@ def main():
             doc(s, src)
             file_menu(s, "New document")
             s.shot(f"{br}-offer")
-            click_target(s, f"new:card:{mine}")
+            pick_card(s, mine)
             s.shot(f"{br}-offer-chosen")
             name = s.unique("Offered")
             click_target(s, "new:name"); fill(s, name)
