@@ -565,6 +565,32 @@ fn undo_gives_no_face_to_a_person_an_undone_change_put_it_with() {
     }
 }
 
+/// Ada says "Yes, this is Sam" about a guess; it is hidden, or merged into Bo; Ada takes her Yes back,
+/// which is refused as the face changed since. Once that change is undone the face is a guess at Sam
+/// again, without the Yes nobody says any more. A Yes nobody took back does come back.
+#[test]
+fn a_guess_comes_back_without_a_yes_that_was_taken_back() {
+    for (how, asked) in [("ignore", true), ("merge", true), ("ignore", false), ("merge", false)] {
+        let t = open();
+        let (s, x, b) = (t.face("s", 0.1, SAM), t.face("x", 0.1, SAMISH), t.face("b", 0.1, ADA));
+        let (sam, bo) = (t.person("Sam", &[s], &[x]), t.person("Bo", &[b], &[]));
+        t.act("ada", sam, "confirm", "yes", &[x]);
+        let m = (how == "merge").then(|| t.merge("bob", sam, bo));
+        if m.is_none() {
+            t.act("bob", sam, "ignore", "hide", &[x]);
+        }
+        if asked {
+            assert_eq!(t.undo("ada", "yes"), (0, 1, 0), "{how}: refused");
+        }
+        match m {
+            Some(m) => assert_eq!(t.undo_record("bob", m), (Undo::Done(bo), 2, 0)),
+            None => assert_eq!(t.undo("bob", "hide"), (1, 0, 0)),
+        }
+        let now = t.state(x);
+        assert_eq!((now.person, now.auto, now.ok), (Some(sam), 1, !asked), "{how}");
+    }
+}
+
 /// Three people, one face: each Undo gives back what still holds. Sam's face went to Bo (Ada), then
 /// to Theo (Bob), then back to Sam with all of Theo (Cy).
 #[test]
