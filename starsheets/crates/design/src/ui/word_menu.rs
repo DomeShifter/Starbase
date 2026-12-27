@@ -18,7 +18,7 @@ pub const OWNER: &str = "dictionary";
 /// The menu's width: as wide as Sheets' cell menu.
 pub const WORD_MENU_WIDTH: f32 = 320.0;
 /// What of that isn't the words of a row: its icon, the gap after it and the room at both sides.
-const NOT_WORDS: f32 = 76.0;
+const NOT_WORDS: f32 = 56.0;
 const WINDOW: &str = "My dictionary";
 
 /// The word a menu is about.

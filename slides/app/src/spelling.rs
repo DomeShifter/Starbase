@@ -103,7 +103,9 @@ pub fn from_text(ctx: &egui::Context, dark: bool) {
 #[cfg(test)]
 pub fn add_for_tests(word: &str) {
     BOOK.set(Book::no_account());
-    book(|b| drop(b.add(&[Entry::new(word)], &Browser)));
+    book(|b| {
+        b.add(&[Entry::new(word)], &Browser);
+    });
 }
 
 /// The person's words.

@@ -97,9 +97,7 @@ def run(case):
                     self.y, self.x1, self.x0 = c["y"] + c["h"] / 2, c["x"], c["x"] - 9 * len(content)
                     s.click_xy(c["x"] + 60, self.y)
                 elif app == "slides":
-                    pg.goto("about:blank")
                     s.open("slides")
-                    pg.wait_for_function("window.starslides", timeout=60000)  # the page may load itself once more
                     assert s.wait_for(lambda: s.snapshot("spelling.dictionary") and s.snapshot("spelling.kept") == "Server", 60), s.snapshot("spelling")
                     time.sleep(3)
                     s.click_text("menu:Insert")
@@ -120,6 +118,7 @@ def run(case):
                     r = js(rq.post(s.base + f"/api/files?name=dict-{secrets.token_hex(3)}.kanban&folder=&as_is=1", data=json.dumps(board)))
                     pg.goto(s.base + f"/?board={r['id']}&test", wait_until="commit")
                     pg.wait_for_function("window.starsheets", timeout=180000)
+                    s.hookname = "starsheets"  # opened by address: the page before may have been Slides
                     s.need_text("kanban:card:0:0")
                     s.click_text("kanban:expand:0:0")
                     s.need_text("kanban:card-title")
