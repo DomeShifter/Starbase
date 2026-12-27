@@ -9,8 +9,7 @@ use axum::http::Response;
 use serde_json::{Value, json};
 
 use crate::{
-    Shared, activity, auth, blocking, drives, error, hidepath, imports, mounts, photos, place, routes, send_json, sharenotices, sharing, spaces,
-    store,
+    Shared, activity, auth, blocking, drives, error, hidepath, imports, photos, place, routes, send_json, sharenotices, sharing, spaces, store,
 };
 
 /// Checks a files/folders/bin request against what the person may do, fills in where things go
@@ -93,22 +92,22 @@ pub(crate) async fn gate(
                     folder = home.clone();
                 }
                 need(a.folder_role(&folder), Role::Edit)?;
-                // A picture put into My files under "all of My files" (card 170) shows in the
-                // Library straight away (card 181 V1): Photos is switched on for that folder,
-                // as opening it would, instead of the upload staying unread until then.
-                if q.get("name").is_some_and(|n| photos::media_of(n).is_some_and(|(_, ok)| ok))
-                    && mounts::photos_whole_space(store, &me, &folder)
-                    && let Some(svc) = photos::service(store)
-                    && !svc.covers_own(&folder)
-                {
-                    // A switch made only for a share is not hers: hers takes it over (card 292).
-                    let _ = svc.enable(&folder, &me.username);
+                if q.get("name").is_some_and(|n| photos::media_of(n).is_some_and(|(_, ok)| ok)) {
+                    crate::photolink::pictures_go_to(store, &me, &folder);
                 }
                 q.insert("folder".into(), folder);
             }
             // Many files as one job (card 189): every id checked here with this one Access. One the
             // person may not change, or one that is gone, fails alone with its reason (the job
             // reports it); the rest go on. `refused` is set only here.
+            (["files", "batch"], "POST") if json["op"] == "copy" => {
+                // Card 586: copies of what others shared go to one's own files. Each picture is judged by
+                // the job, when it is copied and not only now (store/batch_copy.rs).
+                if !store::rel(json["folder"].as_str()).is_ok_and(|f| a.copies_go_to(&f)) {
+                    return Err(error(403, "Copies can only go to a folder in your own files, not to a server folder or a shared drive."));
+                }
+                by.refused = Some(Default::default());
+            }
             (["files", "batch"], "POST") => {
                 let mut refused = serde_json::Map::new();
                 // A move (slice 4): every item's folder too, as one Move checks it.
