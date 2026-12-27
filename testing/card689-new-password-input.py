@@ -163,6 +163,9 @@ def do_set(s):
     owner.keyboard.type(new, delay=30)
     owner.keyboard.press("Enter")
     rec("typing goes on behind what was there, sent once", s.wait_for(lambda: len(sent) == 2, 10) and sent[1] == {"username": bu, "password": "abc" + new}, len(sent))
+    # Ben types on while it happens: his page may already know, or not yet.
+    theirs.keyboard.type("afterit", delay=10)
+    theirs.keyboard.press("Enter")
     rec("the window closes", s.wait_for(lambda: "people:new-password" not in targets(s), 10))
     time.sleep(1)
     s.shot(f"{BR}-done")
@@ -180,9 +183,6 @@ def do_set(s):
     s.pg = theirs
     theirs.bring_to_front()
     box = lambda: theirs.evaluate("(() => { const e = document.getElementById('ss_signin_back'); return e && getComputedStyle(e).display !== 'none' ? e.innerText.replace(/\\s+/g, ' ') : ''; })()")
-    s.click_xy(400, 380)
-    theirs.keyboard.type("afterit", delay=40)
-    theirs.keyboard.press("Enter")
     rec("their open page asks to sign in again and keeps the typing", s.wait_for(lambda: "saved on this page is kept" in box(), 70), box())
     s.shot(f"{BR}-their-page")
     again = Api(s.base, bu, new)
@@ -352,6 +352,9 @@ def do_shots(s):
 for scen in SCEN:
     print("==", scen, flush=True)
     with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
-        {"set": do_set, "ended": do_ended, "lost": do_lost, "remove": do_remove, "only": do_only, "shots": do_shots}[scen](s)
+        try:
+            {"set": do_set, "ended": do_ended, "lost": do_lost, "remove": do_remove, "only": do_only, "shots": do_shots}[scen](s)
+        except Exception as e:
+            rec(f"{scen} runs to its end", False, repr(e))
 print("SUMMARY", BR, f"{sum(res)}/{len(res)}", flush=True)
 sys.exit(0 if res and all(res) else 1)

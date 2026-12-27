@@ -3812,6 +3812,10 @@ impl Account {
         wasm_bindgen_futures::spawn_local(async move {
             let body = serde_json::to_vec(&body).unwrap_or_default();
             let answer = crate::files::fetch_with_timeout(Method::Post, set_password::URL, Some(body), None, Some(set_password::WAIT_MS)).await;
+            // The owner's own sign-in ended: the sign-in box, which takes this window's place.
+            if matches!(answer, Ok((401, ..))) {
+                ask_sign_in();
+            }
             let answer = answer.ok().map(|(s, _, bytes)| (s, crate::home::said(&serde_json::from_slice(&bytes).unwrap_or_default(), s)));
             inbox.borrow_mut().push(Reply::PersonPassword(asked, set_password::outcome(answer)));
             ctx.request_repaint();
