@@ -190,7 +190,7 @@ impl EditMenu {
                 e.keep_selection = true;
             }
             2 => {
-                self.asked = app.editor.as_ref().map(|e| (e.sheet_uid, e.cell));
+                self.asked = Some((e.sheet_uid, e.cell));
                 self.paste(ctx);
             }
             _ => {
