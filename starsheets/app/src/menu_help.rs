@@ -17,7 +17,7 @@ const SENTENCES: &[(&str, &str)] = &[
     ("Edit › Redo", "Brings back the last change you undid."),
     ("Edit › Paste special › Values only", "Pastes only the values you copied, without formulas or formatting."),
     ("Edit › Paste special › Format only", "Pastes only the formatting you copied, not what is in the cells."),
-    ("Edit › Find and replace", "Looks for words or numbers and can swap them for something else."),
+    ("Edit › Find and replace", "Opens the bar that looks for words or numbers and can swap them for something else."),
     ("View › Freeze › Up to row {row}", "Keeps every row down to and including the one you are on in view while you scroll."),
     ("Insert › Pivot table", "Sums up the data on a new sheet, with totals for each group you pick."),
     ("Insert › Function › SUM", "Totals the numbers in each selected column or row, or above or left up to a gap."),

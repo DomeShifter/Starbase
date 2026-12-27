@@ -336,6 +336,7 @@ mod browser {
             }
             ctx.request_repaint_after(std::time::Duration::from_secs(5));
             self.docs.logic(ctx);
+            crate::bundled_fonts::fetch_emoji_if_met(ctx);
             if !self.copy_bridge && self.docs.download_allowed() {
                 // Copy and Print are allowed only when View only is off.
                 self.copy_bridge = true;

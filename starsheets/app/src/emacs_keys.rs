@@ -16,7 +16,7 @@ use egui::{Event, Key};
 pub const KEYS: [Key; 4] = [Key::H, Key::K, Key::U, Key::W];
 
 #[derive(Clone, Default)]
-struct Taken(Vec<Key>);
+struct Taken(Vec<(Key, usize)>);
 
 /// True for a Ctrl (or Cmd) press of H/K/U/W without Shift or Alt.
 fn is_emacs_chord(e: &Event) -> Option<(Key, bool)> {
@@ -30,17 +30,22 @@ fn is_emacs_chord(e: &Event) -> Option<(Key, bool)> {
     }
 }
 
-/// Removes the chords from `events`; returns the keys that were pressed.
-pub fn filter(events: &mut Vec<Event>) -> Vec<Key> {
+/// Removes the chords from `events`; returns the keys that were pressed, each with the number of
+/// events left before it.
+pub fn filter(events: &mut Vec<Event>) -> Vec<(Key, usize)> {
     let mut taken = Vec::new();
+    let mut left = 0;
     events.retain(|e| match is_emacs_chord(e) {
         Some((key, fresh)) => {
             if fresh {
-                taken.push(key);
+                taken.push((key, left));
             }
             false
         }
-        None => true,
+        None => {
+            left += 1;
+            true
+        }
     });
     taken
 }
@@ -59,11 +64,16 @@ pub fn strip(ctx: &egui::Context, raw: &mut egui::RawInput) {
 /// Whether `key` (with Ctrl/Cmd) was pressed in a text box and taken out by [`strip`]; asking
 /// answers once.
 pub fn take(ctx: &egui::Context, key: Key) -> bool {
+    take_at(ctx, key).is_some()
+}
+
+/// [`take`], and where: how many of the frame's events came before the key.
+pub fn take_at(ctx: &egui::Context, key: Key) -> Option<usize> {
     let id = egui::Id::NULL.with("emacs_keys");
     ctx.data_mut(|d| {
         let mut t: Taken = d.get_temp(id).unwrap_or_default();
-        let hit = t.0.contains(&key);
-        t.0.retain(|k| *k != key);
+        let hit = t.0.iter().find(|(k, _)| *k == key).map(|(_, at)| *at);
+        t.0.retain(|(k, _)| *k != key);
         d.insert_temp(id, t);
         hit
     })
@@ -83,7 +93,7 @@ mod tests {
         for key in KEYS {
             for m in [Modifiers::CTRL, Modifiers::COMMAND, Modifiers::MAC_CMD] {
                 let mut ev = vec![press(key, m)];
-                assert_eq!(filter(&mut ev), vec![key]);
+                assert_eq!(filter(&mut ev), vec![(key, 0)]);
                 assert!(ev.is_empty());
             }
             for m in [Modifiers::NONE, Modifiers::CTRL | Modifiers::SHIFT, Modifiers::CTRL | Modifiers::ALT, Modifiers::SHIFT] {

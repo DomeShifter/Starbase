@@ -35,6 +35,12 @@ impl MenuChoice {
     }
 }
 
+/// The tick at the right of the present choice, its middle at `m`.
+pub(super) fn paint_tick(painter: &egui::Painter, m: egui::Pos2, colour: Color32) {
+    let pts = vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)];
+    painter.add(egui::Shape::line(pts, Stroke::new(1.8, colour)));
+}
+
 /// Draws the choices inside an open menu; returns each row's response, in order. A click (or
 /// Enter) on a row closes the menu. The arrow keys start at the chosen row.
 pub fn menu_choices(ui: &mut Ui, look: &Look, choices: Vec<MenuChoice>) -> Vec<Response> {
@@ -88,9 +94,7 @@ pub fn menu_choices(ui: &mut Ui, look: &Look, choices: Vec<MenuChoice>) -> Vec<R
             ui.painter().galley(pos2(x + lead, y), n, look.dim);
         }
         if c.on {
-            let m = pos2(rect.right() - space::M - TICK / 2.0, rect.center().y);
-            let pts = vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)];
-            ui.painter().add(egui::Shape::line(pts, Stroke::new(1.8, look.accent)));
+            paint_tick(ui.painter(), pos2(rect.right() - space::M - TICK / 2.0, rect.center().y), look.accent);
         }
         if r.clicked() {
             ui.close();

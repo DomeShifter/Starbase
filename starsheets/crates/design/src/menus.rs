@@ -102,6 +102,11 @@ pub const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     ("Slides", "Format › Align and indent", INDENT_LESS.name, "", "that key makes the text smaller there"),
 ];
 
+/// The keys `app` shows for the shared row `s` of `menu`.
+pub fn keys(app: &str, menu: &str, s: &Shared) -> &'static str {
+    EXCEPTIONS.iter().find(|e| (e.0, e.1, e.2) == (app, menu, s.name)).map_or(s.keys, |e| e.3)
+}
+
 fn shared(menu: &str) -> &'static [&'static Shared] {
     ALL.iter().find(|(m, _)| *m == menu).map_or(&[], |(_, rows)| rows)
 }
@@ -157,8 +162,7 @@ pub fn check(app: &str, menu: &str, rows: &[Seen], missing: &[&str]) -> Vec<Stri
             ([one], false) => at.push(*one),
             ([_, _, ..], false) => bad.push(format!("{menu}: \"{}\" is there twice", s.name)),
         }
-        let own = EXCEPTIONS.iter().find(|e| (e.0, e.1, e.2) == (app, menu, s.name));
-        let want = own.map_or(s.keys, |e| e.3);
+        let want = keys(app, menu, s);
         for i in found {
             let (icon, keys) = match rows[i] {
                 Seen::Row { icon, keys, .. } => (icon.unwrap_or("none"), Some(keys)),

@@ -168,6 +168,11 @@ impl Synonyms {
         if !editable(app) || !self.enabled() || app.session.sel.is_collapsed() || !thesaurus::is_word(word) {
             return;
         }
+        // Text in a language of ours that has no list of synonyms gets no English ones.
+        let lang = wordcraft_engine::packs::caret_language(&app.session).and_then(|t| starbase_spell::Language::for_tag(&t));
+        if lang.is_some_and(|l| l.row().synonyms.is_none()) {
+            return;
+        }
         let Some(t) = thesaurus::get() else { return };
         let senses = t.lookup(thesaurus::split_possessive(word).0);
         if senses.is_empty() {

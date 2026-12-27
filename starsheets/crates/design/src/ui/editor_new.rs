@@ -6,7 +6,7 @@
 
 use super::Look;
 use super::folder_browse::{Ask, Folder, Place};
-use super::new_dialog::{Choice, GIVE_UP_AFTER, NewAsk, NewEvent, NewKind, NewState, NewView, OFFLINE, Phase, new_dialog};
+use super::new_dialog::{Choice, GIVE_UP_AFTER, NewAsk, NewEvent, NewKind, NewState, NewView, Phase, Purpose, new_dialog};
 use egui::Color32;
 
 /// What the editor knows about the folders (full paths, from its file listing) and the file names in them.
@@ -32,6 +32,10 @@ pub struct EditorNew {
     /// A request is on its way (card 293 S9: one at a time). A Create pressed again after the popup
     /// gave up waiting is not sent a second time, or its blank tab would be left empty.
     in_flight: bool,
+    /// The token of the last request handed to the host.
+    sent: String,
+    /// The person's own templates were added to the choices.
+    offered: bool,
     /// The popup's controls by name and place, last frame: the host registers them for the test hook.
     pub targets: Vec<(String, egui::Rect)>,
 }
@@ -66,8 +70,50 @@ impl EditorNew {
             choices: choices(kind),
             root: root.to_string(),
             in_flight: false,
+            sent: String::new(),
+            offered: false,
             targets: Vec::new(),
         }
+    }
+
+    /// File > Save as template (card 629) for the open file `id`: beside it when it is among this
+    /// person's own files, else in My files.
+    pub fn save_template(folder: &str, root: &str, token: &str, id: &str, file_name: &str) -> Self {
+        let mut n = Self::open(NewKind::Document, if under(folder, root) || root.is_empty() { folder } else { root }, root, token);
+        n.state = n.state.with_purpose(Purpose::SaveTemplate { key: Purpose::file_key(id) }, stem(file_name));
+        n
+    }
+
+    /// New document from the open template `id`: in My files, never in the template's own folder,
+    /// which others may see.
+    pub fn from_template(root: &str, token: &str, id: &str, file_name: &str) -> Self {
+        let name = stem(file_name);
+        let mut n = Self::open(NewKind::Document, root, root, token);
+        n.state = n.state.with_purpose(Purpose::From(Choice::new(&Purpose::file_key(id), name, "This template")), name);
+        n
+    }
+
+    /// The person's own templates among `files` (id, folder, name), after the built-in ones. Once for
+    /// each opening, so that no card moves under a choice already made.
+    pub fn offer(&mut self, files: &[(String, String, String)]) {
+        if std::mem::replace(&mut self.offered, true) || self.state.kind != NewKind::Document {
+            return;
+        }
+        let ending = starbase_templates::names::TEMPLATE_ENDING;
+        let mut own: Vec<&(String, String, String)> =
+            files.iter().filter(|(_, f, n)| n.to_lowercase().ends_with(ending) && (self.root.is_empty() || under(f, &self.root))).collect();
+        own.sort_by_key(|(id, _, n)| (n.to_lowercase(), id.clone()));
+        self.choices.extend(own.into_iter().map(|(id, _, n)| Choice::new(&Purpose::file_key(id), stem(n), "Your template")));
+    }
+
+    /// Whether an answer to the request with `token` is for this popup (not for one closed before it).
+    pub fn answers(&self, token: &str) -> bool {
+        self.in_flight && self.sent == token
+    }
+
+    /// The host dropped the request before it was sent: the button sends one again.
+    pub fn not_sent(&mut self) {
+        self.in_flight = false;
     }
 
     pub fn full_folder(&self) -> String {
@@ -107,7 +153,7 @@ impl EditorNew {
         let now = ctx.input(|i| i.time);
         if let Phase::Creating { since } = self.state.phase {
             if now - since > GIVE_UP_AFTER {
-                self.state.failed(OFFLINE);
+                self.state.failed(self.state.purpose.offline());
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
@@ -127,7 +173,7 @@ impl EditorNew {
             view_only: None,
             fell_back_from: None,
             choices: &self.choices,
-            new_tab: true,
+            new_tab: !matches!(self.state.purpose, Purpose::SaveTemplate { .. }),
         };
         let out = new_dialog(ctx, look, &mut self.state, &view, icon);
         self.targets = out.targets;
@@ -137,6 +183,7 @@ impl EditorNew {
                 NewEvent::Create(_) if self.in_flight => self.state.phase = Phase::Creating { since: now },
                 NewEvent::Create(mut ask) => {
                     self.in_flight = true;
+                    self.sent = ask.token.clone();
                     ask.folder = join(&ask.place, &ask.folder);
                     result = EditorOut::Create(ask);
                 }
@@ -153,14 +200,18 @@ impl EditorNew {
     }
 }
 
+/// A file's name without its ending.
+pub fn stem(file_name: &str) -> &str {
+    file_name.rsplit_once('.').map_or(file_name, |(s, _)| s)
+}
+
 /// Who says the "Made … Open" bar.
 pub const MADE_OWNER: &str = "new-file";
 
 /// The browser blocked the new tab, but the file is made: the bar says so with an Open button
 /// (a fresh click, which the browser allows to open the tab). `file_name` is the saved name.
 pub fn say_made(ctx: &egui::Context, file_name: &str) {
-    let stem = file_name.rsplit_once('.').map_or(file_name, |(s, _)| s);
-    super::message_bar::say(ctx, MADE_OWNER, &format!("Made \u{201c}{stem}\u{201d}."), Some("Open"));
+    super::message_bar::say(ctx, MADE_OWNER, &format!("Made \u{201c}{}\u{201d}.", stem(file_name)), Some("Open"));
 }
 
 /// True once after that bar's Open was clicked.

@@ -66,15 +66,15 @@ impl std::fmt::Display for WordsError {
 
 include!(concat!(env!("OUT_DIR"), "/dict_hash.rs"));
 
-/// URL of one of a language's files (`aff` or `dic`). The hash of this build's dictionary is in the
-/// path, so the server can let the browser keep the file for good: a new dictionary is a new URL.
-/// The thesaurus file's URL: under the same build hash, so a new list is never mixed with an old cached one.
+/// The thesaurus file's URL: with its hash, so a new list is never mixed with an old cached one.
 pub fn thesaurus_url() -> String {
-    format!("{DICT_BASE}/{DICT_HASH}/{}", crate::thesaurus::FILE)
+    format!("{DICT_BASE}/{}/{}", data_hash("thesaurus"), crate::thesaurus::FILE)
 }
 
+/// URL of one of a language's files (`aff` or `dic`). The hash of this build's files for it is in the
+/// path, so the server can let the browser keep the file for good: a new dictionary is a new URL.
 pub fn dict_url(lang: Language, ext: &str) -> String {
-    format!("{DICT_BASE}/{DICT_HASH}/{}/spelling.{ext}", lang.dir())
+    format!("{DICT_BASE}/{}/{}/spelling.{ext}", data_hash(lang.dir()), lang.dir())
 }
 
 /// Reads a words-API answer: the list, or the server's error text.
@@ -94,8 +94,8 @@ pub fn parse_answer(status: u16, body: &str) -> Answer {
     }
 }
 
-/// Builds a [`Speller`] from the fetched file texts.
-pub fn speller_from(lang: Language, aff: &str, dic: &str) -> Result<Speller, String> {
+/// Builds a [`Speller`] from the fetched files.
+pub fn speller_from(lang: Language, aff: &[u8], dic: &[u8]) -> Result<Speller, String> {
     Speller::from_hunspell(lang, aff, dic)
 }
 
@@ -111,6 +111,13 @@ mod net {
 
     async fn ask(method: &str, url: &str, body: Option<String>) -> Result<(u16, String, web_sys::Headers), String> {
         let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
+        let resp = respond(method, url, body).await?;
+        let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(js)?).await.map_err(js)?;
+        Ok((resp.status(), text.as_string().unwrap_or_default(), resp.headers()))
+    }
+
+    async fn respond(method: &str, url: &str, body: Option<String>) -> Result<web_sys::Response, String> {
+        let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
         let init = web_sys::RequestInit::new();
         init.set_method(method);
         if let Some(b) = body {
@@ -121,13 +128,11 @@ mod net {
         }
         let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(js)?;
         let w = web_sys::window().ok_or("no window")?;
-        let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req))
+        wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req))
             .await
             .map_err(|_| "the server can't be reached".to_string())?
             .dyn_into()
-            .map_err(js)?;
-        let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(js)?).await.map_err(js)?;
-        Ok((resp.status(), text.as_string().unwrap_or_default(), resp.headers()))
+            .map_err(js)
     }
 
     /// Sends one request of the [`Book`]. `other` = `starbase_design::page_person::other`: what is said when
@@ -227,12 +232,17 @@ mod net {
         BACK.take()
     }
 
-    /// Fetches a language's Hunspell files as text: (`.aff`, `.dic`). For an engine that has its
+    /// Fetches a language's Hunspell files as they are: (`.aff`, `.dic`). For an engine that has its
     /// own parser (Slides).
-    pub async fn fetch_dictionary_files(lang: Language) -> Result<(String, String), String> {
+    pub async fn fetch_dictionary_files(lang: Language) -> Result<(Vec<u8>, Vec<u8>), String> {
+        let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
         let get = |ext: &'static str| async move {
-            let (status, text) = request("GET", &dict_url(lang, ext), None).await?;
-            if status == 200 { Ok(text) } else { Err(format!("the {} dictionary answered {status}", lang.dir())) }
+            let resp = respond("GET", &dict_url(lang, ext), None).await?;
+            if resp.status() != 200 {
+                return Err(format!("the {} dictionary answered {}", lang.dir(), resp.status()));
+            }
+            let bytes = wasm_bindgen_futures::JsFuture::from(resp.array_buffer().map_err(js)?).await.map_err(js)?;
+            Ok(web_sys::js_sys::Uint8Array::new(&bytes).to_vec())
         };
         Ok((get("aff").await?, get("dic").await?))
     }
@@ -259,10 +269,13 @@ mod tests {
 
     #[test]
     fn urls() {
-        assert_eq!(dict_url(Language::EnGb, "dic"), format!("/spell/{DICT_HASH}/en-gb/spelling.dic"));
-        assert_eq!(dict_url(Language::EnUs, "aff"), format!("/spell/{DICT_HASH}/en-us/spelling.aff"));
-        assert_eq!(DICT_HASH.len(), 16);
-        assert_eq!(thesaurus_url(), format!("/spell/{DICT_HASH}/thesaurus/en.tsv"));
+        assert_eq!(dict_url(Language::EnGb, "dic"), format!("/spell/{}/en-gb/spelling.dic", data_hash("en-gb")));
+        assert_eq!(dict_url(Language::EnUs, "aff"), format!("/spell/{}/en-us/spelling.aff", data_hash("en-us")));
+        // The server takes exactly 16 hex digits out of the path; every language has files of its own.
+        let hashes: std::collections::HashSet<_> = Language::all().iter().map(|l| data_hash(l.dir())).chain([data_hash("thesaurus")]).collect();
+        assert_eq!(hashes.len(), Language::all().len() + 1);
+        assert!(hashes.iter().all(|h| h.len() == 16 && *h != data_hash("no such folder")));
+        assert_eq!(thesaurus_url(), format!("/spell/{}/thesaurus/en.tsv", data_hash("thesaurus")));
     }
 
     #[test]
@@ -285,10 +298,10 @@ mod tests {
 
     #[test]
     fn shipped_files_load() {
-        for lang in [Language::EnGb, Language::EnUs] {
+        for &lang in Language::all() {
             let (aff, dic) = lang.data_files();
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
-            let s = speller_from(lang, &std::fs::read_to_string(dir.join(aff)).unwrap(), &std::fs::read_to_string(dir.join(dic)).unwrap());
+            let s = speller_from(lang, &std::fs::read(dir.join(aff)).unwrap(), &std::fs::read(dir.join(dic)).unwrap());
             assert!(s.is_ok());
         }
     }

@@ -137,7 +137,7 @@ Where GridCraft (Excel) already uses the same key, nothing to do. Rows marked **
 | Select column / row | Ctrl+Space / Shift+Space | |
 | Select all | Ctrl+A / Ctrl+Shift+Space | |
 | Undo / Redo | Ctrl+Z / Ctrl+Y, Ctrl+Shift+Z, F4 | F4 ≠ Excel (Excel: repeat / toggle $ while editing) |
-| Find / Find and replace | Ctrl+F / Ctrl+H | |
+| Find / Find and replace (one bar under the toolbar) | Ctrl+F / Ctrl+H; next and previous match Enter, Shift+Enter or F3, Shift+F3 | |
 | Fill range / down / right | Ctrl+Enter / Ctrl+D / Ctrl+R | |
 | Save / Open / Print | Ctrl+S / Ctrl+O / Ctrl+P | Ctrl+S = no-op "all changes saved" in P2 |
 | Copy / Cut / Paste / Paste values | Ctrl+C / X / V / Ctrl+Shift+V | |
