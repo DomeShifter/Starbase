@@ -54,6 +54,7 @@ use serde_json::{Value, json};
 
 use super::albums::{Seen, seen};
 use super::faces::{self, Face, Who};
+use super::people_record::{self, Action};
 use super::routes::tag;
 use super::service;
 use crate::{App, Shared, auth, blocking, error, send_json, sharing};
@@ -75,6 +76,8 @@ const MAX_REMOVE: usize = 500;
 const MAX_MARK: usize = 100_000;
 /// The most faces listed in each of "Ignored" and "Not faces".
 const MAX_MARKED: usize = 500;
+/// The most parts of one press undone at once.
+const MAX_SENDS: usize = 1000;
 
 /// The owner's "Download face models": fetches the missing pinned model files in the background.
 fn fetch(a: &App, owner: bool) -> Answer {
@@ -133,6 +136,7 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
             blocking(app, move |a| open(a, me, &id, lists)).await
         }
         ("people", "POST", 3) if p[2] == "merge" => blocking(app, move |a| super::people_merge::merge(a, me, &b)).await,
+        ("people", "POST", 3) if p[2] == "undo" => blocking(app, move |a| undo_sent(a, me, &b)).await,
         ("people", "POST", 5) if p[3] == "same" && p[4] == "open" => {
             let id = p[2].clone();
             blocking(app, move |a| super::same_faces::open(a, me, &id, &b)).await
@@ -501,9 +505,44 @@ fn open(a: &App, me: Option<auth::User>, id: &str, lists: bool) -> Answer {
 fn face_ids(b: &Value, max: usize) -> Result<Vec<i64>, Response<Body>> {
     match b["faces"].as_array() {
         Some(a) if a.len() > max => Err(error(400, &format!("At most {max} faces at a time."))),
-        Some(a) => Ok(a.iter().filter_map(Value::as_i64).collect()),
+        Some(a) => {
+            let mut seen = HashSet::new();
+            Ok(a.iter().filter_map(Value::as_i64).filter(|id| seen.insert(*id)).collect())
+        }
         None => Ok(b["face"].as_i64().into_iter().collect()),
     }
+}
+
+/// The page's own name for this action (`"send"`, people_record.rs), or "".
+fn send_name(b: &Value) -> Result<String, Response<Body>> {
+    match b["send"].as_str() {
+        Some(s) if !good_name(s) => Err(error(400, "\"send\" is 1 to 64 letters and digits.")),
+        s => Ok(s.unwrap_or_default().to_string()),
+    }
+}
+
+fn good_name(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// The answer to an action that was undone before it arrived.
+fn undone_before(undone: bool) -> Result<(), Response<Body>> {
+    if undone { Err(error(409, "That was undone already.")) } else { Ok(()) }
+}
+
+/// `POST people/undo {"sends": [..]}`: undoes what this account's page did under those names (the
+/// parts of one press). `{"back", "left", "yes", "early"}`: faces put back, faces left alone because they
+/// changed since (`"yes"` of them a Yes that stays), and parts that hadn't arrived (they won't be done when they do).
+fn undo_sent(a: &App, me: Option<auth::User>, b: &Value) -> Answer {
+    let s = svc(a)?;
+    let sends: Vec<String> = b["sends"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    if sends.is_empty() || sends.len() > MAX_SENDS || !sends.iter().all(|s| good_name(s)) {
+        return Err(error(400, "Undo what? (\"sends\")"));
+    }
+    let r = s.with_db(|ix| people_record::undo_sent(ix, user(&me), &sends)).map_err(|_| error(500, "couldn't save"))?;
+    s.ml.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    s.ml.poke();
+    Ok(json!({"back": r.back, "left": r.left, "yes": r.yes, "early": r.early}))
 }
 
 /// `POST people/faces/ignore|notface {"faces"}`: marks faces by id, wherever they are now (a
@@ -520,9 +559,10 @@ fn mark_faces(a: &App, me: Option<auth::User>, act: &str, b: &Value) -> Answer {
     if ids.is_empty() {
         return Err(error(400, "Which face?"));
     }
+    let send = send_name(b)?;
     let vis = visible(a, &s, &me);
     let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
-    let n = s
+    let r = s
         .with_db(|ix| {
             let tx = ix.conn().unchecked_transaction()?;
             // Shown in a picture I may see: marked. Already marked so (a call sent again): skipped.
@@ -532,15 +572,16 @@ fn mark_faces(a: &App, me: Option<auth::User>, act: &str, b: &Value) -> Answer {
             if !ids.iter().all(|id| shown.contains(id) || done.contains(id)) {
                 return Ok(None);
             }
-            let n = faces::mark(ix, &ids, st)?;
+            let r = people_record::recorded(ix, &Action { user: user(&me), person: 0, act, send: &send }, &ids, |_| faces::mark(ix, &ids, st))?;
             tx.commit()?;
-            Ok::<_, rusqlite::Error>(Some(n))
+            Ok::<_, rusqlite::Error>(Some(r))
         })
         .map_err(|_| error(500, "couldn't save"))?
         .ok_or_else(|| error(404, "That face isn't in People."))?;
     s.ml.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
     s.ml.poke();
-    Ok(json!({"changed": n}))
+    undone_before(r.undone)?;
+    Ok(json!({"changed": r.faces.len(), "record": r.record}))
 }
 
 /// The "Ignored" and "Not faces" lists: undo, group again, or give to a person. Every face must
@@ -601,6 +642,7 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
         r => r?,
     };
     let db_err = |_| error(500, "couldn't save");
+    let send = send_name(b)?;
     let out = match act {
         "name" => {
             let n = b["name"].as_str().unwrap_or("").trim().to_string();
@@ -626,7 +668,8 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
             let named = face_ids(b, MAX_REMOVE)?;
             let mine: HashSet<i64> = mine.iter().map(|f| f.id).collect();
             let st = if act == "ignore" { faces::IGNORED } else { faces::NOT_FACE };
-            let n = s
+            let from = if let Who::Person(p) = who { p } else { 0 };
+            let (r, left) = s
                 .with_db(|ix| {
                     let tx = ix.conn().unchecked_transaction()?;
                     let here: HashSet<i64> = faces::ids_of(ix.conn(), who)?.into_iter().collect();
@@ -635,12 +678,16 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                     } else {
                         named.iter().filter(|id| mine.contains(id) && here.contains(id)).copied().collect()
                     };
-                    let n = faces::mark(ix, &list, st)?;
+                    let r = people_record::recorded(ix, &Action { user: user(&me), person: from, act, send: &send }, &list, |_| {
+                        faces::mark(ix, &list, st)
+                    })?;
                     tx.commit()?;
-                    Ok::<_, rusqlite::Error>(n)
+                    Ok::<_, rusqlite::Error>((r, named.len().saturating_sub(list.len())))
                 })
                 .map_err(db_err)?;
-            json!({"id": who.key(), "changed": n})
+            undone_before(r.undone)?;
+            let left = if r.record.is_some() { named.len().saturating_sub(r.faces.len()) } else { left };
+            json!({"id": who.key(), "changed": r.faces.len(), "left": left, "record": r.record})
         }
         "remove" => {
             use super::people_page::MoveTo;
@@ -655,6 +702,16 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                 list.extend(
                     mine.iter().filter(|f| vis.get(&f.thumb).into_iter().flatten().any(|(fid, _, _)| pics.contains(fid.as_str()))).map(|f| f.id),
                 );
+            }
+            // Sent again after a lost answer: its faces have left the pictures, so there is nothing to
+            // find any more, but what it did is on record.
+            if let Some((record, undone, k)) = s.with_db(|ix| people_record::sent(ix.conn(), user(&me), &send)).map_err(db_err)? {
+                undone_before(undone)?;
+                let ids: Vec<i64> = k.fix.iter().flat_map(|f| &f.faces).map(|f| f.id).collect();
+                let to = k.fix.iter().flat_map(|f| &f.faces).find_map(|f| f.now.person);
+                let left = face_ids(b, MAX_REMOVE)?.len().saturating_sub(ids.len());
+                return Ok(json!({"id": who.key(), "changed": ids.len(), "faces": ids, "left": left, "record": record,
+                                 "moved_to": to.map(|p| Who::Person(p).key())}));
             }
             if list.is_empty() {
                 return Err(error(400, "Which face?"));
@@ -681,45 +738,46 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                 (None, None) => None,
             };
             let mine: HashSet<i64> = mine.iter().map(|f| f.id).collect();
+            let asked = list.len();
             let list: Vec<i64> = list.into_iter().filter(|id| mine.contains(id)).collect();
-            let (n, moved) = s.with_db(|ix| super::people_page::remove_and_move(ix, who, &list, to.as_ref(), user(&me))).map_err(db_err)?;
-            json!({"id": who.key(), "changed": n, "faces": list, "moved_to": moved.map(|p| Who::Person(p).key())})
+            let (r, left) = s.with_db(|ix| super::people_page::remove_and_move(ix, who, &list, to.as_ref(), user(&me), &send)).map_err(db_err)?;
+            undone_before(r.undone)?;
+            let left = if r.record.is_some() { asked.saturating_sub(r.faces.len()) } else { left + asked - list.len() };
+            json!({"id": who.key(), "changed": r.faces.len(), "faces": r.faces, "left": left, "record": r.record,
+                   "moved_to": r.to.map(|p| Who::Person(p).key())})
         }
-        "take" => {
-            // Card 240 Undo: faces taken out, hidden or marked "not a face" come back to this person.
-            let Who::Person(p) = who else { return Err(error(400, "Choose a named person.")) };
-            let list = face_ids(b, MAX_REMOVE)?;
-            let vis = visible(a, &s, &me);
-            let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
-            let n = s
-                .with_db(|ix| {
-                    let mut n = 0;
-                    for &id in &list {
-                        if faces::face_in_model(ix, id, &model)?.is_some_and(|f| vis.contains_key(&f.thumb)) {
-                            n += faces::give_back(ix, id, p)?;
-                        }
-                    }
-                    Ok(n)
-                })
-                .map_err(db_err)?;
-            json!({"id": who.key(), "changed": n})
-        }
-        "confirm" | "unconfirm" => {
-            // Card 255: "Yes, this is Sam" (and its Undo): faces of this person I may see. Any other id is refused.
-            if b["all"].as_bool() == Some(true) && act == "confirm" {
+        // Undo is by record now (card 666). A page opened before that sent the faces themselves here,
+        // whatever had become of them.
+        "take" | "unconfirm" => return Err(error(409, "Reload this page to undo that.")),
+        "confirm" => {
+            // Card 255: "Yes, this is Sam": faces of this person I may see.
+            let Who::Person(p) = who else { return Err(error(400, "Choose a person.")) };
+            if b["all"].as_bool() == Some(true) {
                 // Card 651: "Confirm all" is gone, as it confirmed faces nobody had looked at. An old open page may still ask.
                 return Err(error(400, "Reload this page to confirm faces."));
             }
-            let list = face_ids(b, MAX_REMOVE)?;
+            let mut list = face_ids(b, MAX_REMOVE)?;
             if list.is_empty() {
                 return Err(error(400, "Which face?"));
             }
+            // A face that left this person meanwhile is not confirmed, and doesn't stop the others.
+            let asked = list.len();
             let mine: HashSet<i64> = mine.iter().map(|f| f.id).collect();
-            if !list.iter().all(|id| mine.contains(id)) {
+            list.retain(|id| mine.contains(id));
+            let (r, here) = s
+                .with_db(|ix| {
+                    let r = people_record::recorded(ix, &Action { user: user(&me), person: p, act, send: &send }, &list, |_| {
+                        faces::confirm(ix, p, &list)
+                    })?;
+                    let here: HashSet<i64> = faces::ids_of(ix.conn(), who)?.into_iter().collect();
+                    Ok::<_, rusqlite::Error>((r, list.iter().filter(|id| here.contains(id)).count()))
+                })
+                .map_err(db_err)?;
+            undone_before(r.undone)?;
+            if here == 0 && r.record.is_none() {
                 return Err(error(404, "That face isn't here."));
             }
-            let n = s.with_db(|ix| faces::confirm(ix, &list, act == "confirm")).map_err(db_err)?;
-            json!({"id": who.key(), "changed": n, "faces": list})
+            json!({"id": who.key(), "changed": r.faces.len(), "faces": r.faces, "left": asked - here, "record": r.record})
         }
         "cover" => {
             let vis = visible(a, &s, &me);

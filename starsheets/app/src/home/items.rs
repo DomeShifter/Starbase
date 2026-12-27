@@ -520,8 +520,10 @@ impl Home {
             img.paint_at(ui, Rect::from_center_size(egui::pos2(line.left() + 10.0, line.top() + 16.0), vec2(18.0, 18.0)));
         }
         if !self.renaming_ui(ui, &item, Rect::from_min_size(egui::pos2(line.left() + 26.0, line.top() + 4.0), vec2(line.width() - 30.0, 26.0))) {
-            let name = one_line(&p, shown_name(&f.name).to_string(), 14.0, theme::text(), line.width() - 52.0);
+            let name = one_line(&p, shown_name(&f.name).to_string(), 14.0, theme::text(), line.width() - 52.0 - mark_room(&p, &f.name));
+            let end = line.left() + 28.0 + name.size().x;
             p.galley(egui::pos2(line.left() + 28.0, line.top() + 6.0), name, theme::text());
+            template_mark(ui, &f.name, end, line.top() + 16.0, theme::text_dim());
         }
         if f.starred
             && let Some(img) = crate::icons::icon("star_fill")
@@ -1112,9 +1114,10 @@ impl Home {
                 // Cut short with "…" before the next column (the full name on hover), ★ after it.
                 let room = name_w - 44.0 - house::L - if starred { 24.0 } else { 0.0 };
                 let shown = if matches!(item, Item::File(_)) { shown_name(&name) } else { &name };
-                let galley = one_line(&p, shown.to_string(), 14.0, theme::text(), room);
+                let marked = if matches!(item, Item::File(_)) { name.as_str() } else { "" };
+                let galley = one_line(&p, shown.to_string(), 14.0, theme::text(), room - mark_room(&p, marked));
                 let at = r.left_center() + vec2(44.0, -galley.size().y / 2.0);
-                let end = at.x + galley.size().x;
+                let end = template_mark(ui, marked, at.x + galley.size().x, r.center().y, dim);
                 if galley.elided {
                     resp = resp.on_hover_text(&name);
                 }
@@ -1483,11 +1486,44 @@ struct ListRow {
     starred: bool,
 }
 
-/// A file's name as Drive shows it: without `.xlsx`, `.docx` or `.pptx` (the icon says which it is; the
-/// full name shows on hover). Other extensions (.csv, .odt) stay.
+/// Whether the file is a template of somebody's own (card 629; Word files for now). Drive marks it.
+pub(super) fn is_template(name: &str) -> bool {
+    name.len() > 5 && name.to_ascii_lowercase().ends_with(starbase_templates::names::TEMPLATE_ENDING)
+}
+
+/// The mark after a template's name.
+pub(super) const TEMPLATE_MARK: &str = "Template";
+const MARK_PAD: f32 = 7.0;
+
+fn mark_text(p: &egui::Painter, colour: Color32) -> std::sync::Arc<egui::Galley> {
+    p.layout_no_wrap(TEMPLATE_MARK.to_string(), FontId::proportional(starbase_design::current::text::LIST_META), colour)
+}
+
+/// The room the mark needs after the name `name`, with the gap before it: none for other files.
+pub(super) fn mark_room(p: &egui::Painter, name: &str) -> f32 {
+    if is_template(name) { house::S + 2.0 * MARK_PAD + mark_text(p, theme::text()).size().x } else { 0.0 }
+}
+
+/// Draws the mark for `name` with its gap, from `x` on the line `y`; gives the x after it.
+pub(super) fn template_mark(ui: &Ui, name: &str, x: f32, y: f32, colour: Color32) -> f32 {
+    if !is_template(name) {
+        return x;
+    }
+    let p = ui.painter();
+    let g = mark_text(p, colour);
+    let r = Rect::from_min_size(egui::pos2(x + house::S, y - 9.0), vec2(g.size().x + 2.0 * MARK_PAD, 18.0));
+    p.rect_stroke(r, 9, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
+    p.galley(r.center() - g.size() / 2.0, g, colour);
+    let stem = shown_name(name);
+    house::target(ui.ctx(), &format!("drive:template-mark:{stem}"), r);
+    r.right()
+}
+
+/// A file's name as Drive shows it: without `.xlsx`, `.docx`, `.pptx` or `.dotx` (the icon says which it
+/// is, and a template has its mark; the full name shows on hover). Other extensions (.csv, .odt) stay.
 pub(super) fn shown_name(name: &str) -> &str {
     let lower = name.to_ascii_lowercase();
-    if (lower.ends_with(".xlsx") || lower.ends_with(".docx") || lower.ends_with(".pptx")) && name.len() > 5 { &name[..name.len() - 5] } else { name }
+    if [".xlsx", ".docx", ".pptx", ".dotx"].iter().any(|e| lower.ends_with(e)) && name.len() > 5 { &name[..name.len() - 5] } else { name }
 }
 
 /// `text` on one line, at most `width` wide: cut short with "…" when longer (as Drive does).
@@ -1550,6 +1586,7 @@ mod tests {
     fn drive_hides_only_its_own_file_extensions() {
         assert_eq!(shown_name("Budget.xlsx"), "Budget");
         assert_eq!(shown_name("Letter.DOCX"), "Letter");
+        assert_eq!(shown_name("Letter.dotx"), "Letter");
         assert_eq!(shown_name("data.csv"), "data.csv");
         assert_eq!(shown_name("notes.odt"), "notes.odt");
         assert_eq!(shown_name(".xlsx"), ".xlsx");

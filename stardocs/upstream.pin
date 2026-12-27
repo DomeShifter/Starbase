@@ -3,6 +3,6 @@
 # scripts/fetch-upstream.sh (it also regenerates Cargo.toml from upstream's).
 repo = "https://github.com/DomeShifter/wordcraft.git"
 branch = "stardocs"
-commit = "4a433a8c3007f23f4b4ab54b90cb8896e9bd0da5"
+commit = "67fd1c2d264584d33597a1c975675b0d58d5b258"
 base = "v0.18.1"
 upstream = "https://github.com/storytold/wordcraft.git"

@@ -58,17 +58,27 @@ mod mystyles;
 mod page_setup;
 mod paper_marks;
 mod pasting;
+#[cfg(any(target_arch = "wasm32", test))]
+mod pdf_wait;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pdf_wait_tests;
 mod prefs;
 #[cfg(any(target_arch = "wasm32", test))]
 mod public;
 mod shell;
 mod shortcuts;
 mod spelling_panel;
+mod style_match;
+mod styles_panel;
 mod synonyms;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the waiting is the browser's; tests call it"))]
+mod template;
 mod theme;
 mod versions;
 #[cfg(any(target_arch = "wasm32", test))]
 mod who;
+mod without_names;
+mod without_names_window;
 mod wordcount;
 
 mod opening;
@@ -195,6 +205,8 @@ mod role_person_tests;
 mod shell_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod spelling_panel_tests;
+#[cfg(test)]
+mod styles_panel_tests;
 // Card 540: File > Print is the only one of the engine's File pages.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod print_page_tests;

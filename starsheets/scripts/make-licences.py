@@ -30,7 +30,7 @@ SECTIONS = [
         "Fonts",
         ["starsheets/crates/design/roboto/OFL.txt"]
         + [f"{WORD}/assets/fonts/OFL-{f}.txt" for f in ("Inter", "JetBrainsMono", "SourceSans3", "SourceSerif4")]
-        + ["stardocs/app/fonts/office/LICENSE-OFL-*.txt", "stardocs/app/fonts/web/LICENSE-*.txt", "slides/app/fonts/more/LICENSE-OFL-*.txt"],
+        + ["stardocs/app/fonts/office/LICENSE-OFL-*.txt", "stardocs/app/fonts/web/LICENSE-*.txt", "stardocs/app/fonts/emoji/LICENSE-OFL-*.txt", "slides/app/fonts/more/LICENSE-OFL-*.txt"],
     ),
 ]
 

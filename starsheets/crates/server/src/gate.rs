@@ -305,8 +305,7 @@ pub(crate) async fn gate(
                     // aren't the person's own until they allow it (docs/privacy.md).
                     (["external"], "GET") => {
                         need(role, Role::View)?;
-                        let own = store::space_of(&path) == home && spaces::last_change(store, id).is_none_or(|(by, _)| by == home);
-                        return Err(send_json(&json!({ "allowed": spaces::external_allowed(store, &me, id, own) }), 200));
+                        return Err(send_json(&json!({ "allowed": spaces::external_now(store, &me, id, &path) }), 200));
                     }
                     (["external"], "POST") => {
                         need(role, Role::View)?;

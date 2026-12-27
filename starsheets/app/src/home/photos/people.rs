@@ -84,7 +84,7 @@ mod face_menu;
 #[path = "people_faces.rs"]
 mod faces;
 #[path = "people_fix.rs"]
-mod fix;
+pub(super) mod fix;
 #[path = "people_instant.rs"]
 mod instant;
 #[path = "people_merge.rs"]
@@ -494,6 +494,11 @@ impl PhotoMode {
 
     /// `what` (e.g. "save that name"): the change is shown at once; a refusal puts it back.
     pub(super) fn people_send(&mut self, ctx: &egui::Context, store: &Backend, url: &str, body: Json, what: Option<&'static str>) {
+        if let (Some(w), Some(send)) = (what, body["send"].as_str()) {
+            // Retry of a fix (people_fix.rs): it is still that press, with its Undo.
+            let press = self.alb.ppl.fix.press.as_ref().filter(|p| p.sends.iter().any(|s| s == send)).map_or(0, |p| p.no);
+            return self.fix_post(ctx, store, url, body, w, press);
+        }
         if what.is_some() {
             self.instant_begin();
         }

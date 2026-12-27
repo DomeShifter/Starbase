@@ -118,6 +118,11 @@ impl Dropdown {
         self.corner = corner;
         self
     }
+    /// Always this wide (a toolbar's box, which must not move the buttons beside it): a long word is cut short.
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Some(w);
+        self
+    }
     pub fn height(mut self, h: f32) -> Self {
         self.height = h;
         self
