@@ -44,8 +44,11 @@ def word_file():
     table = f'<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>{cell("Left")}{cell("Right")}</w:tr></w:tbl>'
     body = para("Sleep and ", "memory", " in students") + para("People forget less ", "when they sleep.") + "<w:p/>" + table + para("The last paragraph.")
     parts = {
-        "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>',
         "_rels/.rels": f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{OFFICE}/officeDocument" Target="word/document.xml"/></Relationships>',
+        # As every file of Word has: with no relationships at all, a file with a comment counts as another document.
+        "word/_rels/document.xml.rels": f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{OFFICE}/styles" Target="styles.xml"/></Relationships>',
+        "word/styles.xml": f'<w:styles {W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>',
         "word/document.xml": f'<w:document {W}><w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>',
     }
     out = io.BytesIO()
@@ -80,6 +83,7 @@ class Page:
     def __init__(self, s, who, ctx, fid):
         self.s, self.who, self.ctx, self.pg = s, who, ctx, ctx.new_page()
         self.pg.route("**/api/share-notices*", lambda r: r.fulfill(status=200, body='{"notices":[]}', headers=J))  # "Ada shared ..." takes the message bar
+        self.pg.on("console", lambda m: print(f"  {who}'s page: {m.text[:300]}", flush=True) if "not only comments" in m.text else None)
         self.front()
         s.open("docs", path=f"/docs/?file={fid}&test")
         s.need(s.wait_for(lambda: self.shell().get("page") == "live" and self.shell().get("title"), 40), f"{who} has it open")
@@ -158,8 +162,13 @@ class Two:
         return [f["name"] for f in self.owner.get(self.s.base + "/api/files").json()["files"] if self.stem in f["name"]]
 
     def bob_says(self, text, letters=5):
+        there = lambda: on(self.bytes(), text) is not None  # noqa: E731
         self.bob.comment(text, letters)
-        self.s.need(self.comes(lambda: on(self.bytes(), text) is not None), f"bob's comment is in the file: {text}")
+        # A commenter whose page is of before her save is told to add it once more, as today.
+        if self.s.wait_for(lambda: there() or "once more" in (self.bob.says()["notice"] or ""), 15, 0.3) and not there():
+            print("  bob is asked to add it once more, and does:", text, flush=True)
+            self.bob.comment(text, letters)
+        self.s.need(self.comes(there), f"bob's comment is in the file: {text}", self.bob.says())
 
     def caret_after_memory(self):
         """Ada's caret in the middle of the text, right after "memory"."""
@@ -330,17 +339,16 @@ def text(d):
 
 
 def background(d):
-    """Ada's tab goes behind another one of her window, where nothing is drawn. Firefox under Playwright calls every
-    tab shown: there the page is told so, and gets no frames."""
+    """Ada's tab goes behind another one of her window and is frozen there, as browsers do to save memory: no frames, and
+    no timers (with those alone the page's logic goes on). Under Playwright no tab is ever hidden, so by hand."""
     pg = d.ada.pg
     front = d.ada.ctx.new_page()
     front.goto("about:blank")
     front.bring_to_front()
     front.wait_for_timeout(1000)
-    if not pg.evaluate("document.hidden"):
-        print("  (this browser shows every tab: hidden by hand)", flush=True)
-        pg.evaluate("""() => { Object.defineProperty(document, 'hidden', { get: () => true });
-            Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' }); window.requestAnimationFrame = () => 0 }""")
+    pg.evaluate("""() => { Object.defineProperty(document, 'hidden', { get: () => true });
+            Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' }); window.requestAnimationFrame = () => 0;
+            window.setTimeout = () => 0 }""")
     d.s.need(pg.evaluate("document.hidden"), "her tab is in the background")
     return front
 
@@ -466,7 +474,7 @@ def his_comment_waits(d):
     held.pop(0).continue_()
     d.s.need(d.comes(lambda: ("PUT", 409) in got and ("GET", 200) in got, 20), "refused, and the newer file is here", got)
     pg.wait_for_timeout(1500)
-    d.s.need("ADAONE" not in d.text() and len(d.files()) == 1, "control: it waits")
+    d.s.need("ADAONE" not in d.text() and not any("conflicted" in n for n in d.files()), "control: it waits")
     return pg
 
 

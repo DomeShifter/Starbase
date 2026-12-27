@@ -270,7 +270,8 @@ fn joining_a_second_comment_after_her_save() {
     j.read("v1", start.clone());
     write(&mut s, "mine");
     let server = bob(&start, |b| _ = comment_on(b, "two", "First"));
-    j.put_in(&mut s, &newer(save("v1", &saved(&mut s)), "v2", &server), &[]).unwrap();
+    let sent = save("v1", &saved(&mut s));
+    j.put_in(&mut s, &newer(sent, "v2", &server), &[]).unwrap();
     let hers = page_bytes(&mut s, "t.docx").unwrap();
     j.stored("v3", hers.clone());
     let server = bob(&hers, |b| _ = comment_on(b, "three", "Second"));
