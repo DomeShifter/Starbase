@@ -215,6 +215,8 @@ pub(crate) struct FakeDrive {
     pub(crate) opening: std::cell::Cell<bool>,
     /// The file on the server.
     pub(crate) file: RefCell<String>,
+    /// Move to bin went on (""), or why it did not.
+    pub(crate) binned: RefCell<Option<String>>,
 }
 
 impl Drive for FakeDrive {
@@ -246,6 +248,12 @@ impl Drive for FakeDrive {
     }
     fn history(&self) {
         self.histories.set(self.histories.get() + 1);
+    }
+    fn move_to_bin(&self, _app: &mut SlideApp) {
+        *self.binned.borrow_mut() = Some(String::new());
+    }
+    fn say_not_binned(&self, words: &str) {
+        *self.binned.borrow_mut() = Some(words.into());
     }
     fn history_open(&self) -> bool {
         self.panel.get()
@@ -304,6 +312,7 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
                 panel: Default::default(),
                 opening: Default::default(),
                 file: RefCell::new("f1".into()),
+                binned: Default::default(),
             },
         ),
     );
@@ -635,6 +644,7 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                     panel: Default::default(),
                     opening: Default::default(),
                     file: RefCell::new("f1".into()),
+                    binned: Default::default(),
                 }),
                 egui::Rect::NOTHING,
             ),

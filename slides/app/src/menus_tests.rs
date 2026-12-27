@@ -169,7 +169,8 @@ const NEW_KEYS: [(&str, &str); 5] = [
 ];
 
 /// Rows that weren't there before. The capitals had only a key, which is the Find bar's now (card 645).
-const ADDED: [(&str, &str, &str, &str); 3] = [
+const ADDED: [(&str, &str, &str, &str); 4] = [
+    ("File › Move to bin", "slides.bin", "{}", ""),
     ("Format › Text › Capitalisation › lowercase", "format.case", r#"{"mode":"lower"}"#, ""),
     ("Format › Text › Capitalisation › UPPERCASE", "format.case", r#"{"mode":"upper"}"#, ""),
     ("Format › Text › Capitalisation › Title Case", "format.case", r#"{"mode":"title"}"#, ""),
