@@ -79,31 +79,41 @@ impl EditorNew {
     /// File > Save as template (card 629) for the open file `id`: beside it when it is among this
     /// person's own files, else in My files.
     pub fn save_template(folder: &str, root: &str, token: &str, id: &str, file_name: &str) -> Self {
-        let _ = (id, file_name);
-        Self::open(NewKind::Document, folder, root, token)
+        let mut n = Self::open(NewKind::Document, if under(folder, root) || root.is_empty() { folder } else { root }, root, token);
+        n.state = n.state.with_purpose(Purpose::SaveTemplate { key: Purpose::file_key(id) }, stem(file_name));
+        n
     }
 
     /// New document from the open template `id`: in My files, never in the template's own folder,
     /// which others may see.
     pub fn from_template(root: &str, token: &str, id: &str, file_name: &str) -> Self {
-        let _ = (id, file_name);
-        Self::open(NewKind::Document, root, root, token)
+        let name = stem(file_name);
+        let mut n = Self::open(NewKind::Document, root, root, token);
+        n.state = n.state.with_purpose(Purpose::From(Choice::new(&Purpose::file_key(id), name, "This template")), name);
+        n
     }
 
     /// The person's own templates among `files` (id, folder, name), after the built-in ones. Once for
     /// each opening, so that no card moves under a choice already made.
     pub fn offer(&mut self, files: &[(String, String, String)]) {
-        self.offered = files.is_empty();
+        if std::mem::replace(&mut self.offered, true) || self.state.kind != NewKind::Document {
+            return;
+        }
+        let ending = starbase_templates::names::TEMPLATE_ENDING;
+        let mut own: Vec<&(String, String, String)> =
+            files.iter().filter(|(_, f, n)| n.to_lowercase().ends_with(ending) && (self.root.is_empty() || under(f, &self.root))).collect();
+        own.sort_by_key(|(id, _, n)| (n.to_lowercase(), id.clone()));
+        self.choices.extend(own.into_iter().map(|(id, _, n)| Choice::new(&Purpose::file_key(id), stem(n), "Your template")));
     }
 
     /// Whether an answer to the request with `token` is for this popup (not for one closed before it).
     pub fn answers(&self, token: &str) -> bool {
-        !token.is_empty()
+        self.in_flight && self.sent == token
     }
 
     /// The host dropped the request before it was sent: the button sends one again.
     pub fn not_sent(&mut self) {
-        self.offered = true;
+        self.in_flight = false;
     }
 
     pub fn full_folder(&self) -> String {

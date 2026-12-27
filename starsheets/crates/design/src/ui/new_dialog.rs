@@ -560,7 +560,7 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
             ui.label(RichText::new(words).size(text::LABEL).color(look.text));
             ui.add_space(space::XS);
             let count = if state.purpose == Purpose::New { view.choices.len() + 1 } else { 1 };
-            if count > 0 {
+            if count <= 2 * per_row(narrow) {
                 cards(ui, look, state, view, icon, inner_w, narrow, &mut out);
             } else {
                 // Many templates of one's own: only the cards scroll, so the buttons stay in the window.

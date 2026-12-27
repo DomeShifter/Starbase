@@ -184,6 +184,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("New document", "file.new", NO, ""),
             Cmd("Open", "file.open", NO, "Ctrl+O"),
             Cmd("Make a copy", "stardocs.makeCopy", NO, ""),
+            Cmd("Save as template", "stardocs.saveTemplate", NO, ""),
             Sep,
             Sub(
                 "Download",

@@ -60,7 +60,7 @@ impl<T> AfterSave<T> {
 
     /// The popup no longer waits for its request: it is not sent any more.
     pub fn forget_make(&mut self) -> Option<(NewAsk, Option<T>)> {
-        None
+        self.make.take()
     }
 
     pub fn waits(&self) -> bool {
@@ -69,7 +69,13 @@ impl<T> AfterSave<T> {
 
     /// The next thing to do, with whether the document is saved (`false`: say that it isn't, and make nothing).
     pub fn next(&mut self, now: Now) -> Option<(Want<T>, bool)> {
-        let saved = now.saved().unwrap_or(true) || !now.on_server;
+        if !self.waits() {
+            return None;
+        }
+        let saved = now.saved()?;
+        if std::mem::take(&mut self.copy) {
+            return Some((Want::Copy, saved));
+        }
         self.make.take().map(|(ask, tab)| (Want::Make(ask, tab), saved))
     }
 }
@@ -85,8 +91,13 @@ pub fn not_saved(as_template: bool) -> &'static str {
 
 /// The words above an open template; `None` for any other document.
 pub fn strip_words(file_name: &str, view_only: bool, comment_only: bool) -> Option<&'static str> {
-    let _ = (file_name, view_only, comment_only);
-    None
+    file_name.to_lowercase().ends_with(starbase_templates::names::TEMPLATE_ENDING).then_some(if view_only {
+        "This is a template. You can only view it."
+    } else if comment_only {
+        "This is a template. You can comment on it, not change it."
+    } else {
+        "This is a template."
+    })
 }
 
 /// The strip's button.
@@ -97,7 +108,8 @@ pub const NO_SERVER: &str = "Save as template needs a Starbase server";
 /// The template `file_name` is made: the message bar says where to find it.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only the browser makes one; tests call it"))]
 pub fn made(ctx: &egui::Context, file_name: &str) {
-    let _ = (ctx, file_name);
+    let words = starbase_design::ui::new_dialog::template_saved(starbase_design::ui::editor_new::stem(file_name));
+    starbase_design::ui::message_bar::say_until_closed(ctx, "template", &words);
 }
 
 #[cfg(test)]
