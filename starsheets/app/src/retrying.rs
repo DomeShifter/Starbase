@@ -159,9 +159,6 @@ impl Store for Retrying {
     fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
         self.inner.open_here(id, name)
     }
-    fn new_file(&self, folder: &str, document: bool) -> Result<(), String> {
-        self.inner.new_file(folder, document)
-    }
     fn pick_files(&self, got: crate::store::GotFile) {
         self.inner.pick_files(got);
     }
@@ -209,9 +206,6 @@ impl Store for Retrying {
     }
     fn has_slides(&self) -> bool {
         self.inner.has_slides()
-    }
-    fn new_presentation(&self, folder: &str) -> Result<(), String> {
-        self.inner.new_presentation(folder)
     }
     fn opens_any_file(&self) -> bool {
         self.inner.opens_any_file()
