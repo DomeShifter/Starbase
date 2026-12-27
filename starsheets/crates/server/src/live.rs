@@ -2508,11 +2508,12 @@ fn save_file(
     if one && several && bytes.is_empty() && !std::fs::metadata(&full).is_ok_and(|m| m.len() == 0) {
         return Err(SaveError::Sheets);
     }
-    app.store.keep_version(id, &full).map_err(|e| failed(plain(&e)))?;
+    app.store.keep_version_before(id, &full, crate::store::Writer::App).map_err(|e| failed(plain(&e)))?;
     if !app.store.write_over(&full, &bytes, expected).map_err(|e| failed(plain(&e)))? {
         return Err(SaveError::Outside);
     }
     let version = app.store.version_of(&full).ok();
+    app.store.note_wrote(id, &full, &bytes);
     points::saved(&app.store, id, &shown, seq);
     if let Some(who) = editor {
         let _ = crate::spaces::note_changed(&app.store, id, who);
