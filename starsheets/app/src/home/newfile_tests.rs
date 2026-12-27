@@ -47,9 +47,6 @@ impl Store for Fake {
         self.opened.borrow_mut().push(id.to_string());
         Ok(())
     }
-    fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
-        Ok(())
-    }
     fn has_slides(&self) -> bool {
         true
     }

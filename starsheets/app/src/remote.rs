@@ -125,30 +125,6 @@ impl Store for RemoteStore {
         self.local.has_slides()
     }
 
-    /// Starbase Slides makes the presentation on the server, then opens it.
-    fn new_presentation(&self, folder: &str) -> Result<(), String> {
-        if self.server.call("GET", "api/devices", None, None)?.status == 401 {
-            return Err(DISCONNECTED.into());
-        }
-        launch("starslides", &["--server-new".as_ref(), folder.as_ref()])
-    }
-
-    fn new_file(&self, folder: &str, document: bool) -> Result<(), String> {
-        // Made on the server straight away (an empty file), then opened from there.
-        let (name, bytes) = if document {
-            ("Untitled document.docx", crate::localstore::empty_docx())
-        } else {
-            ("Untitled spreadsheet.xlsx", crate::store::xlsx(&gridcraft_engine::model::Workbook::new(), "book.xlsx")?)
-        };
-        let r = self.server.call("POST", &format!("api/files?name={}&folder={}", enc(name), enc(folder)), Some(&bytes), None)?;
-        if !r.ok() {
-            return Err(r.error());
-        }
-        let v = r.json();
-        let (id, made) = (v["id"].as_str().unwrap_or(""), v["name"].as_str().unwrap_or(name));
-        self.open(id, made)
-    }
-
     fn pick_files(&self, got: crate::store::GotFile) {
         self.local.pick_files(got);
     }
