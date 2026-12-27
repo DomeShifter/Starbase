@@ -432,10 +432,9 @@ def run(case):
                 js(oc.request.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers=H))
                 a = App("docs")
                 a.open()
-                s.click_text("mode") if "mode" in tg() else s.hook("stardocs.mode.viewing")
-                if "mode" in tg():
-                    s.click_text("Viewing")
-                time.sleep(1)
+                s.click_text("mode:dropdown")
+                s.click_text("mode:Viewing")
+                assert s.wait_for(lambda: s.snapshot("shell.mode") == "viewing", 10), s.snapshot("shell.mode")
                 start = a.text()
             s.need(a.menu("remove"), "their own word", list(tg())[-20:])
             press(a.pre + "remove")
