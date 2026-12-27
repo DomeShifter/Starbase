@@ -152,7 +152,7 @@ fn deleting_the_row_being_typed_in_can_be_undone() {
 
 #[test]
 fn a_header_menu_while_typing_keeps_the_text_in_its_row() {
-    for (row, after) in [("Delete row", "B1=c B2=b B3=a B4=typed"), ("Insert 1 row above", "B2=d B3=c B4=b B5=a B6=typed")] {
+    for (row, after) in [("Delete row", "B1=c B2=b B3=a B4=typed"), ("row above", "B2=d B3=c B4=b B5=a B6=typed")] {
         let mut h = typing("B5", "typed");
         let at = row_header(&h, "B1");
         right_click(&mut h, at);
@@ -216,10 +216,10 @@ fn half_a_formula_stays_open_and_the_command_waits() {
 /// Closed brackets wait for no reference: a header or its menu can't point into this formula, so the press does nothing.
 #[test]
 fn half_a_formula_keeps_its_cell_at_a_header_menu() {
-    let mut h = typing("B5", "=SUM(1,2)*(3");
+    let mut h = typing("B5", "=ABS(1,2)");
     let at = row_header(&h, "B1");
     right_click(&mut h, at);
-    assert_eq!((book(&h).as_str(), open(&h).as_deref()), ("B1=d B2=c B3=b B4=a", Some("=SUM(1,2)*(3")));
+    assert_eq!((book(&h).as_str(), open(&h).as_deref()), ("B1=d B2=c B3=b B4=a", Some("=ABS(1,2)")));
 }
 
 /// Bold and zoom belong to the cell, not to its text: typing goes on.
@@ -253,7 +253,7 @@ fn a_function_goes_into_the_open_formula() {
 /// SUM with words or a number open: they are entered, the function goes nowhere, and a box says what to do.
 #[test]
 fn a_function_never_replaces_what_was_typed() {
-    for id in ["formulas.autoSum", "ui:insertFunction"] {
+    for id in ["formulas.autoSum", "formulas.insertFunction"] {
         let mut h = page();
         put(&mut h, "C2", "below");
         select(&mut h, "C1");
@@ -305,11 +305,11 @@ fn heads_up_keeps_the_letters_around_the_answer() {
     assert_eq!(open(&h).as_deref(), Some("12345"));
 }
 
-/// Somebody else inserts a row above while it asks: the letters go with the row. With the row gone, they are kept
-/// in a box instead of landing in the row that took its place.
+/// Somebody else moves the row, or deletes it, while it asks: the letters land in no other row, and a box keeps them,
+/// as with every open cell (card 528).
 #[test]
-fn heads_up_follows_its_row() {
-    for (id, params, after) in [("home.insertRows", json!({"row": 1, "count": 1}), Some("C6")), ("home.deleteRows", json!({"row": 5, "count": 1}), None)] {
+fn heads_up_writes_in_no_other_row() {
+    for (id, params) in [("home.insertRows", json!({"row": 1, "count": 1})), ("home.deleteRows", json!({"row": 5, "count": 1}))] {
         let mut h = warned();
         put(&mut h, "D5", "mark");
         let mut two = joined(&mut h);
@@ -321,13 +321,8 @@ fn heads_up_follows_its_row() {
         click_label(&mut h, "Edit anyway");
         press(&mut h, Key::Enter);
         h.run_steps(3);
-        match after {
-            Some(at) => assert_eq!((cell(&h, at).as_str(), cell(&h, "D6").as_str()), ("125", "mark"), "{id}"),
-            None => {
-                assert!(!book(&h).contains("125"), "{id}: {}", book(&h));
-                assert!(h.query_by_label_contains("125").is_some(), "{id}: a box shows what was typed");
-            }
-        }
+        assert!(!book(&h).contains("125"), "{id}: {}", book(&h));
+        assert!(h.query_by_label_contains("125").is_some(), "{id}: a box shows what was typed");
     }
 }
 
@@ -465,7 +460,6 @@ fn every_entry_says_what_it_does_with_the_open_cell() {
         "panel:trimWhitespace",
         "panel:unhideSheets",
         "ui:dataValidation",
-        "ui:insertFunction",
         "ui:manageRules",
         "ui:nameManager",
     ];
