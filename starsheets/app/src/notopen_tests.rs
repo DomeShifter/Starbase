@@ -144,6 +144,7 @@ fn another_spreadsheet_on_the_page_is_printed_and_downloaded() {
     both(&mut h);
     assert_eq!(given.get(), (0, 0), "nothing of the file that isn't there");
     h.state_mut().app.run("file.new", json!({})).unwrap();
+    h.run_steps(2);
     h.state_mut().app.run("cell.set", json!({"cell": "A1", "input": "mine"})).unwrap();
     h.run_steps(3);
     both(&mut h);

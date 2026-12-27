@@ -73,6 +73,11 @@ impl Browser {
                     self.bar = Bar::Ours;
                     self.said += 1;
                 }
+                Do::Unsay => {
+                    if self.bar == Bar::Ours {
+                        self.bar = Bar::Free;
+                    }
+                }
             }
         }
     }
@@ -188,6 +193,18 @@ fn a_blocked_tab_says_so_and_open_opens_the_same_pdf() {
     b.tabs_blocked = false;
     b.frame(true);
     assert_eq!((b.tabs, b.made, b.bar), (1, 1, Bar::Free));
+}
+
+/// Its Open would have nothing to open any more.
+#[test]
+fn the_next_print_takes_the_message_of_the_one_before_away() {
+    let mut b = Browser::blocking();
+    b.press_for(1, false);
+    assert_eq!(b.bar, Bar::Ours);
+    b.tabs_blocked = false;
+    b.press_for(2, true);
+    b.loaded(2, true);
+    assert_eq!((b.prints, b.bar), (1, Bar::Free));
 }
 
 #[test]

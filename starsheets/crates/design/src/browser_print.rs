@@ -74,6 +74,8 @@ enum Do {
     /// Draw a frame: [`Rules::frame`] has something to say.
     Wake,
     Say,
+    /// Our message goes: its Open is for pages that are no longer there.
+    Unsay,
 }
 
 /// What happens to the one PDF that is being printed. No browser in here: the tests play it.
@@ -137,6 +139,9 @@ impl Rules {
         let mut out = Vec::new();
         if j.framed {
             out.push(Do::RemoveFrame);
+        }
+        if matches!(j.stage, Stage::Blocked { up: true, .. }) {
+            out.push(Do::Unsay);
         }
         let reading = j.stage == Stage::Tab && now - j.since < READ;
         out.push(if reading { Do::GiveBackLater(j.url) } else { Do::GiveBack(j.url) });
@@ -329,6 +334,7 @@ mod web {
                 }
                 Do::Wake => with_ctx(|_| ()),
                 Do::Say => with_ctx(say_blocked),
+                Do::Unsay => with_ctx(|ctx| message_bar::clear(ctx, OWNER)),
             }
         }
     }
