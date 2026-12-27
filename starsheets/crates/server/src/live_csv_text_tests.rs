@@ -127,3 +127,17 @@ fn opening_makes_room_for_the_dates_and_changes_nothing() {
     wait_until(|| std::fs::read(&full).unwrap() != FILE.as_bytes());
     assert_eq!(std::fs::read_to_string(&full).unwrap(), FILE.replacen("Day", "Date", 1));
 }
+
+/// Numbers, codes and words in the forms people write them, in a file that the room saves after one edit.
+#[test]
+fn one_edit_leaves_every_field_as_it_was() {
+    let text = "Code,Price,Account,Share,Size,Note,Total\r\n\
+        007,1.50,12345678901234567890,10%,5 13/32,\"Smith, \"\"Jo\"\"\",\"1,200.00\"\r\n\
+        0800,$2.00,00012345678901234567,7.50%,3 7/16,#N/A, spaced \r\n\
+        1e5,.5,-0,+44 20 7946 0000,TRUE,true,'=1+1\r\n";
+    for (cell, input, old, new) in [("A1", "Codes", "Code", "Codes"), ("B2", "2.555", "1.50", "2.555"), ("B2", "2", "1.50", "2.00")] {
+        assert_eq!(after("t.csv", text, None, 0, (cell, input)), text.replacen(old, new, 1), "{input}");
+    }
+    let tabs = "Code\tPrice\tTotal\r\n007\t1.50\t1,200.00\r\n1e5\t.5\t$2.00\r\n";
+    assert_eq!(after("t.tsv", tabs, None, 0, ("A1", "Codes")), tabs.replacen("Code", "Codes", 1));
+}

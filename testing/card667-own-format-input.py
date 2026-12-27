@@ -29,6 +29,9 @@ Cases (each reads the BYTES the server has afterwards):
   dateslive: the same with live editing on.
   cut      : (card 668) a .csv with more columns than a sheet has: it opens to read only and typing changes no byte.
   cutblocked: the same with live editing blocked.
+  numbers  : (card 668) live editing blocked, a .csv with codes, prices, percentages and fractions: a word in the first cell and then
+             another price change only those two cells.
+  numberslive: the same with live editing on.
 Run through the browser kit (SBK_BASE / SBK_BROWSER); args: [browser] [case,case]."""
 import io, json, os, secrets, sys, time, traceback, urllib.parse, zipfile
 
@@ -36,12 +39,13 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session, SetupError  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-CASES = ["csv", "tsv", "xlsx", "close", "conflict", "ods", "refused", "oldpage", "plus", "pluslive", "oldsheet", "several", "severallive", "undosheet", "blankleft", "live", "dates", "dateslive", "cut", "cutblocked"]
+CASES = ["csv", "tsv", "xlsx", "close", "conflict", "ods", "refused", "oldpage", "plus", "pluslive", "oldsheet", "several", "severallive", "undosheet", "blankleft", "live", "dates", "dateslive", "cut", "cutblocked", "numbers", "numberslive"]
 J = {"content-type": "application/json"}
 # Every line to the server fails, as behind a proxy that doesn't let WebSockets through.
 BLOCK = "(()=>{const W=WebSocket;window.__tries=0;window.WebSocket=class extends W{constructor(u,...a){window.__tries++;super('ws://127.0.0.1:9/none',...a)}}})()"
 CSV = b"name;amount\r\nrent;1200\r\nfood;300\r\n"
 DATES = b"Day,Due,Seen,Sent\r\n31/05/2026,03/04/2026,2026-03-04,31.5.26\r\n01/06/2026,05/04/2026,2026-12-14,1.6.26\r\n12/11/2026,06/07/2026,2026-01-01,12.11.26\r\n"
+NUMBERS = b"Code,Price,Total,Share,Size,Account,Seen\r\n007,1.50,\"1,200.00\",12.5%,5 13/32,12345678901234567890,TRUE\r\n0800,2.00,$5.00,7%,3 7/16,1e5,true\r\n"
 CUT = b"name" + b"," * 16384 + b"last\r\nrent,1200\r\n"
 TSV = b"name\tamount\r\nrent\t1200\r\n"
 
@@ -568,6 +572,31 @@ def dates(s, res, block=True):
 
 def dateslive(s, res):
     dates(s, res, block=False)
+
+
+def numbers(s, res, block=True):
+    f = File(s, "csv", NUMBERS).open(block=block)
+    close_message(s)
+    w = word()
+    first_cell(s)
+    s.pg.keyboard.type(w, delay=25)
+    s.pg.keyboard.press("Enter")
+    b, want = f.saved(NUMBERS, 60), NUMBERS.replace(b"Code", w.encode(), 1)
+    res["only the cell is another"] = b == want
+    s.pg.wait_for_timeout(1000)
+    first_cell(s)
+    go(s, ["ArrowDown", "ArrowRight"], "B2")
+    s.pg.keyboard.type("2.555", delay=25)
+    s.pg.keyboard.press("Enter")
+    s.wait_for(lambda: b"2.555" in f.bytes_quiet(), 45, 1)
+    b = f.bytes()
+    print(f"    after another price: {b!r}", flush=True)
+    res["another price, nothing else"] = b == want.replace(b"1.50", b"2.555", 1)
+    s.shot(f"{s.br}-numbers-{'blocked' if block else 'live'}")
+
+
+def numberslive(s, res):
+    numbers(s, res, block=False)
 
 
 def cut(s, res, block=False):

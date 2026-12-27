@@ -182,6 +182,11 @@ impl Files {
         self.link.as_ref().map(|l| (l.doc, l.id.clone()))
     }
 
+    /// The file's name on the server.
+    pub fn linked_name(&self) -> Option<&str> {
+        self.link.as_ref().map(|l| l.name.as_str())
+    }
+
     /// The version (ETag) of the file as it was opened, for live editing's Hello.
     pub fn linked_version(&self) -> Option<String> {
         self.link.as_ref().map(|l| l.version.clone()).filter(|v| !v.is_empty())
@@ -350,7 +355,7 @@ impl Files {
                     unsaved,
                     self.link.as_ref().is_some_and(|l| app.session.active().is_some_and(|d| d.uid == l.doc)),
                 );
-                crate::liveline::own_line(crate::liveline::cut_on_opening(&app.session), own)
+                crate::liveline::own_line(crate::liveline::cut_on_opening(&app.session, self.linked_name()), own)
             }),
         };
         crate::shell::set_save_status(ctx, status);
@@ -662,7 +667,7 @@ impl Files {
                         let (saved, by) = last_save(last);
                         self.link = Some(Link { doc, id, name, version, folder, saved, by });
                         self.absent = None;
-                        app.session.read_only = crate::liveline::cut_on_opening(&app.session);
+                        app.session.read_only = crate::liveline::cut_on_opening(&app.session, self.linked_name());
                         self.restore = Some(doc);
                         app.after_engine();
                     }
