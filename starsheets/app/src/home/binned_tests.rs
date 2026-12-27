@@ -148,22 +148,26 @@ fn a_shared_notice_waits_for_the_message() {
     assert!(message_bar::current(&ctx).is_none(), "also when the notice was there first");
 }
 
-/// The page opens with it, and a slow computer needs seconds for that first drawing: the time to read it begins after.
+/// The page opens with it, and on a slow computer it stands still for seconds meanwhile: that takes nothing off the
+/// time to read it.
 #[test]
-fn its_time_begins_once_it_is_on_the_screen() {
+fn a_page_that_stands_still_takes_nothing_off_its_time() {
     let s = server(&["ada"]);
     let mut d = Driver::drive(&s);
     let ctx = d.h.ctx.clone();
-    let start = ctx.input(|i| i.time);
-    let at = |d: &mut Driver, t: f64| {
-        d.h.input_mut().time = Some(start + t);
-        d.h.step();
-        d.home().note_text().is_some()
-    };
+    let mut now = ctx.input(|i| i.time);
     d.home_mut().binned = Some(plan("~c1/Plan.xlsx", "ben"));
     d.home_mut().say_binned(&ctx);
-    assert!(at(&mut d, 0.1));
-    assert!(at(&mut d, 5.0), "the first drawing took five seconds");
-    assert!(at(&mut d, 8.8), "four seconds from there");
-    assert!(!at(&mut d, 9.2), "and not for ever");
+    let mut read = 0.0;
+    for (n, still) in [0.1, 5.0, 0.2, 3.0].into_iter().chain([0.2; 40]).enumerate() {
+        now += still;
+        d.h.input_mut().time = Some(now);
+        d.h.step();
+        if d.home().note_text().is_none() {
+            break;
+        }
+        assert!(n < 40, "not for ever");
+        read += if still < 1.0 { still } else { 0.0 };
+    }
+    assert!((3.2..4.5).contains(&read), "{read} s to read it");
 }
