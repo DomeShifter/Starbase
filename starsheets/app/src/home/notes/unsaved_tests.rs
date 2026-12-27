@@ -508,6 +508,26 @@ fn notes_without_an_answer_a_rename_does_not_stop_the_saves() {
     all_well(&mut n, &mut s);
 }
 
+/// A refused rename is said once; it stops no save, and doesn't take the place of what the bar says about one.
+#[test]
+fn notes_unsaved_a_refused_rename_does_not_stop_the_saves() {
+    let rename = |status| Response::Reply("rename", status, serde_json::json!({ "error": "That name can't be used." }));
+    for status in [400, 403, 500] {
+        let (mut n, mut s) = page();
+        answer(&mut n, rename(status));
+        assert_eq!(n.said.take().as_deref(), Some("That name can't be used."));
+        type_in(&mut n, "a", "typed");
+        assert_eq!(settle(&mut n, &mut s), ["save"], "{status}");
+        all_well(&mut n, &mut s);
+        type_in(&mut n, "a", "typed more");
+        assert!(n.sends_now(0.0).1.is_some());
+        answer(&mut n, Response::Failed("The disk is full.".into()));
+        answer(&mut n, rename(status));
+        assert_eq!(n.problem(), Some("The disk is full."));
+        assert!(settle(&mut n, &mut s).is_empty() && n.unsaved_work(), "a refused save still waits for Try again");
+    }
+}
+
 /// Everything typed here is saved, or "saved elsewhere" is said; somebody else's words in note "a" stay either way.
 fn theirs_stay(n: &mut Notes, s: &mut Server, when: &str) {
     settle(n, s);
