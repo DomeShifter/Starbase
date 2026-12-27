@@ -12,6 +12,7 @@ use wordcraft_engine::Session;
 use wordcraft_engine::doc::Document;
 
 use crate::comment_merge::{Taken, take_in};
+use crate::comments_only::only_comments_differ;
 use crate::saves::{Answer, Page, Save};
 
 /// Nothing typed, clicked or scrolled for so long (seconds) is a pause.
@@ -151,9 +152,12 @@ impl Joins {
     /// version. `Err`: nothing has changed.
     pub fn put_in(&mut self, s: &mut Session, newer: &Newer, replying: &[u32]) -> Result<Taken, String> {
         let (_, start) = self.start.as_ref().ok_or("the file as it was isn't known")?;
-        let taken = take_in(s, start, &newer.bytes, replying)
-            // The answer to this very save was lost, and then somebody commented on it.
-            .or_else(|why| take_in(s, &newer.save.bytes, &newer.bytes, replying).map_err(|_| why))?;
+        // The answer to this very save was lost, and then somebody commented on it. Only when the file has
+        // more than other comments: else the save was refused for certain, and counting it as the file would
+        // let a comment reworded there go over the same one reworded here.
+        let got_there = !only_comments_differ(start, &newer.bytes);
+        let made_on = if got_there { &newer.save.bytes } else { start };
+        let taken = take_in(s, made_on, &newer.bytes, replying)?;
         self.read(&newer.version, newer.bytes.clone());
         self.rounds += 1;
         Ok(taken)

@@ -307,6 +307,42 @@ fn joining_two_tabs_of_one_person() {
     assert_eq!((body(&s.doc).trim(), said(&s.doc)), ("One two three mine", vec!["Other tab".to_string(), "This tab".into()]));
 }
 
+/// The same comment is reworded in two tabs, and nothing else is changed: the save that was refused looks like the file
+/// without the other one's change, but nobody built on it. Neither side's words may go.
+#[test]
+fn joining_never_takes_the_refused_save_for_the_file() {
+    let start = file("One two three");
+    let start = bob(&start, |b| _ = comment_on(b, "two", "Old"));
+    let reword = |s: &mut Session, text: &str| {
+        let id = *s.doc.comments.keys().next().unwrap();
+        s.run("review.editComment", &json!({ "id": id, "text": text })).unwrap();
+    };
+    let theirs = bob(&start, |b| reword(b, "Theirs"));
+    let mut s = session(&start, "Ada");
+    let mut j = Joins::default();
+    j.read("v1", start);
+    reword(&mut s, "Mine");
+    let sent = save("v1", &saved(&mut s));
+    assert!(j.put_in(&mut s, &newer(sent, "v2", &theirs), &[]).is_err());
+    assert_eq!(said(&s.doc), ["Mine"]);
+}
+
+/// Only a comment was saved, the answer to that was lost, and then somebody commented on it.
+#[test]
+fn joining_after_a_lost_answer_about_a_comment() {
+    let start = file("One two three");
+    let mut s = session(&start, "Ada");
+    s.random_comment_ids = true;
+    let mut j = Joins::default();
+    j.read("v1", start);
+    comment_on(&mut s, "two", "Mine");
+    let sent = save("v1", &saved(&mut s));
+    let server = bob(&sent.bytes, |b| _ = comment_on(b, "three", "New"));
+    write(&mut s, "more");
+    assert_eq!(j.put_in(&mut s, &newer(sent, "v3", &server), &[]), Ok(Taken::default()));
+    assert_eq!((body(&s.doc).trim(), said(&s.doc)), ("One two three more", vec!["Mine".to_string(), "New".into()]));
+}
+
 /// A file with a password isn't read here: a copy, as ever, and the page is as it was.
 #[test]
 fn joining_leaves_a_file_with_a_password_alone() {

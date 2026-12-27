@@ -176,6 +176,8 @@ class Two:
         # A commenter whose page is of before her save is told to add it once more, as today.
         if self.s.wait_for(lambda: there() or "once more" in (self.bob.says()["notice"] or ""), 15, 0.3) and not there():
             print("  bob is asked to add it once more, and does:", text, flush=True)
+            self.s.need(self.comes(lambda: self.bob.shell().get("page") == "live"), "his page is open again")
+            self.bob.pg.wait_for_timeout(2500)
             self.bob.comment(text, letters)
         self.s.need(self.comes(there), f"bob's comment is in the file: {text}", self.bob.says())
 
@@ -183,9 +185,8 @@ class Two:
         """Ada's caret in the middle of the text, right after "memory"."""
         self.ada.front()
         self.ada.click_page()
-        self.s.hook("caret.docStart")
-        for _ in range(len("Sleep and memory")):
-            self.ada.pg.keyboard.press("ArrowRight")
+        self.s.hook("select.text", text="memory")
+        self.ada.pg.keyboard.press("ArrowRight")  # not counted from the start: a comment's ends count as steps
 
     def wanted(self, text, comments):
         """What must hold in the end: her words, where she wrote them, and his comments in one file."""
@@ -459,8 +460,11 @@ def reworded(d):
     s.hook("review.editComment", id=ids[0], text="Words of the second tab")
     s.need(d.comes(lambda: on(d.bytes(), "Words of the second tab") is not None), "the second tab's words are in the file")
     first.front()
+    got = []
+    first.pg.on("response", lambda r: got.append((r.request.method, r.status)) if f"/api/files/{d.fid}" in r.url else None)
     s.hook("review.editComment", id=mine[0], text="Words of the first tab")
     d.res["a copy"] = d.comes(lambda: len(d.files()) == 2)
+    print("  the first tab reads:", first.says(), "| answers:", got, flush=True)
     d.res["the second tab's words are in the file"] = on(d.bytes(), "Words of the second tab") is not None
     rows = [f for f in d.owner.get(s.base + "/api/files").json()["files"] if d.stem in f["name"] and f["id"] != d.fid]
     copy = d.owner.get(f"{s.base}/api/files/{rows[0]['id']}").body() if rows else b""
