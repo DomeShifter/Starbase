@@ -938,6 +938,7 @@ impl eframe::App for NativeShell {
     // Keep in step with WebShell::ui (web.rs): the same frame, without the server's parts
     // (live editing, sharing, accounts, the file window).
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        crate::spelling::from_text(&ui.ctx().clone());
         if let Some(home) = &mut self.home {
             let ctx = ui.ctx().clone();
             home.ui(ui);

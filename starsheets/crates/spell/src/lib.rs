@@ -205,6 +205,20 @@ impl Speller {
     }
 }
 
+/// The word of `text` with the place between two letters `at` in it or at its edge, as letters from and to:
+/// split just as the checker splits a text.
+pub fn word_at(text: &str, at: usize) -> Option<(usize, usize)> {
+    let letters = |byte: usize| {
+        #[cfg(test)]
+        tests::COUNTED.with(|c| c.set(c.get() + byte));
+        text[..byte].chars().count()
+    };
+    // The place in bytes, once: counting the letters before every word is the square of a long text.
+    let at = text.char_indices().map(|(i, _)| i).chain([text.len()]).nth(at)?;
+    let (a, b) = craft_proof::words(text).into_iter().find(|&(a, b)| a <= at && at <= b)?;
+    Some((letters(a), letters(b)))
+}
+
 /// `w` without `end` (small letters), in whatever case it is written.
 fn cut_end<'a>(w: &'a str, end: &str) -> Option<&'a str> {
     let (base, tail) = w.split_at_checked(w.len().checked_sub(end.len())?)?;

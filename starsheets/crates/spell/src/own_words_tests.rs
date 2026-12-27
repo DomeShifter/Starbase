@@ -98,3 +98,31 @@ fn s634_what_can_be_kept() {
         assert!(!ok(bad.clone()), "{bad}");
     }
 }
+
+#[test]
+fn s634_the_own_word_behind_a_word_of_the_text_is_named_as_it_is_kept() {
+    let l: Words = ["Fenwick", "O’Brien", "kita", "fly", "b", "Jones", "Bakes", "Bake"].iter().map(|w| (key(w), Entry::new(w))).collect();
+    let en = Some(Language::default());
+    let own = |lang, w: &str| own_word(&l, lang, w).map(|e| e.text.clone());
+    for (word, kept) in [
+        ("Fenwick", "Fenwick"),
+        ("FENWICK", "Fenwick"),
+        ("Fenwicks", "Fenwick"),
+        ("fenwick’s", "Fenwick"),
+        ("Fenwicks's", "Fenwick"),
+        ("O'Brien", "O’Brien"),
+        ("O’BRIEN'S", "O’Brien"),
+        ("flies", "fly"),
+        ("kitas", "kita"),
+        ("bakes", "Bakes"),
+        ("baking", "Bake"),
+        ("Fenwick-Smith", "Fenwick"),
+    ] {
+        assert_eq!(own(en, word).as_deref(), Some(kept), "{word}");
+    }
+    for word in ["bed", "Fen", "Fenwickish", "Fenwick-Jones", "", "-", "'s"] {
+        assert_eq!(own(en, word), None, "{word}");
+    }
+    // Text in a language without a dictionary: nothing is known about its endings.
+    assert_eq!((own(None, "Fenwick").as_deref(), own(None, "Fenwicks")), (Some("Fenwick"), None));
+}
