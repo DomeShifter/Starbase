@@ -760,10 +760,10 @@ async fn a_list_put_back_is_whose_it_was() {
     put_back(b"mine,1\n").await;
     d.page_save(&id, b"mine,3\n").await;
     // The second upload is what the restore took away, so that one is kept.
-    assert_eq!(d.named(&id).await, [b"tutor,1\n", b"upload,2\n"]);
+    assert_eq!(d.named(&id).await, [&b"tutor,1\n"[..], b"upload,2\n"]);
     put_back(b"upload,1\n").await;
     d.page_save(&id, b"mine,4\n").await;
-    assert_eq!(d.named(&id).await, [b"tutor,1\n", b"upload,2\n", b"upload,1\n"]);
+    assert_eq!(d.named(&id).await, [&b"tutor,1\n"[..], b"upload,2\n", b"upload,1\n"]);
 }
 
 /// "Upload new version" over a file with a history: what the app then saves over is kept by name. One
