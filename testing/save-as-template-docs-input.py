@@ -5,6 +5,8 @@ save    : letters typed, then at once File > Save as template: they are in the t
 strip   : letters typed in an open template, then its button: they are in the new document, in My files, in a new tab;
 offer   : File > New document has the card of my own template, and makes a document of it;
 slow    : the save hangs, the window gives up, Cancel, the save lands: no template (a slow save alone does make one: `late`);
+behind  : typed again while a save hangs, then at once the strip's button and Enter: the new tab is in front, and both words are in its document;
+clash   : somebody else changed the template meanwhile: the new document is made of what was on this screen (now a conflicted copy);
 failed  : the save is refused: no document, the empty tab is gone, the window says why;
 viewer  : bob may only view the template: the strip says so, and he makes his own document of it;
 pictures: light and dark, 1200 and 1440 px."""
@@ -227,6 +229,63 @@ def main():
             time.sleep(5)
             assert not named(s, name + ".dotx"), "a cancelled one is not made"
         case("slow", slow)
+
+        def behind():
+            doc(s, tpl)
+            seen, released = [], []
+            def put(route):
+                if route.request.method != "PUT" or released: return route.fallback()
+                seen.append(route)
+            pat = re.compile(r"/api/files/")
+            s.pg.route(pat, put)
+            wait_target(s, "template:from-it")
+            at, tab = targets(s)["template:from-it"], None
+            ox, oy = s.origin()
+            try:
+                type_at_start(s, "EARLIER ")
+                assert until(lambda: seen, 10), "the first save is on its way"
+                s.pg.keyboard.type("SINCE ", delay=20)
+                s.pg.mouse.click(ox + at[0], oy + at[1])
+                s.pg.wait_for_timeout(500)
+                name = s.unique("Behind")
+                s.pg.keyboard.press("Control+a"); s.pg.keyboard.type(name)
+                with s.ctx.expect_page() as opened:
+                    s.pg.keyboard.press("Enter")
+                tab = opened.value
+                tab.bring_to_front(); time.sleep(3)
+                assert not named(s, name + ".docx"), "nothing before the save"
+                assert s.pg.evaluate("document.hidden"), "INVALID: the page is not behind the new tab"
+            finally:
+                released.append(True)
+                for r in seen: r.continue_()
+            try:
+                got = until(lambda: named(s, name + ".docx"), 20)
+                assert got, "made while the page is behind the new tab"
+                text = text_of(s, got[0]["id"])
+                assert "EARLIER" in text and "SINCE" in text, f"both words are in it: {text!r}"
+                assert until(lambda: got[0]["id"] in tab.url, 15), tab.url
+            finally:
+                s.pg.unroute(pat); tab.close(); s.pg.bring_to_front()
+        case("behind", behind)
+
+        def clash():
+            stem = s.unique("Clash")
+            mine = upload(s, stem + ".dotx", "ada", "template")
+            doc(s, mine)
+            version = next(f for f in files(s) if f["id"] == mine)["version"]
+            other = docx("template")
+            r = s.ctx.request.put(f"{s.base}/api/files/{mine}", data=other, headers={"If-Match": version})
+            assert r.status == 200, f"INVALID: the other change: {r.status} {r.text()[:200]}"
+            type_at_start(s, "ONSCREEN ")
+            click_target(s, "template:from-it")
+            name = s.unique("From clash"); fill(s, name)
+            with s.ctx.expect_page() as tab:
+                click_target(s, "new:create")
+            got = until(lambda: named(s, name + ".docx"))
+            assert [f for f in files(s) if "conflicted copy" in f["name"] and stem in f["name"]], "INVALID: no conflicted copy was made"
+            assert got and "ONSCREEN" in text_of(s, got[0]["id"]), "made of what was on the screen"
+            tab.value.close()
+        case("clash", clash)
 
         def failed():
             doc(s, tpl)
