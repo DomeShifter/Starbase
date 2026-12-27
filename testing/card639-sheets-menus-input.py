@@ -195,26 +195,26 @@ def folder(s):
     return f"ada/{name}"
 
 
+# In the page itself, ten times a second between two paintings: asked from outside, a busy page answers late.
+WATCH = """(() => { const seen = window.__seen639 = []; let last = 0;
+  const look = async (at) => { requestAnimationFrame(look); const w = window.starsheets; if (at - last < 100 || !w) return; last = at;
+    try { const s = JSON.parse(await w.wait(w.state())).ok, t = s.targets || {};
+      seen.push([Math.round(at), t["message-bar"] && s.home ? s.home.note : null, "message:undo" in t, s.message_bar ? s.message_bar.text : null]); } catch (e) {} };
+  requestAnimationFrame(look); })()"""
+
+
 def on_screen(s, words, shot):
-    """From the click on: when Drive's message with `words` is first and last on the screen (seconds), and what else was seen."""
-    t0, first, last, seen, trail = time.time(), None, None, None, []
-    while time.time() - t0 < 60 and (last is None or time.time() - last < 1.5):
-        try:
-            n, drawn = note(s), "message-bar" in targets(s)
-            now = [s.snapshot("screen"), n["text"], drawn]
-        except Exception as e:  # the page is on its way to Drive
-            n, drawn, now = {}, False, repr(e)[:90]
-        if not trail or trail[-1][1] != now:
-            trail.append([round(time.time() - t0, 1), now])
-        if drawn and words in str(n.get("text")):
-            last = time.time()
-            if first is None:
-                first, seen = last, n
-                s.shot(shot)
-        s.pg.wait_for_timeout(100)
-    if not first:
-        print("never seen:", words, trail, s.pg.url, flush=True)
-    return first and round(first - t0, 1), first and round(last - first, 1), seen
+    """Drive's message with `words`: how long the page showed it (seconds), its longest standstill meanwhile, and what else was seen."""
+    def looks():
+        return [k for k in s.pg.evaluate("window.__seen639 || []") if words in str(k[1])]
+    if not s.wait_for(looks, 40, every=0.2):
+        print("never seen:", words, s.pg.url, s.wait_for(lambda: s.pg.evaluate("window.__seen639.slice(-5)"), 5), flush=True)
+        return None, None, None
+    s.shot(shot)
+    s.wait_for(lambda: s.pg.evaluate("window.__seen639.at(-1)[1]") is None, 20)
+    at = looks()
+    still = max([b[0] - a[0] for a, b in zip(at, at[1:])] or [0])
+    return (at[-1][0] - at[0][0]) / 1000, still / 1000, {"undo": any(k[2] for k in at), "over it": [k[3] for k in at if k[3]]}
 
 
 def new_file(s, kind, where=""):
@@ -280,6 +280,7 @@ def others(o, name):
     with Session(o.browser, testn=o.testn, outdir="shots") as s:
         with s.setup("bob opens the one he may see"):
             s.sign_in("bob", "bobspassword")
+            s.pg.add_init_script(WATCH)
             keep_test(s)
             s.open(path=f"/?file={seen}&test")
             s.need(s.wait_for(lambda: (s.snapshot("bar") or {}).get("save") == "view", 20) or (s.snapshot("header") or {}).get("chip") == "View only",
@@ -300,9 +301,9 @@ def others(o, name):
             time.sleep(3)
             s.need(pick(s, "File", "Move to bin", settle=0), "the row is pressed", sorted(targets(s))[:40])
             what, called = ("shared by itself", file) if fid == mine else ("in a shared folder", together)
-            after, stays, seen = on_screen(s, f"{called}.xlsx\u201d moved to bin", f"card639s-{name}-owners-bin-{'own' if fid == mine else 'folder'}")
+            stays, still, seen = on_screen(s, f"{called}.xlsx\u201d moved to bin", f"card639s-{name}-owners-bin-{'own' if fid == mine else 'folder'}")
             check(f"{name}: {what}: Drive says it went to the bin, and offers no Undo", seen and not seen["undo"] and not seen["over it"], seen)
-            check(f"{name}: {what}: it stays long enough to read (4 s)", stays and stays >= 3.4, f"first seen {after} s after the click, on the screen {stays} s")
+            check(f"{name}: {what}: it stays long enough to read (4 s)", stays and stays >= 3.5, f"{stays} s, of which the page stood still for {still} s at a time")
             check(f"{name}: {what}: what ada shared is said after it", s.wait_for(lambda: "with you" in str(s.snapshot("message_bar")), 5), s.snapshot("message_bar"))
             s.need(s.pg.request.get(f"{s.base}/api/files/{fid}").status != 200, "it is in ada's bin")
 
