@@ -4,7 +4,8 @@
 //! The test keeps its own simple list of what was said about each face and compares only the outcome:
 //! - a face is given by hand (`auto = 0`) to P only when the newest word about it that still stands
 //!   (not undone, and nobody asked to undo it) is "this is P";
-//! - after "not P" a face comes to P again only when somebody says so.
+//! - after "not P" a face comes to P again only when somebody says so;
+//! - a guess carries a "Yes, this is P" only when that is the newest word that still stands.
 //!
 //! It is asked whenever something else than a person's word changed the face: an Undo, the grouping,
 //! an edited photo, an index made again from the decisions file. An Undo that does less than it could
@@ -133,8 +134,9 @@ impl World<'_> {
     fn wrong(&self, f: usize, was: &State, now: &State) -> Option<&'static str> {
         let p = now.person?;
         let mut standing = self.words[f].iter().rev().filter(|w| !w.asked);
-        if now.auto == 0 && (was.person, was.auto, was.ok) != (now.person, now.auto, now.ok) && standing.next().map(|w| w.says) != Some(Says::Is(p)) {
-            return Some("given by hand without a word");
+        let changed = (was.person, was.auto, was.ok) != (now.person, now.auto, now.ok);
+        if (now.auto == 0 || now.ok) && changed && standing.next().map(|w| w.says) != Some(Says::Is(p)) {
+            return Some(if now.auto == 0 { "given by hand without a word" } else { "a Yes without a word" });
         }
         let mut about = self.words[f].iter().rev().filter(|w| !w.asked && matches!(w.says, Says::Is(q) | Says::Not(q) if q == p));
         (was.person != Some(p) && about.next().is_some_and(|w| w.says == Says::Not(p))).then_some("back after a \"not\"")
