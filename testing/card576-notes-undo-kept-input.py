@@ -7,7 +7,8 @@ In SBK_BROWSER (chromium or firefox), each case with a new person and a notebook
  gone    n1 deleted, its Undo doesn't get through, typed in; meanwhile n1 is deleted for good. "Try again": the text
          must still be on the page, and nothing is said to be saved.
  held    a delete doesn't get through, then a rename does: "Try again" must still be there after typing in another
-         note, and one click sends both.
+         note, and both are sent.
+Since card 419 the page also tries again by itself: with the network back it may be faster than the click.
 Args: [CASES comma].  Run by starbase-browser-kit."""
 import json, os, secrets, sys, time
 from pathlib import Path
@@ -62,6 +63,12 @@ def run(case):
             s.click_text("notes:note-delete")
             assert s.wait_for(lambda: notes().get("opHeld"), 20), ("the delete is held", notes())
 
+        def network_back(what):
+            """Whether "Try again" was there until then."""
+            shown = s.wait_for(lambda: "notes:retry" in targets(), 10)
+            pg.unroute(what)
+            return shown
+
         with s.setup():
             oc = s.b.new_context()
             js(oc.request.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers=H))
@@ -86,14 +93,14 @@ def run(case):
                 pg.keyboard.type(w, delay=50)
                 assert s.wait_for(lambda: notes().get("draftChars") == len(w), 15), "typed in the box"
                 s.click_text("notes:add")
-                assert s.wait_for(lambda: notes().get("error"), 20), "the save failed"
+                assert s.wait_for(lambda: notes().get("waiting"), 20), "the save got no answer"
                 nid = next(n["id"] for n in notes()["notes"] if n["text"] == w)
                 delete(nid)
                 s.click_text("message:undo")
                 card(nid)
                 type_more(nid, " more")
                 assert stored() == start, "nothing on the server"
-                pg.unroute("**/api/notes/**")
+                there = network_back("**/api/notes/**")
             elif case == "gone":
                 pg.route("**/items/n1/restore*", lambda x: x.abort())
                 open_note("n1")
@@ -104,7 +111,7 @@ def run(case):
                 type_more("n1", " " + w)
                 assert w in json.dumps(notes()["notes"]), "typed after the Undo"
                 js(rq.post(f"{s.base}/api/notes/{B}/items/n1/forget"))
-                pg.unroute("**/items/n1/restore*")
+                there = network_back("**/items/n1/restore*")
             else:
                 pg.route("**/items/n1/bin", lambda x: x.abort())
                 delete("n1")
@@ -118,14 +125,14 @@ def run(case):
                 type_more("n2", " " + w)
                 time.sleep(2)
                 assert stored() == start, "nothing on the server"
-                pg.unroute("**/items/n1/bin")
+                there = network_back("**/items/n1/bin")
             s.shot(f"{BR}-{case}-before")
 
-        there = s.wait_for(lambda: "notes:retry" in targets(), 10)
         rec("Try again is there", there, notes())
         if not there:
             return
-        s.click_text("notes:retry")
+        if at := targets().get("notes:retry"):
+            pg.mouse.click(at[0], at[1])
         if case == "undone":
             want = {**start, nid: ("active", w + " more")}
             rec("the note is on the server with all its text", s.wait_for(lambda: stored() == want, 25), (stored(), notes().get("error")))

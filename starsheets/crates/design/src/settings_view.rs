@@ -153,6 +153,9 @@ pub const KEYS: &[(&str, &str)] = &[
     (DOCS_FLAGS_KEY, "docs.flags"),
     // Card 626: Docs' last used special characters.
     ("stardocs.recentCharacters", "docs.recent_characters"),
+    // Card 625: its last used emoji, and the skin tone chosen for them ("0" to "5").
+    ("stardocs.recentEmoji", "docs.recent_emoji"),
+    ("stardocs.emojiTone", "docs.emoji_tone"),
     // Slice 7a: Sheets' default formats (the JSON Settings > This spreadsheet has always written);
     // James (10 Dec): the account's apply to new sheets only, see `formats_read`.
     (FORMATS_KEY, "sheets.formats"),
