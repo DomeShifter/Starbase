@@ -252,9 +252,6 @@ impl Store for FakeServer {
     fn open(&self, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
-        Ok(())
-    }
     fn pick_files(&self, got: crate::store::GotFile) {
         *self.picker.borrow_mut() = Some(got);
         self.picks_one.set(false);
