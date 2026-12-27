@@ -322,6 +322,7 @@ impl eframe::App for WebShell {
         let dark = crate::theme::drive_dark();
         self.app.ui.dark = dark;
         crate::theme::sync_dark(ctx, dark);
+        self.files.keep_one_sheet(&mut self.app, ctx);
         self.files.logic(&mut self.app, ctx);
         // External content (IMAGE pictures): blocked in spreadsheets that aren't this person's own.
         if let Some(d) = self.app.session.active() {
@@ -332,6 +333,7 @@ impl eframe::App for WebShell {
         }
         // Live editing: send this tab's changes, apply everyone else's (live.rs).
         self.live.logic(&mut self.app, &mut self.notes, ctx, &self.files);
+        self.files.one_sheet.note(&self.app.session);
         self.share.logic(&self.app, ctx, &self.files);
         self.copyto.logic(&self.app, ctx, &self.files);
         take_menu_paste(&mut self.app);

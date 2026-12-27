@@ -7,6 +7,7 @@ use egui::{Align, Button, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, ve
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 use starbase_design::menus;
+use starbase_design::saved::{Info, Kind, LastSave};
 
 use crate::{house, icons, theme};
 
@@ -759,7 +760,7 @@ impl Shell {
             self.set_compact(!self.compact);
         }
         // File › Rename: the name stands above the menus, so they show again.
-        if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(RENAME_REQUEST))).is_some() && !views_only(&ctx) {
+        if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(RENAME_REQUEST))).is_some() && can_rename(save_info(&ctx, false).kind) {
             if self.compact {
                 self.set_compact(false);
             }
@@ -1194,7 +1195,6 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let dirty = app.session.active().is_some_and(|d| d.is_dirty());
     let look = theme::look();
     let info = save_info(ui.ctx(), dirty);
-    let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
     let share = share_button(ui.ctx());
     #[cfg(target_arch = "wasm32")]
     let me = crate::account::header_me(ui.ctx()).map(|(m, pic)| (m.name, m.username, m.colour, pic, m.owner));
@@ -1229,7 +1229,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
     let out = starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
         starbase_design::header::Part::Name(room) => {
-            rename_box(app, ui, &name, title_draft, room, !viewer);
+            rename_box(app, ui, &name, title_draft, room, can_rename(info.kind));
             None
         }
         starbase_design::header::Part::Menu(i) => {
@@ -1256,7 +1256,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     if out.place {
         crate::placemove::click();
     }
-    crate::placemove::ui(ui.ctx(), info.kind == starbase_savestate::SaveKind::Saved);
+    crate::placemove::ui(ui.ctx(), matches!(info.kind, Kind::Saved | Kind::New));
     #[cfg(target_arch = "wasm32")]
     crate::account::header_done(ui.ctx(), &out.account);
     if let Some(slug) = out.switch {
@@ -1272,7 +1272,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     house::target(ui.ctx(), "chrome:title-menus", ui.min_rect());
     ui.ctx().data_mut(|m| {
         m.insert_temp(egui::Id::unique("starbase_bar_state"), (info.kind.word(), ""));
-        m.insert_temp(egui::Id::unique(HEADER_STATE), (out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
+        m.insert_temp(egui::Id::unique(HEADER_STATE), (out.chip.clone(), out.more.clone(), out.menus_shown, MENUS.len(), out.gap));
     });
     if out.history && info.history {
         ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "versions".to_string()));
@@ -1289,7 +1289,19 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
 /// Whether this person may only look at (or comment on) the open file. Not `read_only`: that is also on while
 /// the owner's own file loads.
 fn views_only(ctx: &egui::Context) -> bool {
-    save_info(ctx, false).kind == starbase_savestate::SaveKind::ViewOnly
+    save_info(ctx, false).kind == Kind::ViewOnly
+}
+
+/// Whether Rename and Move to bin can do anything: not for somebody who may not change the file, nor for a file that
+/// can't be found any more. Saving that waits (offline, signed out, a problem) takes nothing away from its owner.
+fn can_rename(kind: Kind) -> bool {
+    !matches!(kind, Kind::ViewOnly | Kind::CommentOnly | Kind::Refused | Kind::Gone)
+}
+
+/// Why a row is grey, where its sentence alone would leave somebody guessing.
+fn why_grey(ctx: &egui::Context, id: &str) -> Option<&'static str> {
+    (matches!(id, RENAME | "panel:bin") && save_info(ctx, false).kind == Kind::Gone)
+        .then_some("Not now: this file can't be found where it was. It is in the Bin, it was moved, or it isn't shared with you any more.")
 }
 
 /// The header's Share button, which File › Share follows: greyed, never hidden, for viewers and commenters
@@ -1323,8 +1335,12 @@ pub enum SaveState {
     Connecting,
     /// Live editing: not connected, with changes waiting to be sent.
     Offline,
-    /// Not saved, or no access any more.
+    /// The same, because the person is signed out.
+    SignedOut,
+    /// The server couldn't save it.
     Problem,
+    /// Live editing: in the Bin, or not shared with this person any more.
+    Gone,
     /// The file is being read and calculated: nothing is written, so the bar must not say
     /// "Saving…" (a slow sheet showed it for 6 s on every open).
     Opening,
@@ -1385,37 +1401,45 @@ pub fn save_status(ctx: &egui::Context, dirty: bool) -> SaveStatus {
     set.unwrap_or_else(|| if dirty { SaveStatus::new(SaveState::Problem, "Not saved") } else { SaveStatus::new(SaveState::Saved, "Saved") })
 }
 
-/// What the save-state icon shows: the [`SaveStatus`] with when and who (files.rs, native.rs).
-pub fn save_info(ctx: &egui::Context, dirty: bool) -> starbase_savestate::SaveInfo {
-    use starbase_savestate::{SaveInfo, SaveKind};
-    let get = |key: &str| ctx.data(|m| m.get_temp::<String>(egui::Id::unique(key))).unwrap_or_default();
+/// The facts for the text beside the name: the [`SaveStatus`] with when and who (files.rs, native.rs).
+pub fn save_info(ctx: &egui::Context, dirty: bool) -> Info {
     let set = ctx.data(|m| m.get_temp::<SaveStatus>(egui::Id::unique(SAVE_STATUS)));
+    let last = ctx.data(|m| m.get_temp::<Option<LastSave>>(egui::Id::unique(LAST_SAVE))).flatten();
     let local = set.as_ref().is_some_and(|s| s.text.contains("this computer"));
-    let (kind, detail) = match set {
-        None if dirty => (SaveKind::Unsaved, String::new()),
-        None => (SaveKind::Saved, String::new()),
+    let mut info = Info { last, local, history: !local, ..Info::default() };
+    info.kind = match set {
+        None if dirty => Kind::Unsaved,
+        None => Kind::New,
         Some(s) => match s.state {
-            SaveState::Saved => (SaveKind::Saved, get("starsheets_last_edit")),
-            SaveState::Saving => (SaveKind::Saving, String::new()),
+            SaveState::Saved => Kind::Saved,
+            SaveState::Saving => Kind::Saving,
             // Inside a shared drive the line says why ("View only: you are a Viewer in Team").
-            SaveState::ViewOnly => match starbase_design::drive_reason::why_line(&s.text) {
-                Some(why) => (SaveKind::ViewOnly, why),
-                None => (SaveKind::ViewOnly, get("starsheets_last_edit")),
-            },
+            SaveState::ViewOnly => {
+                info.why = starbase_design::drive_reason::why_line(&s.text).unwrap_or_default();
+                Kind::ViewOnly
+            }
             // Nothing waiting to be sent: the file on the server is up to date while the live
             // link (re)connects, so the chip says Saved (as Docs does), not Offline.
-            SaveState::Connecting => (SaveKind::Saved, get("starsheets_last_edit")),
-            SaveState::Offline => (SaveKind::Offline, String::new()),
-            SaveState::Opening => (SaveKind::Opening, String::new()),
-            SaveState::Problem => (SaveKind::Problem, s.text.trim_start_matches("Not saved").trim_start_matches(':').trim().to_string()),
+            SaveState::Connecting => Kind::Saved,
+            SaveState::Offline => {
+                info.keeping = Some(starbase_design::unsent::Keeping::Nothing);
+                Kind::Offline
+            }
+            SaveState::SignedOut => Kind::SignedOut,
+            SaveState::Opening => Kind::Opening,
+            SaveState::Gone => Kind::Gone,
+            SaveState::Problem => {
+                info.said = starbase_design::saved::plain(&s.text).to_string();
+                Kind::Problem
+            }
         },
     };
-    let when = Some(get(SAVE_WHEN)).filter(|w| !w.is_empty());
-    SaveInfo { kind, when, version: None, detail, local, history: !local }
+    info.history &= info.kind != Kind::New;
+    info
 }
 
-/// The egui memory key holding when the file was last saved, in words.
-pub const SAVE_WHEN: &str = "starsheets_save_when";
+/// The egui memory key holding the file's last save (`Option<LastSave>`).
+pub const LAST_SAVE: &str = "starsheets_last_save";
 
 /// The Material Symbols icon Sheets shows beside a menu item (docs/sheets-menus.md).
 pub const MENU_ICONS: &[(&str, &str)] = &[
@@ -1972,8 +1996,7 @@ pub fn run_found(app: &mut SheetApp, ctx: &egui::Context, e: &Entry) {
 pub fn entry_enabled(app: &SheetApp, ctx: &egui::Context, id: &str) -> bool {
     match id {
         SHARE => return share_button(ctx).is_some_and(|b| b.enabled),
-        // The server refuses a viewer both.
-        RENAME | "panel:bin" => return !views_only(ctx),
+        RENAME | "panel:bin" => return can_rename(save_info(ctx, false).kind),
         _ => {}
     }
     if let Some(on) = crate::menuactions::enabled(&app.session, id) {
@@ -2048,7 +2071,7 @@ fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, pa
                     ui.add_sized([width, 32.0], row)
                 });
                 let r = r.inner;
-                let r = crate::menu_help::hover(r, &format!("{path} › {label}"), menus);
+                let r = crate::menu_help::hover(r, &format!("{path} › {label}"), why_grey(ui.ctx(), id), menus);
                 house::target(ui.ctx(), &text, r.rect);
                 if r.clicked() {
                     let p = match item {

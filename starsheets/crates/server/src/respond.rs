@@ -17,8 +17,13 @@ const WRONG_WAIT: Duration = Duration::from_millis(10);
 /// JSON text with every non-ASCII character escaped, so it can go in an HTTP header
 /// (what Python's json.dumps does by default).
 pub(crate) fn json_ascii(s: &str) -> String {
+    ascii(&serde_json::to_string(s).unwrap_or_default())
+}
+
+/// The same for text that is JSON already.
+pub(crate) fn ascii(json: &str) -> String {
     let mut out = String::new();
-    for c in serde_json::to_string(s).unwrap_or_default().chars() {
+    for c in json.chars() {
         if c.is_ascii() {
             out.push(c);
         } else {

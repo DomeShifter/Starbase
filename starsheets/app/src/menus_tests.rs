@@ -330,6 +330,42 @@ fn an_owner_whose_file_is_still_coming_keeps_the_rows() {
     }
 }
 
+/// A save that waits or failed takes neither from the owner.
+#[test]
+fn rename_and_move_to_bin_are_grey_only_when_they_cannot_work() {
+    let all = [
+        (SaveState::Saved, true),
+        (SaveState::Saving, true),
+        (SaveState::Opening, true),
+        (SaveState::Connecting, true),
+        (SaveState::Offline, true),
+        (SaveState::SignedOut, true),
+        (SaveState::Problem, true),
+        (SaveState::Gone, false),
+        (SaveState::ViewOnly, false),
+    ];
+    for (state, can) in all {
+        let h = on_server(state);
+        for id in ["panel:rename", "panel:bin"] {
+            assert_eq!(shell::entry_enabled(&h.state().0, &h.ctx, id), can, "{state:?} {id}");
+        }
+    }
+}
+
+#[test]
+fn the_grey_rows_of_a_file_that_is_gone_say_why() {
+    for (state, why) in [(SaveState::Saved, false), (SaveState::Gone, true)] {
+        for name in ["Rename", "Move to bin"] {
+            let mut h = on_server(state);
+            open_menu(&mut h, "File");
+            let at = row(&h, name).rect().center();
+            h.event(Event::PointerMoved(at));
+            h.run_steps(60);
+            assert_eq!(h.query_by_label_contains("can't be found where it was").is_some(), why, "{state:?} {name}");
+        }
+    }
+}
+
 #[test]
 fn share_is_grey_while_the_file_cannot_be_shared() {
     let h = on_server(SaveState::Saved);

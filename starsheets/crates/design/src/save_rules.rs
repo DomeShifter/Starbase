@@ -3,9 +3,10 @@
 //! no browser, no clock), so every rule is a table in `save_rules_tests.rs`; each app does the work.
 //!
 //! The rule behind them all (cards 417 and 418): content is saved over the version it was made on
-//! ([`Save::base`]). That version moves only with the page's own saves, never because the file was
-//! read again: a kept save then gets the server's 409, and becomes a conflicted copy instead of
-//! replacing someone's newer work.
+//! ([`Save::base`]). That version moves only with the page's own saves, or when all that is in the newer
+//! file is on the page too (somebody's comments, Docs, card 495), never because the file was read again:
+//! a kept save then gets the server's 409, and becomes a conflicted copy instead of replacing someone's
+//! newer work.
 
 /// The server's word (`{"error": …}`) for a save made on an older version of the file. Its other 409s
 /// (the folder is being moved, no free name) are not conflicts: nobody changed anything then.

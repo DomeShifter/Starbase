@@ -219,8 +219,8 @@ fn beside(menus: egui::Rect, screen: egui::Rect, wanted: f32) -> Option<(egui::R
 /// Shows the sentence for `path` as the hover tip of menu row `r`, greyed or not, beside the open
 /// menus and level with the row, so it never covers a row. `menus` is the box round the row's menu
 /// and the menus it opened from (None: the rows are drawn outside a menu). No sentence: no tip.
-pub fn hover(r: egui::Response, path: &str, menus: Option<egui::Rect>) -> egui::Response {
-    let Some(sentence) = describe(path) else { return r };
+pub fn hover(r: egui::Response, path: &str, why_grey: Option<&'static str>, menus: Option<egui::Rect>) -> egui::Response {
+    let Some(sentence) = why_grey.or_else(|| describe(path)) else { return r };
     if !egui::Tooltip::should_show_tooltip(&r, false) {
         return r;
     }
