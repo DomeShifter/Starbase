@@ -55,7 +55,7 @@ class File:
         self.kind, self.path = APPS[app]
         self.cut = None  # "saves": only what is typed doesn't get through; "all": nothing does
         self.socks = []
-        name = s.unique("plan")
+        name = f"plan{time.time_ns() % 10**12}"
         r = self.ada.post(f"{s.base}/api/new?kind={self.kind}&name={name}&folder={folder}&token=c{time.time_ns()}")
         s.need(r.status == 201, "a new file", r.status)
         self.fid, self.name = r.json()["id"], name
@@ -113,9 +113,10 @@ class File:
 
     def said(self):
         """The words of the message on the page; "" when the page has gone to Drive."""
-        if not self.here():
+        try:
+            seen = [self.s.snapshot(k) for k in ("bar", "message_bar", "message")] if self.here() else []
+        except Exception:  # it goes at this moment
             return ""
-        seen = [self.s.snapshot(k) for k in ("bar", "message_bar", "message")]
         return " ".join(str(b.get("text") if isinstance(b, dict) else b) for b in seen if b)
 
     def type(self, word):
@@ -136,6 +137,8 @@ class File:
 
     def bin(self):
         s = self.s
+        if "menu:File" not in self.targets() or s.snapshot("message"):
+            s.click_text("Close")  # Sheets says it in a window
         s.click_text("menu:File")
         s.wait_for(lambda: self.row(), 6, 0.1)
         s.need(self.row(), f"File has Move to bin in {self.app}", sorted(self.targets())[:60])
