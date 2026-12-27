@@ -11,23 +11,25 @@ use std::sync::Arc;
 
 use crate::filename::{copy_name, display_name, rename_to, stem};
 use crate::notopen::{Absent, NOT_OPEN};
+use crate::shell::{SaveState, SaveStatus};
 use crate::versions::{CURRENT, Req};
 use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
+use starbase_design::saved::{By, LastSave};
 use starbase_design::ui::not_open::{Act, Why};
 use starbase_design::ui::version_client::{self as vc, Listing};
 use wasm_bindgen::JsCast as _;
 
+use crate::onesheet::{self, OneSheet, Save};
+use crate::savepause::SavePause;
 pub(crate) use crate::store::{has_data, xlsx};
 
 /// Asks for the Open dialog, the version list, or another file action (menus set it in egui memory).
 pub const REQUEST: &str = "starsheets_files_request";
 /// The hover text for the status line: where and when the file was saved.
-pub const STATUS_TIP: &str = "starsheets_save_status_tip";
 /// "Last edit was 5 minutes ago (14:05) by Ada", for the save symbol's hover text (to-do 3 row 8).
-pub const LAST_EDIT: &str = "starsheets_last_edit";
 const API: &str = "api/files";
 /// Quiet time after the last change before saving (ms).
 const SAVE_AFTER: f64 = starbase_savestate::SAVE_QUIET_MS;
@@ -41,6 +43,8 @@ struct Link {
     /// Its folder on the server ("" = the top) and when it was last saved (Unix seconds).
     folder: String,
     saved: i64,
+    /// Who made that change.
+    by: By,
 }
 
 enum Reply {
@@ -48,12 +52,17 @@ enum Reply {
         doc: u64,
         sent: Arc<Workbook>,
         link: Link,
+        /// It is a copy of the file that was open: which one, and why there is one.
+        copy: Option<CopyOf>,
     },
     Conflict {
         doc: u64,
         sent: Arc<Workbook>,
-        bytes: Vec<u8>,
+        /// Where the file is now (`None`: the server didn't say).
+        folder: Option<String>,
     },
+    /// An .xlsx copy of what is open was made (its id), to open in this tab; or why not.
+    Copied(Arc<Workbook>, Result<String, String>),
     Failed(String),
     /// The file of the address could not be read.
     NotOpened(Why),
@@ -87,7 +96,7 @@ enum Reply {
         version: String,
         bytes: Vec<u8>,
         folder: String,
-        modified: i64,
+        last: Option<LastSave>,
     },
     /// How the server describes where files are kept, whether sign-in is needed, and who is
     /// signed in ("" with sign-in off).
@@ -98,8 +107,18 @@ enum Reply {
     OpenTab(String),
 }
 
+/// Why what was open went into a copy, and of which file.
+#[derive(Clone)]
+struct CopyOf {
+    name: String,
+    folder: String,
+    /// The file holds one sheet, and there were more.
+    sheets: bool,
+}
+
 #[derive(Default)]
 pub struct Files {
+    pub one_sheet: OneSheet,
     link: Option<Link>,
     inbox: Rc<RefCell<Vec<Reply>>>,
     busy: bool,
@@ -131,6 +150,10 @@ pub struct Files {
     /// Save the open workbook now even with nothing in it (Share on a new, empty spreadsheet:
     /// sharing needs the file on the server, as in Sheets, where it exists from the start).
     save_now: bool,
+    /// The wait after a save that failed, and what ends it early: how often the browser was back online
+    /// and the person signed in again.
+    pause: SavePause,
+    back: (u32, u32),
     /// Who is signed in ("" with sign-in off), once /api/info has answered: the sheet each
     /// person was last on is remembered per file and person.
     user: Option<String>,
@@ -162,6 +185,39 @@ impl Files {
     /// The version (ETag) of the file as it was opened, for live editing's Hello.
     pub fn linked_version(&self) -> Option<String> {
         self.link.as_ref().map(|l| l.version.clone()).filter(|v| !v.is_empty())
+    }
+
+    /// Card 667: nothing adds a sheet to a .csv or .tsv; a message offers an .xlsx copy instead. Before anything
+    /// is saved or sent.
+    pub fn keep_one_sheet(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
+        let file = self.link.as_ref().map(|l| (l.doc, l.name.as_str()));
+        if self.one_sheet.take_back(&mut app.session, file) {
+            app.after_engine();
+            let words = onesheet::words(file.map_or("", |(_, name)| name));
+            starbase_design::ui::message_bar::say(ctx, onesheet::BAR, &words, Some(onesheet::COPY));
+        }
+        if starbase_design::ui::message_bar::take_action(ctx, onesheet::BAR) {
+            let folder = self.link.as_ref().map(|l| l.folder.clone());
+            self.make_copy(app, ctx, folder);
+        }
+    }
+
+    /// File › Make a copy: what is open, with everything typed, as a new .xlsx that then opens here. `folder`:
+    /// beside the file.
+    fn make_copy(&self, app: &SheetApp, ctx: &egui::Context, folder: Option<String>) {
+        let Some(d) = app.session.active() else { return };
+        let sent = d.wb.clone();
+        let Ok(bytes) = xlsx(&sent, "copy.xlsx") else { return };
+        // Named with its ending: a title like "Sales.csv" would make it a .csv.
+        let name = format!("Copy of {}.xlsx", d.title);
+        // A copy of a spreadsheet whose web content is blocked stays blocked (external.rs).
+        let outside = if crate::external::allowed() { "" } else { "&imported=1" };
+        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let made = post_beside(&name, bytes, folder.as_deref(), "", outside).await;
+            inbox.borrow_mut().push(Reply::Copied(sent, made.map(|v| v["id"].as_str().unwrap_or("").to_string())));
+            ctx.request_repaint();
+        });
     }
 
     pub fn logic(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
@@ -254,6 +310,7 @@ impl Files {
         }
         if ctx.data_mut(|m| m.remove_temp::<()>(egui::Id::unique(SAVE_NOW))).is_some() {
             self.save_now = true;
+            self.pause.typed();
         }
         self.autosave(app, ctx);
         self.rename_if_needed(app, ctx);
@@ -270,16 +327,22 @@ impl Files {
             && let Some(at) = l.saved_at
         {
             link.saved = at;
+            link.by = match l.saved_by.as_ref().map(|e| e.by.as_str()) {
+                Some("you") => By::You,
+                None | Some("" | "someone") => By::Unknown,
+                Some(name) => By::Name(name.into()),
+            };
         }
-        let last_edit = live.as_ref().and_then(|l| l.last_edit.clone()).map(|e| format!("Last edit by {}", e.by)).unwrap_or_default();
-        let when = self
-            .link
-            .as_ref()
-            .filter(|l| app.session.active().is_some_and(|d| d.uid == l.doc) && l.saved > 0)
-            .map(|l| ago(l.saved))
-            .unwrap_or_default();
+        let last =
+            self.link.as_ref().filter(|l| app.session.active().is_some_and(|d| d.uid == l.doc)).and_then(|l| LastSave::new(l.saved, l.by.clone()));
         let status = match live {
             Some(l) => Some(l.status),
+            None if self.absent.is_none() && unsaved && crate::account::signed_out() => {
+                Some(SaveStatus::new(SaveState::SignedOut, "Not saved: signed out"))
+            }
+            None if self.absent.is_none() && unsaved && self.error.as_deref().is_some_and(|e| e == NO_SERVER || e == TIMED_OUT) => {
+                Some(SaveStatus::new(SaveState::Offline, "Not saved: offline"))
+            }
             None => self.absent.as_ref().and_then(Absent::status).or_else(|| {
                 crate::shell::file_status(
                     !self.status.is_empty(),
@@ -289,12 +352,9 @@ impl Files {
                 )
             }),
         };
-        let tip = self.status_tip(app, unsaved);
         crate::shell::set_save_status(ctx, status);
         ctx.data_mut(|m| {
-            m.insert_temp(egui::Id::unique(STATUS_TIP), tip);
-            m.insert_temp(egui::Id::unique(LAST_EDIT), last_edit);
-            m.insert_temp(egui::Id::unique(crate::shell::SAVE_WHEN), when);
+            m.insert_temp(egui::Id::unique(crate::shell::LAST_SAVE), last);
         });
     }
 
@@ -429,23 +489,7 @@ impl Files {
                 }
             }
             "copy" => {
-                let Some(d) = app.session.active() else { return };
-                let Ok(bytes) = xlsx(&d.wb, "copy.xlsx") else { return };
-                let name = format!("Copy of {}", d.title);
-                // A copy of a spreadsheet whose web content is blocked stays blocked (external.rs).
-                let outside = if crate::external::allowed() { "" } else { "&imported=1" };
-                send(
-                    Method::Post,
-                    format!("{API}?name={}{outside}", enc(&name)),
-                    Some(bytes),
-                    None,
-                    self.inbox.clone(),
-                    ctx.clone(),
-                    |_, _, body| {
-                        let v: Json = serde_json::from_slice(&body).unwrap_or_default();
-                        Reply::Navigate(v["id"].as_str().unwrap_or("").to_string())
-                    },
-                );
+                self.make_copy(app, ctx, None);
             }
             "details" => self.details = true,
             "bin" => {
@@ -469,33 +513,47 @@ impl Files {
 
     fn handle(&mut self, app: &mut SheetApp, ctx: &egui::Context, r: Reply) {
         match r {
-            Reply::Saved { doc, sent, link } => {
+            Reply::Copied(sent, made) => match made {
+                Ok(id) => {
+                    // What was typed since is not in the copy: then the browser asks before the page goes.
+                    if app.session.active().is_some_and(|d| Arc::ptr_eq(&d.wb, &sent)) {
+                        set_unsaved_flag(false);
+                    }
+                    go_to(&id);
+                }
+                Err(why) => crate::arrived::say(app, "No copy was made", format!("The copy couldn't be made: {why}"), None),
+            },
+            Reply::Saved { doc, sent, link, copy } => {
                 self.busy = false;
                 self.error = None;
+                self.pause.over();
                 if let Some(d) = app.session.active_mut().filter(|d| d.uid == doc) {
                     d.saved = sent;
                     d.title = stem(&link.name);
                     // An imported file keeps its own name only until it is on the server.
                     d.path = None;
                 }
+                if let Some(of) = copy {
+                    // Said once it is there, by the name and place it got.
+                    let beside = link.folder == of.folder;
+                    let text = if of.sheets {
+                        onesheet::copied(&of.name, &link.name, beside)
+                    } else {
+                        let place = if beside { "next to it" } else { "in your own files" };
+                        format!(
+                            "Your latest changes couldn't be added to the file, because it was saved by someone else (or by Starbase after it restarted) since this tab last had it. Nothing is lost: your changes were saved as \"{}\", {place}.",
+                            link.name
+                        )
+                    };
+                    app.message = Some(("Saved as a copy".into(), text));
+                }
                 set_query_file(&link.id);
                 self.link = Some(link);
             }
-            Reply::Conflict { doc, sent, bytes } => {
-                // Someone saved this file elsewhere since we opened it: keep both.
-                // No date in the name: the server adds " (2)" if this name is taken too.
-                let name = copy_name(self.link.as_ref().map(|l| l.name.as_str()));
-                app.message = Some((
-                    "Saved as a copy".into(),
-                    format!(
-                        "Your latest changes couldn't be added to the file, because it was saved by someone else (or by Starbase after it restarted) since this tab last had it. Nothing is lost: your changes were saved as \"{name}\", next to it."
-                    ),
-                ));
-                self.link = None;
-                post_new(doc, sent, bytes, name, &self.new_folder, self.inbox.clone(), ctx.clone());
-            }
+            // Someone saved this file elsewhere since we opened it: keep both.
+            Reply::Conflict { doc, sent, folder } => self.save_copy(ctx, doc, sent, folder, false),
             Reply::Failed(e) if e == "please sign in" => {
-                self.busy = false;
+                self.save_failed();
                 self.status.clear();
                 crate::account::ask_sign_in();
             }
@@ -514,7 +572,7 @@ impl Files {
                 self.not_opened(why);
             }
             Reply::Failed(e) => {
-                self.busy = false;
+                self.save_failed();
                 self.status.clear();
                 self.renaming = false;
                 if self.browser.open && !e.is_empty() {
@@ -580,7 +638,7 @@ impl Files {
                     }
                 }
             }
-            Reply::Opened { id, name, version, bytes, folder, modified } => {
+            Reply::Opened { id, name, version, bytes, folder, last } => {
                 self.busy = false;
                 self.status.clear();
                 let old = app.session.active().filter(|d| !d.is_dirty()).map(|d| d.uid);
@@ -600,7 +658,8 @@ impl Files {
                             d.path = None;
                             d.saved = d.wb.clone();
                         }
-                        self.link = Some(Link { doc, id, name, version, folder, saved: modified });
+                        let (saved, by) = last_save(last);
+                        self.link = Some(Link { doc, id, name, version, folder, saved, by });
                         self.absent = None;
                         app.session.read_only = false;
                         self.restore = Some(doc);
@@ -649,19 +708,53 @@ impl Files {
             match gridcraft_engine::io::open_bytes(&name, &bytes).and_then(|(wb, _)| gridcraft_engine::io::save_bytes(&wb, "import.xlsx")) {
                 Ok(xlsx) => send(
                     Method::Post,
-                    format!("{API}?name={}&imported=1", enc(&stem(&name))),
+                    format!("{API}?name={}.xlsx&imported=1", enc(&stem(&name))),
                     Some(xlsx),
                     None,
                     self.inbox.clone(),
                     ctx.clone(),
-                    |_, _, body| {
+                    |status, _, body| {
                         let v: Json = serde_json::from_slice(&body).unwrap_or_default();
-                        Reply::OpenTab(v["id"].as_str().unwrap_or("").to_string())
+                        match onesheet::made(status, &v) {
+                            Ok(()) => Reply::OpenTab(v["id"].as_str().unwrap_or("").to_string()),
+                            Err(why) => Reply::Failed(why),
+                        }
                     },
                 ),
                 // A file that needs a password (or can't be read here): GridCraft's own open asks.
                 Err(_) => inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((name, bytes)),
             }
+        }
+    }
+
+    /// What is open goes into a new .xlsx beside its file (`folder`: where the server says that is now), and is
+    /// that file's from then on. An .xlsx also of a .csv, so that everything in it is kept, as the server's own
+    /// copies are. Until it is there the page stays with the file it has, unsaved, and tries again.
+    fn save_copy(&mut self, ctx: &egui::Context, doc: u64, sent: Arc<Workbook>, folder: Option<String>, sheets: bool) {
+        let bytes = match xlsx(&sent, "copy.xlsx") {
+            Ok(b) => b,
+            Err(e) => {
+                self.save_failed();
+                self.error = Some(e);
+                return;
+            }
+        };
+        self.busy = true;
+        let of = self.link.as_ref().filter(|l| l.doc == doc);
+        // No date in the name: the server adds " (2)" if this name is taken too.
+        let name = match of {
+            Some(l) if sheets => onesheet::copy_name(&l.name),
+            _ => copy_name(of.map(|l| l.name.as_str())),
+        };
+        let folder = folder.or(of.map(|l| l.folder.clone())).unwrap_or_else(|| self.new_folder.clone());
+        let copy = CopyOf { name: of.map_or(String::new(), |l| l.name.clone()), folder: folder.clone(), sheets };
+        post_new(doc, sent, bytes, name, &folder, &self.new_folder, Some(copy), self.inbox.clone(), ctx.clone());
+    }
+
+    /// A request failed. If it was a save, the next one waits.
+    fn save_failed(&mut self) {
+        if std::mem::take(&mut self.busy) {
+            self.pause.failed(gridcraft_ui_egui::monotonic_ms());
         }
     }
 
@@ -693,6 +786,7 @@ impl Files {
         if self.seen != Some(key) {
             self.seen = Some(key);
             self.changed_at = now;
+            self.pause.typed();
         }
         let linked = self.link.as_ref().is_some_and(|l| l.doc == d.uid);
         let now_wanted = self.save_now && !linked;
@@ -709,13 +803,34 @@ impl Files {
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
             return;
         }
+        // The last save failed: not again at once (card 667), unless the tab closes or what stood in its way is gone.
+        let woken = ctx.clone();
+        let back = (starbase_design::saved::times_back_online(move || woken.request_repaint()), crate::account::came_back());
+        if std::mem::replace(&mut self.back, back) != back {
+            self.pause.over();
+        }
+        let left = self.pause.left(now);
+        if left > 0.0 && !closing {
+            if crate::account::signed_out() {
+                crate::account::wait_for_sign_in();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(left as u64 + 1));
+            return;
+        }
         let sent = d.wb.clone();
         let doc = d.uid;
         let title = display_name(d);
-        let bytes = match xlsx(&sent, "book.xlsx") {
-            Ok(b) => b,
+        let file = self.link.as_ref().filter(|l| l.doc == doc).map(|l| l.name.clone());
+        let bytes = match onesheet::save_as(d, file.as_deref()) {
+            Ok(Save::File(b)) => b,
+            // More sheets than the file can hold, whatever made them: never as text into it.
+            Ok(Save::Copy) => {
+                self.save_copy(ctx, doc, sent, None, true);
+                return;
+            }
+            // Its format can't be written: nothing is sent, the changes stay here, and the page says so.
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(e);
                 return;
             }
         };
@@ -729,18 +844,20 @@ impl Files {
             }
             Some(l) => {
                 let inbox = self.inbox.clone();
-                let (sent2, bytes2) = (sent.clone(), bytes.clone());
+                let sent2 = sent.clone();
                 send(Method::Put, format!("{API}/{}", l.id), Some(bytes), Some(l.version.clone()), inbox, ctx.clone(), move |status, _, body| {
-                    if status == 409 {
-                        return Reply::Conflict { doc, sent: sent2, bytes: bytes2 };
-                    }
                     let v: Json = serde_json::from_slice(&body).unwrap_or_default();
+                    if status == 409 {
+                        return Reply::Conflict { doc, sent: sent2, folder: v["folder"].as_str().map(str::to_string) };
+                    }
                     let name = v["name"].as_str().map_or(l.name.clone(), str::to_string);
                     let folder = v["folder"].as_str().map_or(l.folder.clone(), str::to_string);
+                    let (saved, by) = last_save(LastSave::from_answer(&v));
                     Reply::Saved {
                         doc,
                         sent: sent2,
-                        link: Link { version: v["version"].as_str().unwrap_or("").to_string(), name, folder, saved: now_unix(), ..l },
+                        link: Link { version: v["version"].as_str().unwrap_or("").to_string(), name, folder, saved, by, ..l },
+                        copy: None,
                     }
                 });
             }
@@ -756,7 +873,7 @@ impl Files {
                         (sent, bytes)
                     }
                 };
-                post_new(doc, sent, bytes, title, &self.new_folder, self.inbox.clone(), ctx.clone());
+                post_new(doc, sent, bytes, title, &self.new_folder, &self.new_folder, None, self.inbox.clone(), ctx.clone());
             }
         }
     }
@@ -1071,7 +1188,7 @@ impl Files {
             Some(l) => {
                 let mut parts = vec![place];
                 parts.extend(l.folder.split('/').filter(|p| !p.is_empty()).map(str::to_string));
-                (parts.join(" › "), format!("{} ({})", date_text(l.saved), ago(l.saved)))
+                (parts.join(" › "), saved_text(l.saved))
             }
             None => ("Not saved yet".to_string(), "Not saved yet".to_string()),
         };
@@ -1115,27 +1232,6 @@ impl Files {
         });
         if close || done {
             self.details = false;
-        }
-    }
-
-    /// "Saved to the NAS › Work › Budget.xlsx · 2 minutes ago (14:05)".
-    fn status_tip(&self, app: &SheetApp, unsaved: bool) -> String {
-        let place = if self.location.is_empty() { "the server" } else { &self.location };
-        let linked = self.link.as_ref().filter(|l| app.session.active().is_some_and(|d| d.uid == l.doc));
-        let path = |l: &Link| {
-            let mut parts = vec![place.to_string()];
-            parts.extend(l.folder.split('/').filter(|p| !p.is_empty()).map(str::to_string));
-            parts.push(l.name.clone());
-            parts.join(" › ")
-        };
-        if let Some(e) = &self.error {
-            return format!("Not saved: {e}\nIt will try again with your next change.");
-        }
-        match (linked, unsaved) {
-            (Some(l), true) => format!("Saving your latest changes to {}…\nLast saved {}.", path(l), ago(l.saved)),
-            (Some(l), false) => format!("All changes saved to {}\nLast saved {}.\nClick for version history.", path(l), ago(l.saved)),
-            (None, true) => format!("Saving to {place}…"),
-            (None, false) => "Not saved yet: a new spreadsheet saves itself as soon as you type in it.".to_string(),
         }
     }
 
@@ -1246,23 +1342,14 @@ fn now_unix() -> i64 {
     (js_sys::Date::now() / 1000.0) as i64
 }
 
-/// "just now", "5 minutes ago", "3 hours ago", then the date, with the time in brackets.
-fn ago(unix: i64) -> String {
+/// For File › Details: "12 Dec 2026, 14:05 (5 min ago)", without the brackets from a day on.
+fn saved_text(unix: i64) -> String {
     if unix <= 0 {
         return "at an unknown time".into();
     }
-    let s = (now_unix() - unix).max(0);
-    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(unix as f64 * 1000.0));
-    let time = format!("{:02}:{:02}", d.get_hours(), d.get_minutes());
-    let when = match s {
-        0..=44 => "just now".to_string(),
-        45..=89 => "a minute ago".to_string(),
-        90..=3599 => format!("{} minutes ago", (s + 30) / 60),
-        3600..=5399 => "an hour ago".to_string(),
-        5400..=86_399 => format!("{} hours ago", (s + 1800) / 3600),
-        _ => return format!("on {}", date_text(unix)),
-    };
-    format!("{when} ({time})")
+    let now = now_unix();
+    let text = date_text(unix);
+    if now - unix < 86_400 { format!("{text} ({})", starbase_design::saved::ago(unix, now, 0)) } else { text }
 }
 
 pub(crate) fn date_text(unix: i64) -> String {
@@ -1435,6 +1522,8 @@ pub(crate) async fn fetch(
 }
 
 /// What a request that ran out of time fails with (see [`fetch_with_timeout`]).
+/// What [`fetch`] says when nothing answers.
+const NO_SERVER: &str = "the file server can't be reached";
 pub(crate) const TIMED_OUT: &str = "the file server did not answer in time";
 
 /// [`fetch`] that gives up after `timeout_ms` (the request is aborted and fails with [`TIMED_OUT`]),
@@ -1540,21 +1629,59 @@ async fn fetch_send(
     }
     init.set_headers(&headers);
     let req = web_sys::Request::new_with_str_and_init(url, init).map_err(js)?;
-    let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req))
-        .await
-        .map_err(|_| "the file server can't be reached".to_string())?
-        .dyn_into()
-        .map_err(js)?;
+    let resp: web_sys::Response =
+        wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req)).await.map_err(|_| NO_SERVER.to_string())?.dyn_into().map_err(js)?;
     let buf = wasm_bindgen_futures::JsFuture::from(resp.array_buffer().map_err(js)?).await.map_err(js)?;
     Ok((resp.status(), resp.headers(), js_sys::Uint8Array::new(&buf).to_vec()))
 }
 
-fn post_new(doc: u64, sent: Arc<Workbook>, bytes: Vec<u8>, name: String, folder: &str, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context) {
-    send(Method::Post, format!("{API}?name={}&folder={}", enc(&name), enc(folder)), Some(bytes), None, inbox, ctx, move |_, _, body| {
-        let v: Json = serde_json::from_slice(&body).unwrap_or_default();
-        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-        Reply::Saved { doc, sent, link: Link { doc, id: s("id"), name: s("name"), version: s("version"), folder: s("folder"), saved: now_unix() } }
+/// Makes a new file called `name` in `folder`; where this person may not add files there (or it is gone), in
+/// `own`. The server's answer, or in words why there is none.
+async fn post_beside(name: &str, bytes: Vec<u8>, folder: Option<&str>, own: &str, more: &str) -> Result<Json, String> {
+    let post = async |folder: &str, bytes| {
+        let (status, _, body) = fetch(Method::Post, &format!("{API}?name={}&folder={}{more}", enc(name), enc(folder)), Some(bytes), None).await?;
+        Ok::<_, String>((status, serde_json::from_slice::<Json>(&body).unwrap_or_default()))
+    };
+    let first = folder.unwrap_or(own);
+    let (mut status, mut v) = post(first, bytes.clone()).await?;
+    if matches!(status, 403 | 404) && first != own {
+        (status, v) = post(own, bytes).await?;
+    }
+    onesheet::made(status, &v).map(|()| v)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn post_new(
+    doc: u64,
+    sent: Arc<Workbook>,
+    bytes: Vec<u8>,
+    name: String,
+    folder: &str,
+    own: &str,
+    copy: Option<CopyOf>,
+    inbox: Rc<RefCell<Vec<Reply>>>,
+    ctx: egui::Context,
+) {
+    let (folder, own) = (folder.to_string(), own.to_string());
+    wasm_bindgen_futures::spawn_local(async move {
+        // With its ending: the server would take that of a name like "Sales.csv" for the file's own.
+        let reply = match post_beside(&format!("{name}.xlsx"), bytes, Some(&folder), &own, "").await {
+            Ok(v) => {
+                let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                let (saved, by) = last_save(LastSave::from_answer(&v));
+                let link = Link { doc, id: s("id"), name: s("name"), version: s("version"), folder: s("folder"), saved, by };
+                Reply::Saved { doc, sent, link, copy }
+            }
+            Err(e) => Reply::Failed(e),
+        };
+        inbox.borrow_mut().push(reply);
+        ctx.request_repaint();
     });
+}
+
+/// A [`Link`]'s two fields (0: the server didn't say).
+fn last_save(last: Option<LastSave>) -> (i64, By) {
+    last.map_or((0, By::Unknown), |l| (l.at, l.by))
 }
 
 /// Reads the file of the address. Only its own answer says anything about it (card 647).
@@ -1566,8 +1693,8 @@ fn get_file(id: String, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context) {
                 let name = words("X-File-Name").unwrap_or_else(|| "file.xlsx".into());
                 let version = headers.get("ETag").ok().flatten().unwrap_or_default();
                 let folder = words("X-Folder").unwrap_or_default();
-                let modified = headers.get("X-Modified").ok().flatten().and_then(|n| n.parse().ok()).unwrap_or(0);
-                Reply::Opened { id, name, version, bytes, folder, modified }
+                let last = LastSave::from_header(headers.get(starbase_design::saved::HEADER).ok().flatten().as_deref());
+                Reply::Opened { id, name, version, bytes, folder, last }
             }
             Ok((401, ..)) => Reply::SignedOut,
             // Not this page's person was refused: somebody else signed in meanwhile (card 424).
