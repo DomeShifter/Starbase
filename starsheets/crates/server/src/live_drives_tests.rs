@@ -9,27 +9,27 @@ use crate::live::tests::{Tab, edit, join_as, next_but_saved as next};
 use crate::tests::{cookie_of, owned, post, send};
 use starsheets_sync::ToClient;
 
-async fn account(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
+pub(crate) async fn account(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
     let made = post(app, ip, "/api/users", boss, json!({"username": name, "name": name, "password": format!("{name}password1")})).await;
     assert_eq!(made.status, 200, "make {name}: {}", made.json);
     cookie_of(&post(app, ip, "/api/login", "", json!({"username": name, "password": format!("{name}password1")})).await)
 }
 
-async fn set(app: &Shared, ip: &str, id: &str, who: &str, members: Value) {
+pub(crate) async fn set(app: &Shared, ip: &str, id: &str, who: &str, members: Value) {
     let version = send(app, ip, "GET", &format!("/api/drives/{id}"), who, &[], vec![]).await.json["version"].clone();
     let body = serde_json::to_vec(&json!({"members": members, "version": version})).unwrap();
     let r = send(app, ip, "PUT", &format!("/api/drives/{id}/members"), who, &[], body).await;
     assert_eq!(r.status, 200, "members: {}", r.json);
 }
 
-async fn upload(app: &Shared, ip: &str, who: &str, folder: &str, name: &str) -> String {
+pub(crate) async fn upload(app: &Shared, ip: &str, who: &str, folder: &str, name: &str) -> String {
     let folder = folder.replace('+', "%2B").replace('/', "%2F");
     let up = send(app, ip, "POST", &format!("/api/files?name={name}&as_is=1&folder={folder}"), who, &[], b"a,1\n".to_vec()).await;
     assert_eq!(up.status, 201, "upload {name}: {}", up.json);
     up.json["id"].as_str().unwrap().to_string()
 }
 
-fn user(app: &Shared, name: &str) -> auth::User {
+pub(crate) fn user(app: &Shared, name: &str) -> auth::User {
     auth::users(&app.store).into_iter().find(|u| u.username == name).unwrap()
 }
 
@@ -42,7 +42,7 @@ fn join_role(app: &Shared, name: &str, file: &str) -> sharing::Role {
 }
 
 /// Joins as the live socket does: the role from `live_role`, can_edit from that.
-fn open(app: &Shared, name: &str, file: &str, tab: &str) -> Tab {
+pub(crate) fn open(app: &Shared, name: &str, file: &str, tab: &str) -> Tab {
     let role = join_role(app, name, file);
     assert_ne!(role, sharing::Role::None, "{name} may open it");
     join_as(app, file, tab, tab, Some(user(app, name)), role >= sharing::Role::Edit)
@@ -59,7 +59,7 @@ fn ended(t: &mut Tab) -> bool {
 }
 
 /// ann (Manager), bob (Editor), cy (Viewer) in "Team"; dan is in nothing. A sheet in the drive.
-async fn team() -> (Shared, String, String, String, String) {
+pub(crate) async fn team() -> (Shared, String, String, String, String) {
     let (app, ip, boss) = owned().await;
     let ann = account(&app, &ip, &boss, "ann").await;
     for n in ["bob", "cy", "dan"] {

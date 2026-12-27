@@ -230,13 +230,20 @@ fn an_arrow_and_letters_in_the_frame_of_ctrl_p_do_what_they_do_without_it() {
 /// The browser knows a double press by the pages (`starbase_design::browser_print`).
 #[test]
 fn the_same_page_gives_the_same_pdf() {
-    let (mut h, got) = printing();
-    for _ in 0..2 {
-        ctrl_p(&mut h, false);
-        h.run_steps(3);
-        let_go(&mut h);
+    // The browser brings the fonts of the screen along (card 671), the tests' window doesn't by itself.
+    for own_fonts in [false, true] {
+        let (mut h, got) = printing();
+        h.state_mut().app.services.own_print_fonts = own_fonts;
+        for (at, words) in [("A2", "Łukasz"), ("B2", "≠ ½"), ("C2", "plain")] {
+            put(&mut h, at, words);
+        }
+        for _ in 0..2 {
+            ctrl_p(&mut h, false);
+            h.run_steps(3);
+            let_go(&mut h);
+        }
+        let got = got.borrow();
+        assert_eq!(got.len(), 2, "two presses");
+        assert!(got[0] == got[1], "the same bytes, fonts brought along: {own_fonts}");
     }
-    let got = got.borrow();
-    assert_eq!(got.len(), 2, "two presses");
-    assert!(got[0] == got[1], "the same bytes");
 }

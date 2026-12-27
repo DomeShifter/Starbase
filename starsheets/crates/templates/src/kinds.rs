@@ -135,6 +135,29 @@ pub fn not_what_it_says(path: &str, bytes: &[u8]) -> bool {
     matches!(ext.as_str(), "docx" | "docm" | "dotx" | "dotm") && is_open_document(bytes)
 }
 
+/// Whether `bytes` are clearly another kind of file than the spreadsheet called `path` (card 667): a workbook in
+/// a .csv or .tsv, no workbook in an .xlsx or .xlsm, an .xlsx in an .ods or .xls. Nothing at all is never another
+/// kind, and an old or password-protected workbook (no zip) may be called .xlsx.
+pub fn other_spreadsheet(path: &str, bytes: &[u8]) -> bool {
+    const PARTS: &[u8] = b"[Content_Types].xml";
+    let ext = path.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_ascii_lowercase());
+    let zip = bytes.starts_with(b"PK\x03\x04");
+    let workbook = zip || bytes.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1");
+    match ext.as_str() {
+        "csv" | "tsv" => workbook,
+        "xlsx" | "xlsm" => !bytes.is_empty() && !workbook,
+        "ods" | "xls" => zip && bytes.windows(PARTS.len()).any(|w| w == PARTS),
+        _ => false,
+    }
+}
+
+/// Whether the file called `path` can hold only one sheet (card 667): the endings Sheets writes as text or as a
+/// web page. A workbook with more sheets is never written under such a name.
+pub fn holds_one_sheet(path: &str) -> bool {
+    let ext = path.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_ascii_lowercase());
+    matches!(ext.as_str(), "csv" | "tsv" | "tab" | "txt" | "html" | "htm" | "slk")
+}
+
 /// The line after a legacy file's first Save when the copy is NOT beside the original: put where
 /// the person chose with the folder icon, or in their own folder because they can't add files to
 /// the original's folder (card 340 S2d).

@@ -1,8 +1,8 @@
 //! Card 340 slice 2: the one table of file kinds (see `kinds`).
 
 use crate::kinds::{
-    FileKind, TABLE, docx_copy_name, first_save_name, is_board, is_doc, is_editable, is_legacy, is_slides, kind_of, opens_in_docs, program_for,
-    saved_beside_note, saved_elsewhere_note,
+    FileKind, TABLE, docx_copy_name, first_save_name, holds_one_sheet, is_board, is_doc, is_editable, is_legacy, is_slides, kind_of, opens_in_docs,
+    other_spreadsheet, program_for, saved_beside_note, saved_elsewhere_note,
 };
 
 #[test]
@@ -93,4 +93,41 @@ fn the_first_save_name_has_one_docx_ending() {
         saved_elsewhere_note("Letter.docx", "Letter.rtf", "your own folder"),
         "Saved as \"Letter.docx\" in your own folder; \"Letter.rtf\" is unchanged."
     );
+}
+
+/// Card 667: what clearly isn't the spreadsheet its name says. In doubt, no.
+#[test]
+fn another_kind_of_file_under_a_spreadsheets_name() {
+    let (zip, ole, xlsx): (&[u8], &[u8], &[u8]) =
+        (b"PK\x03\x04 any zip", b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1 old", b"PK\x03\x04....[Content_Types].xml...");
+    for (name, bytes, other) in [
+        ("a.csv", zip, true),
+        ("A.TSV", ole, true),
+        ("a.csv", b"PK;1".as_slice(), false),
+        ("a.xlsx", b"a;b", true),
+        ("a.xlsm", b"a;b", true),
+        ("a.xlsx", zip, false),
+        ("a.xlsx", ole, false),
+        ("a.ods", xlsx, true),
+        ("a.ods", zip, false),
+        ("a.xls", xlsx, true),
+        ("a.xls", b"<html>", false),
+        ("a.xlsb", xlsx, false),
+        ("a.docx", b"a;b", false),
+        ("a.csv/b", zip, false),
+        ("csv", zip, false),
+    ] {
+        assert_eq!(other_spreadsheet(name, bytes), other, "{name}: {bytes:?}");
+        assert!(!other_spreadsheet(name, b""), "{name}: nothing is not another kind");
+    }
+}
+
+#[test]
+fn text_and_web_pages_hold_one_sheet() {
+    for name in ["a.csv", "Work/a.CSV", "a.tsv", "a.tab", "a.txt", "a.html", "a.htm", "a.slk", "a.xlsx.csv"] {
+        assert!(holds_one_sheet(name), "{name}");
+    }
+    for name in ["a.xlsx", "a.xlsm", "a.ods", "a.xls", "a.csv.xlsx", "csv", "a", "", "a.json"] {
+        assert!(!holds_one_sheet(name), "{name}");
+    }
 }

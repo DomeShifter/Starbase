@@ -3,7 +3,7 @@
 Kit form, one browser per run (SBK_BASE / SBK_BROWSER). The browser's popup blocker is on (Playwright turns it off).
 What counts as an answer: the browser was asked to print the PDF frame, a tab opened, or the message with Open. The
 print window itself is the browser's own and in no page picture, so the pictures here are of the whole screen."""
-import json, os, subprocess, sys, time
+import base64, json, os, re, subprocess, sys, time, zlib
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 import playwright.sync_api as P  # noqa: E402
@@ -37,11 +37,32 @@ SPY = """(() => { if (window !== top || window.__n) return;
    if (!window.__hold || !u.startsWith('blob:')) return s.set.call(this, u);
    this.__src = u; st.call(window, () => { if (this.isConnected) s.set.call(this, u); }, window.__hold); } });
  const co = URL.createObjectURL, ro = URL.revokeObjectURL;
- URL.createObjectURL = b => { const u = co.call(URL, b); if (b.type === 'application/pdf') { live.add(u); n.pdfs++; b.text().then(x => { window.__last = x; }); } return u; };
+ URL.createObjectURL = b => { const u = co.call(URL, b); if (b.type === 'application/pdf') { live.add(u); n.pdfs++; const r = new FileReader(); r.onload = () => { window.__last = r.result.split(',')[1]; }; r.readAsDataURL(b); } return u; };
  URL.revokeObjectURL = u => { live.delete(u); return ro.call(URL, u); };
 })()"""
 FIND = "async w => { for (const u of window.__live) if ((await (await fetch(u)).text()).includes(w)) return true; return false }"
 res = {}
+
+
+def pdf_words(pdf):
+    """The text in a PDF of Sheets, code by code through /ToUnicode (as in card671-pdf-fonts-input.py)."""
+    every = {}
+    for m in re.finditer(rb"\n(\d+) 0 obj\n(.*?)(?:stream\n(.*?)\nendstream\n?)?\nendobj", b"\n" + pdf, re.S):
+        data = m[3] or b""
+        every[int(m[1])] = (m[2], zlib.decompress(data) if data and b"FlateDecode" in m[2] else data)
+    fonts = {}
+    for name, number in set(re.findall(rb"/([EP]\d+) (\d+) 0 R", pdf)):
+        table = every[int(re.search(rb"/ToUnicode (\d+)", every[int(number)][0])[1])][1]
+        fonts[name] = {int(a, 16): bytes.fromhex(b.decode()).decode("utf-16-be") for a, b in re.findall(rb"\n<([0-9A-F]+)> <([0-9A-F]+)>(?=\n)", table) if set(a + b) != set(b"0F")}
+    text = ""
+    for _, content in every.values():
+        for piece in re.findall(rb"BT\n(.*?)ET", content, re.S):
+            for name, strings in re.findall(rb"/([EP]\d+) [\d.]+ Tf|(\[.*?\]) TJ", piece):
+                if name: font, digits = fonts[name], 2 if name[:1] == b"P" else 4
+                for codes in re.findall(rb"<([0-9A-F]+)>", strings):
+                    text += "".join(font.get(int(codes[i:i + digits], 16), "?") for i in range(0, len(codes), digits))
+            text += "\n"
+    return text
 
 
 def screen(name):
@@ -62,6 +83,7 @@ class Page:
     def js(self, what): return self.s.pg.evaluate(what)
     def n(self): return self.js("window.__n")
     def frames(self): return self.js("[...document.querySelectorAll('iframe')].filter(f => f.src.startsWith('blob:')).length")
+    def words(self): return pdf_words(base64.b64decode(self.js("window.__last") or ""))
     def live(self): return self.js("window.__live.size")
     def flags(self, refuse, block): self.js(f"window.__refuse = {json.dumps(refuse)}; window.__block = {json.dumps(block)}")
     def wait(self, key, secs=15): return bool(self.s.wait_for(lambda: self.n()[key] > 0, secs=secs, every=0.25))
@@ -113,7 +135,7 @@ def sheets():
             s.key("ctrl+p", settle=0.1)
             res["sheets: ctrl+p in an open cell prints"] = bool(s.wait_for(lambda: p.n()["asked"] > before, secs=8, every=0.25))
             # Also says that the keyboard was the page's again after the print window.
-            res["sheets: with what was typed"] = p.s.pg.evaluate(FIND, "half")
+            res["sheets: with what was typed"] = "half" in p.words() and "Print me" in p.words()
             time.sleep(1.5); screen("sheets-half")
             res["sheets: one frame at most"] = p.frames() <= 1
     with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
@@ -124,7 +146,7 @@ def sheets():
         s.key("ctrl+p", settle=0.1)
         p.wait("asked"); time.sleep(3)
         res["sheets: changed while it loads, the new pages print"] = \
-            (p.n()["pdfs"], p.n()["asked"], p.live()) == (2, 1, 0) and p.js("window.__last").find("Second words") >= 0
+            (p.n()["pdfs"], p.n()["asked"], p.live()) == (2, 1, 0) and "Second words" in p.words() and "Print me" not in p.words()
         screen("sheets-changed")
     with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
         p = Page(s, "sheets")

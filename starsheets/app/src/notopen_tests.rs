@@ -222,7 +222,8 @@ fn the_title_bar_does_not_call_a_file_that_is_not_open_saved() {
     let ctx = egui::Context::default();
     let mut a = failed(Why::NotHere);
     crate::shell::set_save_status(&ctx, a.status());
-    assert_eq!(crate::shell::save_info(&ctx, false).kind, starbase_savestate::SaveKind::ViewOnly);
+    let info = crate::shell::save_info(&ctx, false);
+    assert_eq!((info.kind, info.why.as_str()), (starbase_design::saved::Kind::ViewOnly, starbase_design::saved::NOT_OPEN));
     a.again();
     assert_eq!(a.status(), None, "being read: the bar says that it opens");
 }
