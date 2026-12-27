@@ -57,7 +57,7 @@ class Relay:
                 if not up: self.downs += 1
             time.sleep(0.05)
 
-    def arm(self, mode): self.caught.clear(); self.stored = False; self.mode = mode
+    def arm(self, mode, least=0): self.caught.clear(); self.stored = False; self.least = least; self.mode = mode
 
     def restart(self):
         self.n += 1; self.note("asked for restart", self.n); print(f"RESTART NOW {self.n}", flush=True); self.caught.set()
@@ -93,12 +93,12 @@ class Relay:
             while (d := c.recv(65536)):
                 if d.startswith(b"PUT ") and (b"/api/files/" in d[:200] or b"/api/notes/" in d[:200]) and b"/thumb" not in d[:200]:
                     if self.block and LOSE: self.note("save", "blocked"); break
-                    mode, self.mode = self.mode, None
-                    self.note("save", mode or "")
+                    while b"\r\n\r\n" not in d: d += c.recv(65536)
+                    size = int(re.search(rb"(?i)content-length: *(\d+)", d.split(b"\r\n\r\n", 1)[0])[1]); mode = None
+                    if self.mode and size >= self.least: mode, self.mode = self.mode, None
+                    self.note("save", mode or "", size)
                     if mode in ("sending", "answer", "sent"):
-                        while b"\r\n\r\n" not in d: d += c.recv(65536)
                         head, body = d.split(b"\r\n\r\n", 1)
-                        size = int(re.search(rb"(?i)content-length: *(\d+)", head)[1])
                         if mode == "answer": st["drop"] = True
                         if mode == "sending":
                             while len(body) < size // 2: body += c.recv(65536)
@@ -129,7 +129,7 @@ def text_of(data, part, tag):
 
 BOX = b"""<p:sp><p:nvSpPr><p:cNvPr id="99" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="609600" y="1371600"/>\
 <a:ext cx="10972800" cy="3200000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:p>\
-<a:r><a:rPr lang="en-GB" sz="1200"/><a:t>start</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>"""
+<a:r><a:rPr lang="en-GB" sz="1200"/><a:t>Start</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>"""
 
 
 class App:
@@ -183,7 +183,7 @@ class Docs(App):
 
 class Slides(App):
     kind, path = "slides", "/slides/?file={}&test"
-    want = ""
+    want, typing = "", None
     def make(self):
         super().make()  # a blank presentation has no text box to type in: a copy of it gets one
         src, out = zipfile.ZipFile(io.BytesIO(self.file())), io.BytesIO()
@@ -196,9 +196,9 @@ class Slides(App):
         self.ask("DELETE", f"/api/files/{self.fid}"); self.fid = r.json()["id"]
     def there(self): return self.shell().get("serverName") and self.s.snapshot("shapeDump")
     def begin(self):
-        self.want = self.want or "start"
+        if self.typing == self.s.pg: return  # still in the text box
+        self.want, self.typing = self.want or "Start", self.s.pg
         self.s.pg.mouse.dblclick(758, 360); self.s.pg.wait_for_timeout(500); self.s.pg.keyboard.press("Control+End")
-    def finish(self): self.s.pg.keyboard.press("Escape")
     def stored(self): return text_of(self.file(), r"ppt/slides/slide\d+\.xml", "a:t")
     def calm(self): return self.shell().get("saved") == "saved" and not any(d["dirty"] for d in self.s.snapshot("documents") or [{"dirty": True}])
     def offered(self): return False
@@ -226,7 +226,7 @@ class Notes(App):
 
 class Kanban(App):
     kind, path = "kanban", "/?test=&board={}"
-    want = ""
+    want, typing = "", None
     def make(self):
         self.fid = self.ask("POST", f"/api/new?kind=board&name={self.stem}&folder=&token={self.stem}").json()["id"]
         r = self.api.get(f"{self.direct}/api/files/{self.fid}"); b = r.json()
@@ -237,7 +237,8 @@ class Kanban(App):
     click = Notes.click
     def there(self): return "kanban:card:0:0" in self.s.snapshot("targets")
     def begin(self):
-        if not self.me().get("cardDialog"): self.click("kanban:expand:0:0"); self.s.pg.wait_for_timeout(700)
+        if self.typing == self.s.pg: return  # the cursor is still behind the last word (Ctrl+End only goes to the end of the line here)
+        self.typing = self.s.pg; self.click("kanban:expand:0:0"); self.s.pg.wait_for_timeout(700)
         self.click("kanban:card-description"); self.s.pg.wait_for_timeout(300); self.s.pg.keyboard.press("Control+End")
         if not self.want: self.s.pg.keyboard.type("start", delay=25); self.want = "start"
     def stored(self): return self.api.get(f"{self.direct}/api/files/{self.fid}").json()["columns"][0]["cards"][0]["description"]
@@ -266,7 +267,8 @@ def one_round(a, moment, word):
         s.need(s.wait_for(lambda: a.calm(), 40, 0.2), "all saved before the restart", a.message()); r.restart()
     elif moment not in ("typing", "picture"): r.arm(moment)
     if moment == "picture":
-        s.hook("insert.picture", data=base64.b64encode(picture(1300)).decode()); r.arm("sending")
+        s.hook("insert.picture", data=base64.b64encode(picture(1300)).decode()); r.arm("sending", 1 << 20)
+        s.pg.keyboard.press("Control+End")  # the picture is selected now: typing would replace it
     start, k, back = time.time(), 0, None
     while time.time() - start < 90:
         k += 1; a.add(f"{word}{k:03d}")
@@ -282,7 +284,15 @@ def one_round(a, moment, word):
     if not s.wait_for(lambda: shown(a.stored()) == shown(want) and a.calm(), SETTLE, 0.5):
         if shown(a.stored()) != shown(want): wrong["file"] = differs(a.stored(), want)
         if not a.calm(): wrong["message"] = a.message()
-    if a.copies(): wrong["copies"] = a.copies()
+    if moment == "picture":
+        size = max([i.file_size for i in zipfile.ZipFile(io.BytesIO(a.file())).infolist() if "media/" in i.filename] or [0])
+        print(f"  the picture in the file: {size} bytes", flush=True)
+        if size < 1 << 20: wrong["picture"] = size
+    if a.copies():
+        wrong["copies"] = a.copies()
+        if a.kind in ("docs", "slides"):  # is everything typed at least in the copy?
+            own, file = a.fid, next(f for f in a.ask("GET", "/api/files").json()["files"] if a.stem in f["name"] and f["id"] != a.fid)
+            a.fid = file["id"]; wrong["the copy holds everything"] = shown(a.stored()) == shown(want); a.fid = own
     if s.pg.evaluate("window.__same") != 1: wrong["reloaded"] = True
     if wrong and a.kind == "notes" and not LOSE and "notes:retry" in s.snapshot("targets"):
         a.click("notes:retry"); s.wait_for(a.calm, 20)
@@ -322,6 +332,7 @@ def main():
         a = None
         for n, case in enumerate(cases, 1):
             try:
+                if a and case == "close": s.close(); a = None  # a file of its own
                 if a is None:
                     relay.block = False; s = Session(BR, base=os.environ["SBK_BASE"], outdir=os.environ.get("SBK_SHOTS", "shots"), theme="light")
                     s.base = relay.base; s.sign_in("ada", "adapassword"); a = APPS[name](s, relay); a.open()
