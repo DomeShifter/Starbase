@@ -304,6 +304,37 @@ fn match_case_and_whole_words() {
     assert!(count(&h).ends_with("of 4") || count(&h) == "4 found", "{}", count(&h));
 }
 
+/// An Undo in the bar brings no old selection back: Delete after it would remove the box that was selected
+/// before the search.
+#[test]
+fn an_undo_in_the_bar_selects_nothing() {
+    let mut h = cats();
+    let id = h.state().0.app.session.active().unwrap().selection.shapes[0];
+    let sel = deckcraft_engine::TextSel { shape: id, anchor: (0, 0), caret: (0, 3), ..Default::default() };
+    h.state_mut().0.app.session.select(|_, s| s.text = Some(sel)).unwrap();
+    steps(&mut h, 2);
+    let before = all(&h);
+    press(&mut h, &["Ctrl+H"]);
+    assert_eq!(count(&h), "6 found", "control: nothing was stepped to, the box is still selected");
+    h.get_by_label("Replace all").click();
+    steps(&mut h, 4);
+    assert_ne!(all(&h), before, "control: replaced");
+    press(&mut h, &["Ctrl+Z", "Escape", "Delete", "\"x"]);
+    assert_eq!(all(&h), before);
+}
+
+/// Somebody changes the words: their mark is gone at once, not when the count is made again.
+#[test]
+fn no_mark_stays_on_words_that_changed() {
+    let mut h = cats();
+    press(&mut h, &["Ctrl+F", "\"cat"]);
+    assert_eq!(h.state().0.app.find_marks.marks.len(), 1, "control");
+    change(&mut h, |d| Arc::make_mut(&mut d.slides[0]).shapes.last_mut().unwrap().text = Some(TextBody::from_text("a long dog")));
+    steps(&mut h, 1);
+    assert_eq!(count(&h), "6 found", "control: not counted again yet");
+    assert_eq!((h.state().0.app.find_marks.marks.len(), marks(&h)), (0, (None, None)));
+}
+
 /// Words in a hidden object, or in a hidden group, are searched and replaced too: the bar says so, because the
 /// slide shows nothing there.
 #[test]

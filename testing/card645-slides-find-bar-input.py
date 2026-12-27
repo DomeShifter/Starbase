@@ -225,11 +225,11 @@ def viewer(s, ok):
 
 
 def parts(s):
-    """The bar's parts from left to right in each row, their rects beside the first one's."""
+    """The bar's parts from left to right in each row, their middles beside the first one's."""
     all_ = {n: r for n, r in (s.snapshot("targets") or {}).items() if n.startswith("find:")}
     x, y = all_["find:box"][:2]
-    order = sorted(all_, key=lambda n: (round((all_[n][1] + all_[n][3]) / 20), all_[n][0]))
-    return [(n, [round(all_[n][0] - x), round(all_[n][1] - y), round(all_[n][2] - x), round(all_[n][3] - y)]) for n in order]
+    order = sorted(all_, key=lambda n: (round((all_[n][1] - y) / 10), all_[n][0]))
+    return [(n, round(all_[n][0] - x), round(all_[n][1] - y)) for n in order]
 
 
 def pictures(browser, base, theme, ok):

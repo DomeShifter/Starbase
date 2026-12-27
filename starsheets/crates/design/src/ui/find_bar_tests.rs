@@ -11,13 +11,16 @@ struct Page {
     editable: bool,
     /// Nothing is found: the arrows are grey.
     none: bool,
-    /// The page has a button that Tab can reach.
+    /// There is a button above the strip, which Tab can reach.
     button: bool,
 }
 
 fn strip() -> Harness<'static, Page> {
     let mut h = Harness::builder().with_size(vec2(1200.0, 400.0)).build_ui_state(
         |ui, p: &mut Page| {
+            if p.button {
+                let _ = ui.button("In the toolbar");
+            }
             let asked = p.bar.keys(ui, FindKeys { can_replace: p.editable, ..Default::default() });
             if asked != FindAsked::default() {
                 p.asked.push(asked);
@@ -34,9 +37,6 @@ fn strip() -> Harness<'static, Page> {
                     note: "",
                 };
                 p.bar.show(ui, parts, |_, _| {});
-            }
-            if p.button {
-                let _ = ui.button("On the page");
             }
             let ctx = ui.ctx().clone();
             if ctx.memory(|m| m.focused()).is_none() {
@@ -208,7 +208,7 @@ fn opened_by_a_click_elsewhere_the_find_box_has_the_keyboard() {
     }
 }
 
-/// Escape and Tab in one frame, right after the box got the keyboard: egui has gone on to a button on the page
+/// Escape and Tab in one frame, right after the box got the keyboard: egui has gone on to a button above it
 /// before the strip reads the Escape.
 #[test]
 fn escape_and_tab_together_close_the_strip() {
@@ -220,6 +220,6 @@ fn escape_and_tab_together_close_the_strip() {
         frame(&mut h, vec![plain(Key::Escape), plain(Key::Tab)]);
         assert!(!h.state().bar.open, "after {wait} frames");
         assert_eq!(h.state().page, "<Tab>", "the Tab is the page's, after {wait} frames");
-        assert_eq!(h.ctx.memory(|m| m.focused()), None, "nothing on the page was picked, after {wait} frames");
+        assert_eq!(h.ctx.memory(|m| m.focused()), None, "the button wasn't picked, after {wait} frames");
     }
 }
