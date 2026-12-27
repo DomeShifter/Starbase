@@ -351,11 +351,16 @@ fn a_tab_with_the_same_version_is_not_sent_the_workbook_again() {
     };
     let ToClient::Welcome { workbook: None, hash: Some(hash), .. } = welcome(Some(version.clone()), "same") else { panic!("expected no workbook") };
     // The hash is the file as anyone opening it gets it.
-    let mut s = Session::new();
-    let b64 = gridcraft_engine::io::base64_encode(&std::fs::read(dir.join("t.csv")).unwrap());
-    s.execute("file.open", json!({ "name": "t.csv", "base64": b64 })).unwrap();
-    sync::from_host_recalc(&mut s);
-    assert_eq!(hash, sync::fingerprint(&s.active().unwrap().wb));
+    let bytes = std::fs::read(dir.join("t.csv")).unwrap();
+    let opened_with = |region: &sync::InputLocale| {
+        let mut s = crate::text_region::open("t.csv", &bytes, region).unwrap();
+        sync::from_host_recalc(&mut s);
+        sync::fingerprint(&s.active().unwrap().wb)
+    };
+    assert_eq!(hash, opened_with(&crate::text_region::of_file(&app.store, "t.csv")));
+    // Read with another region (card 668) it isn't the same workbook: that tab takes the server's.
+    let american = sync::region::file_region(Some(&json!({ "locale": 1 })));
+    assert_ne!(hash, opened_with(&american));
     assert!(matches!(welcome(Some("other".into()), "old"), ToClient::Welcome { workbook: Some(_), .. }));
     assert!(matches!(welcome(None, "none"), ToClient::Welcome { workbook: Some(_), .. }));
     let mut a = join(&app, &file, "a");
