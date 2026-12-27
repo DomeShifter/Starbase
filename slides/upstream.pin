@@ -3,6 +3,6 @@
 # scripts/fetch-upstream.sh (it also regenerates Cargo.toml from upstream's).
 repo = "https://github.com/DomeShifter/deckcraft.git"
 branch = "starslides"
-commit = "8a7712b50d0741cd4d5abef5c04b604a43fe441e"
+commit = "d75b87b6dcd0fa22810bebf11d9070991ecfe90d"
 base = "v0.18.1"
 upstream = "https://github.com/storytold/deckcraft.git"
