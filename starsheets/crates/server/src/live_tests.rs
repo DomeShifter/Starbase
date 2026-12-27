@@ -47,10 +47,10 @@ pub(crate) struct Tab {
     seen: Vec<ToClient>,
 }
 
-/// Polls until the condition holds (at most 10 s): the room saves on its own thread, and a fixed
-/// sleep flakes under load.
+/// Polls until the condition holds (at most 60 s: 10 were too few on a machine with every core busy): the room saves
+/// on its own thread, and a fixed sleep flakes under load.
 fn wait_until(mut cond: impl FnMut() -> bool) {
-    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let end = std::time::Instant::now() + Duration::from_secs(60);
     while !cond() && std::time::Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
     }
