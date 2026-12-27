@@ -839,11 +839,7 @@ impl Shell {
                 let r = tool_button(ui, icon, tip, cur.on(id));
                 house::target(ui.ctx(), &format!("toolbar:{icon}"), r.rect);
                 if r.clicked() {
-                    if *id == "panel:chart" {
-                        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
-                    } else {
-                        app.run_or_alert(id, params(p));
-                    }
+                    run_tool(app, ui.ctx(), id, params(p));
                 }
             }
             Txt(text, tip, id, p) => {
@@ -958,11 +954,7 @@ impl Shell {
                 let r = ui.add(b.min_size(vec2(ui.available_width(), 32.0)));
                 house::target(ui.ctx(), &format!("more:{}", tool_name(tool)), r.rect);
                 if r.clicked() {
-                    if *id == "panel:chart" {
-                        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
-                    } else {
-                        app.run_or_alert(id, params(p));
-                    }
+                    run_tool(app, ui.ctx(), id, params(p));
                     ui.close();
                 }
             }
@@ -1688,6 +1680,9 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
     if id.starts_with("file.") && !matches!(id, "file.open" | "file.new") && crate::notopen::stands_in(ctx) {
         return crate::arrived::say(app, "Not open", crate::notopen::NOT_OPEN.into(), None);
     }
+    if matches!(id, "file.print" | "file.exportPdf") && !enters_draft(app) {
+        return;
+    }
     if crate::menuactions::handles(id) {
         return run_steps(app, id, &params);
     }
@@ -1774,6 +1769,32 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
             None if matches!(id, "edit.copy" | "edit.cut") => app.copy_to_clipboard(ctx, id),
             None if id == "edit.paste" => app.paste_from_clipboard(),
             None => app.run_or_alert(id, json!({})),
+        }
+    }
+}
+
+/// A press on a toolbar button, or on its row in the "..." menu.
+fn run_tool(app: &mut SheetApp, ctx: &egui::Context, id: &str, params: serde_json::Value) {
+    if id == "panel:chart" {
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
+    } else if id.starts_with("file.") {
+        run_entry_with(app, ctx, id, params);
+    } else {
+        app.run_or_alert(id, params);
+    }
+}
+
+/// Enters the cell or the text box being typed in, as every File command does; `false`: it was refused, and stays
+/// open with the reason. A print may wait for a font (pdf_wait.rs): what it prints is entered at the press.
+fn enters_draft(app: &mut SheetApp) -> bool {
+    if !app.commit_edit(0, 0, false, false) {
+        return false;
+    }
+    match app.commit_text_box_edit() {
+        Ok(()) => true,
+        Err(e) => {
+            app.message = Some(("Text box".into(), e));
+            false
         }
     }
 }

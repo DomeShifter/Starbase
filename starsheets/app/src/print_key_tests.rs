@@ -406,3 +406,19 @@ fn a_text_box_is_entered_at_the_press_and_one_opened_later_stays_open() {
     assert_eq!(got.borrow().len(), 1);
     assert_eq!(h.state().app.text_box_editor.as_ref().map(|e| e.text.as_str()), Some("later"));
 }
+
+/// What the engine has to say of a late print comes as a message that takes no keys: a box took them from the cell.
+#[test]
+fn a_late_print_that_fails_says_so_beside_the_open_cell() {
+    let (mut h, _) = waiting_for_a_font();
+    ask_for(&mut h, Way::Key);
+    type_text(&mut h, "on");
+    h.state_mut().app.services.print = None;
+    fonts_come(&mut h);
+    assert!(h.state().app.message.is_none(), "no box");
+    assert_eq!(waiting(&h), 1, "said");
+    type_text(&mut h, "going");
+    press(&mut h, Key::Enter);
+    h.run_steps(2);
+    assert_eq!(cell(&h, "B3"), "ongoing");
+}

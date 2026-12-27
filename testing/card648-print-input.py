@@ -22,6 +22,7 @@ def with_blocker(self, **k):  # noqa: E302
 P.BrowserType.launch = with_blocker  # noqa: E305
 
 # Counts what the page asks of the browser. __hold: a PDF's frame starts to load that many ms later. __refuse: the browser won't print a frame; __block: it opens no tab.
+# __quiet: the print window doesn't come up, so the keys go on to the page.
 # "A minute later" is 3 seconds here.
 SPY = """(() => { if (window !== top || window.__n) return;
  const n = window.__n = { pdfs: 0, asked: 0, tabs: 0, blocked: 0 }, live = window.__live = new Set();
@@ -30,7 +31,7 @@ SPY = """(() => { if (window !== top || window.__n) return;
  const d = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
  Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', { configurable: true, get() { const w = d.get.call(this);
    if (!w || !this.src.startsWith('blob:')) return w;
-   return new Proxy({}, { get(_, k) { if (k === 'print') return () => { if (window.__refuse) throw new Error('refused'); w.print(); n.asked++; };
+   return new Proxy({}, { get(_, k) { if (k === 'print') return () => { if (window.__refuse) throw new Error('refused'); if (!window.__quiet) w.print(); n.asked++; };
      const v = w[k]; return typeof v === 'function' ? v.bind(w) : v; } }); } });
  const s = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
  Object.defineProperty(HTMLIFrameElement.prototype, 'src', { configurable: true, get() { return this.__src || s.get.call(this); }, set(u) {
@@ -174,7 +175,38 @@ def sheets():
         said = json.dumps(s.snapshot())
         print("  sheets, still loading:", p.n(), "isn't open" in said, flush=True)
         res["sheets: a file still loading is not printed"] = p.n()["pdfs"] == 0 and "isn't open" in said
+        s.key("Escape", settle=0.8)
+        unsaid = "isn't open" not in json.dumps(s.snapshot())
+        s.click_text("toolbar:print", settle=1.5); screen("sheets-loading-toolbar")
+        said = json.dumps(s.snapshot())
+        print("  sheets, still loading, toolbar:", p.n(), "message gone before", unsaid, "isn't open" in said, flush=True)
+        res["sheets: a file still loading is not printed (toolbar)"] = p.n()["pdfs"] == 0 and unsaid and "isn't open" in said
+        s.key("Escape", settle=0.8)
         not_downloaded(s, "still loading")
+
+
+def typing_while_it_waits():
+    """The font of A1 is on its way when Print is pressed in the toolbar: typing goes on, and nothing of it is lost."""
+    late = []
+    with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
+        s.ctx.route("**/webfonts/georgia/*.ttf", lambda r: r.continue_() if "menu" in r.request.url else late.append(r))
+        p = Page(s, "sheets")
+        with s.setup(): s.hook("home.fontName", range="A1", name="Georgia"); s.hook("selection.set", range="B3")
+        def keys(text): subprocess.run(["xdotool", "type", "--delay", "60", text]); s.pg.wait_for_timeout(500)
+        def active(): now = s.snapshot(); return now["active"], (now["cell"] or {}).get("input"), (now["typing"] or {}).get("text")
+        p.js("window.__quiet = true"); keys("half"); control = active(); s.click_text("toolbar:print", settle=1.0)
+        pressed, waits = active(), p.n()["pdfs"] == 0 and bool(late)
+        s.key("ArrowDown", settle=0.3); keys("first"); before = active()
+        for r in late: r.continue_()
+        res["sheets: a print that waited for a font prints"] = p.wait("asked")
+        s.pg.wait_for_timeout(1000); after = active(); screen("sheets-waited")
+        keys("last"); s.key("Enter", settle=0.8)
+        cells = json.dumps([s.hook("cell.get", cell=c) for c in ("B3", "B4")])
+        print("  sheets, waited:", waits, control, pressed, before, after, p.n(), cells, flush=True)
+        res["sheets: the press enters the cell, then it waits"] = waits and control[2] == "half" and pressed == ("B3", "half", None)
+        res["sheets: it prints what was entered"] = "half" in p.words() and "first" not in p.words()
+        res["sheets: the cell opened meanwhile stays open"] = before == after == ("B4", "", "first")
+        res["sheets: nothing typed is lost"] = '"half"' in cells and '"firstlast"' in cells
 
 
 def never_comes(s, address):
@@ -222,7 +254,7 @@ def slides():
 
 
 def main():
-    for part in (sheets, docs, slides):
+    for part in (sheets, typing_while_it_waits, docs, slides):
         if len(sys.argv) < 2 or part.__name__ in sys.argv[1:]: part()
     for k, v in res.items(): print(f"  {'ok  ' if v else 'FAIL'} {k}", flush=True)
     ok = bool(res) and all(res.values())
