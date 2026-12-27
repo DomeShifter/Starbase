@@ -199,17 +199,17 @@ fn a_bold_that_failed_and_is_not_printed_is_not_named() {
     assert_eq!((b.made.borrow().len(), b.says()), (1, None));
 }
 
-/// Only the regular fails: the PDF waits for the new answer, not ten seconds, each time.
+/// Only the regular fails, or the server doesn't have it: the PDF waits for the new answer, not ten seconds, each time.
 #[test]
 fn a_regular_that_failed_alone_does_not_hold_up_every_pdf() {
     let mut b = bench(COMING);
-    let answer = |face: Face| if face == REGULAR { 0 } else { 200 };
-    b.answer_all(answer);
-    for n in 1..=3 {
+    let answer = |status| move |face: Face| if face == REGULAR { status } else { 200 };
+    b.answer_all(answer(0));
+    for (n, status) in [(1, 0), (2, 404), (3, 503)] {
         b.app.run_or_alert("file.exportPdf", json!({}));
         b.frame(0.1);
         assert_eq!(b.fonts.ask("Georgia"), [REGULAR]);
-        b.answer_all(answer);
+        b.answer_all(answer(status));
         b.frame(0.1);
         assert_eq!(b.made.borrow().len(), n);
         assert_eq!(b.says().unwrap(), "Couldn't load the font Georgia, so the PDF has another font in its place");
