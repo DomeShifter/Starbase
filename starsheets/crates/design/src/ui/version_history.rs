@@ -182,6 +182,8 @@ pub struct HistoryState {
     pub can_upload: bool,
     pub error: bool,
     pub restoring: bool,
+    /// The picked version is still on its way and the page shows another: Restore waits.
+    pub opening: bool,
     pub has_more: bool,
 }
 
@@ -206,6 +208,7 @@ impl HistoryState {
             can_upload: false,
             error: false,
             restoring: false,
+            opening: false,
             has_more: false,
         }
     }

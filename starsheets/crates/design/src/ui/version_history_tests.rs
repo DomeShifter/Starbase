@@ -210,6 +210,27 @@ fn keyboard_moves_shows_and_closes() {
     assert!(!st.open && st.selected.is_none());
 }
 
+/// Card 676: the picked version is still on its way, so the page shows another one.
+#[test]
+fn restore_waits_until_the_picked_version_is_shown() {
+    let rows = sample();
+    let ctx = egui::Context::default();
+    let look = Look::DARK;
+    let mut st = state();
+    st.selected = Some(8);
+    st.opening = true;
+    let mut press = |st: &mut HistoryState| {
+        let at = target(&frame_ui(&ctx, vec![], |ui| history_bar(ui, &look, &rows, st)), "history:restore").center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame_ui(&ctx, vec![egui::Event::PointerMoved(at)], |ui| history_bar(ui, &look, &rows, st));
+        frame_ui(&ctx, vec![button(true)], |ui| history_bar(ui, &look, &rows, st));
+        frame_ui(&ctx, vec![button(false)], |ui| history_bar(ui, &look, &rows, st)).actions
+    };
+    assert!(press(&mut st).is_empty(), "nothing is restored that nobody saw");
+    st.opening = false;
+    assert!(!press(&mut st).is_empty(), "it is on the page now");
+}
+
 #[test]
 fn viewer_bar_strip_toast_and_retry() {
     let rows = sample();
