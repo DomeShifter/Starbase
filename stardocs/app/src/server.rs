@@ -1005,7 +1005,7 @@ impl Link {
     /// Create pressed: open the blank tab on the click itself (so the browser allows it), make the
     /// file on the server, then point that tab at it (see [`Self::take_new_result`]).
     /// A template, or a document from the open template, is made of this file: it is saved first.
-    pub fn create(&self, app: &mut WordApp, ask: NewAsk) {
+    pub fn create_new(&self, app: &mut WordApp, ask: NewAsk) {
         // The tab belongs to this request alone (a later Create can never take it over).
         let blank = || web_sys::window().and_then(|w| w.open_with_url_and_target("about:blank", "_blank").ok().flatten());
         let tab = if ask.as_template { None } else { blank() };
@@ -1061,7 +1061,7 @@ impl Link {
         });
     }
 
-    /// The server's answer to [`Self::create`], once: the request's token, and (id, name, a tab was opened) or the words.
+    /// The server's answer to [`Self::create_new`], once: the request's token, and (id, name, a tab was opened) or the words.
     pub fn take_new_result(&self) -> Option<(String, Result<(String, String, bool), String>)> {
         self.state.borrow_mut().new_result.take()
     }

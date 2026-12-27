@@ -1773,7 +1773,7 @@ impl Shell {
             {
                 #[cfg(target_arch = "wasm32")]
                 if let Some(link) = link {
-                    link.create(app, ask);
+                    link.create_new(app, ask);
                 }
             }
             EditorOut::Nothing => {}
