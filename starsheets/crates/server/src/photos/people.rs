@@ -133,7 +133,8 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
         ("people", "GET", 3) => {
             let id = p[2].clone();
             let lists = q.get("lists").is_none_or(|v| v != "0");
-            blocking(app, move |a| open(a, me, &id, lists)).await
+            let once = q.get("copies").is_some_and(|v| v == "1");
+            blocking(app, move |a| open(a, me, &id, lists, once)).await
         }
         ("people", "POST", 3) if p[2] == "merge" => blocking(app, move |a| super::people_merge::merge(a, me, &b)).await,
         ("people", "POST", 3) if p[2] == "undo" => blocking(app, move |a| undo_sent(a, me, &b)).await,
@@ -474,7 +475,7 @@ pub(super) fn who_of(id: &str) -> Result<Who, Response<Body>> {
     Who::parse(id).ok_or_else(|| error(404, "No such person or group."))
 }
 
-fn open(a: &App, me: Option<auth::User>, id: &str, lists: bool) -> Answer {
+fn open(a: &App, me: Option<auth::User>, id: &str, lists: bool, once: bool) -> Answer {
     let s = svc(a)?;
     let who = who_of(id)?;
     let (mine, vis) = faces_of(a, &s, &me, who)?;
@@ -484,11 +485,12 @@ fn open(a: &App, me: Option<auth::User>, id: &str, lists: bool) -> Answer {
     };
     let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
     let (version, sure) = super::people_page::sure_of(&s, &model, who, &mine).map_err(|_| error(500, "couldn't read the faces"))?;
-    let to_check = mine.iter().filter(|f| sure.get(&f.id).is_some_and(|v| *v < super::people_page::SURE_LINE)).count();
+    let (tiles, version) = super::people_page::tiles_of(&s, &model, &me, who, &mine, version, once)?;
+    let to_check = tiles.iter().filter(|t| super::people_page::sure_of_tile(t, &mine, &sure) < super::people_page::SURE_LINE).count();
     let rows = super::people_page::pictures(&s, &mine, &vis);
     let mut out = json!({
         "id": who.key(), "name": name, "waiting": 0,
-        "faces_total": mine.len(), "photos_total": rows.len(), "to_check": to_check,
+        "faces_total": tiles.len(), "photos_total": rows.len(), "to_check": to_check,
         "sure_line": super::people_page::SURE_LINE, "version": version,
         "cover": super::people_page::cover(&s, &me, who, &mine, &vis),
     });

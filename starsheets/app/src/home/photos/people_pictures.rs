@@ -39,6 +39,7 @@ impl PhotoMode {
         self.clear_selection();
         self.alb.ppl.selected.clear();
         self.alb.ppl.confirm = None;
+        self.alb.ppl.copies = None;
         self.alb.ppl.fix.photos = None;
         self.alb.ppl.fix.anchor = None;
     }
@@ -56,8 +57,10 @@ impl PhotoMode {
         let gone: BTreeSet<i64> = ppl.faces.iter().filter(|f| ids.contains(&f.id) && !left.contains(f.v.as_str())).map(|f| f.face).collect();
         ppl.faces.retain(|f| !gone.contains(&f.face));
         ppl.selected.retain(|f| !gone.contains(f));
-        ppl.pages.drop_faces(&gone.iter().copied().collect::<Vec<_>>());
-        ppl.pages.lessen(gone.len());
+        let gone: Vec<i64> = gone.into_iter().collect();
+        ppl.pages.lessen(&gone);
+        ppl.pages.drop_faces(&gone);
+        ppl.pages.drop_files(&ids);
         ppl.pages.photos_total = ppl.pages.photos_total.saturating_sub(n);
         for c in ppl.named.iter_mut().chain(ppl.groups.iter_mut()).chain(self.alb.open.as_mut()).filter(|c| c.id == key) {
             c.count = c.count.saturating_sub(n as u64);
@@ -99,7 +102,7 @@ impl PhotoMode {
         store.call(
             ctx,
             Method::Get,
-            &format!("api/photos/people/{key}"),
+            &format!("api/photos/people/{key}?copies=1"),
             None,
             Box::new(move |a| {
                 let r = match a {
