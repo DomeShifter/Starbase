@@ -159,6 +159,22 @@ fn a_link_keeps_its_line_and_colour_when_the_heading_loses_them() {
     assert_eq!(left, [(None, None), (Some(Underline::Single), Some(RED))]);
 }
 
+/// Hidden words and words somebody suggested to delete don't count for the judgement, but they are part of the
+/// heading: they get its look along with the rest, and stay hidden and suggested.
+#[test]
+fn hidden_and_deleted_words_in_a_heading_go_along() {
+    let mut p = heading("Heading1", "Getting started today");
+    all(&mut p, &|c| c.size = Some(31.0));
+    p.format(0, 8, &|c| c.hidden = Some(true)).unwrap();
+    p.format(16, 21, &|c| c.del = Some(0)).unwrap();
+    let mut doc = with(vec![p]);
+    let rows = count_all(&doc).rows;
+    assert!(make_match(&mut doc, &rows));
+    let left: Vec<_> = first(&doc).run_ranges().map(|(_, c)| (c.size, c.hidden, c.del)).collect();
+    assert_eq!(left, [(None, Some(true), None), (None, None, None), (None, None, Some(0))]);
+    assert_eq!(first(&doc).text, "Getting started today");
+}
+
 /// A character style that makes the difference goes, and the row names it; one that doesn't stays.
 #[test]
 fn a_character_style_goes_only_when_it_makes_the_difference() {
@@ -397,6 +413,112 @@ fn the_rows_stand_straight_under_each_other() {
     let shows = left("Show");
     assert_eq!(shows.len(), 3);
     assert!(shows.iter().all(|x| (x - shows[0]).abs() < 0.5), "{shows:?}");
+}
+
+/// The only comment, and what stands in it.
+fn comment(h: &H) -> Option<String> {
+    let doc = &h.state().app.session.doc;
+    let mut all = doc.comments.values().map(|c| doc.plain_text(StoryRef::Part(c.part)));
+    let one = all.next();
+    assert!(all.next().is_none(), "one comment");
+    one
+}
+
+/// Comments is on, and a panel stands in its place: a new comment is written where it can be seen.
+fn comment_behind_a_panel(open: fn(&mut H), new: fn(&mut H)) {
+    let mut h = window(1400.0);
+    put(&mut h, three());
+    run(&mut h, "view.commentsPane", json!({"value": true}));
+    steps(&mut h, 3);
+    open(&mut h);
+    steps(&mut h, 4);
+    h.state_mut().app.run("caret.docStart", json!({})).unwrap();
+    for _ in 0..3 {
+        keys(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+    }
+    let before = body_text(&mut h);
+    new(&mut h);
+    steps(&mut h, 3);
+    type_text(&mut h, "Why");
+    type_text(&mut h, " red?");
+    assert_eq!(comment(&h).as_deref(), Some("Why red?"));
+    let letters = |t: &str| t.replace('\u{FFFC}', "");
+    assert_eq!(letters(&body_text(&mut h)), letters(&before), "not into the page");
+    let state = h.state_mut().state();
+    assert_eq!((&state["styles"]["open"], &state["spelling"]["open"]), (&json!(false), &json!(false)));
+}
+
+fn styles(h: &mut H) {
+    crate::styles_panel::ask(&h.ctx);
+}
+
+fn spelling(h: &mut H) {
+    keys(h, Modifiers::NONE, Key::F7);
+}
+
+fn insert_comment(h: &mut H) {
+    menu(h, &["Insert", "Comment"]);
+}
+
+#[test]
+fn insert_comment_with_styles_open_is_written_in_the_comment() {
+    comment_behind_a_panel(styles, insert_comment);
+}
+
+#[test]
+fn ctrl_alt_m_with_styles_open_is_written_in_the_comment() {
+    comment_behind_a_panel(styles, |h| keys(h, Modifiers { alt: true, ctrl: true, ..Modifiers::COMMAND }, Key::M));
+}
+
+#[test]
+fn insert_comment_with_spelling_open_is_written_in_the_comment() {
+    comment_behind_a_panel(spelling, insert_comment);
+}
+
+/// Another document in the same window, at the very same revision: its own list, never the old one's.
+#[test]
+fn another_document_gets_its_own_list() {
+    let mut h = opened(three());
+    let rev = h.state().app.session.rev();
+    let mut other = heading("Heading1", "First");
+    all(&mut other, &|c| c.size = Some(31.0));
+    let mut next = wordcraft_engine::Session::new(with(vec![other]));
+    while next.rev() < rev {
+        next.touch();
+    }
+    assert_eq!(next.rev(), rev);
+    h.state_mut().app.session = next;
+    press(&mut h, "styles:match2", 1);
+    let list = panel(&mut h)["list"].clone();
+    assert_eq!((&list["summary"], &list["rows"][0]["why"]), (&json!("1 of 1 looks different from its style"), &json!("Size 31")));
+}
+
+/// Two can be made to match, the third has a suggestion waiting: the button counts two and changes two.
+#[test]
+fn make_all_leaves_a_heading_with_a_suggestion_alone() {
+    let mut doc = three();
+    all(doc.para_mut(StoryRef::Body, &Path(vec![0])).unwrap(), &|c| {
+        let old = CharProps { color: Some(RED), ..Default::default() };
+        (c.size, c.fmt_change) = (Some(44.0), Some(Box::new(PropChange { rev: 0, old })));
+    });
+    let waiting = first(&doc).runs.clone();
+    let mut h = opened(doc);
+    h.get(By::new().label("Make 2 match"));
+    press(&mut h, "styles:all", 1);
+    assert_eq!(summary(&mut h), "1 of 4 looks different from its style");
+    assert_eq!(first(&h.state().app.session.doc).runs, waiting);
+}
+
+#[test]
+fn redo_makes_them_match_again() {
+    let mut h = opened(three());
+    press(&mut h, "styles:all", 1);
+    undo(&mut h);
+    pause(&mut h);
+    assert_eq!(summary(&mut h), "3 of 4 look different from their style");
+    keys(&mut h, Modifiers::COMMAND, Key::Y);
+    pause(&mut h);
+    assert_eq!(summary(&mut h), "All 4 look like their style");
 }
 
 /// The next heading moves up under the pointer: the second click isn't for it.

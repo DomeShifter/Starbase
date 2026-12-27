@@ -680,6 +680,8 @@ pub struct Shell {
     pub(crate) styles: crate::styles_panel::StylesPanel,
     /// Whether Comments was switched on at the last frame: switching it on shuts the panel in its place.
     comments_were_on: bool,
+    /// The comments there were at the last frame, and in which document: [`Shell::comment_begun`].
+    comments_seen: (Option<u64>, u64, std::collections::BTreeSet<u32>),
     shortcuts: crate::shortcuts::Shortcuts,
     /// Gives the keyboard back to the text when a window of ours closes.
     after_window: crate::after_window::AfterWindow,
@@ -2030,6 +2032,22 @@ impl Shell {
         }
     }
 
+    /// Whether somebody just began a comment, by whatever way in (a menu, a key, a right-click): an empty one that
+    /// wasn't there at the last frame. Its box is in Comments, so what stands in that place must go, or the words
+    /// typed next are nowhere. Comments that come from others have words in them.
+    fn comment_begun(&mut self, app: &WordApp) -> bool {
+        let s = &app.session;
+        let (document, rev, seen) = &self.comments_seen;
+        let same = *document == Some(s.document_id());
+        if same && *rev == s.rev() {
+            return false;
+        }
+        let empty = |c: &wordcraft_doc::Comment| s.doc.plain_text(wordcraft_doc::StoryRef::Part(c.part)).trim().is_empty();
+        let begun = same && s.doc.comments.iter().any(|(id, c)| !seen.contains(id) && empty(c));
+        self.comments_seen = (Some(s.document_id()), s.rev(), s.doc.comments.keys().copied().collect());
+        begun
+    }
+
     /// The Spelling and grammar panel: opened by its menu row, its button and F7. True in the frame in which
     /// it takes the keyboard back from a window that closed.
     fn spelling(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) -> bool {
@@ -2037,7 +2055,8 @@ impl Shell {
         let refused = refused(app, link);
         let comments = app.session.view.comments_pane;
         // Comments or Version history in its place: it goes.
-        if self.history.open || (comments && !self.comments_were_on) {
+        let begun = self.comment_begun(app);
+        if self.history.open || (comments && (begun || !self.comments_were_on)) {
             self.spelling.close(app);
             self.styles.close();
         }
