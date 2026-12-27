@@ -5,9 +5,8 @@ slides/app/src/connect.rs raw-radius 1
 slides/app/src/connect.rs raw-textbox 1
 slides/app/src/connect.rs text-size 10
 slides/app/src/dialogs.rs raw-loading 1
-slides/app/src/shell.rs raw-button 7
-slides/app/src/shell.rs raw-radius 4
-slides/app/src/shell.rs text-size 5
+slides/app/src/shell.rs raw-radius 2
+slides/app/src/shell.rs text-size 1
 slides/app/src/theme.rs raw-colour 1
 stardocs/app/src/connect.rs raw-button 5
 stardocs/app/src/connect.rs raw-colour 1
