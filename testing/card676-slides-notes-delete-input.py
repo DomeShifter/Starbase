@@ -241,7 +241,7 @@ def history(d):
 
 def wayback(d):
     s = d.s
-    held = []
+    held, slow = [], [True]
     page = lambda: ((s.snapshot("shell") or {}).get("history") or {}).get("page")  # noqa: E731
     with s.setup():
         s.hook("insert.textBox", rect=[100, 100, 300, 40], text="NEWEST")
@@ -251,14 +251,14 @@ def wayback(d):
         s.need(s.wait_for(rows, 20, 0.2), "an older version in the panel")
         s.click_text(rows()[-1])
         s.need(s.wait_for(lambda: "NEWEST" not in (s.snapshot("shapeDump") or "") and page() == "older", 20, 0.2), "the older version is shown")
-        s.pg.route(re.compile(rf"/api/files/{d.fid}$"), lambda route: held.append(route) if route.request.method == "GET" else route.continue_())
+        s.pg.route(re.compile(rf"/api/files/{d.fid}$"), lambda route: held.append(route) if slow and route.request.method == "GET" else route.continue_())
         s.click_text("history:close")
         s.need(s.wait_for(lambda: held and page() == "returning", 10, 0.2), "the file is asked for")
     d.notes("TOOEARLY")
     s.pg.wait_for_timeout(300)
     s.shot("wayback-waiting")
     d.res["the page says it is not open yet"] = page() == "returning" and "isn't open yet" in json.dumps(s.snapshot("shell"), ensure_ascii=False).replace("\u2019", "'")
-    s.pg.unroute(re.compile(rf"/api/files/{d.fid}$"))
+    slow.clear()
     for r in held:
         r.continue_()
     s.need(s.wait_for(lambda: page() == "live", 20, 0.2), "the file is back")
