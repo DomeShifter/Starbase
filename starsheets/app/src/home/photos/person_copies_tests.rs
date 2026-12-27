@@ -140,7 +140,7 @@ fn not_ann_asks_about_all_copies_and_undo_brings_them_back_in_one() {
     w.server.on(Method::Post, "api/photos/people/undo", json!({"back": 3, "left": 0, "yes": 0}));
     press(&mut d, "people:face-select:3");
     press(&mut d, "people:remove-selected");
-    says(&d, "Take 1 face (3 copies) out of Ann's page?");
+    says(&d, "Take 1 face out of Ann's page?");
     says(&d, "This counts for all 3 copies of the photo.");
     says(&d, "Remove 1 face");
     // Before the server answered, the numbers follow: one face less.

@@ -525,7 +525,7 @@ impl PhotoMode {
         let who = who_label(&c.name).to_string();
         let count = faces.as_ref().map(|ids| self.alb.ppl.pages.count(ids.iter().copied())).unwrap_or_default();
         let title = match (&faces, &pics) {
-            (Some(_), _) => format!("Take {} out of {who}'s page?", count.words()),
+            (Some(_), _) => format!("Take {} out of {who}'s page?", plural(count.faces as u64, "face", "faces")), // the copies: in the line below
             (None, Some(p)) => format!("Take {who}'s face out of {}?", plural(p.len() as u64, "picture", "pictures")),
             _ => unreachable!(),
         };
