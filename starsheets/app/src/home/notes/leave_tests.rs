@@ -424,7 +424,7 @@ fn notes_kept_a_delete_answered_gone_keeps_the_note_that_was_undone() {
     op(&mut n, 404, gone());
     // It stays in the Bin here, with whatever was typed in it, and that delete still waits for the save.
     assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Binned);
-    assert!(n.ops.iter().map(|o| (o.what, o.words)).eq([("bin", Words::Unsaved)]) && n.said.is_none());
+    assert!(n.ops.iter().map(|o| (o.what, o.words)).eq([("restore", Words::Saved), ("bin", Words::Unsaved)]) && n.said.is_none());
 }
 
 /// Note "a" (from the Archive if `archived`) deleted on the server, its Undo held: "Try again" sends the restore.
