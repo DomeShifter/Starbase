@@ -2,6 +2,8 @@
 //! one list of pages (`deckcraft_engine::pdf::pages`), so what is seen is what is printed. The choices are
 //! kept until the presentation is closed, and nothing of them goes into the file.
 
+use std::sync::Arc;
+
 use deckcraft_engine::pdf::{self, PageLayout, PdfOptions};
 use deckcraft_engine::render::RenderOpts;
 use deckcraft_model::Presentation;
@@ -125,7 +127,7 @@ struct Laid {
 /// prints, also when somebody else changes a slide meanwhile.
 struct Open {
     screen: PrintScreen,
-    doc: Presentation,
+    doc: Arc<Presentation>,
     /// The presentation and its revision, as held.
     of: (u64, u64),
     current: usize,
@@ -328,7 +330,8 @@ impl Print {
                 }
             }
             Some(act @ (PrintAct::Print | PrintAct::Save)) => {
-                let made = pdf::export(&open.doc, &open.lay(choices).options.clone());
+                let options = open.lay(choices).options.clone();
+                let made = pdf::export(&open.doc, &options);
                 let done = match made {
                     Ok(bytes) => hand_over(app, act, name, &bytes),
                     Err(e) => Err(e.to_string()),
