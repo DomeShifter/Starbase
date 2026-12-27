@@ -1118,6 +1118,11 @@ impl Notes {
                 _ => return,
             }
         }
+        // The answer to the delete can show a note in the Bin whose Undo is on its way already: once is enough.
+        let undoing = self.ops.iter().rfind(|o| o.note == note).is_some_and(|o| o.what == "restore");
+        if what == "restore" && undoing {
+            return;
+        }
         let words = if what == "bin" && self.dirty { Words::Unsaved } else { Words::Saved };
         let binned = (what == "restore")
             .then(|| self.book.as_ref()?.notes.iter().find(|n| n.id == note)?.extra.get("binned")?.as_str().map(str::to_string))

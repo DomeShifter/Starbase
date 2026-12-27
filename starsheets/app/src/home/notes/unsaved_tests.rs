@@ -745,6 +745,7 @@ fn notes_typed_then_deleted_twice_the_bin_holds_the_words() {
         type_in(&mut n, "a", "typed");
         delete(&mut n, "a");
         n.dirty = true;
+        n.sends_now(50.0); // the pause before the next try begins
         for (now, went) in [(100.0, "bin"), (101.0, "restore")] {
             assert_eq!(frame(&mut n, &mut s, Line::Fine, now), went);
         }
@@ -779,7 +780,7 @@ fn notes_typed_then_deleted_twice_the_bin_holds_the_words() {
     assert_eq!(stored(&s, "a"), is("binned", "typed"));
 }
 
-/// The same, and somebody else deleted the note forever meanwhile: the words typed here still reach the Bin.
+/// The same, and somebody else deleted the note forever meanwhile: that is said, and the words typed here stay.
 #[test]
 fn notes_typed_then_deleted_twice_and_gone_on_the_server() {
     let (mut n, mut s) = page();
@@ -792,8 +793,24 @@ fn notes_typed_then_deleted_twice_and_gone_on_the_server() {
     n.dirty = true;
     s.other(|b| b.notes.retain(|x| x.id != "a"));
     settle(&mut n, &mut s);
-    assert_eq!(stored(&s, "a"), is("binned", "typed"));
-    assert!(n.problem().is_none() && !n.unsaved_work() && n.said.is_none(), "{:?} {:?}", n.problem(), n.said);
+    assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")) && n.unsaved_work(), "{:?}", n.problem());
+    let a = n.book.as_ref().unwrap().get("a").expect("it stays");
+    assert_eq!((a.state, a.text.as_str()), (State::Binned, "typed"));
+}
+
+/// Undone, shown in the Bin for a moment by the answer to the delete, and undone again there: no refusal, no stop.
+#[test]
+fn notes_typed_then_deleted_undone_twice_is_undone_once() {
+    let (mut n, mut s) = page();
+    delete(&mut n, "a");
+    undo(&mut n, "a");
+    n.dirty = true;
+    assert_eq!(frame(&mut n, &mut s, Line::Fine, 0.0), "bin");
+    undo(&mut n, "a");
+    type_in(&mut n, "a", "typed");
+    assert_eq!(settle(&mut n, &mut s), ["restore", "save"]);
+    assert_eq!((stored(&s, "a"), n.said.as_ref()), (is("active", "typed"), None));
+    all_well(&mut n, &mut s);
 }
 
 /// "Delete forever" straight after the delete: gone, and nothing is said about it.
