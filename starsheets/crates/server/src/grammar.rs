@@ -99,7 +99,7 @@ pub(crate) async fn answer(url: Option<String>, who: &str, body: &Bytes) -> Resp
         return reply(id, &vec![Vec::new(); texts.len()]);
     }
     // No language named: the default. One without grammar rules has nothing to find, never English mistakes.
-    let lang = request.and_then(request_language).map_or_else(|| Some(Language::default()), |code| Language::from_code(&code));
+    let lang = request.and_then(request_language).map_or_else(|| Some(Language::default()), |code| Language::for_tag(&code));
     let Some(grammar) = lang.and_then(|l| l.row().grammar) else {
         return reply(id, &vec![Vec::new(); texts.len()]);
     };
