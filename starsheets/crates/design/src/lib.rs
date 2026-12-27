@@ -830,6 +830,9 @@ pub mod settings_sync;
 #[cfg(feature = "settings")]
 pub mod settings_view;
 pub mod thumb;
+/// What is corrected while typing (card 627); no egui.
+#[cfg(feature = "settings")]
+pub mod corrections;
 /// Centimetres or inches (card 627); no egui.
 #[cfg(feature = "settings")]
 pub mod units;

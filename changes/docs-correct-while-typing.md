@@ -1,0 +1,15 @@
+### Added
+- Docs: Settings > Docs > Editing > Correct while I type. One switch for everything Docs corrects as you type, and a tick with an example for each kind: curly quotes, capitals, words and signs, dashes, fractions, web addresses, lists, and more under More corrections. Your choice is on your account, so it is the same on every computer.
+- Docs: Tools > AutoCorrect goes straight there.
+
+### Changed
+- Docs: Undo right after a curly quote gives back the straight one, and Undo right after a word that Enter corrected gives back what you typed and leaves the new line.
+- Docs no longer learns from Undo in secret: taking back one capital after "there." used to stop every later capital after that word. Words with two capitals in My dictionary, such as CTs, stay as they are.
+- Docs: no capital after al., ed., eds. and prof.
+- Docs: the switches in the old AutoCorrect window, which were kept in one browser only, are gone. Your own abbreviations stay and are behind the button Open.
+
+### Fixed
+- Docs: while Suggesting, a correction no longer changes or removes words that were there already without marking them.
+
+Can now: choose for yourself what Docs changes while you type, on every computer at once.
+Area: docs

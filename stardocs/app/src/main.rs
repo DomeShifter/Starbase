@@ -32,6 +32,7 @@ mod borders_window;
 mod bundled_fonts;
 mod characters;
 mod columns;
+mod corrections;
 // Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
 mod emacs_keys;
@@ -128,6 +129,8 @@ mod about_tests;
 mod columns_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+#[cfg(test)]
+mod corrections_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod help_menu_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

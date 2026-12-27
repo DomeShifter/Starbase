@@ -36,6 +36,8 @@ pub struct SettingsWindow {
     /// What Automatic gives under Measurements (card 627), told by the shell in every frame.
     pub automatic: Option<starbase_design::units::Units>,
     form: SpellingForm,
+    /// More corrections is open.
+    more: bool,
 }
 
 impl SettingsWindow {
@@ -47,7 +49,7 @@ impl SettingsWindow {
         if self.open {
             return;
         }
-        (self.open, self.form) = (true, SpellingForm::default());
+        (self.open, self.form, self.more) = (true, SpellingForm::default(), false);
         with_state(ctx, |s| s.open());
         // Another tab or app may have changed the words since this page read them.
         words::ask_read();
@@ -77,7 +79,9 @@ impl SettingsWindow {
         let current = section.or_else(|| first_section(App::Docs, owner, Where::Web)).unwrap_or(SPELLING.id);
         let cfg = FrameCfg { here: App::Docs, owner, on: Where::Web, extras: &[SPELLING], pending: &[] };
         let automatic = self.automatic;
-        let form = &mut self.form;
+        let (form, more) = (&mut self.form, &mut self.more);
+        let own = crate::corrections::own_line(app);
+        let mut abbreviations = false;
         let out = settings_frame(ctx, look, &cfg, current, &mut search, 0, |ui, e| {
             ui::form_style(ui, look, look.accent);
             if e.id == SPELLING.id {
@@ -85,7 +89,16 @@ impl SettingsWindow {
             } else if e.old.is_some() {
                 in_drive(ui, look, e.id, e.title);
             } else if let Some(sec) = SECTIONS.iter().find(|s| s.id == e.id) {
-                for (id, r) in ui::section_rows(ui, look, sec, owner, Where::Web, |ui, s| row_control(ui, look, s.id, s.label, automatic)) {
+                for (id, r) in ui::section_rows(ui, look, sec, owner, Where::Web, |ui, s| {
+                    if s.id != starbase_design::corrections::ROW {
+                        return row_control(ui, look, s.id, s.label, automatic);
+                    }
+                    let out = ui::corrections_row(ui, look, s.label, s.sentence, &own, more);
+                    abbreviations = out.open;
+                    for (name, r) in out.parts {
+                        target(ui.ctx(), &format!("settings:corrections-{name}"), r);
+                    }
+                }) {
                     target(ui.ctx(), &format!("settings:row:{id}"), r);
                 }
             }
@@ -105,6 +118,13 @@ impl SettingsWindow {
             // The page takes the keyboard back in the next frame: in this one the window still holds it.
             (self.open, self.closed) = (false, true);
             ctx.request_repaint();
+        }
+        if abbreviations {
+            // WordCraft's list takes the keyboard, so Settings makes room for it.
+            self.open = false;
+            if let Err(e) = app.run("tools.autocorrect", json!({})) {
+                app.status(e.to_string());
+            }
         }
         ctx.input_mut(|i| {
             use egui::Event::{Copy, Cut, Ime, Key, Paste, Text};

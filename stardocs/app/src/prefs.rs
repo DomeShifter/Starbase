@@ -56,6 +56,8 @@ fn without_a_switch(app: &mut WordApp) {
     kept.paper_color = usual.paper_color;
     // Card 627: the unit is on the account; one kept here would win over it without a word.
     kept.units = usual.units;
+    // So is what is corrected while typing; only the own abbreviations are still kept here.
+    kept.autocorrect = crate::corrections::only_own(&kept.autocorrect);
     app.ui.interface_size = theme::InterfaceSize::AUTO;
     app.ui.language = i18n::AUTO.into();
 }
@@ -102,6 +104,7 @@ impl PrefsSync {
         prefs.dark_page = false;
         // So is the unit (card 627).
         prefs.editing.units = None;
+        prefs.editing.autocorrect = crate::corrections::only_own(&prefs.editing.autocorrect);
         if let Some((host, own)) = &self.host_author
             && prefs.author.as_deref() == Some(host.as_str())
         {
@@ -214,6 +217,39 @@ mod tests {
         a.session.prefs.units = Some(wordcraft_geom::Unit::Centimeters);
         let stored = PrefsSync::new(Some(kept.into())).changed(&a).expect("the repair is stored");
         assert_eq!(UiState::from_json(stored.as_bytes()).unwrap().editing.units, None);
+    }
+
+    /// Card 627: the switches of the corrections are the account's. Those kept in this browser are not
+    /// used and none is kept; the own abbreviations stay.
+    #[test]
+    fn s627_only_the_own_abbreviations_are_kept_in_the_browser() {
+        let kept = json!({"editing": {"ignoreNumbers": false, "autocorrect": {
+            "smartQuotes": false, "enabled": false, "boldItalic": true, "exceptions": ["there."], "initialCapsExceptions": ["TWo"],
+            "entries": [["brb", "be right back"]], "removed": ["teh"],
+        }}})
+        .to_string();
+        let mut before = app();
+        before.apply_prefs(UiState::from_json(kept.as_bytes()).unwrap());
+        let ac = &before.session.prefs.autocorrect;
+        assert!(!ac.smart_quotes && !ac.enabled && ac.bold_italic && ac.exceptions.len() == 1, "the names are the engine's");
+
+        let own = |a: &WordApp| {
+            let ac = &a.session.prefs.autocorrect;
+            (ac.entries.clone(), ac.removed.clone())
+        };
+        let want = (vec![("brb".to_string(), "be right back".to_string())], vec!["teh".to_string()]);
+        let mut a = app();
+        restore(&mut a, Some(&kept));
+        let ac = &a.session.prefs.autocorrect;
+        assert!(ac.smart_quotes && ac.enabled && !ac.bold_italic && ac.exceptions.is_empty() && ac.initial_caps_exceptions.is_empty());
+        assert_eq!(own(&a), want);
+        a.session.prefs.autocorrect.dashes = false;
+        let stored = PrefsSync::new(Some(kept)).changed(&a).expect("the repair is stored");
+        let after = UiState::from_json(stored.as_bytes()).unwrap().editing.autocorrect;
+        assert!(after.dashes && after.enabled && after.smart_quotes && after.exceptions.is_empty(), "no switch is written");
+        let mut again = app();
+        restore(&mut again, Some(&stored));
+        assert_eq!(own(&again), want, "the own ones survive reading and writing");
     }
 
     /// Card 634: in the browser the own words carry the account they belong to, so they are never in

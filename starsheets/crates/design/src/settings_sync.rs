@@ -260,6 +260,7 @@ impl Local {
 pub fn forget() {
     crate::settings_view::forget_early();
     crate::units::forget_early();
+    crate::corrections::forget_early();
     #[cfg(target_arch = "wasm32")]
     web::forget();
 }
