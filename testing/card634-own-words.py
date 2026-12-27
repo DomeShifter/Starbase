@@ -87,21 +87,6 @@ def red_word(s):
     return (run[0] + run[-1]) / 2, min(r[1] for r in red) - 8
 
 
-def menu_rows(s, before, cx):
-    """The rows of the menu that opened since `before`: where to click, top to bottom."""
-    after = picture(s)
-    a, b, (w, h) = before.load(), after.load(), after.size
-    new = [(x, y) for y in range(60, h, 2) for x in range(int(cx), min(w, int(cx) + 260), 2) if sum(abs(a[x, y][i] - b[x, y][i]) for i in range(3)) > 60]
-    x0, x1, y0, y1 = min(p[0] for p in new), max(p[0] for p in new), min(p[1] for p in new), max(p[1] for p in new)
-    rows = []
-    for y in range(y0 + 4, y1 - 2):
-        if sum(1 for x in range(x0 + 8, x1 - 8) if sum(b[x, y]) < 330) >= 2:
-            if rows and y - rows[-1][-1] < 9:
-                rows[-1].append(y)
-            else:
-                rows.append([y])
-    return x0 + 40, [(r[0] + r[-1]) / 2 for r in rows]
-
 
 def run(case):
     with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
@@ -417,13 +402,11 @@ def run(case):
                 s.wait_for(lambda: red_word(s), 15)
                 s.shot(f"{BR}-slides-typed")
                 s.need(red_word(s), "the word has a red line", s.snapshot("spelling"))
-                at, before = red_word(s), picture(s)
+                at = red_word(s)
             s.right_click_xy(*at)
             time.sleep(1)
             s.shot(f"{BR}-slides-menu")
-            mx, rows = menu_rows(s, before, at[0])
-            print(f"menu rows {len(rows)}", flush=True)
-            s.click_xy(mx, rows[len(rows) - 9])
+            s.click_text("word:add")
             rec("the word is in the list of the page as typed", s.wait_for(lambda: state("myWords") == [typed], 10), s.snapshot("spelling"))
             there = s.wait_for(waiting, 10)
             rec("it waits under the account's id", there and there[0][0].startswith("starbase.words.id/") and typed in there[0][1], there)

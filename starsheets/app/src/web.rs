@@ -449,6 +449,7 @@ impl eframe::App for WebShell {
             self.account.ui(&ctx);
             return;
         }
+        crate::spelling::from_text(&ui.ctx().clone());
         let open = (!self.home.active).then(|| self.app.session.active().map(|d| d.display_title())).flatten();
         set_tab_title(
             open.as_deref(),

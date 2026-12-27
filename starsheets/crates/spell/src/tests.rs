@@ -222,3 +222,44 @@ fn s633_a_tag_without_a_row_is_checked_as_its_own_language_or_not_at_all() {
     let codes: std::collections::HashSet<_> = Language::all().iter().map(|l| l.code()).collect();
     assert_eq!(codes.len(), Language::all().len(), "a code names one row");
 }
+
+#[test]
+fn s634_the_word_at_a_place_in_the_text() {
+    let text = "Zoë O’Brien, x  end";
+    let word = |at| word_at(text, at).map(|(a, b)| text.chars().skip(a).take(b - a).collect::<String>());
+    for (at, w) in [
+        (0, Some("Zoë")),
+        (3, Some("Zoë")),
+        (4, Some("O’Brien")),
+        (6, Some("O’Brien")),
+        (11, Some("O’Brien")),
+        (12, None),
+        (15, None),
+        (19, Some("end")),
+        (40, None),
+    ] {
+        assert_eq!(word(at).as_deref(), w, "{at}");
+    }
+    assert_eq!(word_at("", 0), None);
+}
+
+thread_local! {
+    /// How many bytes [`word_at`] went through to count letters.
+    pub(super) static COUNTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A long text that begins with a quotation mark: no word is at its start, and finding that out isn't more work
+/// than reading it a few times (Docs froze: it was the square of its length).
+#[test]
+fn s634_no_word_at_the_start_of_a_long_text_is_quickly_known() {
+    let text = format!("\u{201c}{}", "wört ".repeat(5_000));
+    let work = |at| {
+        COUNTED.set(0);
+        (word_at(&text, at), COUNTED.get())
+    };
+    let most = 4 * text.len();
+    let (none, bytes) = work(0);
+    assert!(none.is_none() && bytes <= most, "{none:?}, {bytes} bytes read for {}", text.len());
+    let (last, bytes) = work(24_999);
+    assert!(last == Some((24_996, 25_000)) && bytes <= most, "{last:?}, {bytes} bytes read for {}", text.len());
+}
