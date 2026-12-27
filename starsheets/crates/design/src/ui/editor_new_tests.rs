@@ -266,6 +266,7 @@ fn many_templates_leave_the_buttons_in_the_window() {
     h.hover_at(at);
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Unknown,
         delta: egui::vec2(0.0, -300.0),
         phase: egui::TouchPhase::Move,
         modifiers: egui::Modifiers::NONE,
