@@ -537,7 +537,7 @@ struct Left {
 }
 
 /// Which face of `left` each face of `found` is, each at most once. In the same picture the face
-/// in the same place is the same face. The others go by likeness, the most alike pair first over
+/// in the same place is the same face (when it is like it at all). The others go by likeness, the most alike pair first over
 /// all pairs: a face nobody named that is there again is itself, and never takes the name of one
 /// like it. So `left` must have those too, not only the decided ones.
 fn same_as(left: &[Left], found: &[Found], least: f32) -> Vec<Option<usize>> {
@@ -546,10 +546,9 @@ fn same_as(left: &[Left], found: &[Found], least: f32) -> Vec<Option<usize>> {
         for (j, f) in found.iter().enumerate() {
             let near = l.place.map_or(0.0, |b| overlap(b, [f.x, f.y, f.w, f.h]));
             let sim = similarity(&l.emb, &f.emb);
-            if near >= SAME_BOX {
-                pairs.push((true, near, i, j));
-            } else if sim >= least {
-                pairs.push((false, sim, i, j));
+            if sim >= least {
+                let here = near >= SAME_BOX;
+                pairs.push((here, if here { near } else { sim }, i, j));
             }
         }
     }
