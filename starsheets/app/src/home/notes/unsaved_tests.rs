@@ -862,3 +862,24 @@ fn notes_without_an_answer_a_request_ends_by_itself() {
     use super::state::time_for;
     assert_eq!((time_for(0), time_for(25 << 20)), (15_000, 15_000 + 262_144));
 }
+
+/// Delete and Undo at once, and the answer to the Undo is lost: the note stays out of the Bin.
+#[test]
+fn notes_without_an_answer_an_undo_right_after_the_delete_holds() {
+    for archived in [false, true] {
+        let (mut n, mut s) = page();
+        if archived {
+            assert!(n.book.as_mut().unwrap().archive("b", "t1"));
+            n.dirty = true;
+            settle(&mut n, &mut s);
+        }
+        delete(&mut n, "b");
+        undo(&mut n, "b");
+        n.dirty = true;
+        assert_eq!(frame(&mut n, &mut s, Line::Fine, 0.0), "bin");
+        assert_eq!(frame(&mut n, &mut s, Line::Lost, 0.0), "restore");
+        settle(&mut n, &mut s);
+        assert_eq!(stored(&s, "b"), is(if archived { "archived" } else { "active" }, "six"));
+        all_well(&mut n, &mut s);
+    }
+}

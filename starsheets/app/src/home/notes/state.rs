@@ -1287,6 +1287,8 @@ impl Notes {
             }
             _ if undone => {
                 if let Some(book) = &mut self.book {
+                    // The delete's answer may have shown it in the Bin again.
+                    book.restore(&op.note, &now());
                     book.clear_bin_fields(&op.note);
                 }
             }
