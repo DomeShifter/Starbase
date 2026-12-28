@@ -6,5 +6,8 @@
 ### Added
 - Settings → People: "Without an account" lists names something is still kept under, each with "Put away".
 
+### Fixed
+- "Put away" by one owner while another one has the files already: the rest goes to that owner, so the pictures still show in the shared albums.
+
 Can now: see what happens to somebody's files before you remove them, and stop their public links
 Area: Accounts

@@ -185,6 +185,7 @@ def do_wait(s):
     s.shot(f"{BR}-waiting")
     s.click_text(put)
     s.need_text("people:put-away:ok")
+    rec("the question says who else may get it", said(s, "If another owner has the files already"))
     s.shot(f"{BR}-put-question")
     s.click_text("people:put-away:ok")
     rec("put away", s.wait_for(lambda: WAITING not in ada.ok("GET", "/api/users/removal")["folders"], 15))
@@ -215,10 +216,18 @@ def do_shots(s):
             a = r.fetch()
             r.fulfill(response=a, json=[u for u in a.json() if not (how["gone"] and u["username"] == user)])
 
+        def waiting(r):
+            r.fulfill(status=200, json={"folders": how["waits"]})
+
+        # "Put away" while another owner has the files already.
+        other = {"username": "olga", "name": "Olga"}
+        put = {"ok": True, "to": other, "folder": None, "folder_of": other, "bin_to": ["olga"], "stayed": ["1 deleted item"], "albums": 2,
+               "album_pictures_left": 1, "albums_names_off": 1}
+        s.ctx.route("**/api/users/removal?folder=*", lambda r: r.fulfill(status=200, json=put))
         s.ctx.route("**/api/users/removal?username=*", look)
         s.ctx.route("**/api/users?username=*", look)
         s.ctx.route("**/api/users", everybody)
-        s.ctx.route("**/api/users/removal", lambda r: r.fulfill(status=200, json={"folders": how["waits"]}))
+        s.ctx.route("**/api/users/removal", waiting)
         s.pg.set_viewport_size({"width": 1200, "height": 800})
     done = {"ok": True, "folder": f"ada/Removed – {user}", "bin_to": ["ada"], "notebooks": 12, "albums": 3, "album_pictures_left": 40,
             "albums_names_off": 1, "drives_left": 7, "drives_to": {"username": "ada", "name": "Ada"}}
@@ -250,12 +259,17 @@ def do_shots(s):
                 s.click_text(f"people:put-away:{waits[0]}")
                 s.need_text("people:put-away:ok")
                 s.shot(f"{t}-H")
-                s.click_text("people:put-away:cancel")
+                s.click_text("people:put-away:ok")
+                rec("it says who has the files", said(s, "Files: in Olga's Drive"))
+                rec("no button to a folder of somebody else", not shown(s, "Open folder"))
+                s.shot(f"{t}-H-other")
+                s.click_text("Close")
+                s.pg.wait_for_timeout(500)
             s.click_text("Close")
             s.pg.wait_for_timeout(500)
 
         window("F", (200, done), True, [])
-        window("G", (400, {"error": half + "“stuck.jpg” couldn't be moved to your Bin."}), True, [user, "carl", "dora", "erik"])
+        window("G", (400, {"error": half + "Public links to Ann's files have stopped. “stuck.jpg” couldn't be moved to your Bin."}), True, [user, "carl", "dora", "erik"])
         window("E", (400, {"error": "Something is being copied or moved from or to their folder. Wait until that is done, then try again."}), False, [])
         window("D", None, False, [], {"why": "A server folder is still connected inside Ann's folder. Take it out of the server's Docker settings, then delete the folder “starbase-mounts” in Ann's folder on the server (only empty folders may be left in it) and try again."})
     rec("pictures made", True)
