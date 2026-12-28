@@ -889,6 +889,24 @@ fn kittest_photos_undo_of_remove_from_album_asks_for_what_the_server_took_out() 
     });
 }
 
+/// Adding to somebody else's album: Undo and "Open album" go to that album.
+#[test]
+fn kittest_photos_adding_to_anothers_album_undoes_and_opens_that_album() {
+    let add = |t: &mut T| {
+        let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+        let album = super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), owner: "bob".into(), ..Default::default() };
+        t.d.home_mut().photos.add_to(&ctx, &store, &album, vec!["p2".into()]);
+    };
+    let answer = json!({"id": "a1", "name": "Trip", "added": 1, "ids": ["p2"], "note": null});
+    early("api/photos/albums/*", answer.clone(), add, 1, |r| r.path() == "api/photos/albums/bob/a1/remove");
+    let mut t = grid(Tab::Favourites);
+    t.d.server.on(Method::Post, "api/photos/albums/*", answer);
+    add(&mut t);
+    t.d.frames(4);
+    let album = t.d.home().photos.pick.note.clone().and_then(|n| n.album).expect("a note with its album");
+    assert_eq!((album.key().as_str(), album.name.as_str()), ("bob/a1", "Trip"));
+}
+
 /// What the server says about the added pictures stands in the note, which then stays longer.
 #[test]
 fn kittest_photos_adding_to_an_album_shows_what_the_server_says_about_the_pictures() {
