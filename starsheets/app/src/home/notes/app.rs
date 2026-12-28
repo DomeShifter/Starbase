@@ -19,6 +19,9 @@ use crate::{
 /// The browser remembers the notebook used last, so "Notes" in the app switcher opens straight into it.
 const LAST_KEY: &str = "starbase_notes_last";
 
+/// How long (ms) the list of notebooks may take: the server reads every notebook for it.
+const LIST_MS: i32 = 60_000;
+
 fn browser_store() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
@@ -163,7 +166,12 @@ impl Notes {
         let opening = std::rc::Rc::downgrade(&self.opening);
         let bytes = body.map(|b| b.to_string().into_bytes());
         wasm_bindgen_futures::spawn_local(async move {
-            let limit = (what == "item").then(|| time_for(0, 0));
+            // "Opening your notebook…" waits for the list: it must end (card 700).
+            let limit = match what {
+                "item" => Some(time_for(0, 0)),
+                "list" => Some(LIST_MS),
+                _ => None,
+            };
             let response = match fetch_with_timeout(method, &url, bytes, None, limit).await {
                 Ok((status, _, bytes)) => Response::Reply(what, status, serde_json::from_slice(&bytes).unwrap_or_default()),
                 Err(_) => Response::Reply(what, 0, serde_json::Value::Null),
