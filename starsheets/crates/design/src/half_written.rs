@@ -210,6 +210,7 @@ pub fn edit_lines<'t>(text: &'t mut (dyn Kept + 't)) -> egui::TextEdit<'t> {
 /// Signing out was agreed to: only [`SignOutQuestion`] makes one, so no page can sign out without asking.
 #[must_use]
 #[derive(Debug)]
+#[cfg_attr(not(feature = "history-client"), allow(dead_code, reason = "`browser_file` uses it"))]
 pub struct Agreed {
     /// Words changed after the answer weren't asked about.
     before: u64,
@@ -231,6 +232,7 @@ fn withdraw() {
 }
 
 /// The yes that counts now, for an answer of the server that may come late.
+#[cfg_attr(not(feature = "history-client"), allow(dead_code, reason = "`browser_file` uses it"))]
 pub(crate) fn agreed_to(agreed: Agreed) {
     AGREED.set(Some(agreed));
 }
@@ -250,6 +252,7 @@ pub(crate) fn could_not(store: &dyn Store, me: &Me) -> String {
 
 /// The server ended the session of `me`: deletes what was agreed to, unless that was taken back or somebody else is
 /// signed in (`other`), and looks what is left. The page may go (`Ok`), or stays and says why.
+#[cfg_attr(not(feature = "history-client"), allow(dead_code, reason = "`browser_file` uses it"))]
 pub(crate) fn signed_out(store: &dyn Store, me: &Me, other: bool, mark: &str) -> Result<Agreed, String> {
     let agreed = AGREED.take().filter(|_| !other);
     let left = match &agreed {
@@ -270,6 +273,7 @@ pub(crate) fn signed_out(store: &dyn Store, me: &Me, other: bool, mark: &str) ->
 }
 
 /// They are signed out and still on the page.
+#[cfg_attr(not(feature = "history-client"), allow(dead_code, reason = "`browser_file` uses it"))]
 pub(crate) const ONLY_HERE: &str = "You are signed out. What you typed is only on this page.";
 
 impl Agreed {
