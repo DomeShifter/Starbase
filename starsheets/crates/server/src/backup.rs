@@ -32,6 +32,7 @@ use rustic_core::{
     repofile::{IndexFile, Node, SnapshotFile, Tree},
 };
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 /// Inside a backup, the files folder is called this (restic shows it as a folder `starbase`).
 const AS_PATH: &str = "/starbase";
@@ -376,18 +377,21 @@ impl<E, F: Fn(&TreeId) -> Result<Tree, E>> Iterator for Walk<F> {
 }
 
 /// One backup's damage: when it was made (its key in the settings file), the files lost (and the
-/// folders whose list is), whether
-/// its list of files itself is gone, and whether some of its pieces are among the waiting ones.
+/// folders whose list is), whether its list of files itself is gone, the ids of the pieces and
+/// lists lost, and whether some of its pieces are among the waiting ones.
 struct Hurt {
     time: String,
     files: Vec<String>,
     unreadable: bool,
+    lost: BTreeSet<String>,
     waits: bool,
 }
 
 impl Hurt {
-    fn lost(&self) -> bool {
-        self.unreadable || !self.files.is_empty()
+    /// Exactly what is lost, as one short text. Not the names: a mark holds only so many of them,
+    /// and a file can lose more of its pieces.
+    fn print(&self) -> String {
+        hex::encode(Sha256::digest(self.lost.iter().flat_map(|id| id.bytes()).collect::<Vec<u8>>()))
     }
 }
 
@@ -402,19 +406,29 @@ fn damage_in<S: IndexedFull>(repo: &Repository<S>, packs: &HashSet<String>, snap
     };
     let mut hurt = Vec::new();
     for sn in snaps {
-        let mut h = Hurt { time: time_of(sn), files: Vec::new(), unreadable: false, waits: false };
-        let files = list(&sn.tree).and_then(|top| {
-            let files = top.nodes.iter().find(|n| Path::new("/").join(n.name()) == Path::new(AS_PATH)).and_then(|n| n.subtree);
-            files.map_or(Err(false), |id| list(&id))
+        let mut h = Hurt { time: time_of(sn), files: Vec::new(), unreadable: false, lost: BTreeSet::new(), waits: false };
+        let mut top = Some(sn.tree);
+        let files = list(&sn.tree).and_then(|all| {
+            top = all.nodes.iter().find(|n| Path::new("/").join(n.name()) == Path::new(AS_PATH)).and_then(|n| n.subtree);
+            top.map_or(Err(false), |id| list(&id))
         });
         match files {
             Ok(files) => {
                 for (path, n, no_list) in Walk::new(files, list) {
+                    match no_list {
+                        Some(true) => h.waits = true,
+                        Some(false) => h.lost.extend(n.subtree.map(|id| id.to_hex().to_string())),
+                        None => {}
+                    }
                     let mut gone = no_list == Some(false);
-                    h.waits |= no_list == Some(true);
                     for b in n.content.iter().flatten() {
                         if !repo.get_index_entry(b).is_ok_and(|e| packs.contains(&*e.pack.to_hex())) {
-                            if waiting.contains(&*b.to_hex()) { h.waits = true } else { gone = true }
+                            if waiting.contains(&*b.to_hex()) {
+                                h.waits = true;
+                            } else {
+                                gone = true;
+                                h.lost.insert(b.to_hex().to_string());
+                            }
                         }
                     }
                     if gone {
@@ -423,9 +437,14 @@ fn damage_in<S: IndexedFull>(repo: &Repository<S>, packs: &HashSet<String>, snap
                 }
             }
             Err(true) => h.waits = true,
-            Err(false) => h.unreadable = true,
+            // Readable but without a files folder: written over after its list was lost. Its lasting
+            // mark says so; nothing more is lost now.
+            Err(false) => {
+                h.unreadable = top.is_some();
+                h.lost.extend(top.map(|id| id.to_hex().to_string()));
+            }
         }
-        if h.lost() || h.waits {
+        if !h.lost.is_empty() || h.waits {
             eprintln!("backup {}: {} files lost, list of files gone: {}, pieces waiting: {}", sn.id, h.files.len(), h.unreadable, h.waits);
             hurt.push(h);
         }
@@ -458,7 +477,8 @@ fn mark_with(lasting: &Value, h: &Hurt) -> Value {
 }
 
 /// Whether damage marked like this was there long enough, and often enough, to be there for good: a
-/// week, and found on two days since the first, today being the second.
+/// week, and found on two days since the first, today being the second. Only asked of a mark of
+/// exactly the same loss ([`Hurt::print`]): any other starts the week again.
 fn for_good(mark: &Value, now: jiff::Timestamp) -> bool {
     let since = mark["since"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok());
     since.is_some_and(|t| (now - t).get_seconds() >= WAIT_DAYS * 86400) && mark["again"].as_str().is_some_and(|d| d != day(&now.to_string()))
@@ -475,19 +495,19 @@ fn day(time: &str) -> &str {
 /// without what it lost, so that space can be freed again; not in a folder that holds others'
 /// backups too (card 703). Returns how many backups were newly found damaged this time.
 fn mend(base: &Path, to: &str, key: &str) -> Result<usize, String> {
-    let (new, over) = look(base, to, key)?;
+    let (new, over, repo) = look(base, to, key)?;
     if !over.is_empty() {
         let mut opts = RepairSnapshotsOptions::default();
         opts.delete = true;
         opts.suffix = REPAIRED.to_string();
-        let repo = open(to, key)?.to_indexed().map_err(|e| failed("index", e))?;
         repo.repair_snapshots(&opts, over, false).map_err(|e| failed("repair snapshots", e))?;
     }
     Ok(new)
 }
 
 /// [`mend`] without the writing over: how many are newly damaged, and the backups to write over.
-fn look(base: &Path, to: &str, key: &str) -> Result<(usize, Vec<SnapshotFile>), String> {
+/// Also the store as it was looked at: what is written over is what was found lost in that index.
+fn look(base: &Path, to: &str, key: &str) -> Result<(usize, Vec<SnapshotFile>, Repository<impl IndexedFull>), String> {
     let dir = Path::new(to);
     let full = || open(to, key)?.to_indexed().map_err(|e| failed("index", e));
     let packs = packs_on_disk(dir)?;
@@ -507,41 +527,40 @@ fn look(base: &Path, to: &str, key: &str) -> Result<(usize, Vec<SnapshotFile>), 
         repo.delete_snapshots(&halves).map_err(|e| failed("forget half", e))?;
         snaps.retain(|sn| !halves.contains(&sn.id));
     }
-    // A backup that was written over since the last look has only its lasting mark.
-    let old: BTreeMap<String, Value> = marked
-        .iter()
-        .map(|(t, m)| (t.clone(), if m["over"].as_str().is_some_and(|id| !there.contains(id)) { lasting(m, |_| false) } else { m.clone() }))
-        .collect();
+    // What the last look found, if exactly that is lost now.
+    let same = |h: &Hurt| marked.get(&h.time).filter(|m| m["lost"].as_str() == Some(h.print().as_str()));
     let mut hurt = damage_in(&repo, &packs, &snaps)?;
     if !hurt.is_empty() {
         // Also when pieces only wait: an index that names a deleted piece keeps it from being stored
-        // again. Every pack is read anew: a waiting piece that a backup does use is taken back at
-        // once (left to rustic that takes another waiting time, and until then backups that use it
-        // can't be restored), and one marked before its own server had listed what is in it stays
-        // unknown otherwise.
+        // again. Every pack is read anew at new damage: a waiting piece that a backup does use is
+        // taken back at once (left to rustic that takes another waiting time, and until then backups
+        // that use it can't be restored), and one marked before its own server had listed what is in
+        // it stays unknown otherwise. Not at damage known already: it makes all waiting pieces
+        // start waiting again, so no space would ever become free. Packs that came back are read
+        // either way.
         let mut opts = RepairIndexOptions::default();
-        opts.read_all = true;
+        opts.read_all = hurt.iter().any(|h| h.waits || same(h).is_none());
         open(to, key)?.repair_index(&opts, false).map_err(|e| failed("repair index", e))?;
         repo = full()?;
         hurt = damage_in(&repo, &packs_on_disk(dir)?, &snaps)?;
-        hurt.retain(Hurt::lost);
+        hurt.retain(|h| !h.lost.is_empty());
     }
     let now = jiff::Timestamp::now();
     // rustic takes waiting pieces for lost ones, so not while any wait.
     let mut over: HashSet<&str> = HashSet::new();
     if all_own(&snaps, &made(&s)) {
-        over.extend(hurt.iter().filter(|h| !h.waits && old.get(&h.time).is_some_and(|m| for_good(m, now))).map(|h| h.time.as_str()));
+        over.extend(hurt.iter().filter(|h| !h.waits && same(h).is_some_and(|m| for_good(m, now))).map(|h| h.time.as_str()));
     }
     if !over.is_empty() && packs_on_disk(dir)? != packs {
         over.clear();
     }
     let mut marks: BTreeMap<String, Value> =
-        old.iter().map(|(t, m)| (t.clone(), lasting(m, |id| there.contains(id)))).filter(|(_, m)| !m.is_null()).collect();
+        marked.iter().map(|(t, m)| (t.clone(), lasting(m, |id| there.contains(id)))).filter(|(_, m)| !m.is_null()).collect();
     for h in &hurt {
         let stays = marks.get(&h.time).cloned().unwrap_or(Value::Null);
         let mut mark = mark_with(&stays, h);
-        // What an earlier look found.
-        let was = old.get(&h.time);
+        let was = same(h);
+        mark["lost"] = json!(h.print());
         let now = now.to_string();
         mark["since"] = was.map(|m| m["since"].clone()).filter(|t| !t.is_null()).unwrap_or_else(|| json!(now));
         mark["again"] = was.map(|m| m["again"].clone()).unwrap_or_default();
@@ -566,7 +585,7 @@ fn look(base: &Path, to: &str, key: &str) -> Result<(usize, Vec<SnapshotFile>), 
     }
     let new = hurt.iter().filter(|h| !marked.contains_key(&h.time)).count();
     snaps.retain(|sn| over.contains(time_of(sn).as_str()));
-    Ok((new, snaps))
+    Ok((new, snaps, repo))
 }
 
 /// Takes the one backup slot for work other than a backup (delete, start again).
@@ -616,8 +635,13 @@ pub fn delete(base: &Path, id: &str) -> Result<(), String> {
         return Err("That backup isn't there any more.".into());
     };
     let time = time_of(sn);
+    // Stopped while it was written over: the other copy keeps the mark.
+    let twice = snaps.iter().any(|s| s.id != sn.id && time_of(s) == time);
     repo.delete_snapshots(&[sn.id]).map_err(|e| went_wrong("The backup couldn't be deleted.", "forget", e))?;
     update(base, |s| {
+        if twice {
+            return;
+        }
         forget(s, std::slice::from_ref(&time));
         if let Some(d) = s.get_mut("damaged").and_then(Value::as_object_mut) {
             d.remove(&time);

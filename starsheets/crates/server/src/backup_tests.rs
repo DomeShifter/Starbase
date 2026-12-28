@@ -1277,7 +1277,7 @@ fn a_stop_while_a_backup_is_written_over_costs_nothing() {
                 assert_eq!(got, Ok((2, vec!["james/f2.bin".to_string()], 0)));
             }
         } else {
-            let (_, over) = look(&fx.base, fx.to.to_str().unwrap(), &key).unwrap();
+            let (_, over, _) = look(&fx.base, fx.to.to_str().unwrap(), &key).unwrap();
             assert_eq!(
                 over.iter().map(|sn| sn.id.to_string()).collect::<Vec<_>>(),
                 std::slice::from_ref(&first),
@@ -1338,10 +1338,18 @@ fn snapshot_file(fx: &Fx, id: &str) -> PathBuf {
 
 /// The pack file that holds the first piece of `name` (a file) or its list (a folder) in backup `id`.
 fn pack_of(fx: &Fx, id: &str, name: &str) -> PathBuf {
+    pack_at(fx, id, name, false)
+}
+
+/// [`pack_of`], or the pack with the file's last piece.
+fn pack_at(fx: &Fx, id: &str, name: &str, last: bool) -> PathBuf {
     let key = load(&fx.base)["key"].as_str().unwrap().to_string();
     let repo = open(fx.to.to_str().unwrap(), &key).unwrap().to_indexed().unwrap();
     let node = repo.node_from_snapshot_path(&format!("{id}:{AS_PATH}/{name}"), |_| true).unwrap();
-    let entry = node.subtree.map_or_else(|| repo.get_index_entry(&node.content.as_ref().unwrap()[0]), |t| repo.get_index_entry(&t));
+    let entry = node.subtree.map_or_else(
+        || repo.get_index_entry(if last { node.content.as_ref().unwrap().last().unwrap() } else { &node.content.as_ref().unwrap()[0] }),
+        |t| repo.get_index_entry(&t),
+    );
     let pack = entry.unwrap().pack.to_hex().to_string();
     fx.to.join("data").join(&pack[..2]).join(&pack)
 }
@@ -1375,4 +1383,144 @@ fn age_marks(fx: &Fx, days: i64, again: bool) {
 
 fn bytes_in(dir: &Path) -> u64 {
     walk(dir).iter().map(|p| p.metadata().unwrap().len()).sum()
+}
+
+/// The id now of the backup made at `time` (writing it over gives it another one).
+fn id_at(fx: &Fx, time: &str) -> String {
+    list(&fx.base).unwrap().iter().find(|b| b["time"] == json!(time)).unwrap()["id"].as_str().unwrap().to_string()
+}
+
+/// A week-old loss says nothing about pieces that went missing today: they may be back tomorrow.
+#[test]
+fn a_newer_loss_starts_the_week_again() {
+    for older in [false, true] {
+        let fx = three("c703-newer");
+        let (first, time) = (ids(&fx)[0].clone(), times(&fx)[0].clone());
+        if older {
+            std::fs::remove_file(pack_of(&fx, &first, "james/f2.bin")).unwrap();
+            std::fs::remove_file(fx.root.join("james/f2.bin")).unwrap();
+        }
+        run_one(&fx.base, &fx.root).unwrap();
+        if older {
+            age_marks(&fx, 8, true);
+        }
+        // f1's pieces are away for this one run only.
+        let (pack, away) = (pack_of(&fx, &first, "james/f1.bin"), fx.base.join("away"));
+        std::fs::remove_file(fx.root.join("james/f1.bin")).unwrap();
+        std::fs::rename(&pack, &away).unwrap();
+        run_one(&fx.base, &fx.root).unwrap();
+        assert_eq!(id_at(&fx, &time), first, "older {older}: written over on the first day of a loss");
+        age_marks(&fx, 8, true);
+        std::fs::rename(&away, &pack).unwrap();
+        run_one(&fx.base, &fx.root).unwrap();
+        assert_eq!(id_at(&fx, &time), first, "older {older}: written over although pieces came back");
+        let got = restore_skipping(&fx.base, &first, "james", &fx.base.join("r"), &|_| None);
+        assert_eq!(got, Ok(if older { (2, vec!["james/f2.bin".to_string()], 0) } else { (3, vec![], 0) }), "older {older}");
+        if older {
+            age_marks(&fx, 8, true);
+            run_one(&fx.base, &fx.root).unwrap();
+            assert_ne!(id_at(&fx, &time), first, "control: the same loss for a week");
+        }
+    }
+}
+
+/// More pieces of a file that is damaged already are a newer loss too, though its name is the same.
+#[test]
+fn more_lost_pieces_of_the_same_file_start_the_week_again() {
+    let fx = three("c703-pieces");
+    let key = load(&fx.base)["key"].as_str().unwrap().to_string();
+    let big = fx.root.join("james/big.bin");
+    // A piece is 8 MB at most, so the first ones are in the first backup's packs, the last in the second's.
+    let start = crate::store::random_hex(4_600_000);
+    std::fs::write(&big, &start).unwrap();
+    dated(&fx.to, &key, &fx.root, 0);
+    std::fs::write(&big, start + &crate::store::random_hex(400_000)).unwrap();
+    dated(&fx.to, &key, &fx.root, 0);
+    let made = times(&fx);
+    update(&fx.base, |s| {
+        s.insert("made".into(), json!(made));
+    })
+    .unwrap();
+    std::fs::remove_file(&big).unwrap();
+    let (id, time) = (ids(&fx)[0].clone(), made[0].clone());
+    let (start, end) = (pack_at(&fx, &id, "james/big.bin", false), pack_at(&fx, &id, "james/big.bin", true));
+    assert_ne!(start, end, "control: in two packs");
+    std::fs::remove_file(&end).unwrap();
+    mend(&fx.base, fx.to.to_str().unwrap(), &key).unwrap();
+    age_marks(&fx, 8, true);
+    std::fs::rename(&start, fx.base.join("away")).unwrap();
+    mend(&fx.base, fx.to.to_str().unwrap(), &key).unwrap();
+    assert_eq!(id_at(&fx, &time), id, "written over on the first day of a loss");
+    age_marks(&fx, 8, true);
+    mend(&fx.base, fx.to.to_str().unwrap(), &key).unwrap();
+    assert_ne!(id_at(&fx, &time), id, "control: the same loss for a week");
+}
+
+/// Pieces that wait to be deleted keep waiting while damage stays as it is, also when a backup lost
+/// its whole list: their space does become free.
+#[test]
+fn waiting_pieces_keep_waiting_after_a_backup_was_written_over() {
+    for how in ["nothing", "a file", "the top list"] {
+        let fx = three("c703-space");
+        let key = load(&fx.base)["key"].as_str().unwrap().to_string();
+        let to = fx.to.to_str().unwrap().to_string();
+        let (first, time) = (ids(&fx)[0].clone(), times(&fx)[0].clone());
+        match how {
+            "a file" => {
+                std::fs::remove_file(pack_of(&fx, &first, "james/f2.bin")).unwrap();
+                std::fs::remove_file(fx.root.join("james/f2.bin")).unwrap();
+            }
+            "the top list" => {
+                let repo = open(&to, &key).unwrap().to_indexed().unwrap();
+                let sn = repo.get_all_snapshots().unwrap().into_iter().find(|s| s.id.to_string() == first).unwrap();
+                let pack = repo.get_index_entry(&sn.tree).unwrap().pack.to_hex().to_string();
+                drop_cache(&repo.config().id.to_hex());
+                std::fs::remove_file(fx.to.join("data").join(&pack[..2]).join(&pack)).unwrap();
+            }
+            _ => {}
+        }
+        for night in 0..3 {
+            std::fs::write(fx.root.join("james/note.txt"), format!("n{night}")).unwrap();
+            run_one(&fx.base, &fx.root).unwrap();
+            if load(&fx.base).get("damaged").is_some_and(Value::is_object) {
+                age_marks(&fx, 8, true);
+            }
+        }
+        assert_eq!(id_at(&fx, &time) == first, how == "nothing", "{how}: control: written over");
+        delete(&fx.base, ids(&fx).last().unwrap()).unwrap();
+        assert!(!clean_up_wanted(&fx), "{how}: the clean-up failed");
+        let waiting = marked_packs(&fx);
+        assert!(!waiting.is_empty(), "{how}: control: pieces wait");
+        for look in 0..2 {
+            mend(&fx.base, &to, &key).unwrap();
+            assert_eq!(marked_packs(&fx).len(), waiting.len(), "{how}, look {look}: the waiting started again");
+        }
+        free_marked(&fx);
+        let left = packs_on_disk(&fx.to).unwrap();
+        assert!(waiting.iter().all(|(pack, _)| !left.contains(pack)), "{how}: no space freed");
+        let marked = list(&fx.base).unwrap().into_iter().find(|b| b["time"] == json!(time)).unwrap()["damaged"].is_object();
+        assert_eq!(marked, how != "nothing", "{how}: its lasting mark");
+    }
+}
+
+/// A stop while a backup was written over left two copies: deleting one by hand leaves the other
+/// its mark.
+#[test]
+fn deleting_one_of_two_copies_keeps_the_mark() {
+    let fx = three("c703-copies");
+    let (first, time) = (ids(&fx)[0].clone(), times(&fx)[0].clone());
+    std::fs::remove_file(pack_of(&fx, &first, "james/f2.bin")).unwrap();
+    std::fs::remove_file(fx.root.join("james/f2.bin")).unwrap();
+    run_one(&fx.base, &fx.root).unwrap();
+    age_marks(&fx, 8, true);
+    let (file, copy) = (snapshot_file(&fx, &first), fx.base.join("copy"));
+    std::fs::copy(&file, &copy).unwrap();
+    let key = load(&fx.base)["key"].as_str().unwrap().to_string();
+    mend(&fx.base, fx.to.to_str().unwrap(), &key).unwrap();
+    std::fs::copy(&copy, &file).unwrap();
+    delete(&fx.base, &first).unwrap();
+    let left = id_at(&fx, &time);
+    assert_ne!(left, first, "control: the new copy is left");
+    let got = restore_skipping(&fx.base, &left, "james", &fx.base.join("r"), &|_| None);
+    assert_eq!(got, Ok((2, vec!["james/f2.bin".to_string()], 0)));
 }
