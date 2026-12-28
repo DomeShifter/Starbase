@@ -109,6 +109,26 @@ pub(crate) fn names_in(all: &[(String, String)]) -> Vec<String> {
     found
 }
 
+/// The number that the PDF library gives a file is made of letters by chance: a name's first letters can be among them.
+#[test]
+fn a_file_s_own_number_is_not_taken_for_a_name() {
+    let pdf = pdf_without_names(&Document::from_text("Tea"), &options(false)).unwrap();
+    let mut all = all_of(&pdf);
+    let bytes = all.iter().find(|(n, _)| n == "bytes").unwrap().1.clone();
+    let number = bytes.rsplit_once("/ID").unwrap().1.split(['(', ')']).nth(1).unwrap().to_owned();
+    assert!(number.len() == 24 && number.ends_with("=="), "{number}");
+    assert!(places(&all, &number).len() > 1, "in the trailer and in a packed part");
+    for (_, text) in &mut all {
+        *text = text.replace(&number, "a7ZqKmtRwx/9pLzqBvHsEg==");
+    }
+    assert_eq!(names_in(&all), Vec::<String>::new());
+    // A name beside it is still found, and so is one that stands where the number does.
+    for (from, to) in [("/ID", "ZqBeside /ID"), ("a7ZqKmtRwx/9pLzqBvHsEg==", "ZqInstead")] {
+        let named: Vec<_> = all.iter().map(|(n, text)| (n.clone(), text.replace(from, to))).collect();
+        assert!(names_in(&named).iter().any(|f| f.starts_with("ZqBeside") || f.starts_with("ZqInstead")), "{to}");
+    }
+}
+
 fn places(all: &[(String, String)], word: &str) -> Vec<String> {
     all.iter().filter(|(_, t)| t.contains(word)).map(|(n, _)| n.clone()).collect()
 }
