@@ -42,6 +42,35 @@ pub fn reason(code: u16, body: &[u8]) -> String {
     v.get("error").and_then(|e| e.as_str()).map_or_else(|| format!("error {code}"), str::to_string)
 }
 
+/// What is said (after "Not saved: ") when a sign-in page or a proxy answered instead of the server.
+pub const FOREIGN: &str = "something other than Starbase answered. Sign in on the home screen in another tab";
+
+/// Whether the answer `body` has each of the fields `needs` as text that isn't empty.
+pub fn names(body: &[u8], needs: &[&str]) -> bool {
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    needs.iter().all(|key| v[*key].as_str().is_some_and(|s| !s.is_empty()))
+}
+
+/// The answer to a request that stores something, as it came. A "yes" without what the server always says
+/// with it (`needs`: a file's `version`, a new file's `id`, the `etag` of Notes and Photos) isn't the
+/// server's: nothing was stored, and it is a failed request like any other ([`FOREIGN`]).
+pub fn ours(answer: Result<(u16, Vec<u8>), String>, needs: &[&str]) -> Result<(u16, Vec<u8>), String> {
+    match answer {
+        Ok((200..=299, body)) if !names(&body, needs) => Err(FOREIGN.to_string()),
+        answer => answer,
+    }
+}
+
+/// Whether a "yes" to reading a file is one: the server `named` it (X-File-Name), or it is an Office file.
+pub fn is_a_file(named: bool, bytes: &[u8]) -> bool {
+    named || bytes.starts_with(b"PK")
+}
+
+/// Why a save was not taken: the server's reason, or why there is no answer.
+pub fn said(answer: &Result<u16, String>, body: &[u8]) -> String {
+    answer.as_ref().map_or_else(String::clone, |code| reason(*code, body))
+}
+
 /// Said after a Restore that found unsaved work. `copy`: what to call the copy
 /// ([`crate::save_rules::copy_words`]).
 pub fn restored_words(name: &str, copy: &str) -> String {

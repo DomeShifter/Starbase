@@ -18,6 +18,7 @@ use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
+use starbase_design::browser_file::{FOREIGN, ours};
 use starbase_design::saved::{By, LastSave};
 use starbase_design::to_bin::{LIVE_LIMIT_S, Page};
 use starbase_design::ui::not_open::{Act, Why};
@@ -859,6 +860,10 @@ impl Files {
                 let inbox = self.inbox.clone();
                 let sent2 = sent.clone();
                 send(Method::Put, format!("{API}/{}", l.id), Some(bytes), Some(l.version.clone()), inbox, ctx.clone(), move |status, _, body| {
+                    let (status, body) = match ours(Ok((status, body)), &["version"]) {
+                        Ok(answer) => answer,
+                        Err(why) => return Reply::Failed(format!("Not saved: {why}.")),
+                    };
                     let v: Json = serde_json::from_slice(&body).unwrap_or_default();
                     if status == 409 {
                         return Reply::Conflict { doc, sent: sent2, folder: v["folder"].as_str().map(str::to_string) };
@@ -1660,6 +1665,7 @@ async fn fetch_send(
 async fn post_beside(name: &str, bytes: Vec<u8>, folder: Option<&str>, own: &str, more: &str) -> Result<Json, String> {
     let post = async |folder: &str, bytes| {
         let (status, _, body) = fetch(Method::Post, &format!("{API}?name={}&folder={}{more}", enc(name), enc(folder)), Some(bytes), None).await?;
+        let (status, body) = ours(Ok((status, body)), &["id", "version"])?;
         Ok::<_, String>((status, serde_json::from_slice::<Json>(&body).unwrap_or_default()))
     };
     let first = folder.unwrap_or(own);
@@ -1692,6 +1698,7 @@ fn post_new(
                 let link = Link { doc, id: s("id"), name: s("name"), version: s("version"), folder: s("folder"), saved, by };
                 Reply::Saved { doc, sent, link, copy }
             }
+            Err(why) if why == FOREIGN => Reply::Failed(format!("Not saved: {why}.")),
             Err(e) => Reply::Failed(e),
         };
         inbox.borrow_mut().push(reply);

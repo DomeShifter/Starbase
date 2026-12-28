@@ -28,7 +28,8 @@ use crate::savequeue::{
     Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, may_save, may_show, next, next_step, saves, typed_too_early,
 };
 use starbase_design::browser_file::{
-    MadeCopy, enc, go_home, header, home_address, keep_copy, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
+    MadeCopy, enc, go_home, header, home_address, keep_copy, now, ours, put_kept, query_param, reason, restored_words, said, set_title,
+    sign_in_and_return,
 };
 pub(crate) use starbase_design::browser_file::{api, fetch};
 use starbase_design::save::Reply;
@@ -953,11 +954,12 @@ impl Link {
             self.fail("Not saved: this presentation's version is unknown, so saving could overwrite someone else's changes. Open it again from the home screen.");
             return Answer::Refused;
         }
-        let (answer, body) = match fetch("PUT", &api(&format!("api/files/{id}")), Some(version), Some(bytes)).await {
-            Ok((code, _, body)) => (Ok(code), body),
+        let put = fetch("PUT", &api(&format!("api/files/{id}")), Some(version), Some(bytes)).await;
+        let (answer, body) = match ours(put.map(|(code, _, body)| (code, body)), &["version"]) {
+            Ok((code, body)) => (Ok(code), body),
             Err(e) => (Err(e), Vec::new()),
         };
-        let said = reason(answer.as_ref().copied().unwrap_or(0), &body);
+        let said = said(&answer, &body);
         if answer == Ok(409) {
             // Perhaps a folder move: asked at once, so the page says so.
             self.state.borrow_mut().watch.now();

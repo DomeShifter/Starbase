@@ -86,6 +86,8 @@ impl Kind {
             Next::Saved | Next::KeepCopy | Next::AwaitRestore | Next::OpenAgain => None,
             Next::SignedOut => Some(Kind::SignedOut),
             Next::NotAllowed => Some(Kind::Refused),
+            // Something answered, only not the server: the words say what to do.
+            Next::Offline(_) | Next::TryAgain(_) if matches!(answer, Err(why) if why == crate::browser_file::FOREIGN) => Some(Kind::Problem),
             Next::Offline(_) => Some(Kind::Offline),
             Next::TryAgain(_) if *answer == Ok(404) && !first => Some(Kind::Gone),
             // Slides words a lost connection as a failed save.
