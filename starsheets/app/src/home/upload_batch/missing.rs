@@ -9,6 +9,8 @@ const ROWS: usize = 200;
 const HEIGHT: f32 = 240.0;
 /// Why a file is left out that was picked, and not sent when Cancel was clicked.
 const CANCELLED: &str = "you cancelled before it was sent";
+/// The same for a file that was sent, and no answer came back.
+const MAYBE_THERE: &str = "you cancelled; it may be there already";
 
 /// "Trip/a.jpg": where the person finds the file. `shown` has its path when a folder was picked;
 /// else the last folder of the place it goes to. A top folder can be an id: the name alone.
@@ -74,7 +76,11 @@ impl UploadBatch {
     /// Drops the files `gone` picks, and names each as left out.
     fn cancel_where(&mut self, gone: impl Fn(&Item) -> bool) {
         for u in self.items.iter().filter(|u| gone(u)) {
-            let why = if u.status == Status::Reading { STOPPED } else { CANCELLED };
+            let why = match u.status {
+                Status::Reading => STOPPED,
+                _ if u.maybe_there => MAYBE_THERE,
+                _ => CANCELLED,
+            };
             self.refused.push(LeftOut { name: u.shown.clone(), why: why.into(), to: format!("{}/{}", u.folder, u.name) });
         }
         self.drop_where(gone);

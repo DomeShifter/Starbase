@@ -21,6 +21,22 @@ fn page_person_marks_only_writes_to_this_site() {
     }
 }
 
+/// Card 701: the page asks for its person's unfinished uploads again while it is open. Somebody else's
+/// (signed in since, in another tab) must not come.
+#[test]
+fn page_person_marks_the_list_of_unfinished_uploads() {
+    let here = "https://office.example";
+    assert!(marks("GET", "https://office.example/api/files/uploads", here));
+    assert!(marks("GET", "https://office.example/api/files/uploads?tab=t1", here));
+    for other in [
+        "https://other.example/api/files/uploads",
+        "https://office.example/api/files/uploads/u1",
+        "https://office.example/api/files?x=api/files/uploads",
+    ] {
+        assert!(!marks("GET", other, here), "{other}");
+    }
+}
+
 #[test]
 fn page_person_words_name_both_people() {
     assert_eq!(
