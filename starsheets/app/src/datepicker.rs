@@ -10,8 +10,6 @@ use serde_json::json;
 use starbase_design::days;
 use starbase_design::ui::{Calendar, calendar};
 
-use crate::cfpanel::date_number;
-
 #[cfg(target_arch = "wasm32")]
 const TEST_STATE: &str = "starsheets_date_picker_test_state";
 
@@ -122,7 +120,7 @@ fn cell_serial(app: &SheetApp, cell: CellRef) -> Option<i64> {
     let d = app.session.active()?;
     let calendar_day = |n| {
         let date = datetime_from_serial(d.wb.date_system, n)?;
-        date_number(&format!("{}/{}/{}", date.day, date.month, date.year))
+        Some(days::day(date.year.into(), date.month.into(), date.day.into()))
     };
     if let Some(ed) = &app.editor {
         let v = gridcraft_engine::core::parse::parse_input(&ed.text, d.wb.date_system).value;
@@ -180,7 +178,7 @@ mod tests {
     #[test]
     fn calendar_maths_match_the_sheet() {
         let n = serial(2020, 10, 20);
-        assert_eq!(n, crate::cfpanel::date_number("20/10/2020").unwrap());
+        assert_eq!(Some(n), crate::typed::date("2020-10-20"));
         assert_eq!(ymd(n), (2020, 10, 20));
         assert_eq!(ymd(serial(2024, 2, 29)), (2024, 2, 29));
     }
