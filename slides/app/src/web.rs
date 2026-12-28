@@ -244,6 +244,7 @@ impl eframe::App for WebShell {
         self.shell.help_keys(&self.app, ctx, &mut raw.events);
         // Browsers cannot read dropped files synchronously: consume this pass's drops here and
         // deliver them through the inbox once read.
+        self.shell.drops(ctx, &mut raw.dropped_files);
         for f in std::mem::take(&mut raw.dropped_files) {
             // It would go into the empty presentation that stands there for the file.
             if let Some(link) = self.link.as_ref().filter(|l| l.no_file().is_some()) {

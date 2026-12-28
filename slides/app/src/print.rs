@@ -15,6 +15,10 @@ use starbase_design::ui::{print_choice, print_note, print_pair, print_range, pri
 
 /// Said when Save as PDF could not make the file.
 const NOT_SAVED: &str = "Couldn't make the PDF, try again";
+/// Said for Ctrl+P while a comment is being written: the comment stays.
+pub(crate) const COMMENT_FIRST: &str = "Not printed: you are still writing a comment. Finish or cancel it, then try again.";
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+pub(crate) const NOT_ADDED: &str = "Not added: go back from Print first, then drop it again.";
 const EMPTY: &str = "There are no slides to print";
 const ALL_HIDDEN: &str = "Every slide is hidden";
 const NOTES_WHERE: &str = "Speaker notes print only with \u{201c}Notes pages\u{201d}.";
@@ -128,8 +132,8 @@ struct Laid {
 struct Open {
     screen: PrintScreen,
     doc: Arc<Presentation>,
-    /// The presentation and its revision, as held.
-    of: (u64, u64),
+    /// The presentation it is of.
+    of: u64,
     current: usize,
     has_notes: bool,
     hidden: usize,
@@ -150,7 +154,7 @@ impl Open {
             has_notes: doc.slides.iter().any(|s| !s.notes_text().trim().is_empty()),
             hidden: doc.slides.iter().filter(|s| s.hidden).count(),
             doc,
-            of: (d.uid, d.revision),
+            of: d.uid,
             current: d.selection.slide,
             changed: false,
             laid: None,
@@ -324,7 +328,7 @@ impl Print {
 
     fn open_now(&mut self, app: &SlideApp, file: Option<String>) {
         let Some(open) = Open::new(app) else { return };
-        let of = file.unwrap_or_else(|| open.of.0.to_string());
+        let of = file.unwrap_or_else(|| open.of.to_string());
         if self.of.as_ref() != Some(&of) {
             (self.choices, self.more, self.of) = (None, false, Some(of));
         }
@@ -347,7 +351,8 @@ impl Print {
     pub(crate) fn ui(&mut self, app: &mut SlideApp, ctx: &egui::Context, dark: bool, name: &str) {
         let Some(open) = &mut self.open else { return };
         let choices = self.choices.get_or_insert_with(|| Choices::new(starbase_design::paper_region::letter_here()));
-        open.changed = app.session.active().is_none_or(|d| (d.uid, d.revision) != open.of);
+        // Not its revision: saving raises that too.
+        open.changed = app.session.active().is_none_or(|d| d.uid != open.of || !Arc::ptr_eq(&d.doc, &open.doc));
         let mut screen = std::mem::take(&mut open.screen);
         let act = screen.show(ctx, dark, crate::icons::icon, &mut Source { open, choices, more: &mut self.more });
         for (name, rect) in screen.rects() {

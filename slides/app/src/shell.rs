@@ -777,14 +777,19 @@ impl Shell {
     /// this window is drawn. What was typed after such a key in the same frame waits for the next frame, so
     /// it lands where that key puts the keyboard.
     pub fn help_keys(&mut self, app: &SlideApp, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
-        if self.print.is_coming() {
+        if self.print.is_coming() || self.print_key {
             self.typed_after.extend(crate::comment_window::split_keys(events, 0));
+            // A press would be for what is about to be covered.
+            events.retain(|e| !matches!(e, egui::Event::PointerButton { pressed: true, .. }));
             return ctx.request_repaint();
         }
         if !self.typed_after.is_empty() {
             let mut all = std::mem::take(&mut self.typed_after);
             all.append(events);
             *events = all;
+        }
+        if self.comment.is_open() && take_print(events) {
+            starbase_design::ui::message_bar::say(ctx, "slides print", crate::print::COMMENT_FIRST, None);
         }
         let free = app.show.is_none() && !self.covered(app, ctx);
         let after = self.comment.keys(events, free, ctx.input(|i| i.time));
@@ -824,6 +829,15 @@ impl Shell {
         typed.append(&mut self.typed_after);
         self.typed_after = typed;
         ctx.request_repaint();
+    }
+
+    /// Files dropped on the window, before anything else sees them: not on the slides behind the print screen.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(crate) fn drops(&self, ctx: &egui::Context, files: &mut Vec<egui::DroppedFileHandle>) {
+        if !files.is_empty() && (self.print.is_open() || self.print.is_coming() || self.print_key) {
+            files.clear();
+            starbase_design::ui::message_bar::say(ctx, "slides print", crate::print::NOT_ADDED, None);
+        }
     }
 
     /// Help › Keyboard shortcuts (Ctrl+/). Drawn before the slides, which get no keys while it is open.
@@ -1733,6 +1747,19 @@ fn take_esc(events: &mut Vec<egui::Event>) -> Option<usize> {
     let at = events.iter().position(esc)?;
     events.remove(at);
     Some(at)
+}
+
+/// Takes Ctrl+P out of this pass's raw input: was it pressed? A held key counts once.
+fn take_print(events: &mut Vec<egui::Event>) -> bool {
+    let mut asked = false;
+    events.retain(|e| match e {
+        egui::Event::Key { key: egui::Key::P, modifiers: m, pressed, repeat, .. } if (m.ctrl || m.command) && !m.alt && !m.shift => {
+            asked |= *pressed && !repeat;
+            false
+        }
+        _ => true,
+    });
+    asked
 }
 
 /// Takes Alt+/ (and the "/" the browser types before it), Ctrl+/, Ctrl+P (`print`: not in a show, where it is the pen)

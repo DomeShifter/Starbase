@@ -420,6 +420,37 @@ fn a_comment_being_written_is_kept() {
     assert_eq!(said.as_deref(), Some("Not printed: you are still writing a comment. Finish or cancel it, then try again."));
 }
 
+#[derive(Debug)]
+struct Dropped;
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        std::path::Path::new("p.png")
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Err("not read here".into())
+    }
+}
+
+/// The browser takes dropped files itself (web.rs) and asks here first.
+#[test]
+fn a_file_dropped_on_the_screen_does_not_reach_the_slides() {
+    let (mut h, _) = deck();
+    let left = |h: &Deck| {
+        let mut files: Vec<egui::DroppedFileHandle> = vec![std::sync::Arc::new(Dropped)];
+        h.state().0.shell.drops(&h.ctx, &mut files);
+        files.len()
+    };
+    assert_eq!(left(&h), 1, "control: on the slides it does");
+    assert!(message_bar::current(&h.ctx).is_none());
+    push(&mut h, "Ctrl+P");
+    assert_eq!(left(&h), 0);
+    assert_eq!(message_bar::current(&h.ctx).unwrap().text, NOT_ADDED);
+    press(&mut h, "Escape");
+    steps(&mut h, 3);
+    assert_eq!((open(&h), left(&h)), (false, 1), "and again afterwards");
+}
+
 /// Everything typed after Ctrl+P is the screen's, also when it all comes in one slow frame.
 #[test]
 fn keys_after_ctrl_p_in_one_frame_never_reach_the_slides() {
