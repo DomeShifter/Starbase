@@ -517,12 +517,13 @@ async fn a_change_counts_the_pictures_the_person_sees() {
         let g = post(&w.app, &format!("/api/photos/albums/{al}/{act}"), "dan", b.clone()).await;
         assert_eq!(g.json["count"], 2, "{act}, own and link: {}", g.json);
     }
-    // One deb put in that bob can't open: his own answers don't count it.
+    // One deb put in that bob can't open himself: each answer counts what the page at its address shows him.
     w.share("ann/Work", &[("deb", Role::Edit)], Role::None);
     let g = post(&w.app, &format!("/api/photos/albums/{al}/add"), "deb", json!({"files": w.files(&["work"])})).await;
     assert_eq!((&g.json["added"], &g.json["count"]), (&json!(1), &json!(4)), "all of them: {}", g.json);
-    for url in [&id, &al] {
+    for (url, n) in [(&id, 3), (&al, 4)] {
         let g = post(&w.app, &format!("/api/photos/albums/{url}/rename"), "bob", json!({"name": "Trip"})).await;
-        assert_eq!(g.json["count"], 3, "{url}: {}", g.json);
+        assert_eq!(g.json["count"], n, "{url}: {}", g.json);
+        assert_eq!(w.seen("bob", url).await.split(' ').count(), n, "{url}: the page");
     }
 }
