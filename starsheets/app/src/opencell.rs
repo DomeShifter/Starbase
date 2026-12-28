@@ -158,7 +158,10 @@ fn words(e: &EditState) -> Option<String> {
     if e.original.as_ref() == Some(&e.text) || e.text.is_empty() {
         return None;
     }
-    let why =
-        if e.sheet_uid == 0 { "Somebody may have changed the rows or columns while you were typing" } else { "The sheet was deleted while you were typing" };
+    let why = if e.sheet_uid == 0 {
+        "Somebody may have changed the rows or columns while you were typing"
+    } else {
+        "The sheet was deleted while you were typing"
+    };
     Some(format!("{why}, so this was not entered:\n\n{}", e.text))
 }

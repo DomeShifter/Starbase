@@ -295,6 +295,7 @@ impl Room {
         match end {
             Enters => drop(want.insert(hers.expect("her place"), text.to_string())),
             Parks => bar.push(moved(text)),
+            Looks => bar.extend([LOOK.to_string(), moved(text)]),
             Deleted => said.push(format!("The sheet was deleted while you were typing, so this was not entered:\n\n{text}")),
         }
         assert_eq!(after, want, "{what} {text}: the file");
@@ -315,6 +316,9 @@ impl Room {
     }
 }
 
+/// What the bar says when her place can't be told any more.
+const LOOK: &str = "Somebody may have changed the rows or columns, and it can't be told where your place is now. Look where you are before you type.";
+
 /// What she reads when the place she typed in may have moved.
 fn moved(text: &str) -> String {
     format!("Somebody may have changed the rows or columns while you were typing, so this was not entered:\n\n{text}")
@@ -327,10 +331,12 @@ enum End {
     Enters,
     /// It writes nothing and shows her text in the bar.
     Parks,
+    /// The same, after she was told to look where she is.
+    Looks,
     /// It writes nothing, and a box shows her text and that the sheet is gone.
     Deleted,
 }
-use End::{Deleted, Enters, Parks};
+use End::{Deleted, Enters, Looks, Parks};
 
 /// Ada types in the price of r4 (B5), Ben does `id`, Ada presses Enter.
 fn while_typing(what: &str, setup: &[(&str, Json)], draft: Draft, ops: &[(&str, Json)], end: End) {
@@ -441,7 +447,7 @@ fn sorted_around_an_empty_row() {
     room.keys("hers");
     let ben = room.ben_does("data.sort", json!({"range": "B1:B10", "header": true, "keys": [{"column": "B", "order": "desc"}]}));
     room.hears(&ben[0]);
-    room.enter_and_check("sorted_around_an_empty_row", "r4", Value, Parks);
+    room.enter_and_check("sorted_around_an_empty_row", "r4", Value, Looks);
 }
 
 /// Ben does `id` and takes it back while she types: the server sends a finished state that doesn't
@@ -665,7 +671,8 @@ fn every_value_that_was_not_entered_is_named() {
         want.insert(("Sheet1".into(), format!("B{}", 13 + 2 * n)), format!("kept{n}"));
     }
     assert_eq!(cells(&wb(&room.server)), want, "the file");
-    assert_eq!((room.ada.state().message.as_ref(), crate::arrived::texts()), (None, vec![moved("lost0"), moved("lost1"), moved("lost2")]));
+    let bar: Vec<_> = (0..3).flat_map(|n| [LOOK.to_string(), moved(&format!("lost{n}"))]).collect();
+    assert_eq!((room.ada.state().message.as_ref(), crate::arrived::texts()), (None, bar));
 }
 
 /// After her cell may have moved, more happens to her sheet before she presses Enter: another sheet
@@ -732,7 +739,7 @@ fn a_row_put_in_and_filled_looks_like_a_row_that_was_filled() {
             room.ben_does("cell.set", json!({"cell": beside, "input": "ben"}));
             after.push(cells(&wb(&room.server)));
             room.joins_again();
-            room.enter_more_and_check(&format!("{at}, moved {moves}"), "r4", "hers", "12", Parks);
+            room.enter_more_and_check(&format!("{at}, moved {moves}"), "r4", "hers", "12", Looks);
         }
         assert_eq!(after[0], after[1], "{at}: nothing in the file tells them apart");
     }

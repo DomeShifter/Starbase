@@ -249,7 +249,8 @@ fn a_text_field_keeps_its_keys() {
     type_text(&mut h, "cd");
     assert_eq!(h.state().field.as_deref(), Some("abcd"));
     arrives(&h, "Another one.");
-    h.run_steps(2);
+    // Read: a press just as it comes in was meant for the message before it.
+    h.run_steps(60);
     close(&mut h);
     type_text(&mut h, "ef");
     assert_eq!(h.state().field.as_deref(), Some("abcdef"), "after a click on Close too");

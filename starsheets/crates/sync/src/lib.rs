@@ -1111,7 +1111,8 @@ pub fn could_move(change: &Change) -> bool {
     !STAY_PUT.contains(&command(change))
 }
 
-fn command(change: &Change) -> &str {
+/// The command that made `change`.
+pub fn command(change: &Change) -> &str {
     match change {
         Change::Cmd { id, .. } => id,
         Change::State { patch } => &patch.by,

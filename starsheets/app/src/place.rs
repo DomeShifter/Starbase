@@ -1,16 +1,17 @@
 //! Card 706: where a person's place went when somebody else changed the sheet. A selection is a place
 //! in the table, not an address: it goes along with its rows and columns, so that what is typed next is
 //! not written over another row. Rows put in and taken out are known from the engine's own log. When
-//! only the sheet before and after are known (a lost connection, somebody's undo, a sort), the row is
-//! looked up by what it holds; if that isn't certain, nothing moves and the person is told to look.
+//! only the sheet before and after are known (a lost connection, somebody's undo, a sort), a place is
+//! proven only by the one row (or column) that holds everything hers held; without that nothing moves
+//! and the person is told to look. Cells that somebody cut or dragged away go without her.
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use gridcraft_engine::Selection;
-use gridcraft_engine::core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
+use gridcraft_engine::core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_engine::formula::adjust::{Axis, Edit, adjust};
 use gridcraft_engine::formula::{Anchor, Expr, RefKind, Reference, SheetSel};
-use gridcraft_engine::model::{Cell, Sheet, Value, Workbook};
+use gridcraft_engine::model::{Cell, Sheet, Workbook};
 use gridcraft_ui_egui::SheetApp;
 use starsheets_sync::queue::Heard;
 use starsheets_sync::{self as sync, Change};
@@ -18,8 +19,10 @@ use starsheets_sync::{self as sync, Change};
 /// The row, the column of the active cell was taken out: it is in the one that took its place.
 pub type TakenOut = (bool, bool);
 
+const DELETED: &str = "The sheet was deleted";
 const CHECK: &str = "Check where you are";
 const LOOK: &str = "Somebody may have changed the rows or columns, and it can't be told where your place is now. Look where you are before you type.";
+const TAKEN: &str = "Somebody deleted the row or column you were in, and another one took its place. Look where you are before you type.";
 
 /// Where the active cell of the sheet in view went.
 pub struct Went {
@@ -38,14 +41,39 @@ pub fn follow(app: &mut SheetApp, shown: &Workbook, change: Option<&Change>, hea
     if !heard.changed || (heard.own_undo && open.is_none()) {
         return None;
     }
-    let sheet_gone = open.is_some_and(|e| e.sheet_uid == crate::opencell::GONE);
+    let (typing, sheet_gone) = (open.is_some(), open.is_some_and(|e| e.sheet_uid == crate::opencell::GONE));
+    let quiet = heard.own_undo || app.session.read_only;
     let d = app.session.active()?;
     let view = d.wb.active_sheet();
-    let sheet = sync::same_sheet(&d.wb, view, shown)?;
+    let sheet = sync::same_sheet(&d.wb, view, shown);
+    if sync::same_sheet(shown, shown.active_sheet(), &d.wb).is_none() {
+        // The sheet she was on was deleted: her place on the one in view now is that one's own.
+        let own = sheet.map(|i| {
+            // The engine takes the deleted sheet's selection out when it deletes the sheet itself.
+            let own = if change.is_some() && d.sheet_selections.len() <= d.wb.sheets.len() { view } else { i };
+            let sel = d.sheet_selections.get(own).cloned().unwrap_or_default();
+            let step = Step::new(&shown.sheets[i], &d.wb.sheets[view], change, heard);
+            step.moved(&sel, (false, false)).map_or(sel, |(sel, _)| sel)
+        });
+        let text = format!("Somebody deleted the sheet you were on. You are on \u{201C}{}\u{201D} now.", d.wb.sheets.get(view)?.name);
+        app.session.active_mut()?.selection = own.unwrap_or_default();
+        app.tab_run = None;
+        let_go(app);
+        // An open cell says it itself, with what was typed. A box: it takes the keys.
+        if !typing && !quiet {
+            match app.message {
+                None => app.message = Some((DELETED.into(), text)),
+                Some(_) => crate::arrived::say(app, DELETED, text, None),
+            }
+        }
+        return None;
+    }
+    let sheet = sheet?;
     let step = Step::new(shown.sheets.get(sheet)?, d.wb.sheets.get(view)?, change, heard);
     let from = d.selection.active;
     let out = open.filter(|e| e.doc == d.uid && e.cell == from).map_or((false, false), |e| e.taken_out);
     let moved = step.moved(&d.selection, out);
+    let (taken, stays) = (step.taken(from), moved.as_ref().is_none_or(|(to, _)| *to == d.selection));
     // Of the others only those that are where they were: the engine remembers them by their number.
     let others = d.sheet_selections.iter().enumerate().filter(|(i, _)| *i != view).filter_map(|(i, sel)| {
         let (was, now) = shown.sheets.get(i).zip(d.wb.sheets.get(i)).filter(|(a, b)| a.name == b.name)?;
@@ -59,7 +87,7 @@ pub fn follow(app: &mut SheetApp, shown: &Workbook, change: Option<&Change>, hea
         d.sheet_selections[i] = sel;
     }
     let Some((to, out)) = moved else {
-        if !(heard.own_undo || sheet_gone || app.session.read_only) {
+        if !(quiet || sheet_gone) {
             crate::arrived::say(app, CHECK, LOOK.into(), Some(from.a1()));
         }
         return Some(Went { sheet, from, to: from, out });
@@ -69,7 +97,21 @@ pub fn follow(app: &mut SheetApp, shown: &Workbook, change: Option<&Change>, hea
     if let Some((doc, _, col, _)) = run {
         app.tab_run = Some((doc, view, start.map_or(col, |(s, _)| s.active.col), at));
     }
+    if !stays {
+        let_go(app);
+    }
+    if taken && !typing && !quiet {
+        crate::arrived::say(app, CHECK, TAKEN.into(), Some(at.a1()));
+    }
     Some(Went { sheet, from, to: at, out })
+}
+
+/// What is being dragged and the menus of a cell belong to the place as it was.
+fn let_go(app: &mut SheetApp) {
+    let grid = &mut app.grid;
+    (grid.drag, grid.drag_select) = (Default::default(), false);
+    (grid.fill_menu, grid.filter_menu, grid.header_menu, grid.context_menu) = (None, None, None, None);
+    (grid.list_picker, grid.list_key) = (None, None);
 }
 
 /// What happened to one sheet.
@@ -109,7 +151,7 @@ impl<'a> Step<'a> {
                 *r = RangeRef::new(by(r.start, rows, cols), by(r.end, rows, cols));
             }
         }
-        for edit in self.edits.iter().filter(|(on, _)| *on == self.was.name) {
+        for edit in self.known() {
             let (active, gone) = cell_after(to.active, edit);
             out = (out.0 || gone.0, out.1 || gone.1);
             to.active = active;
@@ -121,6 +163,25 @@ impl<'a> Step<'a> {
             self.settle(&mut to, &mut out);
         }
         Some((to, out))
+    }
+
+    /// The edits of this sheet that take a place along: not a cut or a drag of some cells.
+    fn known(&self) -> impl Iterator<Item = &'a (String, Edit)> {
+        let along = |edit: &Edit| match edit {
+            Edit::Move { from, .. } => from.is_full_rows() || from.is_full_cols(),
+            Edit::MoveToSheet { .. } => false,
+            _ => true,
+        };
+        self.edits.iter().filter(move |(on, edit)| *on == self.was.name && along(edit))
+    }
+
+    /// Whether the row or column of `at` was taken out.
+    fn taken(&self, mut at: CellRef) -> bool {
+        self.known().any(|edit| {
+            let (to, out) = cell_after(at, edit);
+            at = to;
+            out != (false, false)
+        })
     }
 
     /// Inside the sheet, whole merged cells, the active cell inside the last area.
@@ -157,10 +218,13 @@ impl<'a> Step<'a> {
         if Arc::ptr_eq(&self.was, &self.now) {
             return Some((0, 0));
         }
+        // Known to leave every row and column in its place, whatever it did to the cells: also when some
+        // of them were dragged elsewhere.
+        if self.change.is_some_and(|c| !sync::could_move(c) || sync::command(c) == "range.move") {
+            return Some((0, 0));
+        }
         let at = sel.active;
         let mut corners = vec![at, sel.anchor];
-        // Enough of many areas to see that not all went the same way.
-        const ENOUGH: usize = 32;
         for r in &sel.ranges {
             match (r.is_full_cols(), r.is_full_rows()) {
                 (true, true) => {}
@@ -169,11 +233,16 @@ impl<'a> Step<'a> {
                 (false, false) => corners.extend([r.start, r.end]),
             }
         }
-        let mut seen = std::collections::HashSet::new();
-        corners.retain(|c| seen.insert((c.row, c.col)));
-        let mut by = corners.into_iter().take(ENOUGH).map(|c| self.cell_found(c));
+        corners.sort_by_key(|c| (c.row, c.col));
+        corners.dedup();
+        if corners.iter().all(|c| sync::cell_still_there(&self.was, &self.now, *c, self.change, &[])) {
+            return Some((0, 0));
+        }
+        // Each one is looked up in the whole sheet: not for a great many areas.
+        const MANY: usize = 16;
+        let mut by = corners.iter().take(MANY).map(|c| self.cell_found(*c));
         let first = by.next()??;
-        by.all(|b| b == Some(first)).then_some(first)
+        (corners.len() <= MANY && by.all(|b| b == Some(first))).then_some(first)
     }
 
     fn cell_found(&self, at: CellRef) -> Option<(i64, i64)> {
@@ -182,69 +251,37 @@ impl<'a> Step<'a> {
             return Some((0, 0));
         }
         let by = |to: u32, from: u32| i64::from(to) - i64::from(from);
-        match (line_found(was, now, at, Axis::Rows), line_found(was, now, at, Axis::Cols)) {
-            (Some(row), None) => Some((by(row, at.row), 0)),
-            (None, Some(col)) => Some((0, by(col, at.col))),
-            // Its row says that no column moved, and its column that no row did.
-            (Some(row), Some(col)) => ((row, col) == (at.row, at.col)).then_some((0, 0)),
-            (None, None) => None,
-        }
+        let row = line_found(was, now, at, Axis::Rows).map(|row| (by(row, at.row), 0));
+        let col = line_found(was, now, at, Axis::Cols).map(|col| (0, by(col, at.col)));
+        let found = if row.is_some() && col.is_some() { row.filter(|_| row == col) } else { row.or(col) };
         // Notes that went elsewhere say that something did move.
-        .filter(|by| *by != (0, 0) || !sync::comments_moved(was, now, at))
+        found.filter(|by| *by != (0, 0) || !sync::comments_moved(was, now, at))
     }
 }
 
-/// The row (`Axis::Rows`) or column of `at`, in `now`: the only one that holds what it held, with cells
-/// filled or emptied but none changed. An empty one: as far below the nearest filled one above it, when
-/// nothing was filled in between. None when there is no such line or more than one, or when the other
-/// coordinate may have moved as well.
+/// The row (`Axis::Rows`) or column of `at`, in `now`: the only one that holds every value it held, as
+/// it was the only one before. None unless it also shows that the other coordinate did not move: by a
+/// value at or past it that stands there once. A line of equal values shows nothing.
 fn line_found(was: &Sheet, now: &Sheet, at: CellRef, axis: Axis) -> Option<u32> {
     let turn = |c: CellRef| if axis == Axis::Rows { (c.row, c.col) } else { (c.col, c.row) };
     let (own, across) = turn(at);
-    let from = filled(was).map(|(c, _)| turn(c).0).filter(|line| *line <= own).max()?;
-    let held: HashMap<u32, &Value> = filled(was).filter(|(c, _)| turn(*c).0 == from).filter_map(|(c, v)| Some((turn(c).1, v?))).collect();
-    // The lines that hold the same, and the last place where they do.
-    let alike = |sheet: &Sheet| {
-        let mut lines: HashMap<u32, (usize, usize, u32)> = HashMap::new();
-        for (c, value) in filled(sheet) {
-            let (line, place) = turn(c);
-            let Some(value) = value else { continue };
-            let (same, all, last) = lines.entry(line).or_default();
-            *all += 1;
-            if held.get(&place) == Some(&value) {
-                (*same, *last) = (*same + 1, place.max(*last));
-            }
-        }
-        let mut found = lines.into_iter().filter(|(_, (same, all, _))| *same > 0 && (*same == held.len() || same == all));
-        let one = found.next().map(|(line, (.., last))| (line, last));
-        one.filter(|_| found.next().is_none())
+    let held: HashMap<u32, &Value> = entered(was).filter(|(c, _)| turn(*c).0 == own).map(|(c, v)| (turn(c).1, v)).collect();
+    let only = |sheet: &Sheet| {
+        let mut same: HashMap<u32, usize> = HashMap::new();
+        entered(sheet).filter(|(c, v)| held.get(&turn(*c).1) == Some(v)).for_each(|(c, _)| *same.entry(turn(c).0).or_default() += 1);
+        let mut all = same.into_iter().filter(|(_, n)| *n == held.len()).map(|(line, _)| line);
+        all.next().filter(|_| all.next().is_none())
     };
-    (alike(was)?.0 == from).then_some(())?;
-    let (to, last) = alike(now)?;
-    let gap = own - from;
-    if filled(now).any(|(c, _)| (to + 1..=to + gap).contains(&turn(c).0)) {
-        return None;
-    }
-    let ends = |sheet: &Sheet| filled(sheet).all(|(c, _)| turn(c).1 <= last);
-    (last >= across || (ends(was) && ends(now)) || same_things(was, now, |c| turn(c).1 == across)).then_some(to + gap)
+    only(was).filter(|line| *line == own)?;
+    let to = only(now)?;
+    let once = |sheet: &Sheet, line: u32, value: &Value| entered(sheet).filter(|(c, v)| turn(*c).0 == line && *v == value).count() == 1;
+    held.iter().any(|(place, v)| *place >= across && once(was, own, v) && once(now, to, v)).then_some(to)
 }
 
-/// The filled cells and what was entered in them; None for a formula, which a new row can rewrite.
-fn filled(sheet: &Sheet) -> impl Iterator<Item = (CellRef, Option<&Value>)> {
-    let entered = |c: &'_ Cell| c.formula.is_none() && c.py.is_none();
-    sheet.cells.iter().filter(|(_, c)| c.has_content()).map(move |(at, c)| (at, entered(c).then_some(&c.value)))
-}
-
-/// Whether these cells hold the same in both, in whatever order, with some more or some less.
-fn same_things(was: &Sheet, now: &Sheet, which: impl Fn(CellRef) -> bool) -> bool {
-    let count = |sheet: &Sheet| {
-        let mut all: HashMap<String, usize> = HashMap::new();
-        filled(sheet).filter(|(at, _)| which(*at)).filter_map(|(_, v)| v).for_each(|v| *all.entry(format!("{v:?}")).or_default() += 1);
-        all
-    };
-    let within = |a: &HashMap<String, usize>, b: &HashMap<String, usize>| a.iter().all(|(v, n)| b.get(v).is_some_and(|m| m >= n));
-    let (was, now) = (count(was), count(now));
-    !was.is_empty() && !now.is_empty() && (within(&was, &now) || within(&now, &was))
+/// The filled cells and what was entered in them, without formulas: a new row can rewrite those.
+fn entered(sheet: &Sheet) -> impl Iterator<Item = (CellRef, &Value)> {
+    let plain = |c: &Cell| c.has_content() && c.formula.is_none() && c.py.is_none();
+    sheet.cells.iter().filter(move |(_, c)| plain(c)).map(|(at, c)| (at, &c.value))
 }
 
 /// The cell after one edit, and whether its row or column was taken out.

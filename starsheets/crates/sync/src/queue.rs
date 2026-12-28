@@ -571,6 +571,13 @@ impl Queue {
 
     /// The server applied a change: from this tab (`mine`, with its `cseq`) or someone else's.
     pub fn applied(&mut self, s: &mut Session, seq: u64, mine: bool, cseq: u64, change: &Change) -> Heard {
+        let view = View::of(s);
+        let heard = self.took(s, seq, mine, cseq, change);
+        view.back(s);
+        heard
+    }
+
+    fn took(&mut self, s: &mut Session, seq: u64, mine: bool, cseq: u64, change: &Change) -> Heard {
         self.seq = seq;
         let undo = mine && matches!(change, Change::State { .. });
         // Ours, unless it was given up here with a refused one and the server took it after all:
@@ -721,7 +728,8 @@ impl Queue {
 }
 
 /// The sheet in view: a new one of this tab's own is not in the server's copy, and comes back on top
-/// of it.
+/// of it. The workbook that was on screen says again which sheet was in view: somebody else's change is
+/// done on their sheet, and a workbook that is shared remembers that.
 struct View(Option<(Arc<Workbook>, usize)>);
 
 impl View {
@@ -731,6 +739,7 @@ impl View {
 
     fn back(self, s: &Session) {
         let Some((d, (shown, view))) = s.active().zip(self.0) else { return };
+        shown.set_active_sheet(view);
         if let Some(i) = crate::same_sheet(&shown, view, &d.wb) {
             d.wb.set_active_sheet(i);
         }

@@ -1,6 +1,7 @@
 ### Fixed
-- Your place in a shared spreadsheet now goes along with its row and column when somebody else inserts, deletes or moves rows or columns, with a cell open and without. Before, what you typed next could go over the value of another row, without a word (card 706).
-- When it can't be told where your place went, for instance after a lost connection in which your own row was deleted, nothing is guessed: the selection stays at its address and a message asks you to look before you type.
+- Your place in a shared spreadsheet now goes along with its row and column when somebody else inserts, deletes or moves whole rows or columns, with a cell open and without. Before, what you typed next could go over the value of another row, without a word (card 706).
+- When somebody deletes the row or column you are in, a message says so before you type on. When they delete the sheet you are on, a box says which sheet you are on now.
+- After a lost connection, or when somebody undoes or sorts something, your place only moves when your row or column can be recognised for certain. Otherwise it stays at its address and a message asks you to look before you type. That message can also come when nothing moved, for instance in an empty row.
 - When the cell you are typing in may have moved, you can go on typing. The text of that cell is still not entered, but the message about it now waits in a bar that takes no keys, and Enter goes to the next cell. Before, a box swallowed the next value and the values after it landed one row too high. The message names the cell where it is now and has a "Copy text" button for what you typed.
 - The newest message in that bar shows first. An update of Starbase does not reload the page while a message about something you typed that was not entered is still open.
 

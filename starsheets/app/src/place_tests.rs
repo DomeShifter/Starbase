@@ -45,8 +45,11 @@ impl Room {
     /// Ada types `text` in the selected cell and presses `key`.
     fn fills(&mut self, text: &str, key: Key) {
         self.keys(text);
+        let at = self.at();
         self.key(key);
         assert!(self.ada.state().editor.is_none(), "{text}: entered");
+        let (app, hers) = (self.ada.state(), cells(&wb(&self.ada.state().session)));
+        assert_eq!(hers.get(&at).map(String::as_str), Some(text), "{at:?} on her screen");
         self.sends();
     }
 
@@ -66,9 +69,6 @@ impl Room {
         self.ada.state().session.active().unwrap().selection.a1()
     }
 }
-
-/// What the bar says when her place can't be told any more.
-const LOOK: &str = "Somebody may have changed the rows or columns, and it can't be told where your place is now. Look where you are before you type.";
 
 /// What it says when her own row or column was taken out: another one is in its place.
 const TAKEN: &str = "Somebody deleted the row or column you were in, and another one took its place. Look where you are before you type.";
@@ -272,15 +272,18 @@ fn whole_columns_and_the_last_row() {
 /// Tab along a row, then Enter: back to the column she began in, also when that moved.
 #[test]
 fn a_row_filled_with_tab_goes_back_to_its_first_column() {
-    for (op, row) in
-        [(("home.insertRows", rows("2:2")), "r5"), (("home.insertColumns", cols("A:A")), "r5"), (("home.deleteRows", rows("5:5")), "r5"), (("home.insertColumns", cols("C:C")), "r5")]
-    {
+    for (op, row) in [
+        (("home.insertRows", rows("2:2")), "r5"),
+        (("home.insertColumns", cols("A:A")), "r5"),
+        (("home.deleteRows", rows("5:5")), "r5"),
+        (("home.insertColumns", cols("C:C")), "r5"),
+    ] {
         for open in [false, true] {
             let what = format!("{op:?}, open {open}");
             let mut room = Room::new(&[]);
             room.click(CellRef { row: 4, col: 1 });
-            room.fills("p", Key::Tab);
-            room.fills("q", Key::Tab);
+            room.fills("pp", Key::Tab);
+            room.fills("qq", Key::Tab);
             if open {
                 room.keys("hers");
             }
@@ -291,8 +294,8 @@ fn a_row_filled_with_tab_goes_back_to_its_first_column() {
                 room.key(Key::Enter);
             } else {
                 // Her row taken out: she fills the one that took its place, and goes on below it.
-                want.insert(room.key_of(if gone { "r5" } else { "r4" }, "Note"), "n".into());
-                room.fills("n", Key::Enter);
+                want.insert(room.key_of(if gone { "r5" } else { "r4" }, "Note"), "nn".into());
+                room.fills("nn", Key::Enter);
             }
             want.insert(room.key_of(if gone && !open { "r6" } else { row }, "Price"), "v2".into());
             room.fills("v2", Key::Enter);
@@ -346,7 +349,11 @@ fn a_place_that_cannot_be_told() {
     let same = |at: &str| ("edit.clearContents", json!({"range": at}));
     for (what, setup, ops) in [
         ("her row is gone", vec![], vec![("home.deleteRows", rows("5:5"))]),
-        ("her row was changed and a row came above", vec![], vec![("cell.set", json!({"cell": "D5", "input": "ben"})), ("home.insertRows", rows("2:2"))]),
+        (
+            "her row was changed and a row came above",
+            vec![],
+            vec![("cell.set", json!({"cell": "D5", "input": "ben"})), ("home.insertRows", rows("2:2"))],
+        ),
         (
             "two rows are the same",
             vec![same("A5:E6"), ("cell.set", json!({"cell": "A5", "input": "twin"})), ("cell.set", json!({"cell": "A6", "input": "twin"}))],
@@ -530,7 +537,12 @@ fn a_cell_that_was_merged_away() {
 #[test]
 fn cells_taken_away_go_without_her() {
     let cut = |range: &str, at: &str| vec![("edit.cut", json!({"range": range})), ("edit.paste", json!({"at": at}))];
-    for ops in [cut("B5", "D20"), cut("A5:E5", "A20"), vec![("range.move", json!({"range": "B5", "to": "D20"}))], vec![("range.move", json!({"range": "A5:E5", "to": "A20"}))]] {
+    for ops in [
+        cut("B5", "D20"),
+        cut("A5:E5", "A20"),
+        vec![("range.move", json!({"range": "B5", "to": "D20"}))],
+        vec![("range.move", json!({"range": "A5:E5", "to": "A20"}))],
+    ] {
         let mut room = Room::new(&[]);
         room.click(CellRef { row: 4, col: 1 });
         room.ben(&ops, Live);
@@ -561,7 +573,10 @@ fn set(cell: &str, input: &str) -> (&'static str, Json) {
 /// did. The name of her row (or column) tells where it went; without it the bar says to look.
 #[test]
 fn a_line_of_equal_values_proves_nothing() {
-    let down: Vec<_> = [("edit.clearContents", json!({"range": "B1:E10"})), set("B1", "Done")].into_iter().chain((2..=20).map(|r| set(&format!("B{r}"), "FALSE"))).collect();
+    let down: Vec<_> = [("edit.clearContents", json!({"range": "B1:E10"})), set("B1", "Done")]
+        .into_iter()
+        .chain((2..=20).map(|r| set(&format!("B{r}"), "FALSE")))
+        .collect();
     let across: Vec<_> = [("edit.clearContents", json!({"range": "A1:E10"}))]
         .into_iter()
         .chain(('A'..='H').map(|c| set(&format!("{c}1"), &format!("h{c}"))))
