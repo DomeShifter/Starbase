@@ -91,6 +91,7 @@ fn choosing_a_folder() {
                 main_on: true,
                 new_folder: true,
                 error: None,
+                note: None,
             };
             named(&folder_picker(ctx, &Look::DARK, &mut search, &view, &no_icon).targets, "picker:main")
         }),

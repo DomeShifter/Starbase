@@ -3,7 +3,7 @@
 //! fails `scripts/check-save-sharing.sh`.
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{fetch, fetch_with, go_home, header, now, put_kept, query_param, set_title, sign_in_and_return, sign_out};
+pub use web::{fetch, fetch_with, go_home, header, now, put_kept, query_param, set_title, sign_in_and_return, sign_out, sign_out_from};
 
 pub use crate::ui::version_client::enc;
 
@@ -49,7 +49,7 @@ pub fn restored_words(name: &str, copy: &str) -> String {
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{api, home_address, sign_in_address, title};
+    use super::{home_address, sign_in_address, title};
     use std::future::Future;
     use std::task::Poll;
     use wasm_bindgen::JsCast as _;
@@ -154,8 +154,8 @@ mod web {
         Ok(resp.dyn_into().map_err(|_| "bad reply")?)
     }
 
-    /// `work`, or an error when it takes longer than `ms`.
-    async fn in_time<T>(work: impl Future<Output = Result<T, String>>, ms: i32) -> Result<T, String> {
+    /// What `work` gives, or nothing when it takes longer than `ms`.
+    async fn in_time<T>(work: impl Future<Output = T>, ms: i32) -> Option<T> {
         let late = js_sys::Promise::new(&mut |done, _| {
             if let Some(w) = web_sys::window() {
                 let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&done, ms);
@@ -163,35 +163,68 @@ mod web {
         });
         let (mut work, mut late) = (std::pin::pin!(work), std::pin::pin!(JsFuture::from(late)));
         std::future::poll_fn(|cx| match work.as_mut().poll(cx) {
-            Poll::Pending => late.as_mut().poll(cx).map(|_| Err("no answer in time".into())),
-            ready => ready,
+            Poll::Pending => late.as_mut().poll(cx).map(|_| None),
+            Poll::Ready(done) => Poll::Ready(Some(done)),
         })
         .await
     }
 
     /// Account menu › Sign out, in place: the same server call as Drive (`POST api/logout`), then the
     /// provider's sign-out page or the sign-in form (card 155). When the server can't, the page stays and says so.
-    /// A server that says nothing for 15 s counts as one that can't, so that Sign out can be chosen again.
     pub fn sign_out(ctx: &egui::Context, agreed: crate::half_written::Agreed) {
+        sign_out_from(ctx, agreed, "../", || {});
+    }
+
+    /// `home`: the way from this page to the home page; "" is the home page itself, which starts again where it is.
+    /// `leaving`: called just before the page goes.
+    ///
+    /// A server that says nothing for 15 s counts as one that can't, so that Sign out can be chosen again. When it
+    /// does say yes after that, the person is signed out all the same, and the page goes then.
+    pub fn sign_out_from(ctx: &egui::Context, agreed: crate::half_written::Agreed, home: &'static str, leaving: fn()) {
+        use crate::ui::message_bar::{clear, say_until_closed};
+        const BAR: &str = "sign out";
         thread_local!(static RUNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
         if RUNS.replace(true) {
             return;
         }
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let answer = in_time(fetch("POST", &api("api/logout"), None, None), 15_000).await;
+            let could_not = || say_until_closed(&ctx, BAR, "Could not sign out. Check the connection and try again.");
+            say_until_closed(&ctx, BAR, "Signing out…");
+            let address = format!("{home}api/logout");
+            let mut work = std::pin::pin!(fetch("POST", &address, None, None));
+            let soon = in_time(work.as_mut(), 15_000).await;
             RUNS.set(false);
+            let late = soon.is_none();
+            let answer = match soon {
+                Some(answer) => answer,
+                None => {
+                    could_not();
+                    work.await
+                }
+            };
             let Some(body) = answer.ok().filter(|(status, ..)| (200..300).contains(status)).map(|(.., body)| body) else {
-                crate::ui::message_bar::say_until_closed(&ctx, "sign out", "Could not sign out. Check the connection and try again.");
+                if !late {
+                    could_not();
+                }
                 return;
             };
             let url = serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["logout_url"].as_str().map(str::to_string));
             // This browser's copy of the account's settings goes too (card 142): a shared computer.
             crate::settings_sync::forget();
-            if let Some(w) = web_sys::window() {
-                agreed.let_through_once();
-                let _ = w.location().set_href(&crate::account::signed_out_address(url.as_deref()));
-            }
+            clear(&ctx, BAR);
+            let Some(w) = web_sys::window() else { return };
+            leaving();
+            // The browser asks when something was typed after the yes.
+            agreed.let_through_once();
+            let _ = match crate::account::provider_address(url.as_deref()) {
+                Some(url) => w.location().set_href(url),
+                None if home.is_empty() => w.location().reload(),
+                None => w.location().set_href(home),
+            };
+            // Still here: they chose to stay.
+            let _ = in_time(std::future::pending::<()>(), 3_000).await;
+            say_until_closed(&ctx, BAR, "You are signed out. What you typed is only on this page.");
         });
     }
 }

@@ -27,7 +27,8 @@ pub struct PickView<'a> {
     pub title: &'a str,
     /// "My Drive › Budgets" (shown after "Now in: ").
     pub now_in: &'a str,
-    /// The folder being looked at.
+    /// The folder being looked at, with the way to it ("My files › Holiday › 2025"). Too long for the
+    /// window, it is cut at the front ([`way_that_fits`]).
     pub here: &'a str,
     /// Show the back arrow.
     pub can_back: bool,
@@ -40,6 +41,8 @@ pub struct PickView<'a> {
     pub new_folder: bool,
     /// The folders could not be loaded: the list says so with "Try again" (never an empty list).
     pub error: Option<&'a str>,
+    /// What to know about the folder the main button would use, above the buttons (card 586).
+    pub note: Option<&'a str>,
 }
 
 /// What was done this frame.
@@ -71,6 +74,18 @@ pub fn filter_rows<'a>(rows: &'a [PickRow], search: &str) -> Vec<(usize, &'a Pic
     rows.iter().enumerate().filter(|(_, r)| q.is_empty() || r.name.to_lowercase().contains(&q)).collect()
 }
 
+/// As much of the way `here` as fits: the folders at the front go first, so the folder being looked at (the last
+/// name) always shows; too long by itself, that name is cut in the middle.
+pub fn way_that_fits(here: &str, fits: impl Fn(&str) -> bool) -> String {
+    const STEP: &str = " \u{203a} ";
+    if fits(here) {
+        return here.to_string();
+    }
+    let parts: Vec<&str> = here.split(STEP).collect();
+    let shorter = (1..parts.len()).map(|n| format!("\u{2026}{STEP}{}", parts[n..].join(STEP))).find(|w| fits(w));
+    shorter.unwrap_or_else(|| crate::headerfit::middle_truncate(parts.last().copied().unwrap_or(here), fits))
+}
+
 /// Draws the picker. `search` is the box's text (kept by the caller). `icon(name, colour)` gives
 /// "folder", "chevron_right", "arrow_back", "close" and "search".
 pub fn folder_picker(
@@ -89,6 +104,7 @@ pub fn folder_picker(
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
     let shown = egui::Modal::new(egui::Id::unique("starbase_folder_picker")).frame(frame).backdrop_color(super::scrim()).show(ctx, |ui| {
         ui.set_width(width - 2.0 * space::XL);
+        let note_id = egui::Id::unique("starbase_folder_picker_note");
         let top = ui.cursor().min;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -122,10 +138,20 @@ pub fn folder_picker(
                     out.actions.push(PickAction::Back);
                 }
             }
-            ui.label(RichText::new(view.here).size(text::BODY).strong().color(look.text));
+            let room = ui.available_width() - 1.0;
+            let wide = |w: &str| ui.painter().layout_no_wrap(w.to_string(), FontId::proportional(text::BODY), look.text).size().x;
+            let way = way_that_fits(view.here, |w| wide(w) <= room);
+            let cut = way != view.here;
+            let r = ui.add(egui::Label::new(RichText::new(way).size(text::BODY).strong().color(look.text)).truncate());
+            out.targets.push(("picker:here".into(), r.rect));
+            if cut {
+                r.on_hover_text(view.here);
+            }
         });
         ui.add_space(space::XS);
-        let height = (ctx.content_rect().height() - 360.0).clamp(96.0, ROW * 6.0);
+        // The note takes its room from the list, so the window keeps its size when it comes and goes.
+        let note_h = if view.note.is_some() { ui.data(|d| d.get_temp(note_id)).unwrap_or(ROW) + space::S } else { 0.0 };
+        let height = (ctx.content_rect().height() - 360.0).clamp(96.0, ROW * 6.0) - note_h;
         let list_top = ui.cursor().min;
         super::window_scroll("picker_list", height).auto_shrink([false, false]).show(ui, |ui| {
             if let Some(err) = view.error {
@@ -157,6 +183,13 @@ pub fn folder_picker(
             }
         });
         out.targets.push(("picker:list".into(), egui::Rect::from_min_size(list_top, vec2(ui.available_width(), height))));
+        if let Some(r) = view.note.and_then(|n| {
+            ui.add_space(space::S);
+            super::inline_message(ui, look, super::MessageTone::Warning, n)
+        }) {
+            ui.data_mut(|d| d.insert_temp(note_id, r.rect.height()));
+            out.targets.push(("picker:note".into(), r.rect));
+        }
         ui.add_space(space::S);
         ui.separator();
         ui.add_space(space::S);

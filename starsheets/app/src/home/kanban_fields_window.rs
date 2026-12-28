@@ -6,6 +6,7 @@
 
 use egui::{Align2, FontId, Key, Layout, PopupCloseBehavior, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use starbase_design::current::{space, text};
+use starbase_design::half_written::WindowField;
 use starbase_design::typing::consume_escape_over_text;
 use starbase_design::ui as blocks;
 
@@ -203,7 +204,7 @@ impl FieldsWindow {
     fn name_box(&mut self, ui: &mut Ui, board: &mut Board, rect: Rect, hint: &str, target: &str, out: &mut Out) {
         let Some(draft) = self.draft.as_mut() else { return };
         let id = ui.scope_id().with("name");
-        let r = blocks::line_field_at(ui, theme::look(), rect, &mut draft.text, id, text::BODY, hint);
+        let r = blocks::line_field_at(ui, theme::look(), rect, &mut WindowField(&mut draft.text), id, text::BODY, hint);
         house::target(ui.ctx(), target, rect);
         let fresh = std::mem::take(&mut draft.fresh);
         // A press elsewhere ends it.
@@ -331,7 +332,7 @@ impl FieldsWindow {
             } else {
                 let mut text = name.clone();
                 let id = ui.scope_id().with("name");
-                let r = blocks::line_field_at(ui, look, name_rect, &mut text, id, text::BODY, "Name");
+                let r = blocks::line_field_at(ui, look, name_rect, &mut WindowField(&mut text), id, text::BODY, "Name");
                 house::target(ui.ctx(), "kanban:field-name", name_rect);
                 if r.gained_focus() || r.changed() {
                     let taken = self.finish_name(board, &mut out.changed);
@@ -471,7 +472,7 @@ impl FieldsWindow {
         ui.label("Name");
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         let id = ui.scope_id().with("new-name");
-        let r = blocks::line_field_at(ui, look, rect, &mut new.name, id, text::BODY, "");
+        let r = blocks::line_field_at(ui, look, rect, &mut WindowField(&mut new.name), id, text::BODY, "");
         house::target(ui.ctx(), "kanban:new-field-name", rect);
         blocks::keep_keys(ui, &r, Rect::EVERYTHING, std::mem::take(&mut new.fresh));
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));

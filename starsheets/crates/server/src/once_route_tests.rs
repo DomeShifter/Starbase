@@ -30,6 +30,31 @@ async fn a_repeated_upload_is_created_once_and_stays_from_outside() {
     assert_eq!(allowed(&app, &ip, &boss, &id).await, false);
 }
 
+/// Between the first answer (lost) and the repeat a colleague saved the file and its uploader allowed its
+/// web content: the repeat made nothing, so it takes neither back.
+#[tokio::test]
+async fn a_repeat_undoes_nothing_done_meanwhile() {
+    let (app, ip, boss) = owned().await;
+    let small = "/api/files?name=Mail.docx&as_is=1&once=tab.1";
+    let start = "/api/files/uploads?name=Film.docx&as_is=1&size=4&key=k&tab=t&once=tab.2";
+    let first = send(&app, &ip, "POST", small, &boss, &[SAME], b"two".to_vec()).await;
+    let up = send(&app, &ip, "POST", start, &boss, &[SAME], vec![]).await;
+    let piece = format!("/api/files/uploads/{}?offset=0&tab=t", up.json["upload"].as_str().unwrap());
+    let big = send(&app, &ip, "PUT", &piece, &boss, &[SAME], b"mail".to_vec()).await;
+    assert_eq!((first.status, big.status), (201, 201), "{:?} {:?}", first.json, big.json);
+    for (url, body, id) in [(small, b"two".to_vec(), &first.json["id"]), (start, vec![], &big.json["id"])] {
+        let id = id.as_str().unwrap();
+        assert_eq!(spaces::last_change(&app.store, id).unwrap().0, "boss");
+        spaces::note_changed(&app.store, id, "ben").unwrap();
+        let allow = post(&app, &ip, &format!("/api/files/{id}/external"), &boss, json!({"allow": true})).await;
+        assert_eq!(allow.status, 200, "{:?}", allow.json);
+        let again = send(&app, &ip, "POST", url, &boss, &[SAME], body).await;
+        assert_eq!((again.status, again.json["id"].as_str()), (201, Some(id)));
+        assert_eq!(spaces::last_change(&app.store, id).unwrap().0, "ben", "{url}");
+        assert_eq!(allowed(&app, &ip, &boss, id).await, true, "{url}");
+    }
+}
+
 /// The connection can break between the store's work and the steps after it: the mark "from
 /// outside" was then never set. The start that finds the finished file sets it.
 #[tokio::test]
@@ -54,6 +79,7 @@ async fn a_start_that_finds_the_finished_file_does_the_steps_after_it() {
         assert_eq!((again.status, again.json["id"].as_str()), (201, Some(id.as_str())), "{:?}", again.json);
         assert_eq!(allowed(&app, &ip, &boss, &id).await, false, "its web content stays blocked");
         assert_eq!(created(&app, &ip, &boss, &id).await, 1);
+        assert_eq!(spaces::last_change(&app.store, &id).unwrap().0, "boss", "noted by the repeat");
     }
 }
 
@@ -104,5 +130,9 @@ async fn a_body_that_goes_quiet_is_given_up() {
     let big = read_body_within(body(vec![b"abc", b"def"], true), &headers, 5, long, quiet).await;
     assert_eq!(big.unwrap_err().status(), 413);
     let broken = Body::from_stream(futures_util::stream::iter([Ok(Bytes::from_static(b"ab")), Err(std::io::Error::other("cut"))]));
-    assert_eq!(read_body_within(broken, &headers, 100, long, quiet).await.unwrap_err().status(), 400, "cut off is not too large");
+    assert_eq!(
+        read_body_within(broken, &headers, 100, long, quiet).await.unwrap_err().status(),
+        408,
+        "cut off says nothing about the file: it is sent again"
+    );
 }

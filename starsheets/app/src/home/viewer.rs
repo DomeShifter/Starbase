@@ -16,6 +16,7 @@
 //! Black in light and dark mode alike, like other photo viewers: the picture is what matters.
 
 use egui::{Color32, Key, Modifiers, Order, Rect, RichText, Sense, Vec2, pos2, vec2};
+use starbase_design::half_written::Draft;
 
 use super::photos::{LARGE, ORIGINAL, PhotoMode, SCREEN, SMALL, date_label};
 use crate::house;
@@ -474,6 +475,8 @@ pub(super) enum More {
     RotateLeft,
     RotateRight,
     AddTo,
+    /// Others' picture: a copy into my own files (card 586).
+    CopyToMine,
     Remove,
     OpenWith,
     /// The photo's folder, with the photo selected (card 127 step 3).
@@ -486,7 +489,7 @@ impl More {
         match self {
             More::Slideshow => 0,
             More::RotateLeft | More::RotateRight => 2,
-            More::AddTo | More::Remove | More::OpenWith | More::ShowInFolder => 3,
+            More::AddTo | More::CopyToMine | More::Remove | More::OpenWith | More::ShowInFolder => 3,
         }
     }
 
@@ -497,6 +500,7 @@ impl More {
             More::RotateLeft => "rotate-left",
             More::RotateRight => "rotate-right",
             More::AddTo => "add-to-album",
+            More::CopyToMine => "copy-to-my-files",
             More::Remove => "remove-from-album",
             More::OpenWith => "open-with",
             More::ShowInFolder => "show-in-folder",
@@ -936,6 +940,11 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         let mut rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
         let look_only = pm.drive_view_only();
         rows.retain(|r| !look_only || !matches!(r.0, More::RotateLeft | More::RotateRight));
+        if pm.may(super::photos::Act::CopyToMine) && !pm.shared.look_only.contains(&id) {
+            // First of the last group, after a slideshow and the turns.
+            let at = rows.iter().position(|r| r.0.group() == More::CopyToMine.group()).unwrap_or(rows.len());
+            rows.insert(at, (More::CopyToMine, "content_copy", "Copy to my files\u{2026}", ""));
+        }
         let words = bar.width() >= BAR_WORDS_MIN;
         let keys = bar_keys(guest, !rows.is_empty(), raw_file.is_some(), cfg!(target_arch = "wasm32"));
         let mut keys = keys;
@@ -1099,6 +1108,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     More::RotateLeft => acts.push(Act::RotateLeft),
                     More::RotateRight => acts.push(Act::RotateRight),
                     More::AddTo => acts.push(Act::AddTo),
+                    More::CopyToMine => acts.push(Act::CopyToMine),
                     More::Remove => acts.push(Act::Remove),
                     More::OpenWith => {}
                     More::ShowInFolder => acts.push(Act::ShowInFolder),
@@ -1891,6 +1901,9 @@ fn info_seen<R>(ctx: &egui::Context, v: &mut Viewer, sp: &starbase_design::ui::S
     }
 }
 
+/// What the page calls the words typed in the Info panel.
+const DETAILS: &str = "a photo's details";
+
 /// The Info panel's body inside the shared side panel (its title row and close button come from
 /// there): the groups of [`info_groups`] as two-column rows (dim label, value), then the Locked
 /// folder button. Returns the album whose name was clicked and whether "Move to Locked folder"
@@ -1904,7 +1917,7 @@ fn info_panel(
     people: &InfoPeople,
     d: &Json,
     names: &[String],
-    edit: &mut Option<(String, String)>,
+    edit: &mut Option<(String, Draft)>,
 ) -> InfoOut {
     let writable = d["writable"].as_bool() == Some(true);
     let mut save = None;
@@ -2028,7 +2041,7 @@ fn info_panel(
                         // was aimed (a shorter panel used to slide the folder link under it).
                         let look = sui::Look::DARK;
                         let editing = edit.as_ref().is_some_and(|e| e.0 == field);
-                        let mut shown = value.clone();
+                        let mut shown = Draft::from_saved(DETAILS, value.as_str());
                         let buf = match edit.as_mut().filter(|e| e.0 == field) {
                             Some(e) => &mut e.1,
                             None => &mut shown,
@@ -2039,13 +2052,13 @@ fn info_panel(
                         house::target(&ctx, &format!("viewer:info:field:{field}"), r.rect);
                         house::target(&ctx, &format!("viewer:info:edit:{field}"), r.rect);
                         if editing && r.lost_focus() {
-                            let typed = edit.take().map(|e| e.1).unwrap_or_default();
+                            let typed = edit.take().map(|e| e.1.text().to_string()).unwrap_or_default();
                             if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) && typed.trim() != value.trim() {
                                 save = Some((field.to_string(), typed));
                             }
                         } else if !editing && (r.has_focus() || r.changed()) {
                             // Another field still holds typed text: keep it (clicking away saves, like Tab).
-                            if let Some((f, typed)) = edit.take()
+                            if let Some((f, typed)) = edit.take().map(|e| (e.0, e.1.text().to_string()))
                                 && let Some((_, was)) = saved.iter().find(|s| s.0 == f)
                                 && typed.trim() != was.trim()
                             {
@@ -2081,7 +2094,7 @@ fn info_panel(
                             let r = sui::info_add_pill(row, &painter_for("add"), "Add tag").on_hover_text("Add a tag to this picture");
                             house::target(&ctx, "viewer:info:add-tag", r.rect);
                             if r.clicked() {
-                                *edit = Some(("tag".into(), String::new()));
+                                *edit = Some(("tag".into(), Draft::empty(DETAILS)));
                             }
                         }
                     });
@@ -2090,7 +2103,7 @@ fn info_panel(
                         let r = sui::text_field(c, &sui::Look::DARK, "info_field:tag", &mut e.1, "New tag");
                         house::target(&ctx, "viewer:info:field:tag", r.rect);
                         if r.lost_focus() {
-                            let typed = edit.take().map(|e| e.1).unwrap_or_default();
+                            let typed = edit.take().map(|e| e.1.text().to_string()).unwrap_or_default();
                             if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !typed.trim().is_empty() {
                                 let mut all: Vec<&String> = tags.iter().collect();
                                 all.push(&typed);
@@ -2324,6 +2337,7 @@ mod tests {
     }
 
     use super::*;
+    use starbase_design::half_written::half_written;
 
     #[test]
     fn info_sections_in_order_with_exif_and_typed_fields() {
@@ -2600,7 +2614,7 @@ mod tests {
 
     /// The Info panel alone in a dark kittest: what it asked for, and where its fields were.
     struct InfoSt {
-        edit: Option<(String, String)>,
+        edit: Option<(String, Draft)>,
         saves: Vec<(String, String)>,
         folders: Vec<String>,
         closed: bool,
@@ -2710,7 +2724,8 @@ mod tests {
         click_at(h, r.center());
         h.event(egui::Event::Text("Bay".into()));
         h.run();
-        assert_eq!(h.state().edit, Some(("title".into(), "Bay".into())), "typing goes into the Title box");
+        let edit = h.state().edit.as_ref().map(|e| (e.0.as_str(), e.1.text()));
+        assert_eq!((edit, half_written()), (Some(("title", "Bay")), Some(DETAILS)), "typing goes into the Title box");
     }
 
     #[test]
@@ -2726,7 +2741,7 @@ mod tests {
             click_at(&mut h, egui::pos2(d.center().x, (t.bottom() + d.top()) / 2.0));
             assert_eq!(h.state().saves, vec![("title".to_string(), "Bay".to_string())], "{width}");
             assert!(h.state().folders.is_empty(), "{width}: the click must not open the folder (closing the viewer)");
-            assert_eq!(h.state().edit, None, "{width}");
+            assert!(h.state().edit.is_none() && half_written().is_none(), "{width}");
             assert_eq!(h.state().rects["caption"], d, "{width}: leaving the box does not move the panel");
             // A click straight into the Description box (what a person does): the box takes the
             // keys in the same frame the Title lets go, and the typed Title is still saved.
@@ -2753,7 +2768,7 @@ mod tests {
             h.key_press(egui::Key::Escape);
             h.run();
             assert!(h.state().saves.is_empty(), "{width}: Escape keeps the old text");
-            assert_eq!(h.state().edit, None, "{width}");
+            assert!(h.state().edit.is_none() && half_written().is_none(), "{width}");
             assert!(!h.state().closed, "{width}: the first Escape only cancels the edit, Info stays open");
             h.key_press(egui::Key::Escape);
             h.run();

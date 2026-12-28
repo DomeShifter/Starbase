@@ -222,14 +222,14 @@ fn kittest_card586_shared_pictures_never_enter_my_library() {
     assert_eq!((shown(&d).len(), mine(&d)), (2, before));
 }
 
-/// The bar offers Download alone, and a shared album's pictures are left out of it and say so.
+/// The bar offers Copy to my files and Download, and a shared album's pictures are left out of it and say so.
 #[test]
 fn kittest_card586_a_look_only_picture_is_never_downloaded() {
     let (s, mut d) = all_shared(&["a", "b", "inalbum", "inalbum2"], false);
     act(&mut d, Act::SelectAll, &[]);
     let sel = d.home().head_shown["selection"].clone();
-    assert_eq!(sel, json!({"count": 4, "actions": [{"name": "download", "enabled": true}]}));
-    d.expect_text("4 selected \u{b7} 2 can\u{2019}t be downloaded");
+    assert_eq!(sel, json!({"count": 4, "actions": [{"name": "copy-to-mine", "enabled": true}, {"name": "download", "enabled": true}]}));
+    d.expect_text("4 selected \u{b7} 2 only to look at");
     assert!(d.home().photos.offers(Act::Download));
     hit(&mut d, "photos:head:sel:download");
     let sent: Vec<String> = s.writes().iter().map(|r| String::from_utf8_lossy(r.body.as_deref().unwrap_or_default()).into_owned()).collect();
@@ -237,7 +237,10 @@ fn kittest_card586_a_look_only_picture_is_never_downloaded() {
     // Only look-only ones ticked: the button is off, the menu has no row, and asked anyway nothing is sent.
     d.home_mut().photos.alb.selected = ["inalbum".to_string(), "inalbum2".to_string()].into_iter().collect();
     d.frames(3);
-    assert_eq!(d.home().head_shown["selection"]["actions"], json!([{"name": "download", "enabled": false}]));
+    assert_eq!(
+        d.home().head_shown["selection"]["actions"],
+        json!([{"name": "copy-to-mine", "enabled": false}, {"name": "download", "enabled": false}])
+    );
     assert!(!d.home().photos.offers(Act::Download), "the right-click menu");
     act(&mut d, Act::Download, &["inalbum", "inalbum2"]);
     assert_eq!(s.writes().len(), 1, "nothing sent");
@@ -309,7 +312,7 @@ fn kittest_card586_an_incomplete_answer_says_so_and_keeps_the_ticks() {
     d.expect_text(LINE);
     assert_eq!(d.home().photos.alb.selected.len(), 3, "still ticked");
     assert_eq!(d.home().head_shown["selection"]["actions"][0]["enabled"], json!(true));
-    d.expect_text("3 selected \u{b7} 1 can\u{2019}t be downloaded");
+    d.expect_text("3 selected \u{b7} 1 only to look at");
     hit(&mut d, "shared:retry");
     answer(&s, &mut d, listing(&["a"], false));
     d.expect_no_text(LINE);

@@ -3,6 +3,7 @@
 
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
+use starbase_design::half_written::WindowField;
 
 use super::Backups;
 use crate::account_pure::{backups_damaged_line, settings_scroll};
@@ -184,7 +185,7 @@ impl Backups {
                 "The whole path, as the server sees it (with Docker: a disk or share mounted into the container, such as /backups). Empty the first time.",
             );
             ui.add_space(house::S);
-            house::text_box(ui, "/backups", &mut self.to, "/backups");
+            house::text_box(ui, "/backups", &mut WindowField(&mut self.to), "/backups");
             ui.add_space(house::S);
             if let Some(line) = crate::restore_words::backups_among_files_line(&v) {
                 ui.add(starbase_design::ui::copyable(RichText::new(line).size(house::BODY).color(house::ERROR)));
@@ -210,7 +211,7 @@ impl Backups {
                 );
                 if self.has_old {
                     ui.add_space(house::S);
-                    house::text_box(ui, "Recovery key (xxxx-xxxx-…)", &mut self.old_key, "Recovery key (xxxx-xxxx-…)");
+                    house::text_box(ui, "Recovery key (xxxx-xxxx-…)", &mut WindowField(&mut self.old_key), "Recovery key (xxxx-xxxx-…)");
                 }
             }
             if let Some(folders) = v["folders"].as_array().filter(|f| !f.is_empty()) {

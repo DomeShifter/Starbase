@@ -20,7 +20,7 @@ use crate::store::{Store, join, now};
 #[path = "spaces_turn_on.rs"]
 mod turn_on;
 pub use turn_on::migrate;
-pub(crate) use turn_on::{first_owner, left_behind, put_back};
+pub(crate) use turn_on::{first_owner, left_behind, put_back, system};
 
 fn layout_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("layout.json")
@@ -574,10 +574,12 @@ const MAX_EXTERNAL: usize = 2000;
 /// from outside) wins; otherwise only their own files are allowed (`own`: in their own folder
 /// and last changed by them). docs/privacy.md, "External content".
 pub fn external_allowed(store: &Store, user: &User, file: &str, own: bool) -> bool {
-    match prefs_for_display(store, &user.username).get("external").and_then(|m| m.get(file)).and_then(Value::as_bool) {
-        Some(choice) => choice,
-        None => own,
-    }
+    external_chosen(store, user, file).unwrap_or(own)
+}
+
+/// What is kept about it for `user` and `file`, if anything is.
+pub fn external_chosen(store: &Store, user: &User, file: &str) -> Option<bool> {
+    prefs_for_display(store, &user.username).get("external")?.get(file)?.as_bool()
 }
 
 /// [`external_allowed`] for `file`, which is at `path` now: the one rule for the editors and for a copy

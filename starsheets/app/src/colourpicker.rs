@@ -6,6 +6,7 @@
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+use starbase_design::half_written::WindowField;
 
 use crate::{house, theme};
 
@@ -274,7 +275,7 @@ impl CustomPicker {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     house::caps(ui, "Hex");
-                    let r = ui.allocate_ui(vec2(96.0, house::FIELD_HEIGHT), |ui| house::text_box(ui, "Hex", &mut p.hex, "")).inner;
+                    let r = ui.allocate_ui(vec2(96.0, house::FIELD_HEIGHT), |ui| house::text_box(ui, "Hex", &mut WindowField(&mut p.hex), "")).inner;
                     if r.changed()
                         && let Some(rgb) = parse_hex(&p.hex)
                     {
@@ -286,7 +287,9 @@ impl CustomPicker {
                 for (i, name) in ["R", "G", "B"].iter().enumerate() {
                     ui.vertical(|ui| {
                         house::caps(ui, name);
-                        let r = ui.allocate_ui(vec2(56.0, house::FIELD_HEIGHT), |ui| house::text_box(ui, name, &mut p.rgb_text[i], "")).inner;
+                        let r = ui
+                            .allocate_ui(vec2(56.0, house::FIELD_HEIGHT), |ui| house::text_box(ui, name, &mut WindowField(&mut p.rgb_text[i]), ""))
+                            .inner;
                         if r.changed() {
                             let parts: Vec<u32> = p.rgb_text.iter().map(|t| t.trim().parse::<u32>().unwrap_or(0).min(255)).collect();
                             let keep = p.rgb_text.clone();

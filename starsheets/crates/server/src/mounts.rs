@@ -1119,6 +1119,15 @@ pub(crate) fn below(root: &std::path::Path) -> std::collections::BTreeSet<String
     mount_table().into_keys().filter_map(rel).collect()
 }
 
+/// Card 702: in a container, the place where the folder from outside is connected that `real` lies
+/// in. None without a container, and for its own disk.
+pub(crate) fn container_place(real: &std::path::Path) -> Option<PathBuf> {
+    let table = mount_table();
+    let overlay = table.get(std::path::Path::new("/")).is_some_and(|m| m.as_ref().is_some_and(|m| m.fstype == b"overlay"));
+    let inside = overlay || ["/.dockerenv", "/run/.containerenv"].iter().any(|f| std::path::Path::new(f).exists());
+    if inside { crate::chown::nearest(real, table.keys()) } else { None }
+}
+
 fn read_mounts(parse: fn(&[u8]) -> MountTable) -> MountTable {
     #[allow(unused_mut)]
     let mut table = fs::read("/proc/self/mountinfo").map_or_else(|_| HashMap::new(), |info| parse(&info));
