@@ -65,6 +65,8 @@ mod list_heading;
 pub use list_heading::*;
 pub mod find_step;
 pub use find_step::{FindStepLook, FindStepOut, MATCH_TIPS, find_step_row};
+mod print_screen;
+pub use print_screen::*;
 mod proof_panel;
 pub use proof_panel::*;
 mod selection_bar;

@@ -103,8 +103,13 @@ def names_in_pdf(pdf):
     assert pdf.startswith(b"%PDF") and b"%%EOF" in pdf[-64:], "a damaged PDF"
     parts = packed(pdf)
     assert len(parts) > 3, "nothing was unpacked"
-    texts = [t.replace(b"\0", b"") for t in [pdf] + parts]
-    texts += [bytes.fromhex(h.decode()).replace(b"\0", b"") for t in [pdf] + parts for h in re.findall(rb"<((?:[0-9A-Fa-f]{2}){4,})>", t)]
+    # The file's own number is a checksum in base64, another one every second: letters by chance, never a name.
+    ids = re.findall(rb"/ID\s*\[([^\]]*)\]", pdf)
+    bare = pdf
+    for number in set(re.findall(rb"\(([A-Za-z0-9+/]{22}==)\)", ids[-1] if ids else b"")):
+        bare = bare.replace(number, b" ")
+    texts = [t.replace(b"\0", b"") for t in [bare] + parts]
+    texts += [bytes.fromhex(h.decode()).replace(b"\0", b"") for t in [bare] + parts for h in re.findall(rb"<((?:[0-9A-Fa-f]{2}){4,})>", t)]
     return sorted({m.decode() for t in texts for m in re.findall(rb"[Zz]q[A-Za-z]{3,}", t)})
 
 

@@ -353,7 +353,9 @@ fn every_body_id_read_is_counted() {
         // caller's own mounts list), not a file id: mounts::add_path_with_options finds the entry in
         // the signed-in user's own list and a file is judged by sharing::Access as before.
         ("accounts/library.rs", 1),
-        ("backup.rs", 3),
+        // 4: names of lost files in the server's own notes about damaged backups (the settings file), never a
+        // request body and never an id. Card 703 added one: what a mark keeps when its backup is whole again.
+        ("backup.rs", 4),
         // 2: card 379 B4 moved the backup API out of main.rs unchanged (main.rs 10 -> 8). Both read the
         // `["id"]` of a backup in the server's OWN list (backup::list): a backup's id, never a file's and
         // never from a body. One finds the backup to restore; the other (card 407 part 3b) is GET

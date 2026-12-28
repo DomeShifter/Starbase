@@ -217,6 +217,11 @@ pub(crate) struct FakeDrive {
     pub(crate) file: RefCell<String>,
     /// Move to bin went on (""), or why it did not.
     pub(crate) binned: RefCell<Option<String>>,
+    /// The new names the file was given.
+    pub(crate) renamed: RefCell<Vec<String>>,
+    /// The real Version history panel, and what was done in it.
+    pub(crate) history: RefCell<Option<starbase_design::ui::version_history::HistoryState>>,
+    pub(crate) history_did: RefCell<Vec<starbase_design::ui::version_history::Action>>,
 }
 
 impl Drive for FakeDrive {
@@ -278,7 +283,18 @@ impl Drive for FakeDrive {
     fn take_new_result(&self) -> Option<Result<(String, String, bool), String>> {
         self.answer.borrow_mut().take()
     }
-    fn rename(&self, _stem: &str) {}
+    fn rename(&self, stem: &str) {
+        self.renamed.borrow_mut().push(stem.into());
+    }
+    fn history_panel(&self, ctx: &egui::Context, look: &starbase_design::ui::Look, area: egui::Rect) -> Vec<(String, egui::Rect)> {
+        use starbase_design::ui::version_history::{Mark, VersionRow, Ymd, version_history};
+        let mut open = self.history.borrow_mut();
+        let Some(st) = open.as_mut() else { return Vec::new() };
+        let row = |v, mark| VersionRow { v, date: Ymd::new(2026, 11, 30), time: "10:00".into(), who: "Ann".into(), name: None, summary: None, mark };
+        let out = version_history(ctx, look, area, &[row(9, Mark::Current), row(8, Mark::Saved), row(7, Mark::BeforeRestore)], st);
+        self.history_did.borrow_mut().extend(out.actions);
+        out.targets
+    }
     fn pick_image(&self) {
         self.asked.set(true);
     }
@@ -313,6 +329,9 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
                 opening: Default::default(),
                 file: RefCell::new("f1".into()),
                 binned: Default::default(),
+                renamed: Default::default(),
+                history: Default::default(),
+                history_did: Default::default(),
             },
         ),
     );
@@ -645,6 +664,9 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                     opening: Default::default(),
                     file: RefCell::new("f1".into()),
                     binned: Default::default(),
+                    renamed: Default::default(),
+                    history: Default::default(),
+                    history_did: Default::default(),
                 }),
                 egui::Rect::NOTHING,
             ),
