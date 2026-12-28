@@ -1314,6 +1314,45 @@ mod tests {
         }
     }
 
+    /// Card 648: what is done in a window above it neither renames the file nor throws away what was typed, and the
+    /// first letter after it goes on in the name.
+    #[test]
+    fn a_name_half_typed_waits_under_a_window() {
+        let ctx = egui::Context::default();
+        let (mut draft, mut renamed) = (Some("Report".to_string()), None);
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let at = Pos2::new(400.0, 300.0);
+        let press = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        let mut frame = |events: Vec<egui::Event>, above: bool| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                renamed = name_box(ui, "Report", &mut draft, 300.0, true, Color32::BLACK).or(renamed.take());
+                if above {
+                    if let Some(id) = ui.ctx().memory(|m| m.focused()) {
+                        ui.ctx().memory_mut(|m| m.surrender_focus(id));
+                    }
+                    egui::Modal::new(egui::Id::unique("above")).show(ui.ctx(), |ui| ui.label("above"));
+                }
+            });
+            out.textures_delta.clear();
+            (draft.clone(), renamed.clone())
+        };
+        let half = (Some("Bud".to_string()), None);
+        for events in [vec![], vec![], vec![], vec![egui::Event::Text("Bud".into())]] {
+            frame(events, false);
+        }
+        for _ in 0..3 {
+            frame(vec![], true);
+        }
+        for events in [vec![egui::Event::PointerMoved(at), press], vec![key(egui::Key::Enter)], vec![key(egui::Key::Escape)]] {
+            assert_eq!(frame(events.clone(), true), half, "{events:?}");
+        }
+        frame(vec![], false);
+        assert_eq!(frame(vec![egui::Event::Text("get".into())], false).0.as_deref(), Some("Budget"));
+        frame(vec![key(egui::Key::Enter)], false);
+        assert_eq!(frame(vec![], false), (None, Some("Budget".into())), "control: now the keys are its own");
+    }
+
     /// Card "shared header" (real input on #383): while the name box is open it owns the
     /// keyboard. A page that asks for the keyboard back (Docs' canvas after a click) does not get
     /// the letters; they go into the name, and Enter renames.

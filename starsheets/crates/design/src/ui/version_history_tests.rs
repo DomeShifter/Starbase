@@ -210,6 +210,39 @@ fn keyboard_moves_shows_and_closes() {
     assert!(!st.open && st.selected.is_none());
 }
 
+/// Card 648: the panel stays open under a window (the print screen) and leaves it the keys.
+#[test]
+fn a_window_above_the_panel_has_the_keys() {
+    let rows = sample();
+    let key = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+    for naming in [None, Some((8, "Before".to_string()))] {
+        let ctx = egui::Context::default();
+        let mut st = state();
+        (st.selected, st.cursor, st.naming) = (Some(8), Some(7), naming.clone());
+        let mut show = |events, above: bool, st: &mut HistoryState| {
+            frame(&ctx, events, |c| {
+                let out = version_history(c, &Look::DARK, area(), &rows, st);
+                if above {
+                    egui::Modal::new(egui::Id::unique("above")).show(c, |ui| ui.label("above"));
+                }
+                out
+            })
+        };
+        for _ in 0..3 {
+            show(vec![], true, &mut st);
+        }
+        for k in [egui::Key::ArrowDown, egui::Key::ArrowUp, egui::Key::Enter, egui::Key::Escape] {
+            assert!(show(vec![key(k)], true, &mut st).actions.is_empty(), "{k:?}");
+            assert_eq!((st.open, st.selected, st.cursor, &st.naming), (true, Some(8), Some(7), &naming), "{k:?}");
+        }
+        for _ in 0..2 {
+            show(vec![], false, &mut st);
+        }
+        show(vec![key(egui::Key::Escape)], false, &mut st);
+        assert!(st.naming.is_none() && st.open == naming.is_some(), "control: now they are its own");
+    }
+}
+
 /// Card 676: the picked version is still on its way, so the page shows another one.
 #[test]
 fn restore_waits_until_the_picked_version_is_shown() {

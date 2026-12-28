@@ -416,6 +416,8 @@ fn a_comment_being_written_is_kept() {
     at_once(&mut h, "", &["Ctrl+P"]);
     let comment = h.state().0.shell.comment.state(&h.state().0.app);
     assert!(!open(&h) && comment["open"] == true && comment["text"] == "Nice slide", "{comment}");
+    let said = message_bar::current(&h.ctx).map(|m| m.text);
+    assert_eq!(said.as_deref(), Some("Not printed: you are still writing a comment. Finish or cancel it, then try again."));
 }
 
 /// Everything typed after Ctrl+P is the screen's, also when it all comes in one slow frame.
@@ -492,6 +494,98 @@ fn every_window_of_ours_covers_the_slides() {
         steps(&mut h, 4);
         assert!(h.state().0.shell.window_over(&h.state().0.app, &h.ctx), "{name}");
     }
+}
+
+/// The panel of Version history is no window: it stays open behind the screen, and reads nothing meanwhile.
+#[test]
+fn version_history_behind_the_screen_gets_no_key() {
+    use starbase_design::ui::version_history::{Action, HistoryState, Ymd};
+    for naming in [None, Some((8, "Before the tr".to_string()))] {
+        let (mut h, got) = deck();
+        let mut st = HistoryState::new(Ymd::new(2026, 11, 30));
+        (st.open, st.selected, st.cursor, st.naming) = (true, Some(8), Some(7), naming.clone());
+        *h.state().1.history.borrow_mut() = Some(st);
+        h.state().1.panel.set(true);
+        steps(&mut h, 3);
+        let look = |h: &Deck| {
+            let st = h.state().1.history.borrow();
+            let st = st.as_ref().unwrap();
+            (st.open, st.selected, st.cursor, st.naming.clone(), h.state().1.history_did.borrow().clone())
+        };
+        let before = look(&h);
+        press(&mut h, "Ctrl+P");
+        assert!(open(&h));
+        for key in [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Enter] {
+            let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+            h.input_mut().events.extend([event(true), event(false)]);
+            steps(&mut h, 4);
+            assert_eq!(look(&h), before, "{key:?}, naming {naming:?}");
+        }
+        assert_eq!(got.borrow().len(), 1, "Enter is the screen's: it prints");
+        push(&mut h, "next");
+        press(&mut h, "Escape");
+        assert!(!open(&h), "the first Escape goes back, naming {naming:?}");
+        assert_eq!(look(&h), before, "naming {naming:?}");
+        if naming.is_some() {
+            type_text(&mut h, "ip");
+            press(&mut h, "Enter");
+            assert_eq!(look(&h).4, [Action::Name(8, "Before the trip".into())], "and typing goes on");
+        } else {
+            press(&mut h, "Escape");
+            assert_eq!(look(&h).4, [Action::Close], "control: now it is the panel's");
+        }
+    }
+}
+
+/// A name half typed is neither given to the file nor thrown away by what is done in the screen.
+#[test]
+fn a_half_typed_file_name_is_there_again_after_the_screen() {
+    let (mut h, _) = deck();
+    let before = slides(&h);
+    let renamed = |h: &Deck| h.state().1.renamed.borrow().clone();
+    {
+        let (s, d) = h.state_mut();
+        s.shell.run(&mut s.app, Some(&*d), "slides.rename", json!({}));
+    }
+    steps(&mut h, 4);
+    type_text(&mut h, "Budget");
+    h.input_mut().events.extend(starbase_design::menus::press("Ctrl+P").unwrap());
+    steps(&mut h, 1);
+    // A press before the screen is there.
+    let at = egui::pos2(700.0, 600.0);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerMoved(at));
+        h.input_mut().events.push(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        steps(&mut h, 1);
+    }
+    steps(&mut h, 4);
+    assert!(open(&h) && renamed(&h).is_empty(), "on the way: {:?}", renamed(&h));
+    push(&mut h, "next");
+    assert!(renamed(&h).is_empty(), "a click on the screen: {:?}", renamed(&h));
+    h.input_mut().events.extend(starbase_design::menus::press("Escape").unwrap());
+    type_text(&mut h, " 2027");
+    steps(&mut h, 4);
+    assert!(!open(&h) && renamed(&h).is_empty());
+    press(&mut h, "Enter");
+    assert_eq!(renamed(&h), ["Budget 2027"], "the box was still open, and what was typed at once is in it");
+    assert_eq!(slides(&h), before);
+}
+
+/// Saving changes nothing in the presentation; only a change is one.
+#[test]
+fn saving_is_no_change_and_a_colleagues_change_is() {
+    let (mut h, _) = deck();
+    h.state_mut().0.app.run("slide.notes", json!({"text": "Mine"})).unwrap();
+    press(&mut h, "Ctrl+P");
+    let revision = |h: &Deck| h.state().0.app.session.active().unwrap().revision;
+    let was = revision(&h);
+    deckcraft_engine::cmd::file::mark_saved(&mut h.state_mut().0.app.session, None).unwrap();
+    steps(&mut h, 3);
+    assert!(revision(&h) != was, "control: saving counts as a revision");
+    assert!(open(&h) && !says(&h, "The presentation has changed."));
+    h.state_mut().0.app.run("slide.notes", json!({"text": "Theirs"})).unwrap();
+    steps(&mut h, 3);
+    assert!(says(&h, "The presentation has changed."));
 }
 
 /// How long the parts take, for the record: `cargo test hundred_slides -- --ignored --nocapture`.
