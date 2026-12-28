@@ -311,7 +311,7 @@ def do_renew(s):
     s.shot(f"{BR}-renew")
     s.click_text("Cancel")
     time.sleep(1)
-    s.key("Escape")
+    s.click_text("Close")
     rec("both windows closed: the page goes to renew the sign-in", s.wait_for(went, 30), urls[-5:])
 
 
