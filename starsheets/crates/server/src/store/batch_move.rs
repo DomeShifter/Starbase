@@ -271,7 +271,6 @@ impl Store {
     /// all of this can be done again.
     pub(super) fn recover_move_chunk(&self, rec: &mut Value) -> io::Result<()> {
         let mut index = self.load_index();
-        self.records_read()?;
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
         let mut landed: Vec<(String, String, String)> = Vec::new();
         for (fid, p) in rec["pending"].as_object().cloned().unwrap_or_default() {
@@ -285,7 +284,7 @@ impl Store {
             }
         }
         if !landed.is_empty() {
-            self.save_index(&index)?;
+            self.save_index(&index)?; // refused when the list could not be read
             crate::sharing::after_files_landed(self, &landed)?;
             self.note_landed(s(rec, "who"), &landed);
         }
