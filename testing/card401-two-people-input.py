@@ -162,7 +162,7 @@ def outside(what, _n=[0]):
 
 
 def told(p):
-    """What the bar says, oldest first, as (title, foot, text); each is closed with its Close."""
+    """What the bar says, the newest first as it shows them, as (title, foot, text); each is closed with its Close."""
     out = []
     for _ in range(40):
         st = state(p); m = st.get("arrived")
@@ -544,7 +544,7 @@ def main():
             want.clear(); want.update(in_file(own, s.base, fid))  # already judged
 
             # 7b. Ada is typing below everything in her column while the connection is away. Ben fills a cell one row higher: hers goes in,
-            # nothing is said. Then he puts a row in above: another row may be at her place now, so what she typed is named and entered nowhere.
+            # nothing is said. Then he puts a row in above, over filled ones: another row may be at her place now, so what she typed is named and entered nowhere.
             def away_while_typing(cell, text, ben):
                 quiet(pa); w = heard(pa, "welcome"); at(pa, cell); pa.bring_to_front(); pa.keyboard.type(text); drawn(pa)
                 pa.evaluate("window.__down = true; window.__live.close()"); time.sleep(1); ben(); quiet(pb)
@@ -556,9 +556,11 @@ def main():
             on, said = away_while_typing("P31", "p31", lambda: type_in(pb, "Q30", "q30")); want.update(P31="p31", Q30="q30")
             check(not said, f"{b} 7b: Ben typed a row higher: no message", said); check(on == "P32", f"{b} 7b: and Enter went on", on)
             same("7b the cell that was open is in the file")
-            want.clear(); want.update(in_file(own, s.base, fid))  # already judged
-            on, said = away_while_typing("P36", "not in", lambda: run(pb, "home.insertRows", rows="34:34"))
-            check([t for t, *_ in said] == ["Check where you are", "Not entered"] and "P36" in (said[1][1] or "") and said[1][2].endswith("\n\nnot in"),
+            was = in_file(own, s.base, fid); want.clear()  # already judged; the row goes in at 30
+            for c, v in was.items(): col, row = re.fullmatch(r"([A-Z]+)(\d+)", c).groups(); want[f"{col}{int(row) + (int(row) >= 30)}"] = v
+            if "P32" not in want or "P32" in was: invalid(f"no filled cell goes down {sorted(want)[-10:]}")
+            on, said = away_while_typing("P36", "not in", lambda: run(pb, "home.insertRows", rows="30:30"))
+            check([t for t, *_ in said] == ["Not entered", "Check where you are"] and "P36" in (said[0][1] or "") and said[0][2].endswith("\n\nnot in"),
                   f"{b} 7b: a row put in above: she is told to look, and what was typed is named", (on, said))
             same("7b a row put in above")
 
