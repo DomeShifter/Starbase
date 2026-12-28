@@ -3,7 +3,7 @@
   starbase-browser-kit run b701 testing/card701-uploads-leave-input.py [firefox] [light]
 1 New > Upload file with three files whose saving is held up on its way. The page is loaded again: the browser asks. Stay:
   nothing is lost, the files are saved once they go on. Loaded again then: nothing is asked.
-2 New > Upload folder with a file the server has no room for. It is named with its folder and the reason, and leaving
+2 New > Upload folder with a file the server has no room for. It is named with the reason (the picture shows its folder too), and leaving
   asks. "Retry" with room again: it is saved, and leaving asks nothing.
 3 Cancel in the middle of an upload names what was dropped; "Clear" puts that away.
 The clicks, the picked files, the browser's question and the saving are real; the hold-up and "no room" are put in between."""
@@ -62,7 +62,7 @@ def main(browser, theme):
             """What the browser asked when the page is loaded again."""
             asked.clear()
             s.pg.evaluate("() => { window.__same = true; setTimeout(() => location.reload(), 50); }")
-            time.sleep(4)
+            s.pg.wait_for_timeout(4000)  # not time.sleep: the browser's question is only heard while Playwright runs
             return list(asked)
 
         def same_page():
@@ -113,8 +113,10 @@ def main(browser, theme):
         put("Trip/deep/film.txt", b"film")
         s.upload([os.path.join(disk, "Trip")], target="Upload folder", opener="New")
         s.wait_for(lambda: up().get("busy") is False and up().get("total") == 2, 40)
-        got = s.wait_text("Trip/deep/film.txt", 10) and s.wait_text("not enough space on the server", 10)
-        check(got, f"{tag} 2: the file is named with its folder and the reason", up())
+        # Words on the canvas can't be read here: the page's own list says name and reason, the picture (and
+        # upload_leave_tests) the folder in front of it.
+        failed = [(f["name"], f["state"]) for f in up().get("files", []) if f["state"].startswith("failed")]
+        check(failed == [("film.txt", "failed: not enough space on the server")], f"{tag} 2: the failed file is named with the reason", failed)
         s.shot(f"701-{tag}-2-failed")
         got = load_again()
         check(got == ["beforeunload"] and same_page(), f"{tag} 2: leaving asks while a file has not arrived", got)
@@ -134,7 +136,9 @@ def main(browser, theme):
         s.upload([put(f"three/{n}.txt", n.encode() * 50) for n in ("late1", "late2", "late3")], target="Upload file", opener="New")
         s.need(s.wait_for(lambda: len(held) == 2, 30), "two files are on their way")
         s.click_text("Cancel")
-        check(s.wait_text("late3.txt", 10), f"{tag} 3: Cancel names what was dropped", up())
+        s.wait_for(lambda: up().get("left_out"), 10)
+        left = up().get("left_out")
+        check(left == [{"name": "late3.txt", "why": "you cancelled before it was sent"}], f"{tag} 3: Cancel names what was dropped", left)
         s.shot(f"701-{tag}-3-cancelled")
         go_on()
         s.wait_for(lambda: up().get("busy") is False, 20)
