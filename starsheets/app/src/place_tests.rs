@@ -70,6 +70,9 @@ impl Room {
 /// What the bar says when her place can't be told any more.
 const LOOK: &str = "Somebody may have changed the rows or columns, and it can't be told where your place is now. Look where you are before you type.";
 
+/// What it says when her own row or column was taken out: another one is in its place.
+const TAKEN: &str = "Somebody deleted the row or column you were in, and another one took its place. Look where you are before you type.";
+
 /// Ada is in the price of r4, Ben does `ops`. `open`: she was typing there, so `key` comes first. What
 /// she types next, "v2", is in `next` when a cell was open and in `here` when none was.
 struct Case {
@@ -105,7 +108,12 @@ fn goes_on(what: &str, c: &Case, hears: &[Hears]) {
             want.insert(room.key_of(row, head), "v2".into());
             room.fills("v2", Key::Enter);
             room.is(&want, &what);
-            let bar = if open && c.end == Parks { vec![moved("hers")] } else { vec![] };
+            let bar = match open {
+                true if c.end == Parks => vec![moved("hers")],
+                // Her row or column was taken out.
+                false if c.here != HERE => vec![TAKEN.to_string()],
+                _ => vec![],
+            };
             assert_eq!((room.ada.state().message.as_ref(), crate::arrived::texts()), (None, bar), "{what}: what she is told");
         }
     }
@@ -144,6 +152,9 @@ goes_on! {
     fn her_row_and_the_next_taken_out, NONE, [("home.deleteRows", rows("5:5")), ("home.deleteRows", rows("5:5"))], Enter, ("r6", "Price"), ("r6", "Price"), Parks, [Live];
     fn her_row_taken_out_and_one_put_in_above, NONE, [("home.deleteRows", rows("5:5")), ("home.insertRows", rows("2:2"))], Enter, BELOW, BELOW, Parks, [Live];
     fn her_column_taken_out, NONE, [("home.deleteColumns", cols("B:B"))], Tab, RIGHT, RIGHT, Parks, [Live];
+    // A whole row goes with her in it; a cell of it, or its filled part, goes without her.
+    fn her_row_moved, NONE, [("sheet.moveRows", json!({"rows": "5:5", "before": 14}))], Tab, RIGHT, HERE, Parks, [Live, Reconnect];
+    fn a_row_moved_above_hers, NONE, [("sheet.moveRows", json!({"rows": "8:8", "before": 2}))], Enter, BELOW, HERE, Parks, [Live, Reconnect];
     // Her sheet has another number: the cell itself is where it was.
     fn her_sheet_moved, two(), [("sheet.move", json!({"sheet": 0, "to": 1}))], Enter, BELOW, HERE, Enters, [Live, Reconnect, Reset];
     fn a_sheet_before_hers, NONE, [("home.insertSheet", json!({"name": "Two"})), ("sheet.move", json!({"sheet": 1, "to": 0}))], Enter, BELOW, HERE, Enters, [Live, Reconnect, Reset];
@@ -363,12 +374,13 @@ fn a_place_that_cannot_be_told() {
     }
 }
 
-/// The first empty row below a list: it goes along with the list, unless Ben put something in it.
+/// The first empty row below a list holds nothing that proves where it went: when rows may have moved
+/// while she was away, the bar says to look.
 #[test]
 fn the_empty_row_below_a_list() {
     for (ops, at, said) in [
-        (vec![("home.insertRows", rows("2:2"))], "B12", false),
-        (vec![("home.deleteRows", rows("2:2"))], "B10", false),
+        (vec![("home.insertRows", rows("2:2"))], "B11", true),
+        (vec![("home.deleteRows", rows("2:2"))], "B11", true),
         (vec![("cell.set", json!({"cell": "A11", "input": "ben"}))], "B11", true),
         (vec![("cell.set", json!({"cell": "D3", "input": "ben"}))], "B11", false),
     ] {
@@ -510,5 +522,134 @@ fn a_cell_that_was_merged_away() {
         room.click(CellRef { row: 4, col: 1 });
         room.ben(&[merged("A5:C5")], hears);
         assert_eq!((room.at().1.as_str(), crate::arrived::texts().len()), ("A5", 0), "{hears:?}");
+    }
+}
+
+/// Ben takes her cell, or the filled part of her row, somewhere else. What she types next is for the
+/// row she is in: her place stays.
+#[test]
+fn cells_taken_away_go_without_her() {
+    let cut = |range: &str, at: &str| vec![("edit.cut", json!({"range": range})), ("edit.paste", json!({"at": at}))];
+    for ops in [cut("B5", "D20"), cut("A5:E5", "A20"), vec![("range.move", json!({"range": "B5", "to": "D20"}))], vec![("range.move", json!({"range": "A5:E5", "to": "A20"}))]] {
+        let mut room = Room::new(&[]);
+        room.click(CellRef { row: 4, col: 1 });
+        room.ben(&ops, Live);
+        assert_eq!((room.at().1.as_str(), crate::arrived::texts()), ("B5", vec![]), "{ops:?}");
+        room.fills("v2", Key::Enter);
+        assert_eq!(cells(&wb(&room.server))[&("Sheet1".to_string(), "B5".to_string())], "v2", "{ops:?}");
+    }
+}
+
+/// One change that puts in many rows, from the bottom up: they are followed in that order.
+#[test]
+fn many_rows_in_one_change() {
+    let mut room = Room::new(&[]);
+    room.click(CellRef { row: 4, col: 1 });
+    let change = room.ben_does("data.subtotal", json!({"range": "A1:E10", "groupBy": "A", "function": "sum", "columns": ["C"]}));
+    assert_eq!(change.len(), 1, "control: one message");
+    room.hears(&change[0]);
+    let want = room.key_of("r4", "Price");
+    assert_ne!(want.1, "B5", "control");
+    assert_eq!(room.at(), want);
+}
+
+fn set(cell: &str, input: &str) -> (&'static str, Json) {
+    ("cell.set", json!({"cell": cell, "input": input}))
+}
+
+/// Tick boxes, all off, prove nothing: not in a column that no row moved, not in a row that no column
+/// did. The name of her row (or column) tells where it went; without it the bar says to look.
+#[test]
+fn a_line_of_equal_values_proves_nothing() {
+    let down: Vec<_> = [("edit.clearContents", json!({"range": "B1:E10"})), set("B1", "Done")].into_iter().chain((2..=20).map(|r| set(&format!("B{r}"), "FALSE"))).collect();
+    let across: Vec<_> = [("edit.clearContents", json!({"range": "A1:E10"}))]
+        .into_iter()
+        .chain(('A'..='H').map(|c| set(&format!("{c}1"), &format!("h{c}"))))
+        .chain(('A'..='T').map(|c| set(&format!("{c}5"), "FALSE")))
+        .collect();
+    for (setup, op, name, now) in [
+        (&down, ("home.deleteRows", rows("2:2")), "A4", "B4"),
+        (&down, ("home.insertRows", rows("2:2")), "A6", "B6"),
+        (&across, ("home.deleteColumns", cols("A:A")), "A1", "A5"),
+        (&across, ("home.insertColumns", cols("A:A")), "C1", "C5"),
+    ] {
+        for renamed in [false, true] {
+            for open in [false, true] {
+                let mut room = Room::new(setup);
+                room.click(CellRef { row: 4, col: 1 });
+                if open {
+                    room.keys("hers");
+                }
+                let mut ops = vec![op.clone()];
+                ops.extend(renamed.then(|| set(name, "another name")));
+                room.ben(&ops, Reconnect);
+                let (at, said) = if renamed { ("B5", vec![LOOK.to_string()]) } else { (now, vec![]) };
+                assert_eq!((room.at().1.as_str(), crate::arrived::texts()), (at, said), "{op:?}, renamed {renamed}, open {open}");
+            }
+        }
+    }
+}
+
+/// Her row is gone, and a new one holds one of the values hers had: that one is not hers.
+#[test]
+fn a_new_row_with_one_of_her_values_is_not_hers() {
+    for open in [false, true] {
+        let mut room = Room::new(&[]);
+        room.click(CellRef { row: 4, col: 1 });
+        if open {
+            room.keys("hers");
+        }
+        room.ben(&[("home.deleteRows", rows("5:5")), set("D15", "Note r4")], Reconnect);
+        assert_eq!((room.at().1.as_str(), crate::arrived::texts()), ("B5", vec![LOOK.to_string()]), "open {open}");
+    }
+}
+
+/// Ben deletes the sheet she is on, with no cell open: a box says so and takes her keys, and then she
+/// is where she was on the other sheet, not at the old address there.
+#[test]
+fn her_sheet_deleted_with_no_cell_open() {
+    for hears in [Live, Reconnect, Reset] {
+        for last in [false, true] {
+            let what = format!("{hears:?}, last {last}");
+            let mut room = Room::new(&two());
+            let (hers, other) = if last { (1, 0) } else { (0, 1) };
+            for (sheet, at) in [(other, CellRef { row: 2, col: 2 }), (hers, CellRef { row: 4, col: 1 })] {
+                room.ada.state_mut().run("sheet.activate", json!({"sheet": sheet})).unwrap();
+                room.ada.run_steps(2);
+                room.click(at);
+            }
+            let name = if last { "Sheet1" } else { "Two" };
+            room.ben(&[("home.deleteSheet", json!({"sheet": hers}))], hears);
+            let said = format!("Somebody deleted the sheet you were on. You are on \u{201C}{name}\u{201D} now.");
+            assert_eq!(room.ada.state().message, Some(("The sheet was deleted".to_string(), said)), "{what}");
+            assert_eq!(room.at(), (name.to_string(), "C3".to_string()), "{what}");
+            let before = cells(&wb(&room.server));
+            room.keys("v2");
+            room.sends();
+            room.is(&before, &what);
+            room.key(Key::Enter);
+            assert_eq!(room.ada.state().message, None, "{what}: closed");
+            room.fills("v2", Key::Enter);
+            assert_eq!(cells(&wb(&room.server))[&(name.to_string(), "C3".to_string())], "v2", "{what}");
+        }
+    }
+}
+
+/// A fill being dragged and a cell's list belong to the place as it was: they end when it moves.
+#[test]
+fn a_drag_and_a_list_end_when_her_place_moves() {
+    use gridcraft_ui_egui::grid::Drag;
+    for (op, ends) in [(("home.insertRows", rows("2:2")), true), (("home.insertRows", rows("12:12")), false)] {
+        let mut room = Room::new(&[]);
+        room.click(CellRef { row: 4, col: 1 });
+        let change = room.ben_does(op.0, op.1).remove(0);
+        let at = room.ada.state().session.active().unwrap().selection.current();
+        let drag = Drag::Fill { target: Some(at), menu: false };
+        let grid = &mut room.ada.state_mut().grid;
+        (grid.drag, grid.list_picker, grid.fill_menu) = (drag.clone(), Some(at.start), Some((at, at, egui::Pos2::ZERO)));
+        room.gets(Some(&change), |q, s, seq| q.applied(s, seq, false, 0, &change));
+        let grid = &room.ada.state().grid;
+        let now = (grid.drag.clone(), grid.list_picker, grid.fill_menu.is_some());
+        assert_eq!(now, if ends { (Drag::None, None, false) } else { (drag, Some(at.start), true) });
     }
 }
