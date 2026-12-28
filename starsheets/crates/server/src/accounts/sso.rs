@@ -11,9 +11,24 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 use crate::{
-    Ask, LINK_FRESH_SECS, Shared, auth, blocking, cookie_token, error, field, guard, json_with_cookies, named_cookie, oidc, oidc_cookie,
+    App, Ask, LINK_FRESH_SECS, Shared, auth, blocking, cookie_token, error, field, guard, json_with_cookies, named_cookie, oidc, oidc_cookie,
     please_sign_in, see_other, send_json, session_cookies, slow, store, too_many, wrong,
 };
+
+/// With STARBASE_OIDC_ONLY only owners may sign in with a password: anyone else without their link
+/// couldn't sign in at all. Whatever ends a link (Unlink, the owner's Remove link, a new password from
+/// the owner or their own) asks here first; Err says why not. `own`: said to the person whose account it is.
+pub(crate) fn may_lose_link(app: &App, user: &auth::User, own: bool) -> Result<(), String> {
+    if user.owner || !app.oidc.as_ref().is_some_and(|o| o.cfg.only) {
+        return Ok(());
+    }
+    let only = "This server signs people in through single sign-on only, so";
+    Err(if own {
+        format!("{only} your account must stay linked.")
+    } else {
+        format!("{only} {}'s account must stay linked: without the link they couldn't sign in at all.", user.username)
+    })
+}
 
 /// Every `oidc/…` request. `me` is the request's person.
 #[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
@@ -93,12 +108,13 @@ async fn sso(
             }
             let (name, token) = (me.username.clone(), cookie_token(headers).unwrap_or_default());
             let found = blocking(app, move |app| {
-                let hash = auth::login_hash(&app.store, &name).map(|(_, h)| h).filter(|h| !h.is_empty());
+                let hash = auth::password_now(&app.store, &name);
                 let fresh = auth::fresh_sso_session_made(&app.store, &token).is_some_and(|made| store::now() - made < LINK_FRESH_SECS);
                 (hash, fresh)
             })
             .await;
             let Some((hash, fresh)) = found else { return error(500, "server error") };
+            let started_with = hash.clone();
             match hash {
                 Some(h) => {
                     let current = field(json, "current_password");
@@ -114,6 +130,7 @@ async fn sso(
             }
             let mut start = who(next);
             start.link = Some(me.username);
+            start.link_password = started_with;
             let o2 = o.clone();
             match crate::lockstat::spawn_blocking(move || o2.start(start)).await {
                 Ok(Ok((url, binding))) => json_with_cookies(json!({ "url": url }), &[oidc_cookie(&binding, oidc::PENDING_FOR.as_secs(), secure)]),
@@ -172,8 +189,13 @@ async fn sso(
             };
             let (next, link, fresh, renewed) =
                 (pending.start.next.clone(), pending.start.link.clone(), pending.start.fresh, pending.start.renew.clone());
+            let link_password = pending.start.link_password.clone();
             let cfg = o.cfg.clone();
             let r = blocking(app, move |app| {
+                // A link belongs to the password it was started with.
+                if link.as_deref().is_some_and(|name| auth::password_now(&app.store, name) != link_password) {
+                    return Err("expired");
+                }
                 let user = oidc::account(&app.store, &cfg, &who, link.as_deref())?;
                 let sso = auth::SsoSession { id_token: &id_token, secs: cfg.session_hours * 3600, fresh };
                 let token = auth::new_session_with(&app.store, &user.username, Some(sso)).map_err(|_| "failed")?;
@@ -197,10 +219,8 @@ async fn sso(
         }
         (["oidc", "unlink"], "POST") => {
             let Some(me) = me else { return please_sign_in(app, headers) };
-            // With STARBASE_OIDC_ONLY only owners may use passwords: anyone else unlinked
-            // couldn't sign in at all.
-            if o.cfg.only && !me.owner {
-                return error(400, "This server signs people in through single sign-on only, so your account must stay linked.");
+            if let Err(why) = may_lose_link(app, &me, true) {
+                return error(400, &why);
             }
             match blocking(app, move |app| auth::unlink(&app.store, &me.username)).await {
                 Some(Ok(())) => send_json(&json!({ "ok": true }), 200),

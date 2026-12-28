@@ -24,6 +24,10 @@ mod account_paths;
 #[path = "account/pure.rs"]
 mod account_pure;
 #[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[path = "account/set_password.rs"]
+mod account_set_password;
+#[cfg(any(target_arch = "wasm32", test))]
 mod aitags;
 mod appearance;
 #[cfg(any(target_arch = "wasm32", test))]

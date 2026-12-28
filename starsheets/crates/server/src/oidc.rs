@@ -382,6 +382,9 @@ pub struct Start {
     pub next: String,
     /// Linking an account that is already signed in (its username), rather than signing in.
     pub link: Option<String>,
+    /// The password the link was started with (its stored hash; None: the account had none). The
+    /// link is made only while the account still has it.
+    pub link_password: Option<String>,
     /// Renewing an ended session without asking (`prompt=none`): if the provider needs to ask
     /// something, the sign-in box is shown instead of an error.
     pub silent: bool,
