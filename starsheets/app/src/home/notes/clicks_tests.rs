@@ -331,8 +331,8 @@ fn notes_clicks_an_older_list_opens_no_other_notebook() {
         assert!(n.opens_another() && n.todo == [Todo::List], "asked once more: {:?}", n.todo);
         n.todo.clear();
         list(&mut n, &rows[..if listed { 3 } else { 2 }]);
-        let opens: Vec<_> = n.todo.iter().filter(|t| matches!(t, Todo::Open(_))).collect();
-        assert_eq!(opens, if listed { vec![&Todo::Open("f2".into())] } else { vec![] });
+        let opens: Vec<_> = n.todo.iter().filter(|t| matches!(t, Todo::Open(_))).cloned().collect();
+        assert_eq!(opens, if listed { vec![Todo::Open("f2".into())] } else { vec![] });
         assert_eq!((n.opens_another(), n.said.is_some()), (listed, !listed));
     }
 }
