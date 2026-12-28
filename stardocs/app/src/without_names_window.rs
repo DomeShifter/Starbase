@@ -216,7 +216,13 @@ impl Open {
             }
             Format::Pdf => app.output(HELD).and_then(|copy| {
                 let params = json!({ "name": name, "markup": false });
-                let ask = PdfAsk { id: HELD, params: &params, document: app.session.document_id(), copy: &copy, emoji: document_has_emoji(&copy.doc, false) };
+                let ask = PdfAsk {
+                    id: HELD,
+                    params: &params,
+                    document: app.session.document_id(),
+                    copy: &copy,
+                    emoji: document_has_emoji(&copy.doc, false),
+                };
                 if app.services.hold_pdf.as_ref().is_some_and(|hold| hold(ask)) { Ok(()) } else { make_pdf(app, &copy, &params) }
             }),
         };

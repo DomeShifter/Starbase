@@ -60,8 +60,13 @@ fn on_print(h: &mut H, label: &str) {
     keys(h, Modifiers::NONE, Key::Escape);
 }
 
-const WAYS: [&str; 5] =
-    ["File > Download > PDF", "File > Download > PDF, without names", "Print", "Print > Save these pages as PDF", "Print > Save in another format > PDF"];
+const WAYS: [&str; 5] = [
+    "File > Download > PDF",
+    "File > Download > PDF, without names",
+    "Print",
+    "Print > Save these pages as PDF",
+    "Print > Save in another format > PDF",
+];
 
 fn ask(h: &mut H, way: &str) {
     match way {
