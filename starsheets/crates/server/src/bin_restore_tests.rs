@@ -502,7 +502,7 @@ async fn the_person_of_a_job_is_removed() {
     };
     same("removed");
     w.restart();
-    crate::kept_by_name::forget(w.store(), "bob").unwrap();
+    crate::kept_by_name::forget(w.store(), "bob", false).unwrap();
     auth::add(w.store(), "bob", "bob", "bobpassword1").unwrap();
     let v = w.put_back("bob", &rows).await;
     assert_eq!((&v["restored"], v["failed"].as_array().unwrap().len()), (&json!(0), 4), "{v}");
@@ -538,7 +538,7 @@ async fn the_owner_of_the_bin_is_removed() {
         assert_eq!(w.put_back_lines(id), ["bob"], "{place}");
     }
     // Another cem, whose Bin has something of the same name.
-    crate::kept_by_name::forget(w.store(), "cem").unwrap();
+    crate::kept_by_name::forget(w.store(), "cem", false).unwrap();
     auth::add(w.store(), "cem", "cem", "cempassword1").unwrap();
     w.put("cem/Pics/p3.jpg", &picture(95));
     w.scan();
