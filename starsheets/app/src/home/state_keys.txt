@@ -3,6 +3,9 @@
 # not filled: home bin.names
 # not filled: home bin.of
 # not filled: home board_to_open
+# not filled: home copies.ended
+# not filled: home copies.running
+# not filled: home copies.window
 # not filled: home extra_folders
 # not filled: home files[].line
 # not filled: home files[].thumb
@@ -373,6 +376,11 @@ home clipboard
 home clipboard.count
 home clipboard.cut
 home confirm_public
+home copies
+home copies.asking
+home copies.ended
+home copies.running
+home copies.window
 home crumbs
 home details_tab
 home drive_rows_drawn

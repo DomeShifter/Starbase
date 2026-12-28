@@ -601,6 +601,8 @@ pub(super) struct PhotoMode {
     pub search_tab: albums::Tab,
     /// The shared viewer opened from Drive, independently of the photo library.
     pub drive_viewer: bool,
+    /// "Copy to my files" is offered: the pictures here are others' (Home says so each frame).
+    pub copy_offer: bool,
     booted: bool,
     /// The one-time "how to hide pictures" note: Got it was pressed (a setting, kept).
     hint_dismissed: bool,
@@ -706,7 +708,7 @@ pub(super) struct PhotoMode {
     /// Albums and Places beside the grid (albums.rs).
     pub alb: albums::Albums,
     /// The Shared with me page (sharedpage.rs).
-    shared: sharedpage::Shared,
+    pub(super) shared: sharedpage::Shared,
     /// Places as a world map (map.rs).
     pub(super) map: map::PlacesMap,
     /// The Duplicates tab (dups.rs).
@@ -952,6 +954,23 @@ impl PhotoMode {
         );
     }
 
+    /// Asks for the numbers of the side menu and the heads, not for any list.
+    pub(super) fn recount(&mut self, ctx: &egui::Context, store: &Backend) {
+        self.counts_asked = true;
+        let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
+        store.call(
+            ctx,
+            Method::Get,
+            "api/photos?counts=1",
+            None,
+            Box::new(move |a| {
+                if let Ok((200, b)) = a {
+                    Self::push(&inbox, &ctx2, Got::Counted(serde_json::from_slice(&b).unwrap_or_default()));
+                }
+            }),
+        );
+    }
+
     /// Asks for the listing of `folder`.
     pub fn list(&mut self, ctx: &egui::Context, store: &Backend, folder: &str) {
         self.listed_at.0 = ctx.input(|i| i.time);
@@ -978,19 +997,7 @@ impl PhotoMode {
         };
         // The tree shows counts on every row: when this listing is not the whole library, ask for it once.
         if self.counts.is_none() && !self.counts_asked && url != format!("api/photos?all=1&sort=taken{order}") {
-            self.counts_asked = true;
-            let (inbox, ctx3) = (self.inbox.clone(), ctx.clone());
-            store.call(
-                ctx,
-                Method::Get,
-                "api/photos?counts=1",
-                None,
-                Box::new(move |a| {
-                    if let Ok((200, b)) = a {
-                        Self::push(&inbox, &ctx3, Got::Counted(serde_json::from_slice(&b).unwrap_or_default()));
-                    }
-                }),
-            );
+            self.recount(ctx, store);
         }
         // The Shared drives page's overview has no pictures of its own.
         if url.is_empty() {
