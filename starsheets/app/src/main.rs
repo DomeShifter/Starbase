@@ -196,6 +196,8 @@ mod pdf_wait;
 #[cfg(test)]
 mod pdf_wait_tests;
 mod pivotpanel;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod place;
 mod placemove;
 mod prefetch;
 #[cfg(target_arch = "wasm32")]
