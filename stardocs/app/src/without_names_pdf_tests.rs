@@ -117,7 +117,7 @@ fn a_file_s_own_number_is_not_taken_for_a_name() {
     let bytes = all.iter().find(|(n, _)| n == "bytes").unwrap().1.clone();
     let number = bytes.rsplit_once("/ID").unwrap().1.split(['(', ')']).nth(1).unwrap().to_owned();
     assert!(number.len() == 24 && number.ends_with("=="), "{number}");
-    assert!(places(&all, &number).len() > 1, "in the trailer and in a packed part");
+    assert!(all.iter().map(|(_, text)| text.matches(&number).count()).sum::<usize>() >= 4, "twice in the trailer, and in the properties");
     for (_, text) in &mut all {
         *text = text.replace(&number, "a7ZqKmtRwx/9pLzqBvHsEg==");
     }
