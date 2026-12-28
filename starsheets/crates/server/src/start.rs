@@ -316,6 +316,16 @@ pub(crate) async fn serve() {
         }
         println!("Photos: {} workers, {} MB each.", p.cfg.workers, p.cfg.child_memory / 1024 / 1024);
     }
+    if auth {
+        // Card 702: said in the log only; a slow or silent disk holds up nothing.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let known = photos::service(&app.store).map(|p| p.cache_dir().to_path_buf());
+            for line in spaces::left_behind(&app.store, known.as_deref()) {
+                println!("{line}");
+            }
+        });
+    }
     start_change_source(&app.store);
     tokio::spawn(backup_schedule(app.clone()));
     tokio::spawn(bin_purge_schedule(app.clone()));

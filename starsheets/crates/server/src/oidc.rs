@@ -677,7 +677,7 @@ pub fn account(store: &Store, cfg: &Config, who: &Identity, link: Option<&str>) 
         }
         let make = || auth::add_linked(store, &who.username, &who.name, &who.issuer, &who.subject, true).map_err(not_added);
         // Files already in the folder become the new owner's (as with the setup code).
-        crate::spaces::first_owner(store, make, |_| "files-in-the-way")?
+        crate::spaces::first_owner(store, &auth::free_username(store, &who.username), make, |_| "files-in-the-way")?
     } else if !cfg.makes_accounts(store) {
         return Err("no-account");
     } else {
