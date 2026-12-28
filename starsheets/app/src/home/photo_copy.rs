@@ -522,12 +522,8 @@ impl Home {
                 let at = self.copies.jobs.iter().position(|j| j.key == key);
                 let job = at.map(|at| self.copies.jobs.remove(at)).unwrap_or_default();
                 if undo::lost(status) {
-                    // The server may have begun it all the same: then its bar comes back.
-                    self.copies.recheck = Some(now + 1.0);
                     self.copies.lost_left_out |= job.left_out > 0;
-                    let words = format!("it isn't known whether copying began. Look in {}.", job.place);
-                    self.copy_undo(begun.group, Err(Some(format!("The connection was lost: {words}"))), now);
-                    self.error = Some(format!("The connection was lost, so {words}"));
+                    self.copying_unknown(begun.group, &job.place, now);
                 } else {
                     self.copy_undo(begun.group, Err(None), now);
                     self.error = Some(e);
@@ -642,13 +638,26 @@ impl Home {
             }
             (CopyAsk::Again(id, group), Err((status, e))) => {
                 let lost = undo::lost(status);
-                let why = "The connection was lost: it isn't known whether copying began.".to_string();
-                self.copy_undo(group, Err(lost.then_some(why)), now);
+                let place = self.copies.by_id(&id).map_or_else(|| "your files".into(), |j| j.place.clone());
                 self.copy_answer_failed(&id, lost, e, now);
+                if lost {
+                    self.copying_unknown(group, &place, now);
+                } else {
+                    self.copy_undo(group, Err(None), now);
+                }
             }
             (CopyAsk::Skip(id) | CopyAsk::Closed(id), Err((status, e))) => self.copy_answer_failed(&id, undo::lost(status), e, now),
         }
         ctx.request_repaint();
+    }
+
+    /// The answer to a start or a "Copy anyway" (number `group` in Undo) into `place` was lost. The server may have begun
+    /// it all the same: then its bar comes back, unless it has ended by then; so the words say where to look.
+    fn copying_unknown(&mut self, group: u64, place: &str, now: f64) {
+        let words = format!("The connection was lost, so it isn't known whether copying began. Look in {place}.");
+        self.copies.recheck = Some(now + 1.0);
+        self.copy_undo(group, Err(Some(words.clone())), now);
+        self.error = Some(words);
     }
 
     /// An answer about job `id` was refused, or (`lost`) nobody knows whether the server had it: then its list says so,

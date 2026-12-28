@@ -497,7 +497,11 @@ fn kittest_card586_closing_a_stopped_copy_cancels_it() {
 
 /// A page with two of its three pictures there already, and the question open.
 fn asked() -> T {
-    let mut t = page(&["a", "b", "c"], World { there: 2, quick: true, ..Default::default() });
+    asked_of(2)
+}
+
+fn asked_of(there: usize) -> T {
+    let mut t = page(&["a", "b", "c"], World { there, quick: true, ..Default::default() });
     t.copy();
     t.d.frames(8);
     t.w.borrow_mut().quick = false;
@@ -555,6 +559,32 @@ fn kittest_card586_a_lost_copy_anyway_is_never_told_as_skipped() {
     assert!(t.d.home().undo.waiting.is_empty());
 }
 
+/// "Copy anyway" was heard, its answer is lost, and that copy ends before the page asks again: no bar can tell of it,
+/// so the words must not read as a refusal (a second try would copy everything twice).
+#[test]
+fn kittest_card586_a_lost_copy_anyway_that_ended_says_where_to_look() {
+    const LOOK: &str = "The connection was lost, so it isn't known whether copying began. Look in My files.";
+    for (there, bars) in [(3, 0), (2, 1)] {
+        let mut t = asked_of(there);
+        t.w.borrow_mut().quick = true;
+        lose_answers(&t);
+        t.hit("copy-there:again");
+        t.d.frames(12);
+        assert_eq!(t.w.borrow().jobs[1].state, "done", "control: the server copied them");
+        assert_eq!(t.d.home().error.as_deref(), Some(LOOK), "{there} were there");
+        assert_eq!(t.state()["ended"].as_array().unwrap().len(), bars, "{}", t.state());
+        let ctx = t.d.h.ctx.clone();
+        t.d.home_mut().undo(&ctx);
+        t.d.frames(3);
+        assert!(t.d.home().note_text().is_some_and(|w| w.contains(LOOK)), "Ctrl+Z: {:?}", t.d.home().note_text());
+    }
+    // A refusal is told in the server's words.
+    let mut t = asked();
+    t.s.on_fn(Method::Post, "api/files/batch/*", |_| Reply::Json(507, json!({"error": "There is no room."})));
+    t.hit("copy-there:again");
+    assert_eq!(t.d.home().error.as_deref(), Some("There is no room."));
+}
+
 /// A lost Skip that was heard: the bar asks no more, and says only what it knows.
 #[test]
 fn kittest_card586_a_lost_skip_asks_no_more() {
@@ -564,6 +594,7 @@ fn kittest_card586_a_lost_skip_asks_no_more() {
     assert_eq!(t.state()["ended"][0]["action"], "Choose", "not known yet: it still asks");
     t.d.frames(12);
     assert_eq!(t.ended(), ("1 picture copied to My files".into(), String::new()));
+    assert_eq!(t.d.home().error.as_deref(), Some("no word"), "nothing about copying");
 }
 
 /// How many were skipped is the server's word.

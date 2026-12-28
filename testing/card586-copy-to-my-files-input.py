@@ -295,7 +295,11 @@ def main():
         check(len([x for x in inside(into) if x.startswith("lake")]) == 5, "nothing was added", inside(into)[:12])
         p = page(bob); wait(lambda: targets(p).get("photos:tree:row:h:shared")); lake_page(); again(into)
         p.route("**/there", lost); click(p, "copied-bar:choose"); click(p, "copy-there:again")
-        check(wait(lambda: "lake4 (2).png" in inside(into), 30), "a lost Copy anyway: the server copied them", inside(into)[:12])
+        # The new copy may have ended before the page asks again (no bar): the words say where to look, never a refusal.
+        look = "The connection was lost, so it isn't known whether copying began. Look in "
+        def said(): return (state(p).get("home") or {}).get("error") or ""
+        check(wait(lambda: said() == look + into.rsplit("/", 1)[-1] + ".", 10), "a lost Copy anyway: the page says where to look", said())
+        check(wait(lambda: "lake4 (2).png" in inside(into), 30), "and the server copied them", inside(into)[:12])
         # The new copy has a bar only if it still ran when the page asked again; the old question is gone either way.
         time.sleep(8); check(not [b for b in bars(p, "ended") if b["action"] == "Choose"], "and the bar doesn't ask again", copies(p))
         check(copies(p).get("asking") is False and not [b for b in bars(p, "ended") if "already" in b["detail"]], "no question is left", copies(p))
