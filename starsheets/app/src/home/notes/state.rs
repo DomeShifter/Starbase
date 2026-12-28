@@ -1189,6 +1189,10 @@ impl Notes {
             self.ops.push(ItemOp { note: id.clone(), what: "bin", binned: None, words: Words::Unsaved });
         }
         self.ops.retain(|o| o.what != "forget" || !merged.unseen.contains(&o.note));
+        // In the Bin there already: a delete that still waits for a save has nothing left to do, and an Undo must ask the
+        // server.
+        let in_bin = |id: &str| theirs.get(id).is_some_and(|n| n.state == State::Binned);
+        self.ops.retain(|o| o.what != "bin" || o.words == Words::Saved || !in_bin(&o.note));
         // What a restore is compared with later: only what is typed here counts.
         for (id, was) in &mut self.restored_as {
             if let (Some(old), Some(new)) = (mine.get(id), merged.book.get(id))
