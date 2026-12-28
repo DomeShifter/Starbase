@@ -176,12 +176,41 @@ impl W {
         let rec = json!({
             "kind": if copy { "copy" } else { "move" }, "src": src, "target": target,
             "stage": format!("{}/.starbase-moving-{id}", store::parent_of(target)), "claimed": "", "claim": null,
-            "who": who, "started": 1, "state": "copying", "dir": true,
+            "who": who, "started": 1, "state": "copying", "dir": self.store().full(src).is_dir(),
         });
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
         self.store().save_transfer(&id, &rec).unwrap();
         self.store().recover_transfers();
         id
+    }
+
+    /// A move job of all of `ids` (in `from`, as if on another disk), its first part done: two of
+    /// them are being copied and wait there. The job, and those two copies.
+    async fn move_across(&self, who: &str, from: &str, ids: &[String], folder: &str) -> (String, Vec<String>) {
+        let index = self.store().index();
+        self.store().test_across(&ids.iter().map(|i| index[i].clone()).collect::<Vec<_>>());
+        job_test::pause_every(self.store());
+        assert_eq!(self.still_in(from, ids), ids.len());
+        let job = self.move_job(who, ids, folder);
+        assert!(self.part(&job));
+        let copies: Vec<String> = ids.iter().filter_map(|i| Some(self.job(&job)["results"][i]["transfer"].as_str()?.to_string())).collect();
+        assert_eq!(copies.len(), ids.len().min(2));
+        for c in &copies {
+            self.copying(c).await;
+        }
+        (job, copies)
+    }
+    /// The job as its starter's page reads it.
+    async fn shown(&self, who: &str, job: &str) -> Value {
+        self.call("GET", &format!("/api/files/batch/{job}"), who).await.json
+    }
+    async fn closed(&self, job: &str) -> Value {
+        let t = Instant::now();
+        while self.job(job)["state"] == "running" {
+            assert!(t.elapsed() < Duration::from_secs(60), "never ended: {}", self.job(job));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.job(job)
     }
 }
 
@@ -508,5 +537,168 @@ async fn a_waiting_copy_is_asked_before_a_restart_starts_it() {
     let rec = w.ended(&id).await;
     assert!(store::end_fail_anywhere(&shares), "the list was asked for, and that read failed");
     assert_eq!(rec["result"], "done", "{rec}");
+    let _ = std::fs::remove_dir_all(&w.store().root);
+}
+
+/// Many files to another disk: "moved" is what landed there. One that was not let land stayed where
+/// it is and says why, also when it was the last of them.
+#[tokio::test]
+async fn a_move_of_many_counts_what_landed() {
+    let w = W::new().await;
+    let (drive, space) = w.drive().await;
+    let (team, bx) = (format!("{space}/Team"), format!("{space}/Box"));
+    w.members(&drive, json!([["ann", "manager"], ["bob", "editor"]])).await;
+    let ids = w.files(&team, 3);
+    let (job, copies) = w.move_across("bob", &team, &ids, &bx).await;
+    w.members(&drive, json!([["ann", "manager"], ["bob", "viewer"]])).await;
+    for c in &copies {
+        assert_eq!(w.let_go(c).await["result"], "failed");
+    }
+    w.rest(&job);
+    let shown = w.shown(&w.bob, &job).await;
+    assert_eq!((&shown["moved"], &shown["results"]), (&json!(0), &json!([])), "{shown}");
+    let why: Vec<&str> = shown["failed"].as_array().unwrap().iter().map(|f| f["why"].as_str().unwrap()).collect();
+    let stayed = |n: usize| format!("You can no longer move \u{201c}f000{n}.txt\u{201d}, so it stayed where it is. Nothing was changed.");
+    assert_eq!(why, [stayed(0).as_str(), stayed(1).as_str(), ONLY_VIEW]);
+    assert_eq!(w.still_in(&team, &ids), 3);
+    assert_eq!(std::fs::read_dir(w.store().full(&bx)).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&w.store().root);
+}
+
+/// The job is over when its last copy is, not when that starts. One the person stopped was not moved.
+#[tokio::test]
+async fn a_move_of_many_ends_with_its_last_copy() {
+    let w = W::new().await;
+    let ids = w.files("bob/Mine", 2);
+    w.files("bob/Kept", 0);
+    let (job, copies) = w.move_across("bob", "bob/Mine", &ids, "bob/Kept").await;
+    assert!(w.part(&job), "both are still being copied");
+    assert_eq!(w.shown(&w.bob, &job).await["state"], "running");
+    assert_eq!(w.let_go(&copies[0]).await["result"], "done");
+    assert!(w.part(&job), "one still is");
+    let stop = w.call("POST", &format!("/api/transfers/{}/cancel", copies[1]), &w.bob).await;
+    assert_eq!(stop.status, 200, "{}", stop.json);
+    let words = w.ended(&copies[1]).await["message"].clone();
+    let rec = w.rest(&job);
+    assert_eq!((n(&rec, "results"), &rec["failed"]), (1, &json!({ids[1].as_str(): words})), "{rec}");
+    assert_eq!((w.still_in("bob/Kept", &ids), w.still_in("bob/Mine", &ids)), (1, 1));
+    // Cancel for the whole job: nothing new begins; what is being copied still counts.
+    let ids = w.files("bob/More", 3);
+    let (job, copies) = w.move_across("bob", "bob/More", &ids, "bob/Kept").await;
+    let stop = w.call("POST", &format!("/api/files/batch/{job}/cancel"), &w.bob).await;
+    assert_eq!(stop.status, 200, "{}", stop.json);
+    assert!(w.part(&job));
+    for c in &copies {
+        w.let_go(c).await;
+    }
+    while w.part(&job) {}
+    let rec = w.job(&job);
+    assert_eq!((&rec["state"], n(&rec, "results"), n(&rec, "failed")), (&json!("cancelled"), 2, 0), "{rec}");
+    assert_eq!((w.still_in("bob/Kept", &ids), w.still_in("bob/More", &ids)), (2, 1));
+    let _ = std::fs::remove_dir_all(&w.store().root);
+}
+
+/// A full disk ends one of them: it is not counted as moved, and says so.
+#[tokio::test]
+async fn a_move_of_many_onto_a_full_disk_says_what_stayed() {
+    let w = W::new().await;
+    let ids = w.files("bob/Mine", 2);
+    w.files("bob/Kept", 0);
+    w.store().test_across(&["bob/Mine/f0000.txt".to_string(), "bob/Mine/f0001.txt".to_string()]);
+    job_test::next_job(w.store(), job_test::Knobs { fail_after: Some(0), ..Default::default() });
+    let job = w.move_job("bob", &ids, "bob/Kept");
+    assert!(w.part(&job));
+    for i in &ids {
+        w.ended(w.job(&job)["results"][i]["transfer"].as_str().unwrap()).await;
+    }
+    let rec = w.rest(&job);
+    assert_eq!((n(&rec, "results"), n(&rec, "failed")), (1, 1), "{rec}");
+    assert!(rec["failed"][&ids[0]].as_str().unwrap().starts_with("Not enough space"), "{rec}");
+    assert_eq!((w.still_in("bob/Kept", &ids), w.still_in("bob/Mine", &ids)), (1, 1));
+    let _ = std::fs::remove_dir_all(&w.store().root);
+}
+
+/// After a restart: a copy that is not taken up again was not moved. Of a copy whose record is gone
+/// (they are kept for a day), the place of the file tells.
+#[tokio::test]
+async fn a_move_of_many_counts_what_landed_after_a_restart_too() {
+    let w = W::new().await;
+    let ids = w.files("ann/Team", 2);
+    let arrived = w.files("ann/Box", 1);
+    let job = w.move_job("bob", &[&ids[..], &arrived[..]].concat(), "ann/Box");
+    let refused = w.restart_with(false, "ann/Team/f0000.txt", "ann/Box/g0000.txt", "bob");
+    let started =
+        |name: &str, copy: &str| json!({"from": format!("ann/Team/{name}"), "path": format!("ann/Box/{name}"), "name": name, "transfer": copy});
+    w.edit_job(&job, |r| {
+        r["next"] = json!(3);
+        r["results"] = json!({
+            ids[0].as_str(): started("f0000.txt", &refused), ids[1].as_str(): started("f0001.txt", "gone1"),
+            arrived[0].as_str(): {"from": "ann/Other/f0000.txt", "path": "ann/Box/f0000.txt", "name": "f0000.txt", "transfer": "gone2"},
+        });
+    });
+    {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        w.store().recover_batches();
+    }
+    let rec = w.closed(&job).await;
+    assert_eq!((&rec["state"], n(&rec, "results"), n(&rec, "failed")), (&json!("done"), 1, 2), "{rec}");
+    assert!(rec["results"][&arrived[0]].is_object());
+    assert_eq!(rec["failed"][&ids[0]], w.transfer_rec(&refused)["message"]);
+    assert_eq!(rec["failed"][&ids[1]], "It wasn't moved. Nothing was changed.");
+    let _ = std::fs::remove_dir_all(&w.store().root);
+}
+
+/// Both places taken: the job waits, and does not look at who shares what every time it tries.
+#[tokio::test]
+async fn a_waiting_move_costs_no_look() {
+    let w = W::new().await;
+    w.share("ann/Team", json!({"bob": "edit"})).await;
+    w.share("ann/Box", json!({"bob": "edit"})).await;
+    let ids = w.files("ann/Team", 3);
+    let (job, copies) = w.move_across("bob", "ann/Team", &ids, "ann/Box").await;
+    let before = sharing::builds_at(&w.store().root);
+    for _ in 0..3 {
+        assert!(w.part(&job));
+    }
+    assert_eq!(sharing::builds_at(&w.store().root), before);
+    for c in &copies {
+        w.let_go(c).await;
+    }
+    assert!(w.part(&job), "a place is free: the third begins");
+    let third = w.job(&job)["results"][&ids[2]]["transfer"].as_str().unwrap().to_string();
+    w.copying(&third).await;
+    w.let_go(&third).await;
+    assert_eq!(n(&w.rest(&job), "results"), 3);
+    assert_eq!(w.still_in("ann/Box", &ids), 3);
+    let _ = std::fs::remove_dir_all(&w.store().root);
+}
+
+/// A job that has to stop (a list couldn't be read) also waits for the copies it began, and counts them.
+#[tokio::test]
+async fn a_move_of_many_that_stops_still_counts_its_copies() {
+    let w = W::new().await;
+    let ids = w.files("bob/Mine", 3);
+    w.files("bob/Kept", 0);
+    let (job, copies) = w.move_across("bob", "bob/Mine", &ids, "bob/Kept").await;
+    let index = w.store().meta().join("index.json");
+    {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store::forget_kept(&index);
+        store::fail_read_anywhere(&index, 0);
+        w.store().recover_batches();
+    }
+    let t = Instant::now();
+    while w.job(&job)["message"].as_str().is_none_or(str::is_empty) {
+        assert!(t.elapsed() < Duration::from_secs(60), "never stopped: {}", w.job(&job));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    store::end_fail_anywhere(&index);
+    assert_eq!(w.job(&job)["state"], "running", "two are still being copied");
+    assert_eq!(w.let_go(&copies[0]).await["result"], "done");
+    w.call("POST", &format!("/api/transfers/{}/cancel", copies[1]), &w.bob).await;
+    w.ended(&copies[1]).await;
+    let rec = w.closed(&job).await;
+    assert_eq!((&rec["state"], n(&rec, "results"), n(&rec, "failed")), (&json!("failed"), 1, 1), "{rec}");
+    assert!(!rec["message"].as_str().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&w.store().root);
 }

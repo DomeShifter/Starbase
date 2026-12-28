@@ -33,7 +33,16 @@ impl Default for Knobs {
 static KNOBS: std::sync::LazyLock<Mutex<HashMap<PathBuf, Knobs>>> = std::sync::LazyLock::new(Default::default);
 
 pub(crate) fn knobs_for(root: &Path) -> Knobs {
-    lock(&KNOBS).remove(root).unwrap_or_default()
+    let every = || lock(&PAUSE_EVERY).contains(root).then(paused);
+    lock(&KNOBS).remove(root).or_else(every).unwrap_or_default()
+}
+
+/// Roots where every job pauses after its first file ([`pause_every`]).
+static PAUSE_EVERY: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+
+/// From now on every job of `store` waits after its first file until [`resume_job`].
+pub(crate) fn pause_every(store: &Store) {
+    lock(&PAUSE_EVERY).insert(store.root.clone());
 }
 
 fn set(store: &Store, k: Knobs) {

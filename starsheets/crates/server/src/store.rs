@@ -932,7 +932,7 @@ thread_local! {
 pub(crate) mod job_test {
     pub(crate) use super::batch::tests::{job_state, slim_job};
     pub(crate) use super::transfer::tests::{
-        Knobs, MOVE_KILL_POINTS, move_as_job, move_killed_at, next_job, pause_next, progress, resume_job, wait_job, wait_job_copying,
+        Knobs, MOVE_KILL_POINTS, move_as_job, move_killed_at, next_job, pause_every, pause_next, progress, resume_job, wait_job, wait_job_copying,
     };
 }
 
@@ -959,6 +959,10 @@ fn lock_cross() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
 }
 #[cfg(test)]
 impl Store {
+    /// Tests: these files lie on another disk than every folder.
+    pub(crate) fn test_across(&self, paths: &[String]) {
+        lock_cross().extend(paths.iter().map(|p| self.full(p)));
+    }
     /// Tests: `name` in `space`'s own bin is put back by copying (as from another disk), and its
     /// record is `days` old.
     pub(crate) fn test_old_cross_disk_bin_item(&self, space: &str, name: &str, days: i64) {
