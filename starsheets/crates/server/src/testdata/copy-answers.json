@@ -50,7 +50,7 @@
   "unknown": [
    404,
    {
-    "error": "?"
+    "error": "no such job"
    }
   ]
  },
@@ -125,7 +125,7 @@
    "done": 0,
    "failed": [],
    "folder": "bob/Copies",
-   "in_photos": true,
+   "in_photos": false,
    "job": "job",
    "locked_left": 0,
    "message": "",
@@ -156,10 +156,10 @@
    "restored": 0,
    "results": [
     {
-     "id": "b",
-     "name": "b.jpg",
+     "id": "single",
+     "name": "single.jpg",
      "new_id": "new",
-     "path": "bob/Copies/b.jpg"
+     "path": "bob/Copies/single.jpg"
     }
    ],
    "started": 5,
@@ -177,7 +177,7 @@
    "failed": [
     {
      "id": "x",
-     "why": "?"
+     "why": "You can't copy this one: you can only look at it, or it is no longer shared with you."
     }
    ],
    "folder": "bob/Copies",
@@ -204,7 +204,7 @@
    "failed": [
     {
      "id": "x",
-     "why": "?"
+     "why": "You can't copy this one: you can only look at it, or it is no longer shared with you."
     }
    ],
    "folder": "bob/Copies",
@@ -253,10 +253,10 @@
    "done": 0,
    "failed": [],
    "folder": "bob/Copies",
-   "in_photos": true,
+   "in_photos": false,
    "job": "job",
    "locked_left": 0,
-   "message": "?",
+   "message": "It stopped, and Starbase couldn't save that. The rest is copied the next time Starbase starts.",
    "moved": 0,
    "op": "copy",
    "restored": 0,
