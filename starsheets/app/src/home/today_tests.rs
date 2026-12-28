@@ -9,11 +9,38 @@ use super::{Backend, FileRow, Home, Item, View};
 
 const HOUR: i64 = 3600;
 
-/// (hours ahead of UTC, now in UTC): 17:00 in Los Angeles, 08:00 in Tokyo, noon in London, and the
-/// first and last hours of a year where UTC is in the other year.
-fn moments() -> [(i64, i64); 5] {
-    let utc = |y, m, d, h: i64| (days::day(y, m, d) - days::UNIX_EPOCH_DAY) * 86_400 + h * HOUR;
-    [(-8, utc(2026, 12, 17, 1)), (9, utc(2026, 12, 16, 23)), (0, utc(2026, 12, 16, 12)), (-8, utc(2027, 1, 1, 3)), (9, utc(2026, 12, 31, 20))]
+struct Moment {
+    place: &'static str,
+    now: i64,
+    /// Seconds ahead of UTC at a moment.
+    zone: fn(i64) -> i64,
+    /// How long today is there.
+    hours: usize,
+}
+
+const fn utc(y: i64, m: i64, d: i64, h: i64) -> i64 {
+    // Days since 1970 of a date in 2026 or on 1 January 2027.
+    const BEFORE: [i64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    (20_454 + (y - 2026) * 365 + BEFORE[m as usize - 1] + d - 1) * 24 * HOUR + h * HOUR
+}
+
+/// New York: summer time from 8 March to 1 November 2026.
+fn new_york(at: i64) -> i64 {
+    if (utc(2026, 3, 8, 7)..utc(2026, 11, 1, 6)).contains(&at) { -4 * HOUR } else { -5 * HOUR }
+}
+
+/// Moments at which the day in UTC is another one, and the days the clock changes.
+fn moments() -> [Moment; 7] {
+    let m = |place, now, zone, hours| Moment { place, now, zone, hours };
+    [
+        m("Los Angeles 17:00", utc(2026, 12, 17, 1), |_| -8 * HOUR, 24),
+        m("Tokyo 08:00", utc(2026, 12, 16, 23), |_| 9 * HOUR, 24),
+        m("London noon", utc(2026, 12, 16, 12), |_| 0, 24),
+        m("Los Angeles, New Year's Eve", utc(2027, 1, 1, 3), |_| -8 * HOUR, 24),
+        m("Tokyo, New Year's Day", utc(2026, 12, 31, 20), |_| 9 * HOUR, 24),
+        m("New York, summer time begins", utc(2026, 3, 9, 2), new_york, 23),
+        m("New York, summer time ends", utc(2026, 11, 2, 3), new_york, 25),
+    ]
 }
 
 /// A folder with a file saved in every hour of the last three days and the next two.
@@ -57,29 +84,29 @@ fn preview_date(modified: i64) -> String {
 
 #[test]
 fn the_chip_the_group_and_the_preview_have_one_today() {
-    for (zone, now) in moments() {
+    for Moment { place, now, zone, hours } in moments() {
         TEST_NOW.set(Some(now));
-        TEST_ZONE.set(Some(zone * HOUR));
+        TEST_ZONE.set(Some(zone));
         let mut home = home(now);
         let today = group(&mut home);
-        assert_eq!(today.len(), 24, "zone {zone}: a whole day of files");
-        assert_eq!(chip(&mut home, 1), today, "zone {zone}, now {now}: chip against group");
+        assert_eq!(today.len(), hours, "{place}: a whole day of files");
+        assert_eq!(chip(&mut home, 1), today, "{place}: chip against group");
         let iso = days::iso(local_day(now).unwrap());
         let shown = home.files.iter().filter(|f| preview_date(f.modified) == iso).map(|f| f.id.clone()).collect();
-        assert_eq!(sorted(shown), today, "zone {zone}, now {now}: preview against group");
+        assert_eq!(sorted(shown), today, "{place}: preview against group");
     }
 }
 
 /// This year begins at midnight on 1 January where the person is.
 #[test]
 fn this_year_begins_where_the_person_is() {
-    for (zone, now) in moments() {
+    for Moment { place, now, zone, .. } in moments() {
         TEST_NOW.set(Some(now));
-        TEST_ZONE.set(Some(zone * HOUR));
+        TEST_ZONE.set(Some(zone));
         let mut home = home(now);
         let year = days::ymd(local_day(now).unwrap()).0;
         let want = home.files.iter().filter(|f| days::ymd(local_day(f.modified).unwrap()).0 >= year).map(|f| f.id.clone()).collect();
-        assert_eq!(chip(&mut home, 4), sorted(want), "zone {zone}, now {now}");
+        assert_eq!(chip(&mut home, 4), sorted(want), "{place}");
     }
 }
 

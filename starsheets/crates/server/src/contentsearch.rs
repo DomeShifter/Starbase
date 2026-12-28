@@ -129,7 +129,7 @@ fn extract(full: &std::path::Path, ext: &str) -> Option<String> {
             std::fs::File::open(full).ok()?.take(MAX_TEXT as u64).read_to_end(&mut buf).ok()?;
             String::from_utf8_lossy(&buf).into_owned()
         }
-        _ => zip_text(full, ext)?,
+        _ => zip_text(full, ext, MAX_XML)?,
     };
     // One line of single spaces, so a snippet reads cleanly and a match can't hide in a break.
     let mut out = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -144,7 +144,8 @@ fn extract(full: &std::path::Path, ext: &str) -> Option<String> {
 }
 
 /// The text of an Office / OpenDocument file: its XML parts, paragraph by paragraph.
-fn zip_text(full: &std::path::Path, ext: &str) -> Option<String> {
+/// `budget`: the most bytes unpacked for the whole file.
+fn zip_text(full: &std::path::Path, ext: &str, mut budget: u64) -> Option<String> {
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(full).ok()?)).ok()?;
     let mut names: Vec<String> = zip
         .file_names()
@@ -163,7 +164,6 @@ fn zip_text(full: &std::path::Path, ext: &str) -> Option<String> {
         "xlsx" => (&["si", "is"], &["t"]),
         _ => (&["p", "h"], &[]),
     };
-    let mut budget = MAX_XML;
     let mut out = String::new();
     for name in names {
         if budget == 0 || out.len() > MAX_TEXT {
@@ -277,7 +277,14 @@ mod tests {
                 match (ending, kind) {
                     (".csv", _) => std::fs::write(&full, "a,kangaroo").unwrap(),
                     (".odt" | ".ods", _) => zipped(&full, &[("content.xml", r#"<o xmlns:t="t"><t:p>a kangaroo</t:p></o>"#)]),
-                    (_, FileKind::Doc) => docx(&full, &["a kan", "garoo"]),
+                    // Two runs of one word; what was deleted under Track Changes and a field's code are no text.
+                    (_, FileKind::Doc) => zipped(
+                        &full,
+                        &[(
+                            "word/document.xml",
+                            r#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>a kan</w:t></w:r><w:r><w:t>garoo</w:t></w:r><w:del><w:r><w:delText>wombat</w:delText></w:r></w:del><w:r><w:instrText>PLATYPUS</w:instrText></w:r></w:p></w:body></w:document>"#,
+                        )],
+                    ),
                     (_, FileKind::Sheet) => zipped(&full, &[("xl/sharedStrings.xml", r#"<sst xmlns="x"><si><t>a kangaroo</t></si></sst>"#)]),
                     (_, FileKind::Slides) => zipped(
                         &full,
@@ -286,7 +293,7 @@ mod tests {
                     (_, FileKind::Board | FileKind::Legacy) => unreachable!("{ending} is read: write one here"),
                 }
                 let text = extract(&full, &ext_of(&name)).unwrap_or_default();
-                if !text.contains("kangaroo") {
+                if !text.contains("kangaroo") || text.contains("wombat") || text.contains("PLATYPUS") {
                     wrong.push(format!("{name}: read as {text:?}"));
                 }
             }
@@ -300,6 +307,40 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// One limit for a document's unpacked size in search: a part that can't be read counts too.
+    #[test]
+    fn one_limit_for_a_documents_unpacked_size_in_search() {
+        let dir = crate::testapp::temp_folder("starsheets-cs-limit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = r#"<p:sld xmlns:p="p" xmlns:a="a"><a:p><a:r><a:t>kangaroo</a:t></a:r></a:p></p:sld>"#;
+        let first = b"<x>MARKED part one</x>".to_vec();
+        let write = |name: &str, first: &[u8]| {
+            let full = dir.join(name);
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&full).unwrap());
+            let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            for (part, bytes) in [("ppt/slides/slide1.xml", first), ("ppt/slides/slide2.xml", good.as_bytes())] {
+                z.start_file(part, stored).unwrap();
+                z.write_all(bytes).unwrap();
+            }
+            z.finish().unwrap();
+            full
+        };
+        // Not text, and text that no longer matches its own check sum.
+        let mut not_text = first.clone();
+        not_text[3] = 0xFF;
+        let damaged = write("b.pptx", &first);
+        let mut raw = std::fs::read(&damaged).unwrap();
+        let at = raw.windows(6).position(|w| w == b"MARKED").unwrap();
+        raw[at] = b'N';
+        std::fs::write(&damaged, raw).unwrap();
+        let (one, both) = (good.len() as u64, (good.len() + first.len()) as u64);
+        for (what, full) in [("readable", write("a.pptx", &first)), ("damaged", damaged), ("not text", write("c.pptx", &not_text))] {
+            assert!(zip_text(&full, "pptx", both).unwrap().contains("kangaroo"), "{what}: room for both parts");
+            assert!(!zip_text(&full, "pptx", one).unwrap().contains("kangaroo"), "{what}: the first part counts");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

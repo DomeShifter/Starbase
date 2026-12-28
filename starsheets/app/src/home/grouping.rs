@@ -71,7 +71,7 @@ pub(super) fn local_day(unix: i64) -> Option<i64> {
     }
     #[cfg(test)]
     if let Some(ahead) = TEST_ZONE.get() {
-        return Some(days::UNIX_EPOCH_DAY + (unix + ahead).div_euclid(86_400));
+        return Some(days::UNIX_EPOCH_DAY + (unix + ahead(unix)).div_euclid(86_400));
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -90,8 +90,8 @@ pub(super) fn local_day(unix: i64) -> Option<i64> {
 thread_local! {
     /// The moment the tests' clock stands at.
     pub(super) static TEST_NOW: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
-    /// Seconds the tests' time zone is ahead of UTC (negative = behind); None = the machine's own zone.
-    pub(super) static TEST_ZONE: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    /// Seconds the tests' time zone is ahead of UTC at a moment (negative = behind); None = the machine's own zone.
+    pub(super) static TEST_ZONE: std::cell::Cell<Option<fn(i64) -> i64>> = const { std::cell::Cell::new(None) };
 }
 
 fn today() -> i64 {
