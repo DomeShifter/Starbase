@@ -55,19 +55,22 @@ pub(crate) fn menu_with(h: &mut Deck, label: &str) -> bool {
     false
 }
 
-pub(crate) fn english() {
+/// The English dictionary, and the own words held for this test.
+pub(crate) fn english() -> spelling::WordsHeld {
+    let words = spelling::hold_words();
     spelling::install_language(
         Language::EnGb,
         include_bytes!("../../../starsheets/crates/spell/data/en-gb/spelling.aff"),
         include_bytes!("../../../starsheets/crates/spell/data/en-gb/spelling.dic"),
     );
+    words
 }
 
 #[test]
 fn s634_the_dictionary_from_the_notes_of_a_slide() {
-    english();
+    let words = english();
     let mut h = harness_on_server(false);
-    spelling::add_for_tests("Qzslide");
+    spelling::add_for_tests(&words, "Qzslide");
     let app = &mut h.state_mut().0.app;
     app.ui.notes = true;
     app.session.execute("slide.notes", &json!({"text": "house Qzslide qzwrld"})).expect("notes");
@@ -101,7 +104,7 @@ fn s634_the_dictionary_from_the_notes_of_a_slide() {
 
     // A word that isn't taken: the message says so, instead of "added".
     h.run_steps(4);
-    spelling::add_for_tests(&"q".repeat(500));
+    spelling::add_for_tests(&words, &"q".repeat(500));
     h.run_steps(2);
     let said = starbase_design::ui::message_bar::current(&h.ctx).expect("a message");
     assert!(said.owner == "words" && said.action.is_none(), "{said:?}");
@@ -112,7 +115,7 @@ fn s634_the_dictionary_from_the_notes_of_a_slide() {
     starbase_design::ui::message_bar::clear(&h.ctx, "words");
     h.state_mut().0.app.start_show(0, false);
     h.run_steps(3);
-    spelling::add_for_tests(&"q".repeat(500));
+    spelling::add_for_tests(&words, &"q".repeat(500));
     h.run_steps(3);
     assert!(h.state().0.app.show.is_some() && said(&h).is_none(), "the show runs");
     let _ = h.state_mut().0.app.run("show.end", json!({}));
