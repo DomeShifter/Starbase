@@ -7,7 +7,7 @@ macro_rules! icons {
     ($($n:literal),* $(,)?) => { &[$(($n, include_bytes!(concat!("../icons/", $n, ".svg")))),*] };
 }
 
-static ICONS: &[(&str, &[u8])] = icons!(
+pub(crate) static ICONS: &[(&str, &[u8])] = icons!(
     "delete",
     "settings",
     "undo",

@@ -96,6 +96,14 @@ fn every_icon_of_a_menu_has_a_file() {
     assert_eq!(bad, Vec::<String>::new());
 }
 
+/// Docs draws an icon's own colour, and changes that one colour in dark mode: a white one is lost on a white menu.
+#[test]
+fn every_icon_has_the_colour_that_docs_draws() {
+    let bad: Vec<&str> =
+        crate::icons::ICONS.iter().filter(|(_, svg)| !String::from_utf8_lossy(svg).contains(r##"fill="#444746""##)).map(|(name, _)| *name).collect();
+    assert_eq!(bad, ["stardocs_logo"]);
+}
+
 /// The menu bar alone takes its icons by menu: a row of the same name in a right-click menu keeps its look.
 #[test]
 fn the_other_menus_keep_their_icons() {
