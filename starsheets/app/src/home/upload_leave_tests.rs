@@ -114,7 +114,8 @@ fn every_failed_file_is_named_by_its_path_and_retry_all_sends_them() {
 #[test]
 fn a_file_whose_name_the_server_cleaned_goes_on_where_it_was() {
     let s = server();
-    let part = json!({"upload": "u1", "key": "ada/A/What now?.mkv:10:111~old.1", "folder": "ada/A", "name": "What now-.mkv", "size": 10, "offset": 4});
+    let part =
+        json!({"upload": "u1", "key": "ada/A/What now?.mkv:10:111~old.1", "folder": "ada/A", "name": "What now-.mkv", "size": 10, "offset": 4});
     s.on(Method::Get, "api/files/uploads", json!({"uploads": [part]}));
     s.on(Method::Post, "api/files/uploads", json!({"upload": "u1", "offset": 4, "size": 10}));
     s.on(Method::Put, "api/files/uploads/*", json!({"id": "f1"}));

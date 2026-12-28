@@ -527,6 +527,9 @@ pub struct Home {
     photos: photos::PhotoMode,
     /// Drive's Upload and Upload folder: one overall progress (upload_batch.rs, shared with Photos).
     uploads: upload_batch::UploadBatch,
+    /// The desktop window was asked to close while files were not uploaded yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    closing: leave::Closing,
     /// Folders picked with "Upload folder" whose files are not all sent off yet.
     folder_jobs: folder_upload::Jobs,
     photo_nav: photos::shell::Navigation,

@@ -28,15 +28,11 @@ use crate::theme;
 
 const AT_ONCE: usize = 2;
 const TRIES: u32 = 3;
-/// Most failed files listed by name; the rest are counted ("and 40 more").
-const FAILED_SHOWN: usize = 20;
 /// One piece of a big file (the server takes up to 200 MB per request; small pieces keep each
 /// write short and a break costs little).
 pub(in crate::home) const CHUNK: usize = 8 * 1024 * 1024;
 /// The largest file (James, card 193 Q5: every type; the server's `MAX_UPLOAD_BYTES`).
 pub(in crate::home) const MAX_FILE: u64 = 20 * 1000 * 1000 * 1000;
-/// The list of files left out scrolls when it is taller than this.
-const LEFT_OUT_HEIGHT: f32 = 160.0;
 /// Why a file over [`MAX_FILE`] is left out.
 const TOO_BIG: &str = "over 20 GB, the largest file that can be uploaded";
 /// Why a file is left out that the browser could not read (a dropped folder is one too).
@@ -140,6 +136,8 @@ pub(in crate::home) struct Item {
     bytes: Option<Rc<Vec<u8>>>,
     skip_dup: bool,
     pub status: Status,
+    /// Why its last try didn't work, in plain words (gone once it gets further).
+    error: Option<String>,
     pub tries: u32,
     retry_at: f64,
     key: String,
@@ -197,6 +195,7 @@ impl Item {
             bytes: None,
             skip_dup: false,
             status: Status::Waiting,
+            error: None,
             tries: 0,
             retry_at: 0.0,
             key: String::new(),
@@ -256,6 +255,8 @@ pub(in crate::home) struct UploadBatch {
     want_pick: bool,
     /// Piece size (tests use a small one).
     chunk: usize,
+    /// The store takes a file only whole, whatever its size ([`crate::store::Store::takes_pieces`]).
+    whole_only: bool,
     /// This page's name for the server ([`new_tab`]; empty in tests that send by hand).
     tab: String,
     /// Slice 5: new files are fingerprinted and checked against my own library before anything is
@@ -404,13 +405,24 @@ impl UploadBatch {
         let Some(bytes) = bytes else { return self.give_up(id, UNREAD.into()) };
         let Some(u) = self.items.iter_mut().find(|u| u.id == id && u.status == Status::Reading) else { return };
         let (folder, name, modified, skip_dup) = (folder.unwrap_or(&u.folder).to_string(), u.name.clone(), u.modified, u.skip_dup);
-        let resumed = u.upload.is_some();
+        let (resumed, shown) = (u.upload.is_some(), u.shown.clone());
+        if resumed && u.size == bytes.len() as u64 {
+            // The upload it was picked for goes on, as it is: the server may have cleaned its name,
+            // so its key can't be made again from that name (card 701).
+            u.bytes = Some(Rc::new(bytes));
+            (u.status, u.step, u.error) = (Status::Waiting, Step::Start, None);
+            (u.tries, u.retry_at, u.restarts) = (0, 0.0, 0);
+            return;
+        }
         if resumed {
-            // Found again by its key, and carried on.
+            // Another size than the file it was picked as: the upload that waits is left alone.
             u.status = Status::WaitingToResume;
         }
         let new = self.next_id;
         self.add(&folder, name, bytes, modified, skip_dup);
+        if let Some(u) = self.items.last_mut().filter(|u| u.id == new) {
+            u.shown = shown;
+        }
         if !resumed && let Some(i) = self.items.iter().position(|u| u.id == id) {
             if self.items.last().is_some_and(|u| u.id == new) {
                 self.items.swap_remove(i); // the file itself takes the place it had in the list
@@ -464,7 +476,14 @@ impl UploadBatch {
     /// Files not on the server yet that only this page holds: starting it again would lose them.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn holds_files(&self) -> bool {
-        self.items.iter().any(|u| u.status == Status::Reading || (u.bytes.is_some() && !matches!(u.status, Status::Done | Status::Skipped)))
+        self.held() > 0
+    }
+    /// How many those are.
+    pub fn held(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|u| u.status == Status::Reading || (u.bytes.is_some() && !matches!(u.status, Status::Done | Status::Skipped)))
+            .count()
     }
     pub fn reading(&self) -> usize {
         self.count(|s| *s == Status::Reading)
@@ -536,6 +555,9 @@ impl UploadBatch {
                 continue;
             }
             let Some(bytes) = u.bytes.clone() else { continue };
+            if self.whole_only && u.step == Step::Start {
+                u.step = Step::Whole;
+            }
             u.status = Status::Sending;
             u.tries += 1;
             sending += 1;
@@ -695,6 +717,7 @@ impl UploadBatch {
                 u.sent = u.size;
                 u.bytes = None;
                 u.upload = None;
+                u.error = None;
                 self.dirty |= !dup;
                 // Left out before, there now.
                 let at = format!("{}/{}", u.folder, u.name);
@@ -708,6 +731,7 @@ impl UploadBatch {
                 if off > u.sent {
                     // It got further: the tries count again from here.
                     u.tries = 0;
+                    u.error = None;
                 }
                 u.sent = off;
                 u.step = step;
@@ -740,6 +764,7 @@ impl UploadBatch {
                     u.status = Status::WaitingToResume;
                     u.tries = 0;
                     u.retry_at = now + PARKED_RETRY;
+                    u.error = Some(e);
                 } else {
                     u.status = Status::Failed(e);
                 }
@@ -834,30 +859,6 @@ impl UploadBatch {
         self.drops.extend(drops);
     }
 
-    /// Cancel: files not started and files waiting to resume are dropped (with their server
-    /// parts); a file being sent finishes. A file still being read, also one whose read never
-    /// answers, ends here and is named as left out.
-    pub fn cancel(&mut self) {
-        let stopped = self.items.iter().filter(|u| u.status == Status::Reading);
-        self.refused.extend(stopped.map(|u| LeftOut { name: u.shown.clone(), why: STOPPED.into(), to: format!("{}/{}", u.folder, u.name) }));
-        let gone = |s: &Status| matches!(s, Status::Reading | Status::Waiting | Status::WaitingToResume | Status::Checking | Status::Duplicate);
-        let ids: Vec<usize> = self.items.iter().filter(|u| gone(&u.status)).map(|u| u.id).collect();
-        self.drop_where(|u| gone(&u.status) || u.twin.is_some_and(|t| ids.contains(&t)));
-    }
-
-    /// The Cancel on the "waiting to resume" line: only those (their server parts are deleted).
-    pub fn cancel_waiting_to_resume(&mut self) {
-        self.drop_where(|u| u.status == Status::WaitingToResume);
-    }
-
-    /// Clear: the finished lines and the left-out message go, failed files and unfinished uploads stay.
-    pub fn clear(&mut self) {
-        self.items
-            .retain(|u| matches!(u.status, Status::Failed(_) | Status::WaitingToResume | Status::Duplicate | Status::Checking | Status::Reading));
-        self.refused.clear();
-        self.drop_failed = false;
-    }
-
     /// True once after files were saved and nothing is left to send: the caller lists the folder
     /// again (a read that takes long doesn't keep the saved files off the screen).
     pub fn take_saved(&mut self) -> bool {
@@ -875,6 +876,7 @@ impl UploadBatch {
             self.tab = new_tab();
         }
         self.check = true;
+        self.whole_only = !store.takes_pieces();
         for s in self.next_to_send(now) {
             let (answer, id) = (answer.clone(), s.id);
             store.call(ctx, s.method, &s.url, s.body, Box::new(move |a| answer(id, a)));
@@ -898,7 +900,7 @@ impl UploadBatch {
         let (total, resumable) = (self.total() + left, self.resumable());
         let (done, skipped, failed) = (self.done(), self.skipped(), self.failed());
         let busy = self.busy();
-        let (mut retry, mut clear, mut cancel) = (None, false, false);
+        let (mut retry, mut retry_all, mut clear, mut cancel) = (None, false, false, false);
         let (mut resume, mut cancel_resume) = (false, false);
         ui.add_space(house::S);
         house::card_frame().show(ui, |ui| {
@@ -934,29 +936,17 @@ impl UploadBatch {
             self.show_dups(ui);
             for u in self.items.iter().filter(|u| u.status == Status::Sending) {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&u.name).size(house::NOTE).color(theme::text()));
+                    ui.label(RichText::new(u.path()).size(house::NOTE).color(theme::text()));
                     ui.label(RichText::new("uploading…").size(house::NOTE).color(theme::text_dim()));
                 });
             }
             for u in self.items.iter().filter(|u| u.status == Status::Reading).take(AT_ONCE) {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&u.shown).size(house::NOTE).color(theme::text()));
+                    ui.label(RichText::new(u.path()).size(house::NOTE).color(theme::text()));
                     ui.label(RichText::new("being read…").size(house::NOTE).color(theme::text_dim()));
                 });
             }
-            for u in self.items.iter().filter(|u| matches!(u.status, Status::Failed(_))).take(FAILED_SHOWN) {
-                let Status::Failed(e) = &u.status else { continue };
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(starbase_design::ui::copyable(RichText::new(&u.name).size(house::NOTE).color(theme::text())));
-                    ui.add(starbase_design::ui::copyable(RichText::new(format!("failed ({e})")).size(house::NOTE).color(house::ERROR)));
-                    if ui.add(house::link("Retry")).clicked() {
-                        retry = Some(u.id);
-                    }
-                });
-            }
-            if failed > FAILED_SHOWN {
-                ui.label(RichText::new(format!("and {} more failed", commas(failed - FAILED_SHOWN))).size(house::NOTE).color(house::ERROR));
-            }
+            retry = self.show_missing(ui);
             self.show_left_out(ui);
             if self.drop_failed {
                 ui.add(starbase_design::ui::copyable(RichText::new(DROP_FAILED).size(house::NOTE).color(house::ERROR)));
@@ -988,6 +978,9 @@ impl UploadBatch {
                 if !busy && ui.add(house::link("Clear")).clicked() {
                     clear = true;
                 }
+                if failed > 1 && ui.add(house::link("Retry all")).clicked() {
+                    retry_all = true;
+                }
             });
         });
         if resume {
@@ -999,33 +992,15 @@ impl UploadBatch {
         if let Some(id) = retry {
             self.retry(id);
         }
+        if retry_all {
+            self.retry_all();
+        }
         if cancel {
             self.cancel();
         }
         if clear {
             self.clear();
         }
-    }
-
-    /// The files left out, by name, one line for each reason. Every name is there (a long list
-    /// scrolls): this is the only place that says which files are missing.
-    fn show_left_out(&self, ui: &mut Ui) {
-        if self.refused.is_empty() {
-            return;
-        }
-        let mut lines: Vec<(&str, Vec<&str>)> = Vec::new();
-        for LeftOut { name, why, .. } in &self.refused {
-            match lines.iter_mut().find(|(w, _)| w == why) {
-                Some((_, names)) => names.push(name),
-                None => lines.push((why, vec![name])),
-            }
-        }
-        egui::ScrollArea::vertical().id_salt("upload_left_out").max_height(LEFT_OUT_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
-            for (why, names) in lines {
-                let words = format!("Left out ({why}): {}", names.join(", "));
-                ui.add(starbase_design::ui::copyable(RichText::new(words).size(house::NOTE).color(house::ERROR)));
-            }
-        });
     }
 
     /// The test hook's view of the batch (web test scripts read it).
@@ -1090,6 +1065,7 @@ fn bytes_words(b: u64) -> String {
 mod dups;
 #[cfg(test)]
 mod dups_tests;
+mod missing;
 #[cfg(test)]
 mod missing_tests;
 
