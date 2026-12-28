@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::folder_ident_tests::enc;
-use crate::store::job_test::{BackItem, STOP_BACK_AT};
+use crate::store::job_test::{BackItem, STOP_AFTER_RENAMES, STOP_BACK_AT};
 
 /// ann, cem and boss each let bob edit a folder with ten pictures of the same names; ann's lies in one whose
 /// name bob may not read. ann also shares one picture on its own.
@@ -30,6 +30,7 @@ async fn shelves(name: &str) -> World {
 
 const SHELVES: [&str; 3] = ["ann/ZZSECRETup/Trip", "cem/Pics", "boss/Pics"];
 const NOT_THERE: &str = "It is no longer in the Bin.";
+const ALREADY: &str = "It was already in the Bin.";
 const LOST: &str = "You can't put that back any more: you no longer have edit access to where it was.";
 
 impl World {
@@ -385,6 +386,111 @@ async fn the_question_before_in_a_shared_drive() {
     assert_eq!(v["may"][&id], json!(format!("+{drive}")), "an Editor: {v}");
 }
 
+/// Whoever deletes something while a job is still on its way to it did that themselves: the job doesn't count
+/// it and its Undo leaves it. In a person's own Bin and in a shared drive.
+#[tokio::test]
+async fn what_another_put_in_the_bin_is_not_the_jobs() {
+    let w = shelves("meanwhile").await;
+    let (drive, pic) = w.drive_picture().await;
+    let people = json!([["ann", "manager"], ["bob", "editor"], ["cem", "editor"]]);
+    let version = w.ok("ann", "GET", &format!("/api/drives/{drive}"), Value::Null).await["version"].clone();
+    w.ok("ann", "PUT", &format!("/api/drives/{drive}/members"), json!({"members": people, "version": version})).await;
+    // (whose folder, who starts the job, who deletes one in between)
+    for (folder, space, starter, other) in [("cem/Pics", "cem", "bob", "cem"), (&*format!("+{drive}/Pics"), &*format!("+{drive}"), "ann", "cem")] {
+        for n in 0..205 {
+            std::fs::write(w.store().full(&format!("{folder}/x{n:03}.txt")), format!("{folder} {n}")).unwrap();
+        }
+        let index = w.scan();
+        let mut ids: Vec<(String, String)> = index.into_iter().filter(|(_, p)| p.starts_with(&format!("{folder}/x"))).map(|(i, p)| (p, i)).collect();
+        ids.sort();
+        let ids: Vec<String> = ids.into_iter().map(|(_, id)| id).collect();
+        assert_eq!(ids.len(), 205);
+        let job = w.waiting_bin(starter, &ids);
+        assert!(w.step(&job), "the first chunk");
+        let theirs = &ids[202];
+        w.binned(other, std::slice::from_ref(theirs)).await;
+        while w.step(&job) {}
+        let v = w.status(starter, &job).await;
+        assert_eq!((&v["state"], &v["binned"], &v["done"]), (&json!("done"), &json!(204), &json!(205)), "{folder}: {}", v["failed"]);
+        assert_eq!(v["failed"], json!([{"id": theirs, "why": ALREADY, "already": true}]), "{folder}");
+        assert_eq!(w.binned_lines(theirs), [other], "{folder}");
+        let rows = v["results"].as_array().unwrap();
+        assert!(rows.len() == 204 && rows.iter().all(|r| r["id"] != json!(theirs)), "{folder}");
+        let rows: Vec<Value> = rows.iter().cloned().map(|mut r| (r["space"] = json!(space), r).1).collect();
+        assert_eq!(w.put_back(starter, &rows).await["restored"], json!(204), "{folder}");
+        assert_eq!((w.at(theirs), w.in_bins_of(theirs)), (None, vec![space.to_string()]), "{folder}: what {other} deleted came back");
+    }
+    assert!(w.at(&pic).is_some());
+}
+
+/// Cut off after the renames: what the job itself had put in the Bin counts and comes back with its Undo; what the
+/// same person deleted from another tab, and what somebody else did, is told apart by the Bin's own record.
+#[tokio::test]
+async fn a_job_cut_off_after_the_renames_knows_its_own() {
+    let w = shelves("own-chunk").await;
+    let ids = w.ids(&["cem/Pics/p0.jpg", "cem/Pics/p1.jpg", "cem/Pics/p2.jpg", "cem/Pics/p3.jpg", "ann/ZZSECRETup/Trip/p0.jpg"]);
+    let job = w.waiting_bin("bob", &ids);
+    w.binned("bob", &ids[2..3]).await;
+    w.binned("cem", &ids[3..4]).await;
+    STOP_AFTER_RENAMES.set(true);
+    w.step(&job);
+    STOP_AFTER_RENAMES.set(false);
+    assert!([0, 1, 4].iter().all(|n| w.at(&ids[*n]).is_none()), "control: moved");
+    w.restart();
+    let v = w.ended("bob", &job).await;
+    assert_eq!((&v["state"], &v["binned"]), (&json!("done"), &json!(3)), "{v}");
+    let already = |id: &String| json!({"id": id, "why": ALREADY, "already": true});
+    assert_eq!(v["failed"], json!([already(&ids[2]), already(&ids[3])]), "{v}");
+    let by = [["bob"], ["bob"], ["bob"], ["cem"], ["bob"]];
+    assert!(ids.iter().zip(by).all(|(id, by)| w.binned_lines(id) == by), "one line each");
+    let v = w.put_back("bob", v["results"].as_array().unwrap()).await;
+    assert_eq!((&v["restored"], &v["failed"]), (&json!(3), &json!([])), "{v}");
+    assert!([2, 3].iter().all(|n| w.at(&ids[*n]).is_none()) && [0, 1, 4].iter().all(|n| w.at(&ids[*n]).is_some()));
+}
+
+/// Deleted before the job was asked for: through the real request, which refuses it, or in a job that was waiting.
+#[tokio::test]
+async fn what_was_in_the_bin_before_the_job_stays_out_of_it() {
+    let w = shelves("before").await;
+    let ids = w.ids(&["cem/Pics/p0.jpg", "cem/Pics/p1.jpg", "bob/Own/mine.jpg"]);
+    w.binned("cem", &ids[..1]).await;
+    w.binned("bob", &ids[2..]).await;
+    let g = w.ask("bob", "POST", "/api/files/batch", json!({"op": "bin", "ids": ids})).await;
+    let v = w.ended("bob", g.json["job"].as_str().unwrap()).await;
+    assert_eq!((&v["binned"], v["failed"].as_array().unwrap().len()), (&json!(1), 2), "{v}");
+    assert_eq!(v["results"].as_array().unwrap().iter().map(|r| &r["id"]).collect::<Vec<_>>(), [&json!(ids[1])], "{v}");
+    // Who may not bring it back any more isn't told that it is in the Bin.
+    let ids = w.ids(&["cem/Pics/p2.jpg", "cem/Pics/p3.jpg"]);
+    let job = w.waiting_bin("bob", &ids);
+    w.binned("cem", &ids).await;
+    w.share_folder("cem/Pics", &[("bob", Role::None)], Role::None);
+    while w.step(&job) {}
+    let v = w.status("bob", &job).await;
+    assert_eq!((&v["binned"], v["failed"].as_array().unwrap().len()), (&json!(0), 2), "{v}");
+    assert!(v["failed"].as_array().unwrap().iter().all(|f| f["why"] == "It is no longer there." && f["already"].is_null()), "{v}");
+}
+
+/// The Bin can't be looked into while an Undo runs. What couldn't go back for that reason only is marked, so that
+/// the page can ask again; a no that stays a no isn't.
+#[tokio::test]
+async fn what_failed_for_the_moment_is_marked_and_goes_back_later() {
+    let w = shelves("again").await;
+    let ids = w.ids(&["ann/ZZSECRETup/Trip/p0.jpg", "cem/Pics/p0.jpg", "ann/ZZSECRETup/Trip/p1.jpg"]);
+    let mut rows = w.binned("bob", &ids).await;
+    rows.push(json!({"space": "cem", "bin": "nothing.jpg", "id": "made-up"}));
+    let bin = w.store().full("ann/.bin");
+    store::UNLISTABLE.lock().unwrap().insert(bin.clone());
+    let v = w.put_back("bob", &rows).await;
+    store::UNLISTABLE.lock().unwrap().remove(&bin);
+    assert_eq!((&v["state"], &v["restored"]), (&json!("done"), &json!(1)), "{v}");
+    let failed = v["failed"].as_array().unwrap();
+    let again: Vec<Value> = rows.iter().filter(|r| failed.iter().any(|f| f["again"] == true && f["bin"] == r["bin"] && f["space"] == r["space"])).cloned().collect();
+    assert_eq!((failed.len(), again.iter().map(|r| &r["id"]).collect::<Vec<_>>()), (3, vec![&json!(ids[0]), &json!(ids[2])]), "{v}");
+    let v = w.put_back("bob", &again).await;
+    assert_eq!((&v["restored"], &v["failed"]), (&json!(2), &json!([])), "{v}");
+    assert!(ids.iter().all(|id| w.at(id).is_some() && w.put_back_lines(id) == ["bob"]));
+}
+
 impl World {
     /// A shared drive of ann's with one picture; bob edits, cem looks.
     async fn drive_picture(&self) -> (String, String) {
@@ -396,6 +502,11 @@ impl World {
         self.put(&format!("{folder}/d.jpg"), &picture(80));
         let id = self.id(&format!("{folder}/d.jpg"));
         (drive, id)
+    }
+    /// How often Activity says that `id` went to the Bin, and by whom.
+    fn binned_lines(&self, id: &str) -> Vec<String> {
+        let all = crate::activity::list(self.store(), id);
+        all["activity"].as_array().unwrap().iter().filter(|e| e["kind"] == "trashed").map(|e| e["by"].as_str().unwrap().to_string()).collect()
     }
     /// The job runs to its end, whoever still may ask about it: what is kept of it.
     async fn kept(&self, job: &str) -> Value {

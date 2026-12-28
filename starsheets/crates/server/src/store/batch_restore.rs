@@ -57,6 +57,11 @@ fn stops_at(step: u8) -> bool {
     STOP_BACK_AT.get() == Some(step)
 }
 
+/// It couldn't be read or moved just now, which isn't a no: asked again, it may go.
+fn for_the_moment(b: &Bad) -> bool {
+    b.code >= 500
+}
+
 /// The Bin and the name there of the item with this key.
 fn place_of<'a>(rec: &'a Value, key: &'a str) -> (&'a str, &'a str) {
     match key.split_once('/') {
@@ -195,6 +200,7 @@ impl Store {
     fn restore_chunk(&self, id: &str, rec: &mut Value, keys: &[String]) -> io::Result<Chunk> {
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
+        let mut marks = rec["marks"].as_object().cloned().unwrap_or_default();
         let open: Vec<&String> = keys.iter().filter(|k| !failed.contains_key(*k) && !results.contains_key(*k)).collect();
         let Some(space) = open.first().map(|k| place_of(rec, k).0.to_string()) else { return Ok(Chunk::Done(Ok(()))) };
         let who = s(rec, "who").to_string();
@@ -233,7 +239,10 @@ impl Store {
         let items = match if theirs.is_empty() { Ok(HashMap::new()) } else { self.bin_items(&space) } {
             // Of several Bins one is away: the others go on.
             Err(_) if several => {
-                theirs.drain(..).for_each(|(key, ..)| drop(failed.insert(key, json!(BIN_UNREAD))));
+                for (key, ..) in theirs.drain(..) {
+                    marks.insert(key.clone(), json!(MARK_AGAIN));
+                    failed.insert(key, json!(BIN_UNREAD));
+                }
                 HashMap::new()
             }
             items => items?,
@@ -258,6 +267,7 @@ impl Store {
             let expect = self.place_meant(foreign, &who, expect, original);
             let why = match self.back_target(&space, &name, dir, &info, expect, false, true) {
                 Ok(Back::To(t)) if matches!(probe(self.lstat(&t)), Probe::Unknown(_)) => {
+                    marks.insert(key.clone(), json!(MARK_AGAIN));
                     "Starbase couldn't see whether its place is free. Try again.".to_string()
                 }
                 Ok(Back::To(t)) if taken.insert(t.clone()) => {
@@ -274,7 +284,12 @@ impl Store {
                 Ok(Back::To(_)) => "Another item is going back under that name: put this one back on its own.".to_string(),
                 Ok(Back::Copy(..)) if foreign => "That can't be put back from here.".to_string(),
                 Ok(Back::Copy(..)) => "It was on another disk: put it back on its own from the Bin.".to_string(),
-                Err(b) => b.msg,
+                Err(b) => {
+                    if for_the_moment(&b) {
+                        marks.insert(key.clone(), json!(MARK_AGAIN));
+                    }
+                    b.msg
+                }
             };
             failed.insert(key, json!(why));
         }
@@ -294,6 +309,7 @@ impl Store {
         rec["pending"] = Value::Object(planned.iter().map(|(_, n, _, t)| (n.clone(), json!(t))).collect());
         rec["moving"] = Value::Object(moving);
         rec["failed"] = Value::Object(failed.clone());
+        rec["marks"] = Value::Object(marks.clone());
         rec["results"] = Value::Object(results.clone());
         rec["chunk"] = json!(true);
         // Card 514: read whole right before the first move: planning looks at the records too.
@@ -328,6 +344,9 @@ impl Store {
                     self.free_reserved(&target);
                     if !free_place::went(fs::symlink_metadata(dir.join(&name)), self.lstat(&target)) {
                         empty.push(target);
+                        if for_the_moment(&b) {
+                            marks.insert(key.clone(), json!(MARK_AGAIN));
+                        }
                     }
                     failed.insert(key, json!(b.msg));
                 }
@@ -356,6 +375,7 @@ impl Store {
             return Ok(Chunk::Stopped);
         }
         rec["failed"] = Value::Object(failed);
+        rec["marks"] = Value::Object(marks);
         rec["results"] = Value::Object(results);
         Ok(Chunk::Done(late))
     }
