@@ -488,3 +488,27 @@ fn the_message_names_the_place_as_it_is_now() {
         assert!(foot.starts_with(place), "{foot}");
     }
 }
+
+/// Her place on a sheet she looked at before is remembered: it goes along too.
+#[test]
+fn her_place_on_another_sheet_moves_along() {
+    let mut room = Room::new(&two());
+    let shows = |room: &mut Room, sheet: usize| room.ada.state_mut().session.run("sheet.activate", json!({"sheet": sheet})).unwrap();
+    room.click(CellRef { row: 4, col: 1 });
+    shows(&mut room, 1);
+    room.ben(&[("home.insertRows", rows("2:2"))], Live);
+    assert_eq!(room.at().0, "Two", "control");
+    shows(&mut room, 0);
+    assert_eq!(room.at(), ("Sheet1".to_string(), "B6".to_string()));
+}
+
+/// Ben merged cells over hers: what she types next is in the merged cell, not hidden under it.
+#[test]
+fn a_cell_that_was_merged_away() {
+    for hears in [Live, Reconnect] {
+        let mut room = Room::new(&[("edit.clearContents", json!({"range": "B5:C5"}))]);
+        room.click(CellRef { row: 4, col: 1 });
+        room.ben(&[merged("A5:C5")], hears);
+        assert_eq!((room.at().1.as_str(), crate::arrived::texts().len()), ("A5", 0), "{hears:?}");
+    }
+}
