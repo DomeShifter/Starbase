@@ -157,8 +157,7 @@ fn notes_cursor_a_rows_targets_have_one_number() {
     let (mut n, _) = starts(&["milk", "eggs", "ham"]);
     n.editor.as_mut().unwrap().items[0].0 = true;
     let h = dialog(n);
-    let all = starbase_design::header::last_targets(&h.ctx);
-    let y = |name: String| all.iter().find(|t| t.0 == name).unwrap_or_else(|| panic!("{name}: {all:?}")).1.center().y;
+    let y = |name: String| crate::house::target_drawn(&h.ctx, &name).unwrap_or_else(|| panic!("{name} wasn't drawn")).center().y;
     for row in 0..3 {
         for part in ["text", "remove"] {
             assert!((y(format!("notes:item:{row}:{part}")) - y(format!("notes:item:{row}:tick"))).abs() < 4.0, "{row} {part}");
@@ -253,7 +252,7 @@ fn composes(h: &mut Harness<'static, Notes>, text: &str) {
     h.run_steps(1);
 }
 
-/// A word is being composed (Japanese, an accent, a phone's keyboard): nothing comes in until it is there, however long it
+/// A word is being composed (an accent, Japanese, a phone's keyboard): nothing comes in until it is there, however long it
 /// takes, and none of it is typed over.
 #[test]
 fn notes_cursor_nothing_comes_in_while_a_word_is_composed() {
@@ -261,23 +260,23 @@ fn notes_cursor_nothing_comes_in_while_a_word_is_composed() {
         let (n, mut s) = starts(&["eggs"]);
         let mut h = running(n);
         focus(&mut h, 1);
-        composes(&mut h, "に");
+        composes(&mut h, "´");
         s.other(|b| put(b, &["Shop\neggs"]));
         look(h.state_mut(), &s);
         for i in 0..70 {
             if pauses {
                 h.run_steps(1);
             } else {
-                composes(&mut h, ["にほ", "にほん"][i % 2]);
+                composes(&mut h, ["ét", "éte"][i % 2]);
             }
         }
         assert!(h.state().arrived.is_some(), "pauses: {pauses}");
-        composes(&mut h, "日本");
-        h.event(Event::Ime(ImeEvent::Commit("日本".into())));
+        composes(&mut h, "été");
+        h.event(Event::Ime(ImeEvent::Commit("été".into())));
         h.run_steps(15);
         assert!(h.state().arrived.is_none(), "pauses: {pauses}: then they do");
         write(&mut h, "XY");
-        assert_eq!(as_put(h.state()), ["Shop\neggs日本XY"], "pauses: {pauses}");
+        assert_eq!(as_put(h.state()), ["Shop\neggsétéXY"], "pauses: {pauses}");
     }
 }
 
@@ -289,7 +288,7 @@ fn notes_cursor_composing_never_stays_for_ever() {
         let mut h = running(n);
         // Behind the title and the text: "New label", which nobody else's words replace.
         focus(&mut h, if case == "label" { 2 } else { 1 });
-        composes(&mut h, "に");
+        composes(&mut h, "´");
         s.other(|b| b.notes[1].text = "theirs".into());
         look(h.state_mut(), &s);
         h.run_steps(20);
