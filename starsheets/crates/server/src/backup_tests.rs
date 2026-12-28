@@ -1503,6 +1503,27 @@ fn waiting_pieces_keep_waiting_after_a_backup_was_written_over() {
     }
 }
 
+/// The index is written anew only at a new loss: while that goes on nothing can be restored, which
+/// takes long on a big share and would be so every night.
+#[test]
+fn damage_known_already_leaves_the_index_alone() {
+    let fx = three("c703-known");
+    let key = load(&fx.base)["key"].as_str().unwrap().to_string();
+    let index = || walk(&fx.to.join("index")).into_iter().collect::<BTreeSet<_>>();
+    let look = || {
+        let before = index();
+        mend(&fx.base, fx.to.to_str().unwrap(), &key).unwrap();
+        index() == before
+    };
+    let first = ids(&fx)[0].clone();
+    std::fs::remove_file(pack_of(&fx, &first, "james/f2.bin")).unwrap();
+    assert!(!look(), "control: a new loss");
+    assert!(look(), "written anew for the same loss");
+    std::fs::remove_file(pack_of(&fx, &first, "james/f1.bin")).unwrap();
+    assert!(!look(), "control: another loss");
+    assert!(look(), "written anew for the same loss");
+}
+
 /// A stop while a backup was written over left two copies: deleting one by hand leaves the other
 /// its mark.
 #[test]

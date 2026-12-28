@@ -535,9 +535,9 @@ fn look(base: &Path, to: &str, key: &str) -> Result<(usize, Vec<SnapshotFile>, R
         // again. Every pack is read anew at new damage: a waiting piece that a backup does use is
         // taken back at once (left to rustic that takes another waiting time, and until then backups
         // that use it can't be restored), and one marked before its own server had listed what is in
-        // it stays unknown otherwise. Not at damage known already: it makes all waiting pieces
-        // start waiting again, so no space would ever become free. Packs that came back are read
-        // either way.
+        // it stays unknown otherwise. Not at damage known already: while all are read there is no
+        // index, so nothing can be restored, and pieces that wait start waiting again. Packs that
+        // came back are read either way.
         let mut opts = RepairIndexOptions::default();
         opts.read_all = hurt.iter().any(|h| h.waits || same(h).is_none());
         open(to, key)?.repair_index(&opts, false).map_err(|e| failed("repair index", e))?;
