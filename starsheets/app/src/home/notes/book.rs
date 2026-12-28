@@ -346,13 +346,6 @@ impl Notebook {
         self.notes.len() != before
     }
 
-    /// Empties the bin; answers how many notes went.
-    pub(super) fn empty_bin(&mut self) -> usize {
-        let before = self.notes.len();
-        self.notes.retain(|n| n.state != State::Binned);
-        before - self.notes.len()
-    }
-
     fn has_label(&self, name: &str) -> bool {
         self.labels.iter().any(|l| l.to_lowercase() == name.to_lowercase())
     }
@@ -390,6 +383,11 @@ impl Notebook {
             note.modified = now.into();
         }
         true
+    }
+
+    /// How many notes deleting this label takes it off.
+    pub(super) fn labelled(&self, name: &str) -> usize {
+        self.notes.iter().filter(|n| n.state != State::Binned && n.labels.iter().any(|l| l == name)).count()
     }
 
     /// Takes a label out of the list and off every note (the notes stay), except in the Bin, as for a rename.
@@ -694,8 +692,7 @@ mod tests {
         assert!(!book.delete_forever("b"), "a note on the wall is not deleted for good");
         assert!(book.delete_forever("c") && book.get("c").is_none());
         assert!(book.bin("a", "t10") && book.bin("b", "t10"));
-        assert_eq!(book.empty_bin(), 2);
-        assert!(book.notes.is_empty() && book.empty_bin() == 0);
+        assert!(book.delete_forever("a") && book.delete_forever("b") && book.notes.is_empty());
     }
 
     #[test]
