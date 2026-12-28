@@ -241,6 +241,10 @@ pub(crate) async fn serve() {
     // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
     {
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Card 702: files hidden by an earlier version that stopped half way come back first.
+        for line in spaces::put_back(&store) {
+            println!("{line}");
+        }
         // Card 276: id-list lines a crash left in a journal go into the file before anything reads it.
         match store.fold_journals() {
             Ok(0) => {}
@@ -324,11 +328,15 @@ pub(crate) async fn serve() {
         }
     } else {
         println!("Sign-in is on ({} accounts).", auth::users(&app.store).len());
-        match spaces::migrate(&app.store) {
+        let moved = {
+            let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            spaces::migrate(&app.store)
+        };
+        match moved {
             Ok(0) => {}
             Ok(n) => println!("Moved {n} files and folders into people's own folders (once, for accounts)."),
             Err(e) => {
-                eprintln!("Couldn't move files into people's own folders: {e}");
+                eprintln!("Starbase can't start: the files from before accounts can't go into people's own folders. {e}");
                 std::process::exit(1);
             }
         }
@@ -349,6 +357,16 @@ pub(crate) async fn serve() {
             println!("Photos: index and thumbnails in {}.", p.cache_dir().display());
         }
         println!("Photos: {} workers, {} MB each.", p.cfg.workers, p.cfg.child_memory / 1024 / 1024);
+    }
+    if auth {
+        // Card 702: said in the log only; a slow or silent disk holds up nothing.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let known = photos::service(&app.store).map(|p| p.cache_dir().to_path_buf());
+            for line in spaces::left_behind(&app.store, known.as_deref()) {
+                println!("{line}");
+            }
+        });
     }
     start_change_source(&app.store);
     tokio::spawn(backup_schedule(app.clone()));

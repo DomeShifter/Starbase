@@ -1497,6 +1497,12 @@ thread_local! {
     static EVENTS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Tests: those events since the last call.
+#[cfg(test)]
+pub(crate) fn take_events() -> Vec<&'static str> {
+    EVENTS.with(|v| std::mem::take(&mut *v.borrow_mut()))
+}
+
 fn event(_e: &'static str) {
     #[cfg(test)]
     EVENTS.with(|v| v.borrow_mut().push(_e));
