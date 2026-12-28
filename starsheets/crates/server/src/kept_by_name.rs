@@ -32,8 +32,9 @@ pub(crate) const KINDS: &[Kind] = &[
     Kind { name: "desktop apps", left: devices_left, forget: devices::remove_all },
     Kind { name: "shares", left: |s, u| entries(s, "sharing.json", u, |all| sharing::names(s, all, u)), forget: sharing::forget_person },
     Kind { name: "comments", left: |s, u| entries(s, "commenting.json", u, |all| commenting::names(all, u)), forget: commenting::forget_person },
-    Kind { name: "albums", left: |s, u| Ok(at(s, &photolink::albums_file(s, u))), forget: photolink::forget_person },
-    Kind { name: "others' albums", left: others_albums, forget: |_, _| Ok(()) }, // photolink::forget_person, above
+    // These two go to the owner, before the shares here: `spaces::retire_to`.
+    Kind { name: "albums", left: |s, u| Ok(at(s, &photolink::albums_file(s, u))), forget: |_, _| Ok(()) },
+    Kind { name: "others' albums", left: others_albums, forget: |_, _| Ok(()) },
     Kind { name: "settings", left: |s, u| Ok(if shared_settings(s, u)? { None } else { spaces::settings_left(s, u) }), forget: forget_settings },
     Kind { name: "own words", left: |s, u| Ok(if shared_words(s, u)? { None } else { words::left(s, u)? }), forget: forget_words },
     Kind { name: "picture", left: |s, u| Ok(at(s, &avatar::path(s, u))), forget: |s, u| gone(&avatar::path(s, u)) },

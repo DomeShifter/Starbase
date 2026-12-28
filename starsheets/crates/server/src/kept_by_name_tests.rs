@@ -301,7 +301,12 @@ fn any_kind_that_stays_keeps_the_name() {
         }
         match kind.name {
             // These two go in one step with the kind before them.
-            "sign-ins" | "desktop apps" | "albums" | "others' albums" => {
+            "albums" | "others' albums" => {
+                photolink::hand_over_albums(&s, &auth::users(&s), "zelda", "boss").unwrap();
+                still.retain(|k| (k.left)(&s, "zelda").unwrap().is_some());
+                continue;
+            }
+            "sign-ins" | "desktop apps" => {
                 (kind.forget)(&s, "zelda").unwrap();
                 still.retain(|k| (k.left)(&s, "zelda").unwrap().is_some());
                 continue;

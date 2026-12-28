@@ -101,10 +101,22 @@ pub(crate) fn save_album_lists(store: &Store, lists: AlbumLists) -> std::io::Res
     photos::shared_albums::save_lists(store, lists)
 }
 
-/// After `username`'s account is removed: their own albums go, and nothing in other people's
-/// albums names them.
-pub(crate) fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
-    photos::shared_albums::forget_person(store, username)
+/// What is handed over, or would be: how many albums, and how many pictures that showed in them are left out.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Handed {
+    pub albums: usize,
+    pub left_out: usize,
+}
+
+/// After `from`'s account is removed (`users`: everybody else): their albums go to `to`, and nothing in other people's albums
+/// names them.
+pub(crate) fn hand_over_albums(store: &Store, users: &[crate::auth::User], from: &str, to: &str) -> std::io::Result<Handed> {
+    photos::album_handover::hand_over(store, users, from, to)
+}
+
+/// What [`hand_over_albums`] would do now.
+pub(crate) fn albums_preview(store: &Store, from: &str, to: &str) -> std::io::Result<Handed> {
+    photos::album_handover::preview(store, from, to)
 }
 
 /// Where `username`'s own albums are kept.
