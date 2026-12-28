@@ -307,3 +307,21 @@ fn notes_merge_at_random_no_word_is_lost() {
     }
     assert!(copies > 300, "the pages met: {copies}");
 }
+
+/// One archives a note and the other pins it: neither undoes the other's, and the Archive has nothing pinned.
+#[test]
+fn notes_merge_archived_here_and_pinned_there_are_two_changes() {
+    let was = book(&[("a", "Milk", "words")]);
+    let (mut archived, mut pinned) = (was.clone(), was.clone());
+    assert!(archived.archive("a", "t2") && pinned.pin("a", true, "t2"));
+    for (mine, theirs) in [(&archived, &pinned), (&pinned, &archived)] {
+        let m = both(&[was.clone()], mine, theirs, &[]);
+        assert_eq!((note(&m, "a").state, note(&m, "a").pinned), (State::Archived, false));
+    }
+    let (mut was, mut out) = (was, pinned);
+    assert!(was.archive("a", "t1") && out.archive("a", "t1"));
+    let mut colour = was.clone();
+    assert!(out.unarchive("a", "t2") && out.pin("a", true, "t2") && colour.colour("a", Some("green"), "t2"));
+    let m = both(&[was], &colour, &out, &[]);
+    assert_eq!((note(&m, "a").state, note(&m, "a").pinned), (State::Active, true));
+}

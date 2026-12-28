@@ -443,6 +443,22 @@ fn label_picker(ui: &mut Ui, editor: &mut Editor, catalog: &[String]) {
     }
 }
 
+impl Editor {
+    /// A checklist becomes text or a text a checklist: the lines become rows, or the rows become lines.
+    pub(super) fn turn(&mut self) {
+        if self.list {
+            keep_new_item(self);
+            self.text = book::to_text(&self.items);
+            self.items.clear();
+        } else {
+            self.items = book::to_items(&self.text);
+            self.text.clear();
+        }
+        self.list = !self.list;
+        self.drag = None;
+    }
+}
+
 /// The words in the "List item" field become the checklist's last row.
 fn keep_new_item(editor: &mut Editor) {
     let words = std::mem::take(&mut editor.new_item);
@@ -1396,17 +1412,7 @@ impl Notes {
                     let list = ui.add(house::quiet_with(Some("check_box"), "Checklist", editor.list));
                     house::target(ui.ctx(), "notes:note-list", list.rect);
                     if list.on_hover_text("Switch between a checklist and plain text: every line is a row").clicked() {
-                        // One or the other: the lines become rows, or the rows become lines.
-                        if editor.list {
-                            keep_new_item(editor);
-                            editor.text = book::to_text(&editor.items);
-                            editor.items.clear();
-                        } else {
-                            editor.items = book::to_items(&editor.text);
-                            editor.text.clear();
-                        }
-                        editor.list = !editor.list;
-                        editor.drag = None;
+                        editor.turn();
                     }
                     let pin = ui.add(house::quiet_with(None, if editor.pinned { "Pinned" } else { "Pin to top" }, editor.pinned));
                     house::target(ui.ctx(), "notes:note-pin", pin.rect);

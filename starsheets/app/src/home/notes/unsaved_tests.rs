@@ -140,7 +140,7 @@ pub(super) enum Line {
 }
 
 impl Server {
-    fn notes(&self) -> Vec<serde_json::Value> {
+    pub(super) fn notes(&self) -> Vec<serde_json::Value> {
         serde_json::from_str::<serde_json::Value>(&self.book).unwrap()["notes"].as_array().unwrap().clone()
     }
 
@@ -523,14 +523,24 @@ fn notes_two_pages_delete_forever_takes_no_words_never_shown() {
 }
 
 /// `n` with note `id` open.
-fn open_note(n: &mut Notes, id: &str) {
+pub(super) fn open_note(n: &mut Notes, id: &str) {
     n.editor = Some(Editor::of(n.book.as_ref().unwrap().get(id).unwrap()));
 }
 
-fn done(n: &mut Notes, s: &mut Server) {
+pub(super) fn done(n: &mut Notes, s: &mut Server) {
     assert!(n.close_note(Closing::Done));
     settle(n, s);
     assert!(n.problem().is_none() && !n.unsaved_work(), "{:?}", n.problem());
+}
+
+/// The tab is shown again: the page reads the notebook, if it may now.
+pub(super) fn look(n: &mut Notes, s: &Server) {
+    if !n.pending && !n.op_out {
+        n.looking = true;
+        let (bytes, version) = if n.version == s.book { Default::default() } else { (s.book.clone().into_bytes(), s.book.clone()) };
+        let asked = n.version.clone();
+        answer(n, Response::Seen { bytes, version, asked });
+    }
 }
 
 /// The note that is open while both notebooks become one.
@@ -695,17 +705,27 @@ fn notes_two_pages_edit_labels_shows_theirs_and_keeps_a_name_being_typed() {
     assert_eq!((&ui.rows, &ui.asks), (&vec![row("Home", "Hom"), row("Shop", "Shop")], &None));
 }
 
-/// Three pages of one notebook, a line that fails at random. Every word typed is on the server in the end: in a note, in
-/// a copy or in the Bin, unless somebody pressed "Delete forever" on a note that showed it.
+/// All that is written in a note, as text or as rows.
+fn all_words(text: &str, items: &[super::book::Item]) -> String {
+    items.iter().fold(text.to_string(), |all, i| format!("{all} {}", i.1))
+}
+
+/// Three pages of one notebook, a line that fails at random. Every word typed, on the wall or in the open note, is on the
+/// server in the end: in a note, in a copy or in the Bin, unless somebody pressed "Delete forever" on a note that showed
+/// it, or took it out of the note that was open.
 #[test]
 fn notes_two_pages_at_random_every_word_stays() {
-    let mut seed = 700_u64;
+    random_pages(700);
+}
+
+fn random_pages(first_seed: u64) {
+    let mut seed = first_seed;
     let mut dice = move |n: usize| {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) as usize % n
     };
     let (mut copies, mut stayed) = (0, 0);
-    for round in 0..1_500 {
+    for round in 0..2_000 {
         let (first, mut s) = page();
         let start = first.book.clone().unwrap();
         let mut pages = vec![first];
@@ -719,16 +739,50 @@ fn notes_two_pages_at_random_every_word_stays() {
         for step in 0..45 {
             let who = dice(3);
             let n = &mut pages[who];
+            let what = dice(16);
+            if let Some(e) = n.editor.as_mut().filter(|_| what < 12) {
+                let word = format!("<{who}.{step}>");
+                let all = format!("{} {}", all_words(&e.text, &e.items), e.new_item);
+                log.push(format!("{who} in {}: {what} {word}", e.id));
+                match what {
+                    0..=2 if e.list => e.items.push((false, word.clone())),
+                    0..=2 => e.text.push_str(&word),
+                    3 | 4 if e.list => e.new_item.push_str(&word),
+                    // Everything taken out, perhaps to write it anew.
+                    5 | 6 => {
+                        (e.title, e.text, e.new_item) = Default::default();
+                        e.items.clear();
+                        words.retain(|w| !all.contains(w));
+                    }
+                    7 => e.turn(),
+                    8 => assert!(n.close_note(Closing::Delete)),
+                    9 => assert!(n.close_note(Closing::Archive)),
+                    _ => assert!(n.close_note(Closing::Done)),
+                }
+                if what < 3 || (what < 5 && n.editor.as_ref().is_some_and(|e| e.new_item.contains(&word))) {
+                    words.push(word);
+                }
+                continue;
+            }
             let notes = &n.book.as_ref().unwrap().notes;
             if notes.is_empty() {
                 continue;
             }
             let (id, state, text) = {
                 let x = &notes[dice(notes.len())];
-                (x.id.clone(), x.state, x.text.clone())
+                (x.id.clone(), x.state, all_words(&x.text, &x.items))
             };
-            match (dice(12), state) {
-                (0..=3, State::Active) => {
+            let act = if n.editor.is_some() { 12 + dice(4) } else { dice(16) };
+            match (act, state) {
+                (0 | 1, State::Active | State::Archived) => {
+                    open_note(n, &id);
+                    log.push(format!("{who} opens {id}"));
+                }
+                (13, _) => {
+                    look(n, &s);
+                    log.push(format!("{who} looks"));
+                }
+                (2 | 3, State::Active) if n.book.as_ref().unwrap().get(&id).unwrap().items.is_empty() => {
                     let word = format!("<{who}.{step}>");
                     type_in(n, &id, &format!("{text}{word}"));
                     log.push(format!("{who} types {word} in {id}"));
@@ -764,6 +818,8 @@ fn notes_two_pages_at_random_every_word_stays() {
         }
         for _ in 0..2 {
             for n in &mut pages {
+                look(n, &s);
+                assert!(n.close_note(Closing::Done));
                 settle(n, &mut s);
             }
         }
@@ -771,7 +827,8 @@ fn notes_two_pages_at_random_every_word_stays() {
             assert!(n.problem().is_none() && !n.unsaved_work(), "round {round}, page {who}: {:?} {log:?}", n.problem());
         }
         let notes = s.notes();
-        let there = |w: &str| notes.iter().any(|x| x["text"].as_str().unwrap().contains(w));
+        let all: Vec<_> = notes.iter().map(|x| format!("{} {}", x["text"], x["items"])).collect();
+        let there = |w: &str| all.iter().any(|x| x.contains(w));
         for w in &words {
             assert!(there(w), "round {round}: {w} is lost {log:?} {notes:?}");
         }
@@ -898,12 +955,12 @@ fn notes_without_an_answer_a_note_typed_in_and_deleted_at_once_is_the_pages_own(
 }
 
 /// Where a note is on the server and what it says there: what a reload or another tab shows.
-fn stored(s: &Server, id: &str) -> Option<(String, String)> {
+pub(super) fn stored(s: &Server, id: &str) -> Option<(String, String)> {
     let word = |v: &serde_json::Value| v.as_str().unwrap().to_string();
     s.notes().iter().find(|n| n["id"] == id).map(|n| (word(&n["state"]), word(&n["text"])))
 }
 
-fn is(state: &str, text: &str) -> Option<(String, String)> {
+pub(super) fn is(state: &str, text: &str) -> Option<(String, String)> {
     Some((state.into(), text.into()))
 }
 
@@ -1126,7 +1183,7 @@ fn notes_typed_then_deleted_forever_is_gone() {
     }
 }
 
-fn forget(n: &mut Notes, id: &str) {
+pub(super) fn forget(n: &mut Notes, id: &str) {
     n.queue_op(id, "forget");
     assert!(n.book.as_mut().unwrap().delete_forever(id));
     n.dirty = true;
