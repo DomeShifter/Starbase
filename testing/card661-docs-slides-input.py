@@ -2,7 +2,7 @@
 """Card 661: who else has a document or presentation open, and "Ada is editing this too", at 1200 px, with 0, 1 and 9 others.
 Ada and Bob are real pages, each in their own window; the other eight hold a line to the real server's /api/here, each signed in as
 somebody of their own. Ada types with the keyboard; what is checked is what Bob's page shows and what the server sent it.
-Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card661-docs-slides-input.py [docs|slides]
+Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card661-docs-slides-input.py [docs|slides] [late: only the last part]
 Exit 1 on any FAIL, 3 when the test itself is broken."""
 import json, os, secrets, sys, time
 from urllib.parse import quote
@@ -15,6 +15,9 @@ CAN = ["edit", "view", "edit", "comment", "edit", "view", "edit", "view"]
 HOOK = {"docs": "stardocs", "slides": "starslides"}
 COPY = " If you both type, one of you may get a copy."
 FAILS, PAGE = [], []
+# Every reply of the server comes 4 s late, before the app has asked for anything.
+SLOW = """const soon = window.fetch; window.fetch = (...a) => new URL(a[0].url || a[0], location).pathname.startsWith('/api/')
+    ? new Promise(r => setTimeout(r, 4000)).then(() => soon(...a)) : soon(...a);"""
 
 
 def invalid(why): print("INVALID: " + why, flush=True); sys.exit(3)
@@ -54,15 +57,16 @@ def run(s, app):
 
     def circles(p): return [k[5:] for k, _ in at(p, "here:") if not k.startswith("here:bar")]
 
-    def openp(c, fid):
-        p = c.new_page(); p.got, p.asked, p.lines = [], [], 0; PAGE[:] = [p]
+    def openp(c, fid, slow=False):
+        p = c.new_page(); p.got, p.sent, p.asked, p.lines = [], [], [], 0; PAGE[:] = [p]
+        if slow: p.add_init_script(SLOW)
 
         def line(w):
             if not w.url.endswith("/api/here"): return
-            p.lines += 1; w.on("framereceived", lambda d: p.got.append(d if isinstance(d, str) else d.decode()))
+            p.lines += 1; w.on("framesent", lambda d: p.sent.append(d if isinstance(d, str) else d.decode())); w.on("framereceived", lambda d: p.got.append(d if isinstance(d, str) else d.decode()))
         p.on("websocket", line); p.on("request", lambda r: p.asked.append(r.url))
         s.goto(f"/{app}/?file={fid}&test", page=p)
-        if not wait(lambda: any('"people"' in g for g in p.got), 90): invalid(f"{app}: no line to /api/here ({p.lines})")
+        if not wait(lambda: any('"people"' in g for g in p.got), 30 if slow else 90) and not slow: invalid(f"{app}: no line to /api/here ({p.lines})")
         return p
 
     def shot(p, name): p.bring_to_front(); time.sleep(0.5); p.screenshot(path=os.path.join(s.shots, f"{B}-{app}-{name}.png"))
@@ -77,13 +81,63 @@ def run(s, app):
 
     ca, cb = ctx("ada", "adapassword"), ctx("bob", "bobspassword")
     kind = {"docs": "doc", "slides": "slides"}[app]
-    r = ca.request.post(s.base + f"/api/new?kind={kind}&name={quote(s.unique('c661'))}&folder=&token=r{secrets.token_hex(5)}")
-    if not r.ok: invalid(f"new {r.status}")
-    fid = r.json()["id"]
 
-    def share(people):
+    def new():
+        r = ca.request.post(s.base + f"/api/new?kind={kind}&name={quote(s.unique('c661'))}&folder=&token=r{secrets.token_hex(5)}")
+        if not r.ok: invalid(f"new {r.status}")
+        return r.json()["id"]
+    fid = new()
+
+    def share(people, fid=fid):
         r = ca.request.post(s.base + f"/api/files/{fid}/sharing", headers=J, data=json.dumps({"people": people}))
         if not r.ok: invalid(f"share {r.status} {r.text()[:200]}")
+
+    def late():
+        # A page whose first replies come late says hello as the person it belongs to, and once
+        fid2 = new(); share({"bob": "edit"}, fid2)
+        pa = openp(ca, fid2); types(pa, "Hello "); pa.wait_for_timeout(6000)
+        pb = openp(cb, fid2, slow=True)
+        seen = wait(lambda: circles(pb), 15)
+        check(f"{app}: slow first replies: her circle all the same", seen == ["ada"] and pb.lines == 1, (seen, pb.lines))
+        check(f"{app}: slow first replies: hello as bob", '"as":"bob"' in "".join(pb.sent[:1]) and not any("other_person" in g for g in pb.got), (pb.sent[:1], pb.got[:1]))
+
+        def bar(p):
+            types(pa, "x"); p.bring_to_front(); PAGE[:] = [p]
+            got = dict(wait(lambda: at(p, "here:bar"), 30) or [])
+            if len(got) != 2: check(f"{app}: the line is there again", False, here(p)); return None
+            return got
+
+        def find(p): return (lambda f: f.get("query") if app == "docs" else f.get("find"))(state(p).get("find") or {})
+
+        pb.close(); pb = openp(cb, fid2)
+
+        # The x takes nothing from who is typing: in the text, and in the Find box
+        b = bar(pb)
+        if b:
+            types(pb, "one"); pb.mouse.click(*b["here:bar-close"]); pb.wait_for_timeout(500); pb.keyboard.type("two", delay=30)
+            pb.wait_for_timeout(500); gone = not at(pb, "here:bar")
+            pb.keyboard.press("Control+f"); pb.wait_for_timeout(800); pb.keyboard.type("onetwo", delay=60); pb.wait_for_timeout(1500)
+            found = state(pb).get("find") or {}
+            n = found.get("count")
+            check(f"{app}: typing in the text goes on after the x", gone and find(pb) == "onetwo" and (n == 1 or str(n).endswith("of 1")), (gone, find(pb), n))
+            shot(pb, "typed-on")
+        pb.close(); pb = openp(cb, fid2); b = bar(pb)
+        if b:
+            pb.keyboard.press("Control+f"); pb.wait_for_timeout(800); pb.keyboard.type("ab", delay=60); pb.wait_for_timeout(300)
+            pb.mouse.click(*b["here:bar-close"]); pb.wait_for_timeout(500); pb.keyboard.type("c", delay=60); pb.wait_for_timeout(500)
+            check(f"{app}: typing in Find goes on after the x", find(pb) == "abc" and not at(pb, "here:bar"), find(pb))
+
+        # A list of the toolbar opens over the line, and its rows get the clicks
+        pb.close(); pb = openp(cb, fid2); b = bar(pb)
+        if b:
+            types(pb, "font"); pb.wait_for_timeout(500)
+            x, y = dict(at(pb, "toolbar:font"))["toolbar:font"][:2]; by = b["here:bar"][1]
+            box = {"x": x - 40, "y": y - 10, "width": 70, "height": 20}
+            before = pb.screenshot(clip=box); pb.mouse.click(x, y); pb.wait_for_timeout(1000); shot(pb, "list-over-line")
+            pb.mouse.move(x, by); pb.wait_for_timeout(300); pb.mouse.click(x, by); pb.wait_for_timeout(1000); pb.mouse.move(600, 600); pb.wait_for_timeout(800)
+            after = pb.screenshot(clip=box); shot(pb, "list-chosen")
+            check(f"{app}: a list of the toolbar opens over the line", abs(x - b["here:bar"][0]) < 230 and before != after and bool(at(pb, "here:bar")), (x, by, before != after))
+    if "late" in sys.argv: late(); ca.close(); cb.close(); return
 
     # 0 others
     share({"bob": "view"})
@@ -167,7 +221,9 @@ def run(s, app):
         u = u.split("?")[0].replace(s.base, "").replace(fid, "<id>"); kinds[u] = kinds.get(u, 0) + 1
     check(f"{app}: left open for a minute: the line stays one", pa.lines == n0, f"requests {kinds}")
     check(f"{app}: nobody's picture is asked for again and again", not any("/api/avatar/" in u for u in kinds), "")
-    ca.close(); cb.close()
+    pa.close(); pb.close()
+
+    late(); ca.close(); cb.close()
 
 
 def main():

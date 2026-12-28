@@ -45,6 +45,8 @@ pub enum Step {
 #[derive(Default)]
 pub struct Line {
     file: Option<String>,
+    /// Whose page this is, once that is known; empty when nobody signs in.
+    me: Option<String>,
     people: Vec<Here>,
     /// The hello was sent on this socket.
     greeted: bool,
@@ -53,8 +55,8 @@ pub struct Line {
     fails: u32,
     /// No new try before this.
     next: f64,
-    /// The line about somebody else editing was closed.
-    closed: bool,
+    /// Who was editing when the words about it were closed (usernames).
+    closed_for: Vec<String>,
 }
 
 impl Line {
@@ -63,16 +65,17 @@ impl Line {
         &self.people
     }
 
-    /// What to do now (seconds). `page`: this page's own id; `me`: whose page it is, empty when nobody signs in;
-    /// `unsaved`: it holds a change the server doesn't have.
-    pub fn step(&mut self, now: f64, sock: Sock, file: Option<&str>, [page, me]: [&str; 2], unsaved: bool) -> Step {
-        if self.file.as_deref() != file {
-            *self = Self { file: file.map(String::from), ..Self::default() };
+    /// What to do now (seconds). `page`: this page's own id; `me`: whose page it is, empty when nobody signs in,
+    /// `None` while that isn't known yet: a hello without it would be turned away. `unsaved`: it holds a change the
+    /// server doesn't have.
+    pub fn step(&mut self, now: f64, sock: Sock, file: Option<&str>, page: &str, me: Option<&str>, unsaved: bool) -> Step {
+        if self.file.as_deref() != file || self.me.as_deref() != me {
+            *self = Self { file: file.map(String::from), me: me.map(String::from), ..Self::default() };
             if sock != Sock::None {
                 return Step::Close;
             }
         }
-        let Some(file) = file else { return Step::Nothing };
+        let (Some(file), Some(me)) = (file, me) else { return Step::Nothing };
         match sock {
             Sock::None if now >= self.next => {
                 (self.greeted, self.said_at, self.heard_at) = (false, None, now);
@@ -114,7 +117,9 @@ impl Line {
         if let Some(people) = v["people"].as_array() {
             self.fails = 0;
             let people: Vec<Here> = people.iter().map(person).collect();
-            self.closed &= people.iter().any(|p| p.can == EDITING);
+            if !people.iter().any(|p| p.can == EDITING) {
+                self.closed_for.clear();
+            }
             let news = people != self.people;
             self.people = people;
             return news;
@@ -130,7 +135,7 @@ impl Line {
 
     /// How long until [`Self::step`] has something to do by itself (seconds).
     pub fn wait(&self, now: f64, sock: Sock, unsaved: bool) -> Option<f64> {
-        self.file.as_ref()?;
+        self.file.as_ref().and(self.me.as_ref())?;
         let at = match sock {
             Sock::None => self.next,
             Sock::Open if unsaved => self.said_at.map_or(now, |at| at + TYPING_EVERY).min(self.heard_at + SILENT),
@@ -141,12 +146,17 @@ impl Line {
 
     /// What the line under the toolbar says while somebody else is editing, unless it was closed. For who may edit only.
     pub fn words(&self) -> Option<String> {
-        if self.closed { None } else { editing_too(&self.people) }
+        let news = self.editing().any(|p| !self.closed_for.contains(&p.username));
+        news.then(|| editing_too(&self.people)).flatten()
     }
 
-    /// Its ×: it stays away until nobody else is editing.
+    /// Its ×: it stays away until somebody it didn't name edits too, or nobody has been editing in between.
     pub fn close(&mut self) {
-        self.closed = true;
+        self.closed_for = self.editing().map(|p| p.username.clone()).collect();
+    }
+
+    fn editing(&self) -> impl Iterator<Item = &Here> {
+        self.people.iter().filter(|p| p.can == EDITING)
     }
 }
 
@@ -281,14 +291,14 @@ mod web {
         Some(Socket { ws, how, _handlers: [opened, closed, message] })
     }
 
-    /// Every frame of an app that shows who is here. `file`: the server's file on this page, if there is one; `unsaved`:
-    /// it holds a change the server doesn't have.
-    pub fn tick(ctx: &egui::Context, file: Option<&str>, unsaved: bool) {
-        let me = crate::page_person::current().unwrap_or_default();
+    /// Every frame of an app that shows who is here. `file`: the server's file on this page, if there is one;
+    /// `no_accounts`: it said that nobody signs in there; `unsaved`: the page holds a change the server doesn't have.
+    pub fn tick(ctx: &egui::Context, file: Option<&str>, no_accounts: bool, unsaved: bool) {
+        let me = crate::page_person::current().or_else(|| no_accounts.then(String::new));
         SOCKET.with(|socket| {
             let mut socket = socket.borrow_mut();
             let mut how = socket.as_ref().map_or(Sock::None, |s| s.how.get());
-            match PAGE.with(|page| with(|l| l.step(now(), how, file, [page, &me], unsaved))) {
+            match PAGE.with(|page| with(|l| l.step(now(), how, file, page, me.as_deref(), unsaved))) {
                 Step::Nothing => {}
                 Step::Connect => {
                     *socket = connect(ctx);

@@ -146,6 +146,8 @@ struct State {
     version: String,
     /// The file's name on the server.
     name: String,
+    /// The server said that it has no accounts (sign-in switched off).
+    no_accounts: bool,
     /// The saves: on its way, the newest waiting, one failed (card 329: [`Saves`]).
     saves: Saves,
     saved: Saved,
@@ -239,13 +241,14 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let mut st = link.state.borrow_mut();
+                st.no_accounts = v["auth"] == false;
                 if let Some(me) = crate::who::from_info(&v) {
-                    let mut st = link.state.borrow_mut();
                     st.author = Some(me.author);
                     st.me = Some((me.name, me.username, me.colour));
-                    drop(st);
-                    link.ctx.request_repaint();
                 }
+                drop(st);
+                link.ctx.request_repaint();
             }
         });
     }
@@ -769,11 +772,12 @@ impl Link {
     pub fn tick(&self, app: &mut SlideApp, ctx: &egui::Context) {
         self.keep_own(app);
         // Card 661: who else has it open, and to them whether somebody is typing here.
-        let unsaved = {
+        let (no_accounts, unsaved) = {
             let s = self.state.borrow();
-            !s.view_only && s.page == Page::Live && (s.saves.unsaved() || app.session.documents().iter().any(|d| d.is_dirty()))
+            let dirty = app.session.documents().iter().any(|d| d.is_dirty());
+            (s.no_accounts, !s.view_only && s.page == Page::Live && s.saves.editing(dirty))
         };
-        starbase_design::here_line::tick(ctx, self.id().as_deref(), unsaved);
+        starbase_design::here_line::tick(ctx, self.id().as_deref(), no_accounts, unsaved);
         let t = now();
         // Card 177 B4 (a folder move) and card 303 (a role change): the role is asked again every
         // 10 s while the tab is shown, and at once after a refused save.

@@ -339,9 +339,8 @@ impl Link {
                     let mut s = link.state.borrow_mut();
                     s.author = Some(me.author);
                     s.me = Some((me.name, me.username, me.colour));
-                    drop(s);
-                    link.ctx.request_repaint();
                 }
+                link.ctx.request_repaint();
             }
         });
     }
@@ -1273,11 +1272,12 @@ impl Link {
     pub fn tick(&self, app: &mut WordApp, ctx: &egui::Context) {
         self.keep_own(app);
         // Card 661: who else has it open, and to them whether somebody is typing here.
-        let unsaved = {
+        let (no_accounts, unsaved) = {
             let s = self.state.borrow();
-            !s.view_only && s.page == Page::Live && (app.session.dirty || s.saves.unsaved())
+            let unsaved = !s.view_only && s.page == Page::Live && s.saves.editing(app.session.dirty);
+            (s.no_accounts, unsaved)
         };
-        starbase_design::here_line::tick(ctx, self.id().as_deref(), unsaved);
+        starbase_design::here_line::tick(ctx, self.id().as_deref(), no_accounts, unsaved);
         // Card 366: a pasted table cut to 63 columns says so in the title row, like other news.
         if let Some(note) = crate::shell::take_paste_note(app) {
             self.news(note);

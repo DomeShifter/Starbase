@@ -91,3 +91,36 @@ fn s634_a_press_elsewhere_still_ends_the_typing() {
     assert_eq!(h.state().text, "a");
     assert_eq!(h.ctx.options(|o| o.input_options.surrender_focus_on), egui::InputOptions::default().surrender_focus_on);
 }
+
+/// Card 661: every bar with a × (or Close), so that the next one can't forget it.
+#[test]
+fn s661_typing_goes_on_after_the_x_of_every_bar() {
+    type Show = fn(&egui::Context) -> message_bar::MessageBarOut;
+    let bars: [(&str, Show); 4] = [
+        ("\u{00D7}", |ctx| message_bar::editing_bar(ctx, &Look::LIGHT, "Ada is editing this too.", 96.0)),
+        ("\u{00D7}", |ctx| message_bar::updated_bar(ctx, &Look::LIGHT, true)),
+        ("\u{00D7}", |ctx| {
+            message_bar::say_until_closed(ctx, "t", "Not saved");
+            message_bar::show_editor(ctx)
+        }),
+        ("Close", |ctx| {
+            let page = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(1000.0, 600.0));
+            message_bar::notice_bar(ctx, &Look::LIGHT, ["Hello", "from the timer", "1 of 1"], page, false)
+        }),
+    ];
+    for (n, (x, show)) in bars.into_iter().enumerate() {
+        let mut h: H = Harness::builder().with_size(egui::vec2(1000.0, 700.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, t: &mut T| {
+                ui.add(egui::TextEdit::singleline(&mut t.text).id(egui::Id::unique("text")));
+                t.chosen |= show(ui.ctx()).closed;
+            },
+            T::default(),
+        );
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("text")));
+        h.run_steps(3);
+        types(&mut h, "a");
+        click_and_type(&mut h, x, "b");
+        assert!(h.state().chosen, "bar {n}: closed");
+        assert_eq!(h.state().text, "ab", "bar {n}");
+    }
+}
