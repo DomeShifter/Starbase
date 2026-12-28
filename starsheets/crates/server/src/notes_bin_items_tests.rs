@@ -474,7 +474,7 @@ async fn a_notebook_asked_for_since_its_own_version_is_an_empty_answer() {
     assert_eq!(etag(&g), new);
     assert!(String::from_utf8_lossy(&g.bytes).contains("two"));
     // Read, and then not again: other bytes under the same time and length aren't noticed.
-    let ix: Value = serde_json::from_slice(&std::fs::read(dir(&app, "ann").join(INDEX)).unwrap()).unwrap();
+    let ix: Value = serde_json::from_slice(&std::fs::read(dir(&app, "ann").join("notebooks.json")).unwrap()).unwrap();
     let path = dir(&app, "ann").join(ix["notebooks"][&id]["file"].as_str().unwrap());
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
     let lies = |bytes: &[u8]| {
