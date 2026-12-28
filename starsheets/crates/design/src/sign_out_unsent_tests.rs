@@ -117,7 +117,10 @@ fn said(h: &Harness<'_, Page>) -> String {
 
 /// What the window says, all of it.
 fn window(h: &Harness<'_, Page>) -> String {
-    h.query_all_by(|n| n.value().is_some() || n.label().is_some()).filter_map(|n| n.value().or_else(|| n.label())).collect::<Vec<_>>().join("\n")
+    h.query_all_by(|n| n.value().is_some() || n.label().is_some())
+        .filter_map(|n| n.accesskit_node().value().or_else(|| n.accesskit_node().label()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 const TITLE: &str = "Some changes aren't sent yet";
