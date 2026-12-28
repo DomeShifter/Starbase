@@ -860,7 +860,11 @@ fn rule_json(d: &Draft) -> Result<Json, String> {
             }
             let mut s = json!({ "type": kind, "color": hex(p.colour) });
             if matches!(kind, "num" | "percent" | "percentile") {
-                let v: f64 = p.value.trim().parse().map_err(|_| format!("{} needs a number.", ["Minpoint", "Midpoint", "Maxpoint"][i]))?;
+                // The kind already says "Percent": no sign in the box, as before.
+                let v = Some(p.value.trim())
+                    .filter(|v| !v.contains('%'))
+                    .and_then(typed::number)
+                    .ok_or_else(|| format!("{} needs a number.", ["Minpoint", "Midpoint", "Maxpoint"][i]))?;
                 s["value"] = json!(v);
             }
             stops.push(s);
@@ -904,8 +908,10 @@ fn rule_json(d: &Draft) -> Result<Json, String> {
             let n = typed::date(&v1).ok_or_else(|| format!("Enter the date as {}.", typed::date_pattern()))?;
             json!({ "type": "cellIs", "operator": op, "value": n.to_string(), "style": style })
         }
-        "cellIs" if boxes == 2 => json!({ "type": "cellIs", "operator": op, "value": v1, "value2": d.value2.trim(), "style": style }),
-        "cellIs" => json!({ "type": "cellIs", "operator": op, "value": v1, "style": style }),
+        "cellIs" if boxes == 2 => {
+            json!({ "type": "cellIs", "operator": op, "value": typed::rule_value(&v1), "value2": typed::rule_value(&d.value2), "style": style })
+        }
+        "cellIs" => json!({ "type": "cellIs", "operator": op, "value": typed::rule_value(&v1), "style": style }),
         "expression" => {
             let row = crate::refs::area(d.range.split(',').next().unwrap_or("")).map_or(1, |(_, r)| r.start.row + 1);
             json!({ "type": "expression", "formula": sheets_rows(&v1, row), "style": style })
@@ -929,8 +935,8 @@ fn describe(rule: &CfRule) -> String {
         CfOperator::LessOrEqual => "Less than or equal to",
     };
     match rule {
-        CfRule::CellIs { op: o, a, b: Some(b), .. } => format!("{} {a} and {b}", op(o)),
-        CfRule::CellIs { op: o, a, .. } => format!("{} {a}", op(o)),
+        CfRule::CellIs { op: o, a, b: Some(b), .. } => format!("{} {} and {}", op(o), typed::rule_text(a), typed::rule_text(b)),
+        CfRule::CellIs { op: o, a, .. } => format!("{} {}", op(o), typed::rule_text(a)),
         CfRule::Expression { formula, .. } => format!("Custom formula is ={formula}"),
         CfRule::ContainsText { text, .. } => format!("Text contains \"{text}\""),
         CfRule::NotContainsText { text, .. } => format!("Text does not contain \"{text}\""),
@@ -983,6 +989,16 @@ fn paint_swatch(p: &egui::Painter, r: egui::Rect, rule: &CfRule, theme_colours: 
     p.text(r.center(), egui::Align2::CENTER_CENTER, "123", egui::FontId::proportional(crate::house::NOTE), text);
 }
 
+/// A kept value as its box shows it: text without its quotes, unless it would then be read as a
+/// number or a date (the text "1,5"): opening a rule never changes what it means.
+fn box_text(kept: &str) -> String {
+    let Some(text) = kept.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else { return typed::rule_text(kept) };
+    let reads_as_number = typed::number(text).is_some() || gridcraft_engine::core::parse::parse_number_text(text).is_some();
+    // Two texts joined ("a"&"b") only look like one.
+    let one_text = !text.replace("\"\"", "").contains('"');
+    if reads_as_number || text.starts_with('=') || !one_text { kept.to_string() } else { text.to_string() }
+}
+
 /// A draft for editing an existing rule; None for kinds the panel can't edit (they can still
 /// be removed).
 fn draft_from(rule: &CfRule, theme_colours: &gridcraft_engine::model::Theme) -> Option<Draft> {
@@ -993,9 +1009,9 @@ fn draft_from(rule: &CfRule, theme_colours: &gridcraft_engine::model::Theme) -> 
             let (kind, value) = match k {
                 CfValueKind::Min => (1, String::new()),
                 CfValueKind::Max => (2, String::new()),
-                CfValueKind::Number(v) => (3, v.to_string()),
-                CfValueKind::Percent(v) => (4, v.to_string()),
-                CfValueKind::Percentile(v) => (5, v.to_string()),
+                CfValueKind::Number(v) => (3, typed::number_text(*v)),
+                CfValueKind::Percent(v) => (4, typed::number_text(*v)),
+                CfValueKind::Percentile(v) => (5, typed::number_text(*v)),
                 CfValueKind::Formula(f) => (3, f.clone()),
             };
             Point { kind, value, colour: rgb_of(c, theme_colours).unwrap_or(0xFFFFFF) }
@@ -1025,7 +1041,7 @@ fn draft_from(rule: &CfRule, theme_colours: &gridcraft_engine::model::Theme) -> 
             };
             // "Is equal to" (14) rather than "Text is exactly" (6), the first match.
             let i = if o == "equal" { Some(14) } else { find("cellIs", o) };
-            (i?, a.trim_matches('"').to_string(), b.clone().unwrap_or_default())
+            (i?, box_text(a), b.as_deref().map(typed::rule_text).unwrap_or_default())
         }
         CfRule::Expression { formula, .. } => (find("expression", "")?, format!("={formula}"), String::new()),
         CfRule::ContainsText { text, .. } => (find("containsText", "")?, text.clone(), String::new()),

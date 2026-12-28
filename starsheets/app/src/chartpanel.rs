@@ -569,7 +569,7 @@ impl ChartPanel {
 /// A Min or Max box: the bound as typed (empty = automatic). Returns what to set when the text
 /// changed to a number or to nothing: a number, or null for automatic.
 fn axis_bound(ui: &mut Ui, salt: &str, draft: &mut Option<String>, now: Option<f64>) -> Option<serde_json::Value> {
-    let mut text = draft.clone().unwrap_or_else(|| now.map(|v| v.to_string()).unwrap_or_default());
+    let mut text = draft.clone().unwrap_or_else(|| now.map(crate::typed::number_text).unwrap_or_default());
     let r = house::text_box(ui, salt, &mut text, "Auto");
     if r.lost_focus() {
         *draft = None;
@@ -587,7 +587,7 @@ fn axis_value(text: &str) -> Option<serde_json::Value> {
     if t.is_empty() {
         return Some(serde_json::Value::Null);
     }
-    t.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| json!(v))
+    crate::typed::number(t).map(|v| json!(v))
 }
 
 /// Sheets' trendline options under the Trendline tick: type, degree or period, label, R².

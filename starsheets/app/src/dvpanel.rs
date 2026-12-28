@@ -719,10 +719,10 @@ fn commands(d: &Draft) -> Result<Vec<(&'static str, Json)>, String> {
         }
         Crit::Number(op) => {
             need(&d.v1)?;
-            let mut r = json!({ "type": "decimal", "operator": op, "formula1": d.v1.trim() });
+            let mut r = json!({ "type": "decimal", "operator": op, "formula1": typed::rule_value(&d.v1) });
             if matches!(op, "between" | "notBetween") {
                 need(&d.v2)?;
-                r["formula2"] = json!(d.v2.trim());
+                r["formula2"] = json!(typed::rule_value(&d.v2));
             }
             r
         }
@@ -967,8 +967,8 @@ fn draft_from(
         }
         _ => {
             d.crit = CRITERIA.iter().position(|x| x.1 == Crit::Number(static_op(op))).unwrap_or(0);
-            d.v1 = f1;
-            d.v2 = f2;
+            d.v1 = typed::rule_text(&f1);
+            d.v2 = typed::rule_text(&f2);
         }
     }
     d.help_on = !dv.input_message.is_empty();
