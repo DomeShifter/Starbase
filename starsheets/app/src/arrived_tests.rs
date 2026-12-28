@@ -744,7 +744,7 @@ fn a_text_that_could_not_be_entered_waits_in_the_bar() {
     press(&mut h, Key::Enter);
     type_text(&mut h, "third");
     press(&mut h, Key::Enter);
-    let text = "Somebody changed the rows or columns while you were typing, so this was not entered:\n\nabcd";
+    let text = "Somebody may have changed the rows or columns while you were typing, so this was not entered:\n\nabcd";
     assert_eq!((column(&h, 4), waiting(&h)), (["", "second", "third", ""].map(String::from).to_vec(), 1));
     assert!(h.query_by_label("Not entered").is_some() && h.query_by_label(text).is_some(), "the bar has the whole text");
     assert!(foot(&h).starts_with("B1 "), "and where it was: {}", foot(&h));

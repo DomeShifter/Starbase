@@ -155,6 +155,6 @@ fn words(e: &EditState) -> Option<String> {
         return None;
     }
     let why =
-        if e.sheet_uid == 0 { "Somebody changed the rows or columns while you were typing" } else { "The sheet was deleted while you were typing" };
+        if e.sheet_uid == 0 { "Somebody may have changed the rows or columns while you were typing" } else { "The sheet was deleted while you were typing" };
     Some(format!("{why}, so this was not entered:\n\n{}", e.text))
 }

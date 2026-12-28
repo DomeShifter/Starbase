@@ -30,6 +30,9 @@ enum Draft {
 }
 use Draft::{Formula, Value};
 
+#[path = "place_tests.rs"]
+mod place;
+
 struct Tab {
     s: Session,
     q: Queue,
@@ -314,7 +317,7 @@ impl Room {
 
 /// What she reads when the place she typed in may have moved.
 fn moved(text: &str) -> String {
-    format!("Somebody changed the rows or columns while you were typing, so this was not entered:\n\n{text}")
+    format!("Somebody may have changed the rows or columns while you were typing, so this was not entered:\n\n{text}")
 }
 
 /// What Enter does.
@@ -685,7 +688,7 @@ fn her_sheet_moves_or_goes_after_her_cell_may_have_moved() {
         if deleted {
             assert_eq!(at.0, "Two", "the box takes the keys, so nothing is typed here unseen");
         } else {
-            assert_eq!(at, ("Sheet1".into(), "B6".into()), "her own sheet, one down");
+            assert_eq!(at, ("Sheet1".into(), "B7".into()), "her own sheet, below her row where it is now");
         }
     }
 }
