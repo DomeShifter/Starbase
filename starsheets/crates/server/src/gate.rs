@@ -124,9 +124,7 @@ pub(crate) async fn gate(
                     let unseen = sharing::unseen_drive_file(store, Some(&me), id);
                     let fake = if unseen { sharing::no_file_id(store, id) } else { id.to_string() };
                     let role = a.file_role(&fake);
-                    if role < Role::Edit {
-                        let why =
-                            if role == Role::None { "There is no such file, or you don't have access to it." } else { "You can only view that." };
+                    if let Some(why) = sharing::Access::no_change(role) {
                         refused.insert(id.to_string(), json!(why));
                         continue;
                     }
@@ -140,14 +138,7 @@ pub(crate) async fn gate(
                     let path = a.file_paths.get(&fake).cloned().unwrap_or_default();
                     let why = match store::rel(Some(folder)) {
                         Err(_) => Some("There is no such folder."),
-                        Ok(f) if a.folder_role(&f) < Role::Edit => Some("You can't add files to that folder."),
-                        // Into someone else's folder: it becomes theirs, so only its owner may.
-                        Ok(f) if store::space_of(&f) != store::space_of(&path) && role < Role::Owner => {
-                            Some("Only its owner can move it into someone else's folder.")
-                        }
-                        // Card 303 S2: shared drive rules (the refusal only). Shares end when the
-                        // move lands, in the store (sharing::after_move_landed, I2).
-                        Ok(f) => a.file_move(&path, &f),
+                        Ok(f) => a.no_move(role, &path, &f),
                     };
                     if let Some(why) = why {
                         refused.insert(id.to_string(), json!(why));

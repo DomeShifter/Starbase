@@ -35,6 +35,70 @@ impl Store {
         results.values().filter_map(|r| r["transfer"].as_str()).filter(|t| all.get(*t).is_some_and(|r| s(r, "state") != "closed")).count()
     }
 
+    /// How the transfer of result `r` of file `fid` ended; None while it is still going. `all` =
+    /// the transfers' records, `index` = where the files are.
+    fn transfer_end(&self, fid: &str, r: &Value, all: &Map<String, Value>, index: &Index) -> Option<Result<Value, String>> {
+        const STAYED: &str = "It wasn't moved. Nothing was changed.";
+        let id = s(r, "transfer");
+        let from = s(r, "from");
+        let Some(t) = all.get(id) else {
+            // Its record is gone (they are kept for a day): the place of the file tells.
+            let stayed = index.get(fid).is_some_and(|p| p == from) && self.full(from).symlink_metadata().is_ok();
+            return Some(if stayed { Err(STAYED.to_string()) } else { Ok(r.clone()) });
+        };
+        let landed = match s(t, "state") {
+            "closed" => s(t, "result") == "done",
+            _ if transfer::runs(id) => return None,
+            // Its end was cut off by a fault; the next start finishes it. It is at its new place from here on.
+            state => matches!(state, "swapped" | "aside"),
+        };
+        if !landed {
+            return Some(Err(Some(s(t, "message")).filter(|m| !m.is_empty()).unwrap_or(STAYED).to_string()));
+        }
+        // The name it was to have can have been taken meanwhile: Undo needs the one it got.
+        let mut done = result(fid, from, s(t, "target"));
+        done["transfer"] = json!(id);
+        Some(Ok(done))
+    }
+
+    /// Card 356: "moved" is what landed. Each result whose transfer has ended is marked `landed`, or
+    /// goes to `failed` with the transfer's words. Returns how many are still going, and whether
+    /// `rec` changed. A list that can't be read now says nothing: all are still going.
+    pub(super) fn settle_moves(&self, rec: &mut Value) -> (usize, bool) {
+        let unsettled = |r: &Value| r["transfer"].is_string() && r["landed"] != json!(true);
+        let ids: Vec<String> = rec["results"].as_object().into_iter().flatten().filter(|(_, r)| unsettled(r)).map(|(f, _)| f.clone()).collect();
+        if ids.is_empty() {
+            return (0, false);
+        }
+        let Ok(all) = self.try_load_json(&self.transfers_path()) else { return (ids.len(), false) };
+        let index = self.raw_index();
+        if self.records_read().is_err() {
+            return (ids.len(), false);
+        }
+        let mut open = 0;
+        for fid in &ids {
+            match self.transfer_end(fid, &rec["results"][fid], &all, &index) {
+                None => open += 1,
+                Some(Ok(mut r)) => {
+                    r["landed"] = json!(true);
+                    rec["results"][fid] = r;
+                }
+                Some(Err(why)) => {
+                    rec["results"].as_object_mut().map(|o| o.remove(fid));
+                    rec["failed"][fid] = json!(why);
+                }
+            }
+        }
+        (open, open < ids.len())
+    }
+
+    /// Move job `id` has nothing to do but wait for transfers that are all still going.
+    pub(super) fn only_waits(&self, id: &str) -> bool {
+        let Some(mut rec) = self.batch_rec(id).filter(|r| s(r, "op") == "move" && s(r, "state") == "running") else { return false };
+        let over = rec["cancel"] == json!(true) || rec["next"].as_u64().unwrap_or(0) as usize >= ids_of(&rec, "ids").len();
+        over && rec["waiting"] == json!(true) && matches!(self.settle_moves(&mut rec), (1.., false))
+    }
+
     /// One chunk of a move job (under the store lock). Returns where the next step starts (less
     /// than the chunk's end when it waits for a transfer place) and what could not be saved after files
     /// had moved, or None (tests: stopped dead). An error = nothing moved.
@@ -47,6 +111,8 @@ impl Store {
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
         let mut index = self.load_index();
         self.records_read()?;
+        // Card 356: what the starter may do now, not when the job began.
+        let starter = crate::starter::Starter::of(self, rec);
         let mut running = self.job_open_transfers(&results);
         let mut across: HashMap<(PathBuf, String), bool> = HashMap::new();
         let mut planned: Vec<(String, String, String)> = Vec::new();
@@ -69,14 +135,17 @@ impl Store {
                 if folder == parent_of(&path) {
                     return Ok(Some((path.clone(), path)));
                 }
-                self.not_busy(&path)?;
-                self.not_busy_into(&folder)?;
                 let fpath = self.full(&path);
                 let parent = fpath.parent().map(Path::to_path_buf).unwrap_or_default();
-                let cross = *across.entry((parent, folder.clone())).or_insert_with(|| crosses(&fpath, &self.full(&folder)));
-                if cross && running >= MAX_RUNNING {
+                let mut crossing = || *across.entry((parent.clone(), folder.clone())).or_insert_with(|| crosses(&fpath, &self.full(&folder)));
+                // Before the look at rights, which costs time under the store lock at every try.
+                if running >= MAX_RUNNING && crossing() {
                     return Ok(None); // waits for a place; nothing claimed yet
                 }
+                starter.may_move(fid, &path, &folder).map_err(|no| Bad::new(403, no.why))?;
+                self.not_busy(&path)?;
+                self.not_busy_into(&folder)?;
+                let cross = crossing();
                 let name = match item["as"].as_str() {
                     Some(want) => {
                         let (stem, ext) = renamed(&base_of(&path), &clean_name(Some(want)));
