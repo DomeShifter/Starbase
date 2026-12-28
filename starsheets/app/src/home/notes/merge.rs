@@ -1,7 +1,7 @@
 //! Two people (or two pages) changed one notebook (card 700): note by note and field by field, so that every word
 //! anybody typed is in the notebook, in a copy beside it, or in the Bin. Pure: no page, no server.
 
-use super::book::{BIN_FIELDS, FORMAT, Item, MAX_ITEMS, MAX_NOTES, Note, Notebook, State};
+use super::book::{BIN_FIELDS, FORMAT, Item, MAX_ITEMS, MAX_NOTES, Note, Notebook, State, to_items};
 use super::state::ItemOp;
 use crate::home::kanban_model::fields::merge_checklist;
 
@@ -116,7 +116,9 @@ fn merge_body(known: &[&Note], mine: &Note, theirs: &Note) -> Option<Body> {
     if let Some(is_mine) = side(&was, &my, &their) {
         return Some(if is_mine { my } else { their });
     }
-    let rows: Vec<&Vec<Item>> = known.iter().map(|n| &n.items).filter(|i| !i.is_empty()).collect();
+    // A text that both turned into rows counts as those rows.
+    let rows: Vec<Vec<Item>> = known.iter().map(|n| if n.is_list() { n.items.clone() } else { to_items(&n.text) }).collect();
+    let rows: Vec<&Vec<Item>> = rows.iter().filter(|i| !i.is_empty()).collect();
     if mine.is_list() && theirs.is_list() && !rows.is_empty() {
         let (items, _) = merge_checklist(nearest(&rows, &theirs.items), &mine.items, &theirs.items);
         return (items.len() <= MAX_ITEMS).then_some((String::new(), items));
