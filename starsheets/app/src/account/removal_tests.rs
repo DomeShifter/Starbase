@@ -84,13 +84,13 @@ fn links_stay_unless_the_switch_is_on() {
     for end in [false, true] {
         let mut h = page(900.0);
         open(&mut h, preview());
-        click(&mut h, "Stop 4 public links");
+        click(&mut h, "Stop 4 public links switch");
         h.key_press(Key::Escape);
         h.run_steps(3);
         assert!(h.query_by_label("Remove Ann?").is_none() && h.state().asked.is_empty(), "Escape does nothing to anybody");
         open(&mut h, preview());
         if end {
-            click(&mut h, "Stop 4 public links");
+            click(&mut h, "Stop 4 public links switch");
         }
         click(&mut h, "Remove");
         assert_eq!(removes(&h), [end]);

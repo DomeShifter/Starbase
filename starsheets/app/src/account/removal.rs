@@ -379,9 +379,15 @@ impl Removal {
         let hover = user_hint(&username);
         let first = words::first_lines(&who);
         let question = Question { hover: &hover, width: WIDTH, ..Question::new(&title, &first, "Remove") };
+        let locked = |ui: &mut Ui| {
+            ui.add_space(house::M);
+            let bold = starbase_design::header::bold(ui.ctx(), house::BODY);
+            ui.add(starbase_design::ui::copyable(RichText::new(words::locked(&who)).font(bold).color(theme::text())));
+        };
         match &mut w.step {
             Step::Looking => {
                 let answer = house::confirm_with(ctx, "people:remove", &Question { ready: false, ..question }, |ui| {
+                    locked(ui);
                     ui.add_space(house::M);
                     house::note(ui, &format!("Looking up what {who} has…"));
                 });
@@ -390,9 +396,7 @@ impl Removal {
             Step::Asking(p, end) => {
                 let room = (ctx.content_rect().height() - AROUND).max(120.0);
                 let answer = house::confirm_with(ctx, "people:remove", &question, |ui| {
-                    ui.add_space(house::M);
-                    let bold = starbase_design::header::bold(ui.ctx(), house::BODY);
-                    ui.add(starbase_design::ui::copyable(RichText::new(words::locked(&who)).font(bold).color(theme::text())));
+                    locked(ui);
                     lines(ui, room, &p.lines(&self.me, *end), &mut w.all);
                     if let Some((label, hint)) = p.switch() {
                         ui.add_space(house::L);

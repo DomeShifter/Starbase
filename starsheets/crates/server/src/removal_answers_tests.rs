@@ -136,5 +136,9 @@ async fn the_page_knows_every_answer_a_removal_can_end_with() {
     });
     let now = all.iter().map(Value::to_string).collect::<Vec<_>>().join(",\n");
     let now = format!("[\n{now}\n]\n");
-    assert!(now == FILE, "the server answers otherwise now; app/src/account/removal_answers.json has to be:\nANSWERS\n{now}ANSWERS");
+    if now != FILE {
+        let new = std::env::temp_dir().join("removal_answers.new.json");
+        std::fs::write(&new, &now).unwrap();
+        panic!("the server answers otherwise now: look through {}, then it goes in app/src/account/removal_answers.json", new.display());
+    }
 }
