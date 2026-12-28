@@ -109,8 +109,10 @@ fn notes_clicks_no_longer_the_owner_stops_no_save() {
     list(h.state_mut(), &[row("f1", "edit")]);
     h.run_steps(2);
     press(&mut h, "notes:confirm:ok");
+    let says = starbase_design::ui::message_bar::current(&h.ctx).map(|m| m.text);
+    assert_eq!(says.as_deref(), Some("Only the owner of this notebook can delete it forever."));
     let mut n = h.into_state();
-    assert_eq!(n.said.as_deref(), Some("Only the owner of this notebook can delete it forever."));
+    assert_eq!(n.error, None);
     type_in(&mut n, "a", "typed");
     assert_eq!(settle(&mut n, &mut s), ["save"]);
     assert!(s.binned("b"));
