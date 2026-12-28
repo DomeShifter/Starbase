@@ -83,8 +83,9 @@ fn a_word_that_is_no_command_starts_nothing() {
 fn a_code_made_beside_the_running_server_lets_the_owner_in() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
-    // The folder inside STORE that somebody chose for the files.
-    std::fs::create_dir_all(data.join("Team")).unwrap();
+    // The folder inside STORE that somebody chose for the files, as Settings leaves it: without
+    // `.starsheets` an empty one is taken for a disk that isn't connected (start_check.rs).
+    std::fs::create_dir_all(data.join("Team/.starsheets")).unwrap();
     std::fs::write(data.join(".starsheets-root"), "Team").unwrap();
     let port = free_port();
     let early = run(root.path(), port, &["way-in"]);

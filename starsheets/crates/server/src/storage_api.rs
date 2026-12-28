@@ -14,8 +14,19 @@ use crate::{Ask, Shared, auth, blocking, driveview, error, field, guard, log, mo
 /// The folder (inside the base folder) chosen to keep files in, from `<base>/.starsheets-root`;
 /// None or "" = the base folder itself.
 pub(crate) fn chosen_root(base: &Path) -> Option<String> {
-    let s = std::fs::read_to_string(base.join(".starsheets-root")).ok()?;
-    store::rel(Some(s.trim())).ok()
+    read_root(base).ok().flatten()
+}
+
+pub(crate) const ROOT_NOTE: &str = ".starsheets-root";
+
+/// The same, and why it can't be told. None: nothing was ever chosen.
+pub(crate) fn read_root(base: &Path) -> std::io::Result<Option<String>> {
+    use std::io::{Error, ErrorKind};
+    match std::fs::read_to_string(base.join(ROOT_NOTE)) {
+        Ok(s) => store::rel(Some(s.trim())).map(Some).map_err(|_| Error::new(ErrorKind::InvalidData, "that isn't the name of a folder")),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Folders inside the base folder someone could choose (not hidden ones), three levels deep.
@@ -123,6 +134,8 @@ pub(crate) async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body:
                 if !has_starsheets(&new) && auth::any_users(&app2.store) {
                     return Err("There are no Starbase files in that folder to switch to. Choose \"Move my files there\" instead.".into());
                 }
+                // Card 702: the next start takes a folder without it for a disk that isn't connected.
+                std::fs::create_dir_all(new.join(".starsheets")).map_err(|e| e.to_string())?;
             }
             _ => {
                 // A folder inside the one in use is fine unless it is StarSheets' own (someone's

@@ -708,6 +708,27 @@ async fn the_first_owner_waits_for_files_in_the_way() {
     assert!(app.store.full("boss/films/Film.txt").is_file());
 }
 
+/// Card 702: a disk connected at the very folder the first owner would get.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_owner_waits_for_files_in_the_way_of_their_folder() {
+    let f = provider().await;
+    let mut cfg = config(&f.issuer);
+    cfg.owner_group = Some("admins".into());
+    let app = server(cfg);
+    let note = app.store.full("Note.txt");
+    std::fs::write(&note, "n").unwrap();
+    std::fs::create_dir_all(app.store.full("boss")).unwrap();
+    crate::mounts::fake_mount(&app.store, "boss");
+    let boss = person("sub-boss", "boss", &["admins"]);
+    let g = sign_in(&app, &f, &boss).await;
+    assert_eq!(g.location, "/folder?x=1&sso=files-in-the-way");
+    assert!(note.is_file() && !auth::any_users(&app.store));
+    crate::mounts::fake_unmount(&app.store, "boss");
+    let g = sign_in(&app, &f, &boss).await;
+    assert_eq!(me(&app, &session(&g)).await["user"]["owner"], true);
+    assert!(app.store.full("boss/Note.txt").is_file());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn leaving_the_groups_ends_sessions() {
     let f = provider().await;

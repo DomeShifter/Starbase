@@ -41,6 +41,7 @@ mod binpurge_route_tests;
 #[cfg(test)]
 mod caller_who_tests;
 mod changesource;
+mod chown;
 mod clock;
 mod commenting;
 mod compress;
@@ -167,6 +168,7 @@ mod spaces;
 #[cfg(test)]
 mod sso_devices_route_tests;
 mod start;
+mod start_check;
 mod starter;
 mod storage_api;
 mod store;
