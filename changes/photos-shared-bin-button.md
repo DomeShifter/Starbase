@@ -9,4 +9,5 @@
 
 ### Fixed
 
+- When an Undo couldn't put something back just now, the bar offers Try again.
 - The bar for many files says "1 picture is back" instead of "1 pictures are back".
