@@ -484,7 +484,7 @@ pub(in crate::home) struct Notes {
     pub(super) busy: bool,
     pub(super) waits_since: Option<f64>,
     /// When a key was last pressed (seconds).
-    typed_at: Option<f64>,
+    pub(super) typed_at: Option<f64>,
     /// The tab was shown again: read the notebook again. That call is out.
     pub(super) look: bool,
     pub(super) looking: bool,
