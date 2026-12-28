@@ -4176,6 +4176,14 @@ impl Store {
     /// Answers one /api/ request (after the login check). `p` = path parts after "api"; `q` = what
     /// the person sent in the address; `by` = who asks, from the gate ([`Caller`]), never from `q`.
     pub fn route(&self, method: &str, p: &[String], q: &HashMap<String, String>, by: &Caller, if_match: Option<&str>, body: &[u8]) -> R<Reply> {
+        // Card 701: a request whose answer was lost and that is sent again makes nothing twice.
+        let asked = once::Asked::of(method, p, q, body)?;
+        self.once(by, asked, || self.route_new(Asked { method, p, q, by, body }, if_match))
+    }
+
+    /// [`Self::route`] for a request that was not answered before.
+    fn route_new(&self, asked: Asked, if_match: Option<&str>) -> R<Reply> {
+        let Asked { method, p, q, by, body } = asked;
         // Card 277: the name placeholders this request makes are filled (or handed to a job) by
         // the time it ends; their journal entries go then.
         let _claims = claims::Scope::enter();

@@ -67,9 +67,6 @@ impl Asked {
 impl Store {
     /// The answer this person got before to the very same request.
     pub(super) fn answered_before(&self, by: &str, asked: &Asked) -> Option<Reply> {
-        if self.keep < usize::MAX {
-            return None;
-        }
         let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         let mine = kept.get(&(self.root.clone(), by.to_string()))?;
         mine.iter().rev().find(|(a, ..)| a == asked).map(|(_, v, code)| Reply::Json(v.clone(), *code))

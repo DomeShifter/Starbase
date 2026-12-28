@@ -26,6 +26,11 @@ fn read(store: &Store, file: &str) -> Vec<Value> {
     fs::read_to_string(path(store, file)).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
+/// Whether the file's log says `kind` already.
+pub fn has(store: &Store, file: &str, kind: &str) -> bool {
+    read(store, file).iter().any(|e| e["kind"] == kind)
+}
+
 /// Notes that `who` did `kind` (created, edited, renamed, moved, shared, unshared, link,
 /// commented, restored, trashed) to `file`, with a short `detail` ("Trip", "ann (can edit)").
 pub fn note(store: &Store, file: &str, who: &str, kind: &str, detail: &str) {
