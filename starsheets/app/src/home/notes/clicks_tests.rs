@@ -4,7 +4,7 @@
 
 use super::book::{MAX_NOTES, Notebook, State, View};
 use super::state::{ItemOp, LabelsUi, Notes, Response, Todo, UNREACHABLE, Words};
-use super::unsaved_tests::{Line, Server, all_well, answer, delete, frame, page, settle, type_in};
+use super::unsaved_tests::{Line, Server, all_well, answer, delete, frame, page, settle, type_in, undo};
 use crate::house;
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::{Value, json};
@@ -138,6 +138,67 @@ fn notes_clicks_delete_forever_does_not_reach_a_later_delete() {
     }
 }
 
+/// This page is offline while the note is deleted forever here, and written in and deleted on another page: `clicks`
+/// (after "b" was deleted and seen in the Bin, if they begin with its Undo) never reach that later delete.
+#[test]
+fn notes_clicks_delete_forever_offline_does_not_reach_a_later_delete() {
+    let clicks: [&[&str]; 4] = [&["bin", "forget"], &["restore", "bin", "forget"], &["bin", "restore", "bin", "forget"], &["bin"]];
+    for clicks in clicks {
+        for still_there in [false, true] {
+            let shown = clicks[0] == "restore";
+            let (mut n, mut s) = if shown { bin_page("owner") } else { page() };
+            // The other page: out of the Bin, written in, and deleted (or not yet).
+            let op = |what| ItemOp { note: "b".into(), what, binned: None, words: Words::Saved };
+            if shown {
+                s.op(&op("restore"));
+            }
+            s.other(|b| b.notes.iter_mut().find(|x| x.id == "b").unwrap().text = "theirs".into());
+            if !still_there {
+                s.op(&op("bin"));
+            } else if !shown {
+                continue; // a delete made here is this page's own
+            }
+            for what in clicks {
+                match *what {
+                    "bin" => delete(&mut n, "b"),
+                    "restore" => undo(&mut n, "b"),
+                    _ => {
+                        n.queue_op("b", "forget");
+                        assert!(n.book.as_mut().unwrap().delete_forever("b"));
+                        n.dirty = true;
+                    }
+                }
+            }
+            settle(&mut n, &mut s);
+            let when = format!("{clicks:?}, still there: {still_there}");
+            assert!(s.binned("b") && s.book.contains("theirs"), "{when}: {}", s.book);
+            let b = n.book.as_ref().unwrap().get("b").unwrap_or_else(|| panic!("{when}: not shown"));
+            assert_eq!((b.state, b.text.as_str()), (State::Binned, "theirs"), "{when}: as the server has it");
+            assert!(n.ops.is_empty() && (n.said.is_some() || clicks == ["bin"]), "{when}: and that is said");
+        }
+    }
+}
+
+/// The answer to this page's own delete was lost: whose it was can't be told, so the note stays in the Bin, and a second
+/// "Delete forever" takes it.
+#[test]
+fn notes_clicks_delete_forever_after_a_lost_answer_stays_in_the_bin() {
+    let (mut n, mut s) = page();
+    for again in [false, true] {
+        if !again {
+            delete(&mut n, "b");
+            assert_eq!(frame(&mut n, &mut s, Line::Lost, 0.0), "bin");
+        }
+        n.queue_op("b", "forget");
+        assert!(n.book.as_mut().unwrap().delete_forever("b"));
+        n.dirty = true;
+        settle(&mut n, &mut s);
+        assert_eq!((s.binned("b"), n.book.as_ref().unwrap().get("b").is_some()), (!again, !again));
+        assert_eq!(n.said.take().is_some(), !again);
+        assert!(n.problem().is_none() && !n.unsaved_work(), "{:?}", n.problem());
+    }
+}
+
 /// Straight after the delete: the time that its answer brings is the one that is named.
 #[test]
 fn notes_clicks_delete_forever_right_after_the_delete_goes() {
@@ -252,6 +313,27 @@ fn notes_clicks_a_made_notebook_takes_the_old_ones_place_at_once() {
         assert_eq!(settle(h.state_mut(), &mut s), ["save"]);
         assert_eq!(h.state_mut().take_open().map(|r| r.id).as_deref(), Some("f2"));
         assert!(s.book.contains("typed before"));
+    }
+}
+
+/// A list asked for before Create (after a rename, say) is answered after it: the made notebook opens all the same. If
+/// it is in no list, the one that is open stays: never another.
+#[test]
+fn notes_clicks_an_older_list_opens_no_other_notebook() {
+    for listed in [true, false] {
+        let (mut n, _s) = page();
+        let rows = [row("f0", "owner"), row("f1", "owner"), row("f2", "owner")];
+        list(&mut n, &rows[..2]);
+        n.last_used = Some("f0".into());
+        n.reply("create", 201, &json!({ "id": "f2" }));
+        n.todo.clear();
+        list(&mut n, &rows[..2]);
+        assert!(n.opens_another() && n.todo == [Todo::List], "asked once more: {:?}", n.todo);
+        n.todo.clear();
+        list(&mut n, &rows[..if listed { 3 } else { 2 }]);
+        let opens: Vec<_> = n.todo.iter().filter(|t| matches!(t, Todo::Open(_))).collect();
+        assert_eq!(opens, if listed { vec![&Todo::Open("f2".into())] } else { vec![] });
+        assert_eq!((n.opens_another(), n.said.is_some()), (listed, !listed));
     }
 }
 

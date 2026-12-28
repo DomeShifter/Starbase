@@ -218,7 +218,7 @@ impl Server {
     }
 
     /// Somebody else saves.
-    fn other(&mut self, change: impl FnOnce(&mut Notebook)) {
+    pub(super) fn other(&mut self, change: impl FnOnce(&mut Notebook)) {
         let mut book = Notebook::parse(self.book.as_bytes()).unwrap();
         change(&mut book);
         self.book = String::from_utf8(book.to_bytes().unwrap()).unwrap();
