@@ -142,7 +142,7 @@ mod tests {
         h.run();
         h.get_by_label("Uploading 1 of 2");
         h.get_by_label("2.0 KB of 4.0 KB");
-        h.get_by_label("b.jpg");
+        h.get_by_label("Trip/b.jpg");
         h.get_by_label("Cancel");
     }
 }

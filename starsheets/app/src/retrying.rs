@@ -183,6 +183,9 @@ impl Store for Retrying {
     fn can_read_clipboard(&self) -> bool {
         self.inner.can_read_clipboard()
     }
+    fn takes_pieces(&self) -> bool {
+        self.inner.takes_pieces()
+    }
     fn download(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
         self.inner.download(name, bytes)
     }

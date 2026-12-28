@@ -93,6 +93,7 @@ impl UploadBatch {
 
     /// A file skipped because of a twin that then failed (or was removed) is sent after all.
     pub(super) fn free_twins(&mut self) {
+        let piece = self.piece() as u64;
         let alive: Vec<(usize, bool)> = self.items.iter().map(|u| (u.id, !matches!(u.status, Status::Failed(_)))).collect();
         for u in &mut self.items {
             if let (Status::Skipped, Some(t)) = (&u.status, u.twin)
@@ -100,7 +101,7 @@ impl UploadBatch {
             {
                 u.twin = None;
                 u.status = Status::Waiting;
-                u.step = if u.size <= (if self.chunk == 0 { CHUNK } else { self.chunk }) as u64 { Step::Whole } else { Step::Start };
+                u.step = if u.size <= piece { Step::Whole } else { Step::Start };
             }
         }
     }

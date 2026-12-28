@@ -189,6 +189,11 @@ pub(crate) trait Store {
     fn opens_any_file(&self) -> bool {
         false
     }
+    /// Whether it takes a big file in pieces (`api/files/uploads`); a folder on this computer only
+    /// takes a file whole.
+    fn takes_pieces(&self) -> bool {
+        true
+    }
     /// Whether "View as photos" works here: a Starbase server's photo index (api/photos), not
     /// a folder on this computer.
     fn has_photos(&self) -> bool {
