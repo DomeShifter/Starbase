@@ -1225,6 +1225,11 @@ impl Notes {
         self.dirty = self.writable && (!same_book(&merged.book, &theirs) || self.ops.iter().any(|o| o.words != Words::Saved));
         self.starts_from(Some(a.bytes), a.version);
         self.book = Some(merged.book);
+        if !self.unsent() {
+            // What failed had arrived after all, or somebody else wrote the same: nothing waits any more.
+            self.answered();
+            self.error = None;
+        }
         self.tell_kept(&theirs);
         true
     }
