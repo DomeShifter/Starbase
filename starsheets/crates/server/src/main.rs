@@ -1367,7 +1367,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         // Card 682: before anybody else can look at the file, so its open room says what really happened to it.
         if let (Some(id), Ok(Reply::Json(v, 200))) = (&over, &r) {
             use live::replaced::How;
-            let uploaded = if_match.as_deref().map(str::trim) == Some("*");
+            let uploaded = if_match.as_deref().is_some_and(|m| m.trim() == "*");
             let how = if restored {
                 How::Restored
             } else if uploaded {
