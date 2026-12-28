@@ -1272,7 +1272,7 @@ impl Notes {
                 acted = true;
             }
         }
-        if can_edit && side_item(ui, "notes:edit-labels", "edit", "Edit labels", None, false).clicked() {
+        if can_edit && !self.opens_another() && side_item(ui, "notes:edit-labels", "edit", "Edit labels", None, false).clicked() {
             self.labels_ui = Some(super::state::LabelsUi { rows: catalog.iter().map(|l| (l.clone(), l.clone())).collect(), ..Default::default() });
             acted = true;
         }

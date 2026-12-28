@@ -353,6 +353,8 @@ pub(in crate::home) struct Notes {
     pub(super) want: Option<String>,
     /// It is the address that names `want`; when that one can't be opened, which and why (card 647).
     pub(super) named: bool,
+    /// The list was without the made or restored notebook, perhaps because it was asked for before that: asked once more.
+    pub(super) listed_again: bool,
     pub(super) not_here: Option<(String, Why)>,
     /// The notebook used last in this browser (set by `app.rs`).
     pub(super) last_used: Option<String>,
@@ -621,6 +623,16 @@ impl Notes {
                         self.finding = false;
                         return;
                     }
+                    if self.book.is_some() && self.want.as_ref().is_some_and(|id| !ok(id)) {
+                        // Made or restored just now: never another one in its place (card 700).
+                        if !std::mem::replace(&mut self.listed_again, true) {
+                            self.todo.push(Todo::List);
+                        } else {
+                            (self.finding, self.want) = (false, None);
+                            self.said = Some(NOT_LISTED.into());
+                        }
+                        return;
+                    }
                     let wanted = self.want.take().filter(ok);
                     let asked = wanted.is_some();
                     let pick = wanted
@@ -652,7 +664,7 @@ impl Notes {
                     }
                     // The new row is not in the list yet: ask for the list, which then opens this one.
                     self.want = Some(id.to_string());
-                    self.finding = true;
+                    (self.finding, self.listed_again) = (true, false);
                 }
                 _ => match self.new_book.as_mut().filter(|_| what == "create") {
                     // The popup stays open with the reason; Create again sends the same request.
@@ -781,6 +793,13 @@ pub(super) const TYPED_IS_NEW: &str =
 
 /// Card 700: a made or restored notebook doesn't open, because what was typed here has nowhere to go yet.
 pub(super) const STAYS_OPEN: &str = "This notebook stays open: what you typed here can't be saved yet.";
+
+/// Card 700: a made or restored notebook isn't in the list.
+pub(super) const NOT_LISTED: &str = "That notebook can't be opened right now. This one stays open.";
+
+/// Card 700: "Delete forever" was pressed, and the note was in the Bin before this page's delete got there: deleted on
+/// another page, or by a first try of which the answer was lost.
+pub(super) const STILL_IN_BIN: &str = "That note was in the Bin already, perhaps with changes you haven't seen. It is still there.";
 
 /// What the confirm dialog is asking about.
 #[derive(Clone, Debug, PartialEq)]
@@ -1183,14 +1202,23 @@ impl Notes {
         }
     }
 
-    /// The server didn't delete `note` for good: it is here again, as the server has it (card 700).
+    /// `note` stands in the Bin as the server has it, words and all: what is deleted for good from there was shown (card 700).
     fn back_in_bin(&mut self, note: &serde_json::Value) {
         if let Some(book) = &mut self.book
             && let Ok(note) = serde_json::from_value::<Note>(note.clone())
-            && book.get(&note.id).is_none()
         {
-            book.notes.push(note);
+            match book.notes.iter_mut().find(|n| n.id == note.id) {
+                Some(here) => *here = note,
+                None => book.notes.push(note),
+            }
         }
+    }
+
+    /// Lets go of a "Delete forever" that waits for `note`: it may only name a delete that this page made or has shown.
+    fn drop_forget(&mut self, note: &str) -> bool {
+        let before = self.ops.len();
+        self.ops.retain(|o| o.note != note || o.what != "forget");
+        self.ops.len() != before
     }
 
     /// Card 148 L7: a restore answered 409 (deleted again in another tab). If this tab typed into the note
@@ -1291,6 +1319,17 @@ impl Notes {
                 if !deleted_again {
                     self.take_note(&op.note, v);
                 }
+                if op.what == "bin" {
+                    // It was in the Bin already: not this page's delete, as far as anybody can tell.
+                    let not_ours = v["etag"].is_string() && v["etag"] == v["was"];
+                    if not_ours && self.drop_forget(&op.note) {
+                        self.said = Some(STILL_IN_BIN.into());
+                    }
+                    let gone_here = self.book.as_ref().is_some_and(|b| b.get(&op.note).is_none());
+                    if (not_ours || gone_here) && !self.ops.iter().any(|o| o.note == op.note) {
+                        self.back_in_bin(&v["note"]);
+                    }
+                }
                 // A restore or a delete for good queued after this delete is about exactly this one: name the server's time for it.
                 if op.what == "bin"
                     && let Some(t) = v["note"]["binned"].as_str()
@@ -1324,10 +1363,14 @@ impl Notes {
                 // Card 148 L7: what was typed into it here since the restore would be dropped by the next
                 // save (a binned note stays as stored), so it is kept as a new note first.
                 let kept = op.what == "restore" && self.keep_typed(&op.note);
-                if op.what == "forget" {
+                if v["note"].is_object() {
+                    // What was clicked after it was about this note as it was here, not about that later delete.
+                    self.ops.retain(|o| o.note != op.note);
                     self.back_in_bin(&v["note"]);
+                } else {
+                    // Out of the Bin on another page: a delete that waits shows it, and only then can it go for good.
+                    self.drop_forget(&op.note);
                 }
-                self.take_note(&op.note, v);
                 // M1: if typed text met the delete, the plain "not saved" message is in the error bar instead.
                 self.said = (!kept).then(|| v["error"].as_str().unwrap_or("That isn't in the Bin any more.").to_string());
             }

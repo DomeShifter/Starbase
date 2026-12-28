@@ -872,7 +872,7 @@ fn notes_typed_then_deleted_at_random() {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) as usize % n
     };
-    let (mut quiet, mut told) = (0, 0);
+    let (mut quiet, mut told, mut stayed) = (0, 0, 0);
     for round in 0..600 {
         let (mut n, mut s) = page();
         let others = round % 4 == 3;
@@ -952,11 +952,19 @@ fn notes_typed_then_deleted_at_random() {
                 assert_eq!(here, state.map(|_| words), "round {round}, on the page: {id} {log:?}");
             } else {
                 let there = stored(&s, &id).map(|(st, t)| (serde_json::from_value::<State>(st.into()).unwrap(), t));
+                // Deleted forever after a delete of which the answer was lost: it stays in the Bin, and is shown there.
+                let kept = Some((State::Binned, words.clone()));
+                let shown = n.book.as_ref().unwrap().get(&id).map(|x| (x.state, x.text.clone()));
+                if state.is_none() && there == kept && shown == kept {
+                    stayed += 1;
+                    continue;
+                }
                 assert_eq!(there, state.map(|st| (st, words)), "round {round}: {id} {log:?}");
             }
         }
     }
     assert!(quiet > 400 && told > 20, "both ends are reached: {quiet} {told}");
+    assert!((1..60).contains(&stayed), "only after a lost answer: {stayed}");
 }
 
 /// A save that never gets an answer is given up; a large notebook gets the time it needs on a slow line.
