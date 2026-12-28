@@ -335,7 +335,7 @@ impl Backups {
                                 let size = self.frees.as_ref().filter(|(i, _)| *i == id).map(|(_, s)| s.clone());
                                 let mut safe = match size {
                                     Some(s) => format!(
-                                        "Frees about {s} (files only this backup holds). Your other backups are not affected. This can't be undone."
+                                        "About {s} (files only this backup holds) becomes free in a later clean-up, usually about a week from now. Your other backups are not affected. This can't be undone."
                                     ),
                                     None => "Working out the size\u{2026} Your other backups are not affected. This can't be undone.".to_string(),
                                 };
