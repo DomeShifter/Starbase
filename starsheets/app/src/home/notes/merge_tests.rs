@@ -325,3 +325,26 @@ fn notes_merge_archived_here_and_pinned_there_are_two_changes() {
     let m = both(&[was], &colour, &out, &[]);
     assert_eq!((note(&m, "a").state, note(&m, "a").pinned), (State::Active, true));
 }
+
+/// Both turned one text into a checklist. My save got no answer: their rows aren't measured against mine, which they
+/// may never have seen, but against the text.
+#[test]
+fn notes_merge_both_turned_the_text_into_rows() {
+    let base = book(&[("a", "Milk", "one\ntwo")]);
+    let rows = |b: &Notebook, rows: &[&str]| {
+        let mut b = b.clone();
+        b.notes[0].text.clear();
+        b.notes[0].items = rows.iter().map(|r| (false, r.to_string())).collect();
+        b
+    };
+    let (mine, theirs) = (rows(&base, &["one", "two, mine"]), rows(&base, &["one", "two"]));
+    for known in [vec![base.clone(), mine.clone()], vec![base.clone()]] {
+        for in_bin in [false, true] {
+            let mut theirs = theirs.clone();
+            assert!(!in_bin || theirs.bin("a", "t2"));
+            let m = both(&known, &mine, &theirs, &[]);
+            let there = m.book.notes.iter().filter(|n| n.state == State::Active).any(|n| n.items == mine.notes[0].items);
+            assert!(there, "{} known, in the Bin: {in_bin}: {:?}", known.len(), m.book.notes);
+        }
+    }
+}
