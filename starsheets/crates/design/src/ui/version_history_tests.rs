@@ -219,7 +219,7 @@ fn a_window_above_the_panel_has_the_keys() {
         let ctx = egui::Context::default();
         let mut st = state();
         (st.selected, st.cursor, st.naming) = (Some(8), Some(7), naming.clone());
-        let mut show = |events, above: bool, st: &mut HistoryState| {
+        let show = |events, above: bool, st: &mut HistoryState| {
             frame(&ctx, events, |c| {
                 let out = version_history(c, &Look::DARK, area(), &rows, st);
                 if above {

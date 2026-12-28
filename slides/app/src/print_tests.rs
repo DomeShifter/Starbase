@@ -443,8 +443,9 @@ fn a_file_dropped_on_the_screen_does_not_reach_the_slides() {
     };
     assert_eq!(left(&h), 1, "control: on the slides it does");
     assert!(message_bar::current(&h.ctx).is_none());
-    push(&mut h, "Ctrl+P");
-    assert_eq!(left(&h), 0);
+    press(&mut h, "Ctrl+P");
+    steps(&mut h, 4);
+    assert_eq!((open(&h), left(&h)), (true, 0));
     assert_eq!(message_bar::current(&h.ctx).unwrap().text, NOT_ADDED);
     press(&mut h, "Escape");
     steps(&mut h, 3);
