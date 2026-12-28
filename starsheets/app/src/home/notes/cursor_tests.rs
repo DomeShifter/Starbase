@@ -310,6 +310,30 @@ fn notes_cursor_composing_never_stays_for_ever() {
     }
 }
 
+/// The browser never says that the composing ended, and the person types on in the same field: theirs still come in.
+#[test]
+fn notes_cursor_typing_on_ends_a_composing_that_never_ended() {
+    for key in [false, true] {
+        let (n, mut s) = starts(&["eggs"]);
+        let mut h = running(n);
+        focus(&mut h, 1);
+        composes(&mut h, "´");
+        s.other(|b| b.notes[1].text = "theirs".into());
+        look(h.state_mut(), &s);
+        h.run_steps(20);
+        assert!(h.state().arrived.is_some(), "key: {key}: still composing");
+        if key {
+            h.key_press(egui::Key::End);
+        } else {
+            write(&mut h, "x");
+        }
+        h.run_steps(20);
+        let n = h.state();
+        assert!(n.arrived.is_none(), "key: {key}");
+        assert_eq!(n.book.as_ref().unwrap().get("b").unwrap().text, "theirs", "key: {key}");
+    }
+}
+
 /// Somebody is typing: what others wrote waits until that stops for a moment, but not for ever.
 #[test]
 fn notes_cursor_nothing_comes_in_between_two_letters() {

@@ -1779,8 +1779,18 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
         return crate::arrived::say(app, "Not open", crate::notopen::NOT_OPEN.into(), None);
     }
     // A print may wait for a font (pdf_wait.rs): what it prints is entered at the press.
-    if matches!(id, "file.print" | "file.exportPdf") && app.settle_drafts().is_err() {
-        return;
+    if matches!(id, "file.print" | "file.exportPdf") {
+        if app.settle_drafts().is_err() {
+            return;
+        }
+        // The print screen; Download as PDF starts with the same choices. The desktop program keeps its own way.
+        #[cfg(any(target_arch = "wasm32", test))]
+        {
+            if id == "file.print" {
+                return crate::print::ask(ctx);
+            }
+            crate::print::start_with(app);
+        }
     }
     // Our own entries follow the rule of the engine's commands (card 674): what is being typed is entered first. When
     // it can't be, GridCraft has said why, and nothing else happens.
@@ -2553,10 +2563,7 @@ mod tests {
         use gridcraft_engine::Session;
         use gridcraft_ui_egui::Services;
         crate::arrived::empty();
-        let printed = std::rc::Rc::new(std::cell::Cell::new(0));
-        let count = printed.clone();
-        let services = Services { print: Some(Box::new(move |_: &[u8]| count.set(count.get() + 1))), ..Default::default() };
-        let mut app = SheetApp::new(Session::new(), services);
+        let mut app = SheetApp::new(Session::new(), Services::default());
         app.session.execute("file.new", json!({})).unwrap();
         app.session.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
         let tool = TOOLBAR.iter().find(|t| tool_name(t) == "print").unwrap();
@@ -2570,14 +2577,14 @@ mod tests {
             },
             (app, Shell::default(), Some(crate::notopen::Absent::opening())),
         );
-        for (open, prints) in [(false, 0), (true, 1)] {
+        for open in [false, true] {
             if open {
                 h.state_mut().2 = None;
             }
             h.run_steps(3);
             h.get_by_label("Print Ctrl+P").click();
             h.run_steps(3);
-            assert_eq!(printed.get(), prints, "open: {open}");
+            assert_eq!(crate::print::take_asked(&h.ctx), open, "the print screen comes only for a file that is there");
             assert_eq!(crate::arrived::state(&h.state().0)["count"], 1, "said once, while it was not open");
         }
     }
