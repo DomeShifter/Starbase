@@ -11,7 +11,8 @@ requests the page sends and the browser's own question, so that it also runs aga
  8  Docs: the same question about a change that can't be saved; Cancel stays signed in
  9  the yes comes after the page gave up waiting: it says "Signing out", then goes to the sign-in page all the same
 10  the same, and something was typed since: the browser asks, and who stays is told that they are signed out
-11  Sheets: half a note is asked about, and lost after a yes without the browser's question
+11  Sheets: half a comment is asked about, and lost after a yes without the browser's question
+12  Sheets: a note is saved by the click on the account button; no question, and it is in the file after signing in again
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,5]. Needs starbase_ui.py (~/.claude/tools)."""
 import os, sys, time
 
@@ -259,23 +260,40 @@ def ten(p, s): late(10, p, s, True)
 
 def eleven(p, s):
     s.hook("selection.set", range="D3"); time.sleep(0.5)
-    s.key("shift+F2"); time.sleep(1)
-    s.pg.keyboard.type("half a note", delay=25); time.sleep(0.5)
+    s.key("ctrl+alt+m"); time.sleep(1)
+    s.pg.keyboard.type("half a comment", delay=25); time.sleep(0.5)
+    s.need("Comment" in p.targets(), "the comment can be sent", sorted(p.targets())[:60])
     p.seen.clear()
     p.sign_out()
     s.shot(f"{br}-11-asked")
     check("11 nothing is sent before the answer", p.seen == [] and "signout:Cancel" in p.targets(), (p.seen, sorted(p.targets())[:60]))
     if "signout:Cancel" in p.targets():
         s.click_text("signout:Cancel"); time.sleep(1)
-    check("11 Cancel: still signed in", p.signed_in() and p.seen == [], p.seen)
+    check("11 Cancel: still signed in, the comment's box is there", p.signed_in() and p.seen == [] and "Comment" in p.targets(), p.seen)
     answer_yes(p, s)
     check("11 yes: one request, and the browser doesn't ask on top", p.seen == ["logout"] and not p.signed_in(), p.seen)
 
 
-for n, case in enumerate((one, two, three, four, five, six, seven, eight, nine, ten, eleven), 1):
+def twelve(p, s):
+    file = s.snapshot("fileId")
+    s.need(file, "the file has an id")
+    s.hook("selection.set", range="D3"); time.sleep(0.5)
+    s.key("shift+F2"); time.sleep(1)
+    s.pg.keyboard.type("a whole note", delay=25)
+    p.seen.clear()
+    p.sign_out(); p.watch(8)
+    check("12 signed out, no question", p.seen == ["logout"] and not p.signed_in(), p.seen)
+    s.sign_in("ada")
+    s.open("sheets", path=f"/?file={file}&test")
+    s.need(s.wait_for(lambda: s.snapshot("sheets"), 60), "the file is open again")
+    time.sleep(3); s.hook("selection.set", range="D3"); time.sleep(1)
+    check("12 the note is in the file", (s.snapshot("cell") or {}).get("note") == "a whole note", s.snapshot("cell"))
+
+
+for n, case in enumerate((one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve), 1):
     if only and str(n) not in only:
         continue
     with U.Session(br, base=base, outdir="shots", theme="dark" if n == 2 else "light") as s:
-        case(Page(s, {8: "docs", 11: "sheets"}.get(n, "slides")), s)
+        case(Page(s, {8: "docs", 11: "sheets", 12: "sheets"}.get(n, "slides")), s)
 print(f"{ran} checks, " + ("ALL PASS" if not fails else f"{len(fails)} FAIL: {fails}"), flush=True)
 sys.exit(1 if fails or not ran else 0)
