@@ -44,6 +44,8 @@ class Plain:
             self.port = f.getsockname()[1]
         own = (["--no-remote", "--profile", profile, "--width", "1300", "--height", "900"] if BR == "firefox" else
                [f"--user-data-dir={profile}", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--enable-unsafe-swiftshader", "--window-size=1300,900", "--window-position=0,0"])
+        if BR == "chromium" and os.environ.get("SBK_GPU"):  # as starbase_ui starts it
+            own += ["--ignore-gpu-blocklist", "--enable-gpu-rasterization", "--use-gl=angle", "--use-angle=vulkan", "--enable-features=Vulkan"]
         self.p = subprocess.Popen([exe, *own, f"--remote-debugging-port={self.port}", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self.n, self.ws = 0, None
         end = time.time() + 60
