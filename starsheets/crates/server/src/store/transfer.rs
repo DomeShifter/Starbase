@@ -340,6 +340,11 @@ impl Drop for Place {
     }
 }
 
+/// Transfer `id` has its thread (waiting for its turn, copying or finishing).
+pub(super) fn runs(id: &str) -> bool {
+    lock(&RUNS).contains_key(id)
+}
+
 /// Cancel: the run `id`, if one copies now, stops in the middle of its file.
 pub(super) fn cancel_run(id: &str) {
     if let Some(run) = lock(&RUNS).get(id) {
@@ -643,6 +648,11 @@ impl Job for Transfer {
         Err(format!("{} keeps changing, so it wasn't {verb}. Nothing was changed. Try again when nothing is using it.", quoted(&self.name)))
     }
     fn finish(&mut self, store: &Store) -> io::Result<Option<PathBuf>> {
+        // Card 356: by the starter's rights now; copying may have taken hours.
+        if let Some(Err(no)) = store.load_transfers().get(&self.id).map(|rec| store.may_land(rec)) {
+            self.abort(store, &no.why, false);
+            return Ok(None);
+        }
         if let Some(locks) = &self.locks {
             let (bytes, files) = match locks.take_out(store, &self.stage) {
                 Err(e) if failed_reads::is_not_saved(&e) => {
@@ -713,7 +723,7 @@ pub(super) fn inside(p: &str, top: &str) -> bool {
 }
 
 impl Store {
-    fn transfers_path(&self) -> PathBuf {
+    pub(super) fn transfers_path(&self) -> PathBuf {
         self.meta().join("transfers.json")
     }
     pub(crate) fn load_transfers(&self) -> Map<String, Value> {
@@ -792,11 +802,12 @@ impl Store {
         let stage = join(&folder, &format!(".starbase-moving-{id}"));
         let full = self.full(src);
         let is_dir = fs::symlink_metadata(&full)?.is_dir();
-        let rec = json!({
+        let mut rec = json!({
             "kind": if copy { "copy" } else { "move" }, "src": src, "target": target, "stage": stage,
             "claimed": if claim.is_some() { target } else { "" }, "claim": claim,
             "who": who, "started": now() as i64, "state": "copying", "dir": is_dir,
         });
+        self.note_account(&mut rec);
         self.save_transfer(&id, &rec)?;
         let job = Transfer {
             id: id.clone(),
@@ -810,6 +821,24 @@ impl Store {
         };
         start(self, &id, job);
         ok(json!({"path": target, "moving": true, "job": id}))
+    }
+
+    /// Whether the Move/Copy `rec` may land, by what its starter may do now (card 356).
+    fn may_land(&self, rec: &Value) -> Result<(), crate::starter::No> {
+        let dir = rec["dir"].as_bool() == Some(true);
+        crate::starter::Starter::of(self, rec).may_land(s(rec, "kind") == "copy", dir, s(rec, "src"), s(rec, "target"))
+    }
+
+    /// Card 356: at start, why the waiting Move/Copy `rec` is not taken up again. None as long as
+    /// that is not sure: a disk or a server folder may be there a little later than the server, and
+    /// it is asked again before it lands.
+    fn not_again(&self, rec: &Value) -> Option<String> {
+        let (src, folder) = (s(rec, "src"), parent_of(s(rec, "target")));
+        let there = |p: &str| !crate::mounts::private_path(p) && matches!(probe(self.lstat(p)), Probe::Present(_));
+        if !there(src) || !there(&folder) {
+            return None;
+        }
+        self.may_land(rec).err().filter(|no| no.sure).map(|no| no.why)
     }
 
     /// One finishing step of a Move/Copy (under the store lock), recorded before it is done.
@@ -1058,6 +1087,10 @@ impl Store {
         drop(running);
         again.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         for (_, id, rec) in again {
+            if let Some(why) = self.not_again(&rec) {
+                self.recover_transfer(&id, &why, false);
+                continue;
+            }
             let target = s(&rec, "target");
             let job = Transfer {
                 id: id.clone(),

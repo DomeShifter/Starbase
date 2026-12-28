@@ -367,7 +367,7 @@ impl eframe::App for WebShell {
             }
         });
         crate::spelling::guard_unload(crate::unload_guard::should_guard(
-            self.app.editor.is_some() || self.notes.typed(),
+            self.app.editor.is_some() || self.app.held_editor.is_some() || self.notes.typed(),
             dirty || crate::arrived::unread_changes(),
         ));
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
@@ -399,6 +399,8 @@ impl eframe::App for WebShell {
 
     /// Forwards a browser frame's raw input to the shared app before eframe handles it.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // First: a click that waits a frame for the keys before it is seen by nothing yet.
+        self.app.raw_input_hook(ctx, raw);
         starbase_design::typing::install(ctx);
         crate::emacs_keys::strip(ctx, raw);
         drop_alt_text(raw);
@@ -406,7 +408,6 @@ impl eframe::App for WebShell {
         self.input.raw_input(raw);
         self.autolink.saw_input(raw);
         crate::textmenu::raw_input(raw);
-        self.app.raw_input_hook(ctx, raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -670,7 +671,10 @@ fn take_menu_paste(app: &mut gridcraft_ui_egui::SheetApp) {
                 if let Some(w) = web_sys::window() {
                     let _ = js_sys::Reflect::set(&w, &"__ssPasteHtml".into(), &html.map_or(JsValue::NULL, |h| JsValue::from_str(&h)));
                 }
-                app.paste_external(text.replace("\r\n", "\n"));
+                // Another cell is open or selected by now: Ctrl+V pastes where the person means.
+                if !app.paste_answer(text.replace("\r\n", "\n")) {
+                    starbase_clipboard::show_prompt();
+                }
             }
             // Refused or empty: Ctrl+V can still paste it.
             None => starbase_clipboard::show_prompt(),

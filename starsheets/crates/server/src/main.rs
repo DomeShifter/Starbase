@@ -123,6 +123,8 @@ mod lockstat;
 #[cfg(test)]
 mod lockstat_route_tests;
 mod log;
+#[cfg(test)]
+mod long_jobs_tests;
 mod media;
 mod members;
 mod mounts;
@@ -163,6 +165,7 @@ mod spaces;
 #[cfg(test)]
 mod sso_devices_route_tests;
 mod start;
+mod starter;
 mod storage_api;
 mod store;
 mod storemove;
