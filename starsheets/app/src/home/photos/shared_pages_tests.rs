@@ -228,7 +228,10 @@ fn kittest_card586_a_look_only_picture_is_never_downloaded() {
     let (s, mut d) = all_shared(&["a", "b", "inalbum", "inalbum2"], false);
     act(&mut d, Act::SelectAll, &[]);
     let sel = d.home().head_shown["selection"].clone();
-    assert_eq!(sel, json!({"count": 4, "actions": [{"name": "copy-to-mine", "enabled": true}, {"name": "download", "enabled": true}, {"name": "bin", "enabled": false}]}));
+    assert_eq!(
+        sel,
+        json!({"count": 4, "actions": [{"name": "copy-to-mine", "enabled": true}, {"name": "download", "enabled": true}, {"name": "bin", "enabled": false}]})
+    );
     d.expect_text("4 selected \u{b7} 2 only to look at");
     assert!(d.home().photos.offers(Act::Download));
     hit(&mut d, "photos:head:sel:download");
