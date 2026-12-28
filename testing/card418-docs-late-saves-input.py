@@ -56,6 +56,8 @@ ada types in a real browser; bob saves through the API; failed and held requests
       (403), and does not ask once everything is saved.
   cutsave : (card 349) a save is stored but its answer never comes. WANTED: Docs knows its own words again: no copy,
       saved in the same file, and nothing is offered when it is opened again.
+  loginpage : (card 349) as beside, but something before the server answers the first copy with its own page (200, no
+      file). WANTED: that is no copy: she is told it isn't saved, and the next try makes one copy with her words.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
@@ -64,7 +66,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title", "alone", "beside", "moved", "restoremoved", "inflight", "undone", "lostanswer", "undotyped", "undofails", "firstsave", "copyof", "waits", "leaving", "cutsave"]
+CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title", "alone", "beside", "moved", "restoremoved", "inflight", "undone", "lostanswer", "undotyped", "undofails", "firstsave", "copyof", "waits", "leaving", "cutsave", "loginpage"]
 COMMENTERS = ("commenter", "earlycommenter")
 GUESTS = ("guest", "guestback", "alone", *COMMENTERS)  # bob has the page, on ada's file
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
@@ -126,6 +128,7 @@ class Doc:
         self.restore, self.restores = None, []  # "done" / "fails" / "cut": a Restore's answer waits in `restores`
         self.refusals = []                  # the words in each save that was answered 403
         self.cut_answer = False             # the next save is stored, but its answer is cut off
+        self.login_page = 0                 # so many copies are answered 200 with a page instead of a file
         self.times = {"save": [], "copy": []}  # when each save, and each refused try to make a copy, reached the network
         self.codes = []                     # what the server really answered to saves
         self.slow_read, self.reads = False, []  # the reading of the file waits in `reads`
@@ -207,6 +210,9 @@ class Doc:
         if self.refuse and saves:
             self.refusals.append(words(r.post_data_buffer))
             return route.fulfill(status=403, body='{"error":"not allowed just now"}', headers=J)
+        if copies and self.login_page:
+            self.login_page -= 1
+            return route.fulfill(status=200, body="<html>Sign in</html>", headers={"content-type": "text/html"})
         # restoremoved: the copy gets through at once, before the page reads the file (and its folder) again.
         if self.save_error and (saves or (copies and self.case != "restoremoved")):
             if copies:
@@ -910,6 +916,26 @@ def cutsave(d):
     print(f"  answers={d.codes}", flush=True)
 
 
+def loginpage(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.put_as_bob("ADAONE", "BOBNEW")
+        d.login_page = 1
+        d.typed("ADATWO")
+        s.need(s.wait_for(lambda: d.login_page == 0, 20, 0.1), "the copy was answered with a page")
+        s.need(d.copies() == [], "nothing was made")
+    s.pg.wait_for_timeout(1000)
+    said = d.shell()
+    print("  told:", said.get("notice"), "/", said.get("saved"), flush=True)
+    d.res["not called a copy"] = "kept as" not in (said.get("notice") or "")
+    d.res["said that it isn't saved"] = "a copy couldn't be made" in (said.get("notice") or "") and said.get("saved") != "saved"
+    s.shot("loginpage")
+    d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 30)) and "ADATWO" in d.server(d.copies()[0])
+    d.res["then told and saved"] = d.notice_has("Someone else changed", "(conflicted copy)") and bool(s.wait_for(d.saved, 20))
+    d.res["the file keeps bob's"] = "BOBNEW" in d.server() and "ADATWO" not in d.server()
+
+
 def fast(d):
     s = d.s
     with s.setup():
@@ -945,7 +971,7 @@ def main():
                     s.sign_in(*(("bob", PASSWORDS["bob"]) if case in GUESTS else ("ada",)))
                     d = Doc(s, case)
                 res = d.res
-                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title, "alone": first_come, "beside": first_come, "moved": first_come, "inflight": during_restore, "undone": during_restore, "lostanswer": during_restore, "undotyped": undo, "undofails": undo, "firstsave": firstsave, "copyof": copyof, "waits": waits, "leaving": leaving, "cutsave": cutsave}.get(case, failed_save)(d)
+                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title, "alone": first_come, "beside": first_come, "moved": first_come, "inflight": during_restore, "undone": during_restore, "lostanswer": during_restore, "undotyped": undo, "undofails": undo, "firstsave": firstsave, "copyof": copyof, "waits": waits, "leaving": leaving, "cutsave": cutsave, "loginpage": loginpage}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False
