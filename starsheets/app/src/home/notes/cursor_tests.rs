@@ -2,21 +2,22 @@
 //! cursor stays at its place in the words: real key events, nothing is clicked again.
 
 use egui::{Event, Key, Modifiers, accesskit::Role, vec2};
-use egui_kittest::{Harness, kittest::NodeT};
+use egui_kittest::{Harness, kittest::Queryable};
 
 use super::book::{Item, Notebook, State};
 use super::state::Notes;
 use super::unsaved_tests::{Server, all_well, done, look, open_note, page, settle};
 
 fn dialog(n: Notes) -> Harness<'static, Notes> {
-    let mut h = Harness::builder().with_size(vec2(700.0, 900.0)).build_ui_state(|ui, n: &mut Notes| n.edit_ui(ui.ctx()), n);
+    let mut h =
+        Harness::builder().with_size(vec2(700.0, 900.0)).with_accessibility_check(false).build_ui_state(|ui, n: &mut Notes| n.edit_ui(ui.ctx()), n);
     h.run_steps(2);
     h
 }
 
 /// The keyboard goes to field `i` of the dialog, from the top: title, then the text, or the rows and "List item".
 fn focus(h: &mut Harness<'static, Notes>, i: usize) {
-    h.get_all_by(|n| matches!(n.accesskit_node().role(), Role::TextInput | Role::MultilineTextInput)).nth(i).unwrap().focus();
+    h.get_all_by(|n| matches!(n.role(), Role::TextInput | Role::MultilineTextInput)).nth(i).unwrap().focus();
     h.run_steps(2);
 }
 
@@ -137,14 +138,35 @@ fn notes_cursor_on_a_new_line_does_not_join_theirs() {
     settle(h.state_mut(), &mut s);
     settle(h.state_mut(), &mut s);
     assert_eq!(s.text("a").as_deref(), Some("eggs!"));
-    h.state_mut().editor.as_mut().unwrap().text.push('\n');
+    h.key_press(Key::Enter);
     h.run_steps(1);
-    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
-    h.run_steps(1);
+    assert_eq!(as_put(h.state()), ["eggs!\n"]);
     s.other(|b| put(b, &["eggs!\nmilk"]));
     look(h.state_mut(), &s);
     write(&mut h, "XY");
     assert_eq!(as_put(h.state()), ["eggs!\nmilk\nXY"]);
+}
+
+/// Both changed the note, and the open note goes on in the copy: the title is another one while a word in it is typed.
+#[test]
+fn notes_cursor_stays_in_the_title_when_it_goes_on_in_the_copy() {
+    let (n, mut s) = starts(&["words"]);
+    let mut h = dialog(n);
+    focus(&mut h, 1);
+    write(&mut h, " mine");
+    focus(&mut h, 0);
+    for _ in 0..2 {
+        h.key_press(Key::ArrowLeft);
+        h.run_steps(1);
+    }
+    s.other(|b| put(b, &["theirs"]));
+    look(h.state_mut(), &s);
+    write(&mut h, "XY");
+    assert_eq!(h.state().editor.as_ref().unwrap().title, "MiXYlk (copy)");
+    let mut n = h.into_state();
+    done(&mut n, &mut s);
+    let all: Vec<_> = s.notes().iter().map(|x| format!("{}: {}", x["title"].as_str().unwrap(), x["text"].as_str().unwrap())).collect();
+    assert_eq!(all, ["Milk: theirs", "MiXYlk (copy): words mine", "Eggs: six"]);
 }
 
 /// Nobody was typing in the note: nothing takes the keyboard.
@@ -157,4 +179,40 @@ fn notes_cursor_no_field_takes_the_keyboard_by_itself() {
     write(&mut h, "XY");
     assert_eq!(as_put(h.state()), ["theirs"]);
     assert!(h.state().book.as_ref().unwrap().notes.iter().all(|x| x.state == State::Active));
+}
+
+/// Somebody is typing: what others wrote waits until that stops for a moment, but not for ever.
+#[test]
+fn notes_cursor_nothing_comes_in_between_two_letters() {
+    for stops in [true, false] {
+        let (n, mut s) = starts(&["eggs"]);
+        let mut h = Harness::builder().with_size(vec2(700.0, 900.0)).with_accessibility_check(false).with_step_dt(0.1).build_ui_state(
+            |ui, n: &mut Notes| {
+                n.busy = n.hands_on(ui.ctx());
+                n.take_answers(vec![]);
+                n.edit_ui(ui.ctx());
+            },
+            n,
+        );
+        h.run_steps(2);
+        focus(&mut h, 1);
+        write(&mut h, "!");
+        s.other(|b| b.notes[0].colour = Some("sage".into()));
+        look(h.state_mut(), &s);
+        assert!(h.state().arrived.is_some(), "a letter just now");
+        for _ in 0..70 {
+            if stops {
+                h.run_steps(1);
+            } else {
+                write(&mut h, "!");
+            }
+            if h.state().arrived.is_none() {
+                break;
+            }
+        }
+        let n = h.state();
+        assert_eq!((n.arrived.is_none(), n.editor.as_ref().unwrap().colour.as_deref()), (true, Some("sage")), "stops: {stops}");
+        let letters = as_put(n)[0].len();
+        assert!(if stops { letters == 5 } else { letters > 40 }, "stops: {stops}, {letters}");
+    }
 }

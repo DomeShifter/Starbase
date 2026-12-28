@@ -231,6 +231,7 @@ pub(super) struct Editor {
     /// Counts the times the title and the text were replaced from outside: a new field each time, so that its Ctrl+Z
     /// doesn't bring back the old words over somebody else's.
     pub fields: (u32, u32),
+    pub keyboard: super::cursor::Keyboard,
     /// The "List item" field under the rows.
     pub new_item: String,
     pub pinned: bool,
@@ -258,6 +259,7 @@ impl Editor {
             items: note.items.clone(),
             row_ids: Vec::new(),
             fields: (0, 0),
+            keyboard: Default::default(),
             new_item: String::new(),
             pinned: note.pinned,
             colour: note.colour.clone(),
@@ -400,13 +402,14 @@ impl Editor {
         self.id.clone_from(&note.id);
         let mut replaced = false;
         if self.title.trim() != note.title.trim() {
-            self.title.clone_from(&note.title);
+            self.retitle(&note.title);
             self.fields.0 += 1;
             replaced = true;
         }
         let text = if self.list { "" } else { self.text.trim_end() };
         if (text, self.rows()) != (note.text.trim_end(), book::tidy(&note.items)) {
             self.count_rows();
+            let before = self.before();
             let mut old: Vec<(u64, Item)> = self.row_ids.drain(..).zip(self.items.drain(..)).collect();
             let mut next = old.iter().map(|o| o.0 + 1).max().unwrap_or(0);
             for (on, words) in &note.items {
@@ -427,6 +430,7 @@ impl Editor {
             self.list = note.is_list();
             self.drag = None;
             self.fields.1 += 1;
+            self.follow_body(&before);
             replaced = true;
         }
         self.pinned = note.pinned;
@@ -479,6 +483,8 @@ pub(in crate::home) struct Notes {
     pub(super) arrived: Option<Arrived>,
     pub(super) busy: bool,
     pub(super) waits_since: Option<f64>,
+    /// When a key was last pressed (seconds).
+    pub(super) typed_at: Option<f64>,
     /// The tab was shown again: read the notebook again. That call is out.
     pub(super) look: bool,
     pub(super) looking: bool,
@@ -1135,11 +1141,15 @@ impl Notes {
         self.look && self.book.is_some() && !self.looking && !self.pending && !self.op_out && self.arrived.is_none()
     }
 
-    /// Somebody is in the middle of something: what is under the pointer mustn't change now. A pointer that only moves
-    /// holds it back for a few seconds at most.
+    /// Somebody is in the middle of something: what is under the pointer mustn't change now. A pointer that only moves,
+    /// or typing, holds it back for a few seconds at most.
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(super) fn hands_on(&mut self, ctx: &egui::Context) -> bool {
         let (now, down, moves) = ctx.input(|i| (i.time, i.pointer.any_down(), i.pointer.time_since_last_movement() < 1.0));
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Ime(_)))) {
+            self.typed_at = Some(now);
+        }
+        let types = self.typed_at.is_some_and(|at| now - at < 1.0);
         let since = if self.arrived.is_some() { *self.waits_since.get_or_insert(now) } else { now };
         if self.arrived.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -1147,7 +1157,7 @@ impl Notes {
             self.waits_since = None;
         }
         let asks = self.confirm.is_some() || egui::Popup::is_any_open(ctx) || self.editor.as_ref().is_some_and(|e| e.drag.is_some());
-        down || asks || (moves && now - since < 5.0)
+        down || asks || ((moves || types) && now - since < 5.0)
     }
 
     /// Puts the server's notebook together with this page's, once nobody is in the middle of something.
@@ -1190,8 +1200,9 @@ impl Notes {
         }
         self.ops.retain(|o| o.what != "forget" || !merged.unseen.contains(&o.note));
         // In the Bin there already: a delete that still waits for a save has nothing left to do, and an Undo must ask the
-        // server.
-        let in_bin = |id: &str| theirs.get(id).is_some_and(|n| n.state == State::Binned);
+        // server. Not if it is there from an earlier delete, whose Undo goes first.
+        let undoing: Vec<String> = self.ops.iter().filter(|o| o.what == "restore").map(|o| o.note.clone()).collect();
+        let in_bin = |id: &String| !undoing.contains(id) && theirs.get(id).is_some_and(|n| n.state == State::Binned);
         self.ops.retain(|o| o.what != "bin" || o.words == Words::Saved || !in_bin(&o.note));
         // What a restore is compared with later: only what is typed here counts.
         for (id, was) in &mut self.restored_as {

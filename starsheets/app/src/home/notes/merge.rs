@@ -43,11 +43,21 @@ fn pick<T: PartialEq + Clone>(known: &[&T], mine: &T, theirs: &T) -> T {
     if side(known, mine, theirs) == Some(true) { mine.clone() } else { theirs.clone() }
 }
 
-/// The one of `known` that theirs was most likely made from: it shares the most with it.
-fn nearest<'a, T: PartialEq>(known: &[&'a Vec<T>], theirs: &[T]) -> &'a [T] {
+/// What theirs was most likely made from: the one of `known` that shares the most with it. Without what only saves of mine
+/// had that nobody answered: it is not known that they arrived, so it never counts as deleted by them. If one did arrive,
+/// and they did delete it, it comes back: that is the right way to be wrong.
+fn nearest<T: PartialEq + Clone>(known: &[&Vec<T>], theirs: &[T], same: impl Fn(&T, &T) -> bool) -> Vec<T> {
     let shared = |k: &Vec<T>| k.iter().filter(|x| theirs.contains(x)).count();
+    let count = |of: &[T], x: &T| of.iter().filter(|o| same(o, x)).count();
     // The oldest of equals.
-    known.iter().rev().max_by_key(|k| shared(k)).map_or(&[], |k| k.as_slice())
+    let (Some(sure), Some(base)) = (known.first(), known.iter().rev().max_by_key(|k| shared(k))) else { return vec![] };
+    let mut out: Vec<T> = vec![];
+    for x in base.iter() {
+        if count(&out, x) < count(sure, x).max(count(theirs, x)) {
+            out.push(x.clone());
+        }
+    }
+    out
 }
 
 /// Theirs, with what I added and without what I took off.
@@ -55,7 +65,7 @@ fn merge_labels(known: &[&Vec<String>], mine: &Vec<String>, theirs: &Vec<String>
     if let Some(is_mine) = side(known, mine, theirs) {
         return if is_mine { mine } else { theirs }.clone();
     }
-    let base = nearest(known, theirs);
+    let base = nearest(known, theirs, |a, b| a == b);
     let kept = theirs.iter().filter(|l| mine.contains(l) || !base.contains(l));
     let added = mine.iter().filter(|l| !base.contains(l) && !theirs.contains(l));
     kept.chain(added).cloned().collect()
@@ -118,9 +128,9 @@ fn merge_body(known: &[&Note], mine: &Note, theirs: &Note) -> Option<Body> {
     }
     // A text that both turned into rows counts as those rows.
     let rows: Vec<Vec<Item>> = known.iter().map(|n| if n.is_list() { n.items.clone() } else { to_items(&n.text) }).collect();
-    let rows: Vec<&Vec<Item>> = rows.iter().filter(|i| !i.is_empty()).collect();
-    if mine.is_list() && theirs.is_list() && !rows.is_empty() {
-        let (items, _) = merge_checklist(nearest(&rows, &theirs.items), &mine.items, &theirs.items);
+    if mine.is_list() && theirs.is_list() && rows.iter().any(|r| !r.is_empty()) {
+        let base = nearest(&rows.iter().collect::<Vec<_>>(), &theirs.items, |a, b| a.1 == b.1);
+        let (items, _) = merge_checklist(&base, &mine.items, &theirs.items);
         return (items.len() <= MAX_ITEMS).then_some((String::new(), items));
     }
     // My words were saved (only that answer was lost) and they wrote on: theirs has all of them.
@@ -201,8 +211,8 @@ pub(super) fn merge(
         let their = m.book.notes[at].clone();
         let wrote = typed(&was, my, Some(&their));
         let mut note = their.clone();
-        // A note in the Bin stays as the server has it, unless its restore is on its way.
-        let fixed = their.state == State::Binned && waits(&my.id) != Some("restore");
+        // A note in the Bin stays as the server has it, unless its restore is on its way, also with another delete after it.
+        let fixed = their.state == State::Binned && !ops.iter().any(|o| o.note == my.id && o.what == "restore");
         let title = side(&was.iter().map(|n| &n.title).collect::<Vec<_>>(), &my.title, &their.title);
         let body = merge_body(&was, my, &their);
         let all_there = title == Some(false) && body == Some((their.text.clone(), their.items.clone()));

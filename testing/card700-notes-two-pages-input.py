@@ -7,6 +7,8 @@ Real mouse and keyboard, in SBK_BROWSER (chromium or firefox), each case with ne
  shown    a note is open and being typed in while the other page changes another note and adds one. The tab is shown
           again: the change is there, the words and the open note stay, and Done saves them. (Every page of a scripted
           browser counts as visible, so the event is sent by the script.)
+ cursor   the cursor is in the middle of an open note, nothing typed. The other page adds words to it, the tab is shown
+          again: what is typed next, without a click, is at that place.
  forever  somebody else writes in a note while the owner's page is behind; the owner deletes it, then "Delete forever".
           Words the owner never saw don't go: the note stays in the Bin and shows them.
 Args: [CASES comma].  Run by starbase-browser-kit."""
@@ -18,7 +20,7 @@ from starbase_ui import Session, dig
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
-ALL = ("both", "shown", "forever")
+ALL = ("both", "shown", "cursor", "forever")
 CASES = next((a.split(",") for a in sys.argv[1:] if set(a.split(",")) <= set(ALL)), ALL)
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 T = "2026-12-24T06:00:00.000Z"
@@ -110,6 +112,8 @@ def run(case):
                 show(nb)
                 type_in("n1", " brown")
                 assert s.wait_for(lambda: idle() and of(nb, "n1")["text"] == "six brown", 15), stored(nb)
+                # Open here before the other page writes in it: opening it asks for the newest.
+                type_in("n2", " cream", done=False)
                 second, s.pg = s.pg, first
                 first.bring_to_front()
             type_in("n2", " barista")
@@ -117,7 +121,7 @@ def run(case):
             rec("the page shows both and no error", s.wait_for(lambda: idle() and sorted(n["text"] for n in nt()["notes"]) == ["oat barista", "six brown"], 10), nt())
             s.pg = second
             second.bring_to_front()
-            type_in("n2", " cream")
+            s.click_text("notes:note-done")
             rec("two texts in one note: one there, one in a copy", s.wait_for(lambda: texts() == ["oat barista", "oat cream", "six brown"], 20), (stored(nb), nt()))
             s.shot(f"{BR}-both")
             rec("the copy is named after the note", "Milk (copy)" in [n["title"] for n in stored(nb)["notes"]], stored(nb))
@@ -148,6 +152,29 @@ def run(case):
             rec("no copy, no error", s.wait_for(idle, 10) and len(stored(nb)["notes"]) == 3, nt())
             return
 
+        if case == "cursor":
+            with s.setup():
+                nb = notebook("Cursor", [note("n1", "Eggs", "one two")])
+                show(nb)
+                type_in("n1", "", done=False)
+                for key in ("Control+Home", "ArrowRight", "ArrowRight", "ArrowRight"):
+                    s.pg.keyboard.press(key)
+                s.pg.wait_for_timeout(300)
+                first = second_page()
+                show(nb)
+                type_in("n1", " three")
+                assert s.wait_for(lambda: idle() and of(nb, "n1")["text"] == "one two three", 15), stored(nb)
+                s.pg = first
+                first.bring_to_front()
+            s.pg.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            rec("their words are there", s.wait_for(lambda: [n["text"] for n in nt()["notes"]] == ["one two three"], 20), nt())
+            s.pg.keyboard.type("XY", delay=30)
+            s.pg.wait_for_timeout(300)
+            s.shot(f"{BR}-cursor")
+            s.click_text("notes:note-done")
+            rec("typed on at the same place without a click", s.wait_for(lambda: texts() == ["oneXY two three"], 15), stored(nb))
+            return
+
         if case == "forever":
             with s.setup():
                 nb = notebook("Forever", [note("n1", "Eggs", "six")])
@@ -158,6 +185,8 @@ def run(case):
                 assert s.wait_for(lambda: idle() and of(nb, "n1")["text"] == "six by a colleague", 15), stored(nb)
                 s.pg.close()
                 s.pg = first
+                # Opening the note asks for the newest: that gets no answer here, so the page stays behind.
+                s.pg.route("**/api/notes/*since=*", lambda x: x.abort())
                 # The delete's answer is slow, so that "Delete forever" is asked for before it.
                 held = []
                 s.pg.route("**/items/n1/bin*", lambda x: held.append(x))

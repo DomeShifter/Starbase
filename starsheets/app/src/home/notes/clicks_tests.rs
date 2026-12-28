@@ -392,3 +392,13 @@ fn notes_clicks_words_that_fit_nowhere_keep_their_notebook() {
     list(&mut n, &[row("f1", "owner"), row("f2", "owner")]);
     assert!(!n.todo.iter().any(|t| matches!(t, Todo::Open(_))), "and this one stays");
 }
+
+/// Two windows side by side are never hidden: opening a note asks what others wrote in it.
+#[test]
+fn notes_clicks_opening_a_note_asks_for_the_notebook_again() {
+    let (n, _) = page();
+    let mut h = draw(n);
+    assert!(!h.state().look);
+    press(&mut h, "notes:card:0:title");
+    assert!(h.state().editor.is_some() && h.state().may_look());
+}

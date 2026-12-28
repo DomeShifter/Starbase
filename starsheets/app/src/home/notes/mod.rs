@@ -17,6 +17,11 @@ mod book;
 mod app;
 #[cfg(test)]
 mod clicks_tests;
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod cursor;
+#[cfg(test)]
+mod cursor_tests;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]

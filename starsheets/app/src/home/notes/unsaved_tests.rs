@@ -718,15 +718,30 @@ fn notes_two_pages_at_random_every_word_stays() {
     random_pages(700);
 }
 
+/// Page `who` deleted note `id`, or brought it back.
+fn clicked_last(bins: &mut Vec<(String, Vec<usize>, bool)>, id: &str, who: usize, binned: bool) {
+    match bins.iter_mut().find(|b| b.0 == id) {
+        Some(b) => {
+            b.1.push(who);
+            b.2 = binned;
+        }
+        None => bins.push((id.into(), vec![who], binned)),
+    }
+}
+
 fn random_pages(first_seed: u64) {
     let mut seed = first_seed;
     let mut dice = move |n: usize| {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) as usize % n
     };
-    let (mut copies, mut stayed) = (0, 0);
+    let (mut copies, mut stayed, mut held) = (0, 0, 0);
     for round in 0..2_000 {
-        let (first, mut s) = page();
+        let (mut first, mut s) = page();
+        let list = ["milk", "eggs", "ham"].map(|w| (false, w.to_string()));
+        assert!(first.book.as_mut().unwrap().add_list("c", "List", &list, "t1"));
+        first.dirty = true;
+        settle(&mut first, &mut s);
         let start = first.book.clone().unwrap();
         let mut pages = vec![first];
         for _ in 0..2 {
@@ -735,12 +750,33 @@ fn random_pages(first_seed: u64) {
             pages.push(n);
         }
         let (mut now, mut log) = (0.0, vec![]);
-        let mut words: Vec<String> = vec!["words".into(), "six".into()];
+        let mut words: Vec<String> = ["words", "six", "milk", "eggs", "ham"].map(String::from).into();
+        // Who deleted a note or brought it back, and what was done last.
+        let mut bins: Vec<(String, Vec<usize>, bool)> = vec![];
+        let mut forgotten = vec![];
         for step in 0..45 {
+            // A copy of a note deleted here goes to the Bin by itself: that delete is this page's too.
+            for (page, n) in pages.iter().enumerate() {
+                for op in n.ops.iter().filter(|o| o.what == "bin") {
+                    if let Some(b) = bins.iter_mut().find(|b| b.0 == op.note && !b.1.contains(&page)) {
+                        b.1.push(page);
+                    }
+                }
+            }
             let who = dice(3);
             let n = &mut pages[who];
-            let what = dice(16);
-            if let Some(e) = n.editor.as_mut().filter(|_| what < 12) {
+            let what = dice(18);
+            let in_bin = |n: &Notes| -> Vec<_> { n.book.as_ref().unwrap().notes.iter().map(|x| (x.id.clone(), x.state == State::Binned)).collect() };
+            let before = in_bin(n);
+            let mut clicked = |n: &Notes| {
+                for (id, binned) in in_bin(n) {
+                    if before.iter().all(|b| b.0 != id || b.1 == binned) {
+                        continue;
+                    }
+                    clicked_last(&mut bins, &id, who, binned);
+                }
+            };
+            if let Some(e) = n.editor.as_mut().filter(|_| what < 14) {
                 let word = format!("<{who}.{step}>");
                 let all = format!("{} {}", all_words(&e.text, &e.items), e.new_item);
                 log.push(format!("{who} in {}: {what} {word}", e.id));
@@ -757,11 +793,16 @@ fn random_pages(first_seed: u64) {
                     7 => e.turn(),
                     8 => assert!(n.close_note(Closing::Delete)),
                     9 => assert!(n.close_note(Closing::Archive)),
+                    10 | 11 if !e.items.is_empty() => {
+                        let i = step % e.items.len();
+                        e.items[i].0 ^= true;
+                    }
                     _ => assert!(n.close_note(Closing::Done)),
                 }
                 if what < 3 || (what < 5 && n.editor.as_ref().is_some_and(|e| e.new_item.contains(&word))) {
                     words.push(word);
                 }
+                clicked(n);
                 continue;
             }
             let notes = &n.book.as_ref().unwrap().notes;
@@ -792,6 +833,29 @@ fn random_pages(first_seed: u64) {
                     delete(n, &id);
                     log.push(format!("{who} deletes {id}"));
                 }
+                // Tick a row on the wall.
+                (7, State::Active) if n.book.as_ref().unwrap().get(&id).unwrap().is_list() => {
+                    let book = n.book.as_mut().unwrap();
+                    let i = step % book.get(&id).unwrap().items.len();
+                    n.dirty |= book.tick(&id, i, "t4");
+                    log.push(format!("{who} ticks row {i} of {id}"));
+                }
+                // Deleted, undone while nobody answers, and deleted again.
+                (7, State::Active) => {
+                    delete(n, &id);
+                    now += 40.0;
+                    let went = [frame(n, &mut s, Line::Fine, now), frame(n, &mut s, Line::Fine, now + 1.0)];
+                    if n.book.as_ref().unwrap().get(&id).is_some_and(|x| x.state == State::Binned) {
+                        undo(n, &id);
+                        n.dirty = true;
+                        let then = frame(n, &mut s, Line::Away, now + 2.0);
+                        delete(n, &id);
+                        log.push(format!("{who} deletes {id}, undoes that and deletes it again: {went:?} {then}"));
+                    }
+                    // Not what the answers meanwhile changed on the page: only what was clicked.
+                    clicked_last(&mut bins, &id, who, true);
+                    continue;
+                }
                 (4 | 5, State::Binned) => {
                     undo(n, &id);
                     n.dirty = true;
@@ -800,6 +864,7 @@ fn random_pages(first_seed: u64) {
                 (6, State::Binned) => {
                     forget(n, &id);
                     log.push(format!("{who} forgets {id}: {text}"));
+                    forgotten.push(id.clone());
                     words.retain(|w| !text.contains(w));
                 }
                 (6, State::Active) => {
@@ -813,13 +878,24 @@ fn random_pages(first_seed: u64) {
                     let line = [Line::Fine, Line::Fine, Line::Fine, Line::Away, Line::Lost][dice(5)];
                     let went = frame(n, &mut s, line, now);
                     log.push(format!("{who}: {went} {}", ["fine", "away", "lost"][line as usize]));
+                    continue;
                 }
+            }
+            if act != 13 {
+                clicked(n);
             }
         }
         for _ in 0..2 {
-            for n in &mut pages {
+            for (who, n) in pages.iter_mut().enumerate() {
                 look(n, &s);
+                // Done with a note that was emptied deletes it.
+                let open = n.editor.as_ref().map(|e| e.id.clone());
+                let binned = |n: &Notes| open.as_ref().and_then(|id| n.book.as_ref()?.get(id)).is_some_and(|x| x.state == State::Binned);
+                let before = binned(n);
                 assert!(n.close_note(Closing::Done));
+                if let Some(id) = open.as_ref().filter(|_| !before && binned(n)) {
+                    clicked_last(&mut bins, id, who, true);
+                }
                 settle(n, &mut s);
             }
         }
@@ -832,6 +908,14 @@ fn random_pages(first_seed: u64) {
         for w in &words {
             assert!(there(w), "seed {first_seed}, round {round}: {w} is lost {log:?} {notes:?}");
         }
+        // Only one of them deleted it or brought it back: it is where that page's last click put it. (Deleted for good, it
+        // comes back with what somebody else typed in it.)
+        for (id, who, binned) in bins.iter().filter(|b| b.1.iter().all(|w| *w == b.1[0]) && !forgotten.contains(&b.0)) {
+            if let Some(x) = notes.iter().find(|x| x["id"] == id.as_str()) {
+                assert_eq!(x["state"] == "binned", *binned, "seed {first_seed}, round {round}: {id} of page {} {log:?} {notes:?}", who[0]);
+                held += 1;
+            }
+        }
         let mut ids: Vec<_> = notes.iter().map(|x| x["id"].to_string()).collect();
         ids.sort();
         ids.dedup();
@@ -839,7 +923,7 @@ fn random_pages(first_seed: u64) {
         copies += notes.iter().filter(|x| x["title"].as_str().unwrap().contains("(copy)")).count();
         stayed += notes.iter().filter(|x| x["state"] == "binned").count();
     }
-    assert!(copies > 100 && stayed > 100, "both are reached: {copies} {stayed}");
+    assert!(copies > 100 && stayed > 100 && held > 100, "all are reached: {copies} {stayed} {held}");
 }
 
 /// After a refusal the page asks for the notebook as it is now, and that may go without an answer too.
@@ -913,6 +997,65 @@ fn notes_two_pages_words_in_a_note_deleted_here_come_back_with_it() {
         settle(&mut n, &mut s);
         assert_eq!((stored(&s, "a"), n.book.as_ref().unwrap().get("a").unwrap().text.as_str()), (is("active", "theirs"), "theirs"));
         assert_eq!((s.text("b").as_deref(), s.notes().len()), (Some("typed after"), 2));
+        all_well(&mut n, &mut s);
+    }
+}
+
+fn listed(n: &mut Notes, s: &mut Server, rows: &[(bool, &str)]) {
+    let rows: Vec<_> = rows.iter().map(|(on, w)| (*on, w.to_string())).collect();
+    assert!(n.book.as_mut().unwrap().edit_list("a", "Milk", &rows, "t5"));
+    n.dirty = true;
+    settle(n, s);
+}
+
+/// A row and labels that are only in a save nobody answered: not deleted by whoever ticks the same row or puts the same
+/// label on it. Also if that save did arrive, and they then deleted them: better back than gone.
+#[test]
+fn notes_two_pages_what_nobody_answered_for_is_not_deleted_by_them() {
+    for arrived in [false, true] {
+        let (mut n, mut s) = page();
+        listed(&mut n, &mut s, &[(false, "milk"), (false, "eggs")]);
+        open_note(&mut n, "a");
+        let e = n.editor.as_mut().unwrap();
+        e.items = vec![(true, "milk".into()), (false, "eggs".into()), (false, "bread".into())];
+        e.labels = vec!["Home".into(), "Shop".into()];
+        e.created.clone_from(&e.labels);
+        assert!(n.close_note(Closing::Done));
+        assert_eq!(frame(&mut n, &mut s, if arrived { Line::Lost } else { Line::Away }, 0.0), "save");
+        s.other(|b| {
+            b.notes[0].items = vec![(true, "milk".into()), (false, "eggs".into())];
+            (b.notes[0].labels, b.labels) = (vec!["Home".into()], vec!["Home".into()]);
+        });
+        settle(&mut n, &mut s);
+        let a = &s.notes()[0];
+        assert_eq!(a["items"], serde_json::json!([[true, "milk"], [false, "eggs"], [false, "bread"]]), "arrived: {arrived}");
+        let all: serde_json::Value = serde_json::from_str(&s.book).unwrap();
+        assert_eq!((&a["labels"], &all["labels"]), (&serde_json::json!(["Home", "Shop"]), &serde_json::json!(["Home", "Shop"])));
+        assert_eq!(s.notes().len(), 2, "no copy");
+        all_well(&mut n, &mut s);
+    }
+}
+
+/// Deleted, undone while nobody answers, and deleted again; the tab is left and shown again before the Undo goes: it is
+/// deleted, with what was typed in between.
+#[test]
+fn notes_typed_then_deleted_twice_and_the_tab_shown_again() {
+    for typed in [false, true] {
+        let (mut n, mut s) = page();
+        delete(&mut n, "a");
+        settle(&mut n, &mut s);
+        undo(&mut n, "a");
+        n.dirty = true;
+        assert_eq!(frame(&mut n, &mut s, Line::Away, 2000.0), "restore");
+        if typed {
+            type_in(&mut n, "a", "typed");
+        }
+        delete(&mut n, "a");
+        s.other(|b| b.notes[1].text = "theirs".into());
+        look(&mut n, &s);
+        settle(&mut n, &mut s);
+        assert_eq!(stored(&s, "a"), is("binned", if typed { "typed" } else { "words" }));
+        assert_eq!((s.text("b").as_deref(), s.notes().len(), n.said.as_deref()), (Some("theirs"), 2, None));
         all_well(&mut n, &mut s);
     }
 }
