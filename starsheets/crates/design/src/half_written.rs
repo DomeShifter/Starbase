@@ -517,7 +517,7 @@ fn unsent_window(
     let (picked, rects, closed) =
         question_dialog_later(ctx, look, "sign out unsent", "Some changes aren't sent yet", &first, buttons[0], buttons[1], |ui| {
             for line in lines {
-                ui.add_space(crate::ui::space::M);
+                ui.add_space(crate::current::space::M);
                 crate::ui::dim_sentence(ui, look, &line);
                 says = format!("{says} {line}");
             }

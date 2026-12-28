@@ -164,7 +164,7 @@ fn an_open_page_keeps_nothing_after_the_deletion_until_a_newer_save_arrived() {
     for full in [false, true] {
         let s = store();
         let (mut t, mut other) = (Tab::new(&s, "ann", "Plan"), Tab::new(&s, "ben", "Plan"));
-        let mut before = t.types(&s, "old", 1.0).0;
+        let before = t.types(&s, "old", 1.0).0;
         if full {
             s.1.set(s.0.borrow().iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() + 5);
         }
@@ -172,12 +172,12 @@ fn an_open_page_keeps_nothing_after_the_deletion_until_a_newer_save_arrived() {
         assert_eq!(delete(&s, &me("ann"), &shown, &[], "m1"), Left::default(), "full: {full}");
         s.1.set(1_000_000);
         for n in 2..4 {
-            (before, _) = t.types(&s, "again", f64::from(n));
+            t.types(&s, "again", f64::from(n));
             assert!(texts(&s).is_empty() && t.0.keeping(false, false) == Keeping::Nothing, "full: {full}");
         }
         assert!(t.0.bar(9_000.0, false, false, 0).unwrap().contains("only in this tab"));
         t.0.confirmed(&s, before.turn);
-        assert!(!t.types(&s, "the save was sent before anybody looked", 5.0).1 || !full);
+        assert!(!t.types(&s, "that save was made before the sign-out", 5.0).1, "full: {full}");
         let made = t.0.made(6_000.0);
         t.0.confirmed(&s, made.turn);
         assert!(t.types(&s, "new", 7.0).1);
