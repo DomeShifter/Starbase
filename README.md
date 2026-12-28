@@ -349,10 +349,10 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   takes when several paragraphs are pasted into it. A total (`=SUM`) updated after a suggestion keeps
   that sum. The other way round, a table, row or footnote that was empty before, without an automatic number either,
   and only holds suggested words is left out. A new paragraph before a table can leave an empty line.
-- **Docs, contents lists and suggestions:** while a document has suggestions, its contents list, lists of figures and
-  index are made again for the PDF, from the text without the suggestions. What you changed or formatted by hand in
-  such a list is then not in the PDF (the document keeps it), and a list of one part becomes one of the whole
-  document. Only the first contents list is made again: in a file from Word with more of them, the others can still
-  name a suggested heading. When the last suggestion is accepted or rejected, update the list yourself.
+- **Docs, contents lists and suggestions:** a PDF or print leaves the contents list, lists of figures and tables,
+  the index and page references as they stand in the document. A list that was updated while suggestions were open
+  can still name a suggested heading, and its page numbers count the suggested text. Update it once the suggestions
+  are settled, or tick "Update fields before printing" on the Print page: it is then made again for that print only,
+  without what you changed in it by hand (of several contents lists, only the first).
 - **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
   "(conflicted copy)" beside it, also when the other person only added a comment.
