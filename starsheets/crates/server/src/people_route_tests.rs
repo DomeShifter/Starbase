@@ -41,9 +41,11 @@ async fn every_people_arm_is_answered_for_the_owner_and_refused_signed_out() {
         // for who is asking).
         let ok = send(&app, &ip, m, path, &boss, &[], b()).await;
         assert!(!matches!(ok.status, 401 | 403 | 404), "{m} {path} as the owner: {} {:?}", ok.status, ok.json);
-        // Signed out: refused (owner-only arms say 403, the person's own arms say sign in).
+        // Signed out: refused (owner-only arms say 403; the person's own arms and, card 689, the new
+        // password, whose window asks to sign in again, say sign in).
+        let forbidden = *owner_only && !path.starts_with("/api/users/password");
         let out = send(&app, &ip, m, path, "", &[], b()).await;
-        assert_eq!(out.status, if *owner_only { 403 } else { 401 }, "{m} {path} signed out: {:?}", out.json);
+        assert_eq!(out.status, if forbidden { 403 } else { 401 }, "{m} {path} signed out: {:?}", out.json);
         // Another person: refused where the arm is the owner's, answered where it is their own.
         let other = send(&app, &ip, m, path, &sam, &[], b()).await;
         if *owner_only {
@@ -125,5 +127,49 @@ async fn a_method_no_people_arm_answers_is_not_answered() {
         let out = send(&app, &ip, m, path, "", &[], b"{}".to_vec()).await;
         let none = send(&app, &ip, "GET", "/api/users/x/y/z", "", &[], vec![]).await;
         assert_eq!(out.status, none.status, "{m} {path} signed out: {:?}", out.json);
+    }
+}
+
+/// Card 689: the owner sets other people's passwords here; their own needs the current one (`/api/me`).
+#[tokio::test]
+async fn the_owner_changes_their_own_password_in_their_profile_only() {
+    let (app, ip, boss) = owned().await;
+    let hash = || auth::password_now(&app.store, "boss");
+    let before = hash();
+    let own = post(&app, &ip, "/api/users/password", &boss, json!({"username": "boss", "password": "s689pnewpassword"})).await;
+    assert_eq!(own.status, 400, "{:?}", own.json);
+    assert!(own.json["error"].as_str().unwrap().contains("Sign-in and security"), "where to do it: {:?}", own.json);
+    assert_eq!(hash(), before);
+    assert_eq!(send(&app, &ip, "GET", "/api/users", &boss, &[], vec![]).await.status, 200, "still signed in");
+}
+
+/// Card 689: a password is checked outside the store lock; saved is only what still holds inside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_changed_during_the_slow_check_is_checked_again() {
+    let (app, ip, boss) = owned().await;
+    person(&app, &ip, &boss, "s689pann").await;
+    let old = "s689p-the-old-one";
+    let new_hash = auth::hash_new("s689p-the-new-one").unwrap();
+    for own_change in [false, true] {
+        auth::update_hashed(&app.store, "s689pann", None, None, Some(auth::hash_new(old).unwrap())).unwrap();
+        let session = post(&app, &ip, "/api/login", "", json!({"username": "s689pann", "password": old})).await;
+        assert_eq!(session.status, 200, "positive control: {:?}", session.json);
+        let cookie = cookie_of(&session);
+        // Every turn of the slow check is taken: the request has read the old hash and waits.
+        let turns = super::ARGON_AT_ONCE.acquire_many(4).await.unwrap();
+        let (a, i) = (app.clone(), ip.clone());
+        let request = tokio::spawn(async move {
+            if own_change {
+                post(&a, &i, "/api/me", &cookie, json!({"current_password": old, "password": "s689p-a-third-one"})).await
+            } else {
+                post(&a, &i, "/api/login", "", json!({"username": "s689pann", "password": old})).await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        auth::update_hashed(&app.store, "s689pann", None, None, Some(new_hash.clone())).unwrap();
+        drop(turns);
+        let got = request.await.unwrap();
+        assert_eq!(got.status, if own_change { 400 } else { 401 }, "own change {own_change}: {:?}", got.json);
+        assert_eq!(auth::password_now(&app.store, "s689pann"), Some(new_hash.clone()), "own change {own_change}: the newer password stays");
     }
 }

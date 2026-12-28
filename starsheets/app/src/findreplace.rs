@@ -601,7 +601,7 @@ impl FindReplace {
             return;
         }
         // Words that aren't there close no open cell.
-        if self.formula_waits(app) || self.found.as_ref().is_none_or(|f| f.cells.is_empty()) || !enter_open_cell(app) {
+        if self.formula_waits(app) || self.found.as_ref().is_none_or(|f| f.cells.is_empty()) || app.enter_open_cell().is_err() {
             return;
         }
         self.count(app, ctx, true);
@@ -684,7 +684,7 @@ impl FindReplace {
     /// Replaces in the match that is shown and shows the next. When it isn't shown any more (somebody
     /// changed it, or another cell was clicked) this only shows one.
     fn replace_one(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
-        if self.formula_waits(app) || !enter_open_cell(app) {
+        if self.formula_waits(app) || app.enter_open_cell().is_err() {
             return;
         }
         self.count(app, ctx, true);
@@ -772,7 +772,7 @@ impl FindReplace {
 
     /// Replaces every match in the search area. All cells are judged before the first is written.
     fn replace_all(&mut self, app: &mut SheetApp) {
-        if self.formula_waits(app) || !enter_open_cell(app) {
+        if self.formula_waits(app) || app.enter_open_cell().is_err() {
             return;
         }
         // What can't be read stands in the count's place.
@@ -936,17 +936,6 @@ fn give_back(app: &mut SheetApp) {
 /// A formula or code is being typed (the rule of `bottom::switch_to`).
 fn formula_open(app: &SheetApp) -> bool {
     app.editor.as_ref().is_some_and(|e| e.python || e.text.trim_start().starts_with('='))
-}
-
-/// Enters the cell that is being typed in, as Enter would. False: it was refused (GridCraft says why)
-/// or it stands on another sheet, which is on screen now.
-fn enter_open_cell(app: &mut SheetApp) -> bool {
-    if app.editor.is_none() {
-        return true;
-    }
-    let sheet = here(app).map(|h| h.0);
-    let said = app.message.is_some();
-    app.commit_edit(0, 0, false, false) && (said || app.message.is_none()) && here(app).map(|h| h.0) == sheet
 }
 
 /// What a search starts with: the words selected in the open cell, or what the one selected cell

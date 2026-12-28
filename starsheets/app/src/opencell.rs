@@ -6,6 +6,7 @@
 //! Parked is `sheet_uid` 0, which GridCraft never enters anywhere (`dropped_draft` hands it back).
 //! A cell whose sheet is gone keeps its sheet's number, so the box can say which it was.
 use crate::messages::NOT_ENTERED;
+use gridcraft_engine::DocState;
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::core::addr::letters_to_col;
 use gridcraft_engine::formula::adjust::{Edit, adjust};
@@ -22,10 +23,14 @@ use std::sync::Arc;
 /// what it was, None for the whole file again; `heard`: what the queue made of it. Before
 /// `after_engine`, which would throw the typing away when its sheet came as a new one.
 pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Change>, heard: &Heard) {
-    let (Some(e), Some(d), Some(shown)) = (app.editor.as_mut(), app.session.active(), shown) else { return };
-    if e.doc != d.uid {
-        return;
+    let (Some(d), Some(shown)) = (app.session.active(), shown) else { return };
+    // The draft that "Heads up!" asks about goes with its cell too.
+    for e in [app.editor.as_mut(), app.held_editor.as_mut()].into_iter().flatten().filter(|e| e.doc == d.uid) {
+        follow(e, d, shown, change, heard);
     }
+}
+
+fn follow(e: &mut EditState, d: &DocState, shown: &Workbook, change: Option<&Change>, heard: &Heard) {
     // `act` may have put it back on its sheet already: then by name.
     let named = || d.wb.sheet(e.sheet_in(&d.wb)?).and_then(|sh| shown.sheets.iter().position(|s| s.name == sh.name));
     let was = e.sheet_in(shown).or_else(named);
