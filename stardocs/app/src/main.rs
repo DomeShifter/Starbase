@@ -150,6 +150,8 @@ mod menu_face_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_rows_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod menus_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod page_dark_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod page_units_tests;

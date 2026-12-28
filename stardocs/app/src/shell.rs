@@ -1014,7 +1014,7 @@ use crate::server::{Link, Saved};
 use crate::versions::Req;
 
 /// Asks the title row to start renaming (File › Rename), for the next frame.
-const RENAME: &str = "stardocs_rename";
+pub(crate) const RENAME: &str = "stardocs_rename";
 
 /// Whether a ticked menu item is on: StarDocs' own settings (`stardocs.*`), suggesting
 /// (`trackChanges`, kept in the document), or a field of WordCraft's `view.state`.
@@ -1180,7 +1180,7 @@ pub(crate) fn history_mode(open: bool, kept: Option<Mode>, now: Mode, held: bool
 
 /// StarDocs' own menu commands, which [`run_menu`] handles itself.
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the test hook's, browser and tests only"))]
-fn is_own(id: &str) -> bool {
+pub(crate) fn is_own(id: &str) -> bool {
     matches!(
         id,
         "stardocs.words"
@@ -1364,7 +1364,7 @@ fn offered<'a>(app: &WordApp, items: &'a [Item]) -> &'a [Item] {
 }
 
 /// Every menu command as (menu path, id, parameters, keys), in menu order, for the command search.
-fn menu_commands(app: &WordApp) -> Vec<(String, &'static str, &'static str, &'static str)> {
+pub(crate) fn menu_commands(app: &WordApp) -> Vec<(String, &'static str, &'static str, &'static str)> {
     fn walk(items: &[Item], path: &str, out: &mut Vec<(String, &'static str, &'static str, &'static str)>) {
         for item in items {
             match item {
@@ -2517,6 +2517,11 @@ impl Shell {
     }
 
     #[cfg(test)]
+    pub(crate) fn compact(&self) -> bool {
+        self.flags.compact
+    }
+
+    #[cfg(test)]
     pub(crate) fn searching(&self) -> bool {
         self.palette.is_open()
     }
@@ -3418,6 +3423,12 @@ fn wording<'a>(app: &mut WordApp, flags: &Flags, item: &'a Item) -> (&'a str, &'
         Sub(label, _) | Choice(label, ..) => (*label, ""),
         Sep | TableGrid | CustomSpacing => ("", ""),
     }
+}
+
+/// The icon of a row of the menu bar.
+#[cfg(test)]
+pub(crate) fn row_icon(_menu: &str, label: &str) -> Option<&'static str> {
+    icons::menu_icon_name(label)
 }
 
 /// Whether a menu has the icon column (any icon or tick in it): then every label lines up after it.
