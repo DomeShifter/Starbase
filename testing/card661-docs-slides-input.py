@@ -133,7 +133,8 @@ def run(s, app):
         pb.close(); pb = openp(cb, fid2); b = bar(pb)
         if b:
             # (Nothing typed: with a change of his own his page would go on as a copy, without the line.)
-            pb.mouse.click(420, 315); pb.wait_for_timeout(800)
+            # The text is selected, so that the toolbar shows the font chosen: at a bare caret Slides goes on showing the old one.
+            pb.mouse.click(420, 315); pb.wait_for_timeout(800); pb.keyboard.press("Control+a"); pb.wait_for_timeout(500)
             x, y = dict(at(pb, "toolbar:font"))["toolbar:font"][:2]; by = b["here:bar"][1]
             box = {"x": x - 40, "y": y - 10, "width": 70, "height": 20}
             before = pb.screenshot(clip=box); pb.mouse.click(x, y); pb.wait_for_timeout(1000); there = bool(at(pb, "here:bar")); shot(pb, "list-over-line")
