@@ -153,6 +153,9 @@ mod playable;
 mod preview;
 mod publicdeck;
 mod publiclink;
+mod removal;
+#[cfg(test)]
+mod removal_tests;
 mod respond;
 #[cfg(test)]
 mod role_first_tests;
