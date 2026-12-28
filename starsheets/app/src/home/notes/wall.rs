@@ -2126,7 +2126,7 @@ mod tests {
         h.get_by_label("Notebook").click();
         h.run();
         h.get_by_label("Delete notebook").click();
-        h.run();
+        h.run_steps(3); // "Deleting the notebook…" turns until the answer
         assert_eq!(h.state().todo, vec![Todo::Delete("a1".into())]);
         h.state_mut().todo.clear();
         h.state_mut().reply("delete", 200, &serde_json::json!({ "ok": true, "bin": "k9" }));
@@ -2156,7 +2156,7 @@ mod tests {
             h.get_by_label("Notebook").click();
             h.run();
             h.get_by_label("Delete notebook").click();
-            h.run();
+            h.run_steps(3); // "Deleting the notebook…" turns until the answer
             assert_eq!(h.state().todo, vec![Todo::Delete("a1".into())]);
             h.state_mut().todo.clear();
             // The calls in flight hold this inbox; each answer is tagged with the notebook open when asked.

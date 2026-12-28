@@ -1,5 +1,6 @@
 //! Card 700: "Delete notebook" moves the notebook to the Notes Bin with everything that was typed in it.
 
+use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::state::{Leave, Notes, Response, ShelfRow, Todo};
@@ -76,11 +77,13 @@ fn notes_delete_notebook_takes_no_words_while_it_is_out() {
         let (n, mut s) = mine();
         let mut h = press(n);
         assert!(asked(h.state()), "nothing unsaved: at once");
-        assert!(h.query_by_label("Take a note…").is_none() && h.query_by_label("Notebook").is_none());
+        assert!(h.query_by_label("Notebook").is_none());
+        assert_eq!(h.query_all_by(|n| n.role() == Role::MultilineTextInput).count(), 0, "no box for a new note");
         h.get_by_label_contains("Deleting");
         reply(h.state_mut(), status, serde_json::json!({ "error": "Not allowed." }));
         h.run_steps(3);
-        h.get_by_label("Take a note…");
+        h.get_by_label("Notebook");
+        assert_eq!(h.query_all_by(|n| n.role() == Role::MultilineTextInput).count(), 1);
         assert!(h.state().book.is_some() && !h.state().unsaved_work());
         type_in(h.state_mut(), "a", "typed after");
         settle(h.state_mut(), &mut s);
@@ -103,7 +106,8 @@ fn notes_delete_notebook_is_given_up_when_the_words_cannot_be_saved() {
         n.sends_now(1.5);
         assert!(n.said.take().is_some_and(|w| w.contains("wasn't deleted")));
         h.run_steps(3);
-        h.get_by_label("Take a note…");
+        h.get_by_label("Notebook");
+        assert_eq!(h.query_all_by(|n| n.role() == Role::MultilineTextInput).count(), 1);
         let n = h.state_mut();
         s.says = None;
         n.retry = true;
