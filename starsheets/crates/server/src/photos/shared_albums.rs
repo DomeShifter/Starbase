@@ -8,7 +8,7 @@
 //! and the guest's own Timeline, Places, People and Events never see these pictures.
 //!
 //! A picture shows in a shared album while the album's owner, or the person who added it, may
-//! still see it through their own account (so a picture moved to the Locked folder or the Bin
+//! still open it with their own account (so a picture moved to the Locked folder or the Bin
 //! drops out for everyone at once). Everyone in the album sees it when one of those two may change
 //! it; one they may only view shows to whoever may open it with their own account. Unknown album,
 //! not a member, picture not in the album: all the same 404. Guests never get a picture's folder;
@@ -33,7 +33,7 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use super::albums::{self, Seen, files_of, rows_of, seen};
+use super::albums::{self, Seen, files_of, rows_of};
 use super::routes::{mark_stars, photo_json, stars_of};
 use crate::store::failed_reads;
 use crate::{App, Shared, auth, blocking, error, send_json, sharing};
@@ -123,7 +123,7 @@ impl<'a> Sight<'a> {
         Sight { a, owner: owner.to_string(), viewer: viewer.cloned(), own: None, accs: HashMap::new() }
     }
 
-    /// The picture's path while the album's owner, or whoever added it, still sees it, and whether
+    /// The picture's path while the album's owner, or whoever added it, may still open it, and whether
     /// one of them may pass it on to everyone in the album.
     fn kept(&mut self, al: &Value, file: &str) -> Option<(String, bool)> {
         let mut path = None;
@@ -133,11 +133,11 @@ impl<'a> Sight<'a> {
             // A removed account sees nothing (never the "no sign-in" everything).
             let acc = self.accs.entry(who.clone()).or_insert_with(|| user_named(a, &who).map(|u| sharing::Access::new(&a.store, a.auth, Some(&u))));
             let Some(acc) = acc else { continue };
-            if let Some(s) = seen(a, acc, file) {
+            if let Some(p) = albums::openable(a, acc, file) {
                 if acc.may_pass_on(file) {
-                    return Some((s.1, true));
+                    return Some((p, true));
                 }
-                path = Some(s.1);
+                path = Some(p);
             }
         }
         path.map(|p| (p, false))
@@ -179,15 +179,15 @@ fn put_in_by<'v>(al: &'v Value, owner: &'v str, file: &str) -> &'v str {
 }
 
 /// What to tell someone about the `n` pictures they put in a shared album that show only to people who may
-/// open them anyway. Nobody is told about anybody else's pictures.
-pub(super) fn view_only_words(n: usize) -> Option<String> {
+/// open them anyway. Nobody is told about anybody else's pictures. `added`: they surely put them in themselves;
+/// the owner's own album also holds, as the owner's, what somebody put in whose account is gone.
+pub(super) fn view_only_words(n: usize, added: bool) -> Option<String> {
+    let you = if added { " you added" } else { "" };
     match n {
         0 => None,
-        1 => Some(
-            "In this album, 1 picture you added shows only to people who can already open it: it isn't shared with you as \"Can edit\".".to_string(),
-        ),
+        1 => Some(format!("In this album, 1 picture{you} shows only to people who can already open it: it isn't shared with you as \"Can edit\".")),
         n => Some(format!(
-            "In this album, {n} pictures you added show only to people who can already open them: they aren't shared with you as \"Can edit\"."
+            "In this album, {n} pictures{you} show only to people who can already open them: they aren't shared with you as \"Can edit\"."
         )),
     }
 }
@@ -318,7 +318,7 @@ pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id
         })
         .collect();
     mark_stars(&mut photos, &stars);
-    let note = view_only_words(rows.iter().filter(|r| view_only.contains(&r.0)).count());
+    let note = view_only_words(rows.iter().filter(|r| view_only.contains(&r.0)).count(), !mine);
     send_json(
         &json!({
             "id": al["id"], "owner": members[0]["username"], "name": al["name"], "role": role.name(), "members": members, "link": al["link"].as_bool() == Some(true),
@@ -537,7 +537,9 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                 }
                 all[at]["files"] = json!(files);
                 forget_removed(&mut all[at], &changed);
-                let view_only = view_only_words(changed.iter().filter(|f| is_shared(&all[at]) && !acc.may_pass_on(f)).count());
+                let al = &all[at];
+                let limited = |f: &&String| is_shared(al) && !sight.kept(al, f).is_some_and(|(_, passed_on)| passed_on);
+                let view_only = view_only_words(changed.iter().filter(limited).count(), true);
                 let words: Vec<String> = taken_over.into_iter().chain(view_only).collect();
                 note = (!words.is_empty()).then(|| words.join(" "));
             }
@@ -590,7 +592,7 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         let link_on = !had_link && al["link"].as_bool() == Some(true);
         let (shown, view_only) = counts(a, &owner, &me, al);
         if link_on || members_of(al).iter().any(|(u, _)| !had.iter().any(|(x, _)| x == u)) {
-            note = view_only_words(view_only);
+            note = view_only_words(view_only, me.username != owner);
         }
         let out = json!({"id": al["id"], "name": al["name"], "count": shown, "added": if act == "add" { changed.len() } else { 0 }, "ids": changed,
             "members": al["members"], "show_places": shows(al, "show_places"), "show_names": shows(al, "show_names"), "link": al["link"].as_bool() == Some(true), "skipped": skipped, "note": note});

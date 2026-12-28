@@ -307,8 +307,8 @@ always a Manager and can't be removed or changed.
   `faces/ID?album=OWNER/ID` open a picture to a member only while it is in that album. The pass is
   used nowhere else: Drive lists, search, zip downloads and a guest's own Timeline, Places,
   People and Events never show these pictures.
-- A picture stays in a shared album while its owner or the person who added it can still see
-  it, so a picture moved to the Locked folder or the Bin drops out for everyone. Everyone in the
+- A picture stays in a shared album while its owner or the person who added it may still open
+  it (whichever folders they chose for their own Photos), so a picture moved to the Locked folder or the Bin drops out for everyone. Everyone in the
   album sees it when one of those two can edit it. For a picture in another account's files that means: shared
   with them as "Can edit", by name or link, for the server's owner too. One they can only view shows to the people who
   can open it with their own account, with its place only if they may know that anyway. The album

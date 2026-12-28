@@ -155,11 +155,18 @@ pub(super) fn seen(a: &App, acc: &sharing::Access, id: &str) -> Option<Seen> {
 /// [`seen`] with the file's own check (`safe`) given by the caller: [`seen`] looks at the file,
 /// [`seen_in`] at its folder only, the one Photos rule (card 345) at its folder's listing.
 pub(super) fn seen_if(acc: &sharing::Access, id: &str, safe: impl FnOnce(&str) -> bool, a: &App) -> Option<Seen> {
-    let path = acc.file_paths.get(id)?;
-    if !acc.photo_allowed(&a.store, path) || media_of(path).is_none() || acc.file_role(id) < sharing::Role::View || !safe(path) {
-        return None;
-    }
+    let path = acc.file_paths.get(id).filter(|p| acc.photo_allowed(&a.store, p) && opens(acc, id, p, safe))?;
     Some((id.to_string(), path.clone(), may_know_place(acc, id)))
+}
+
+fn opens(acc: &sharing::Access, id: &str, path: &str, safe: impl FnOnce(&str) -> bool) -> bool {
+    media_of(path).is_some() && acc.file_role(id) >= sharing::Role::View && safe(path)
+}
+
+/// The path of picture `id` while `acc`'s person may open it, also outside the folders they chose for their
+/// own Photos ([`seen`] is what those show): that choice is about their own view, not about their rights.
+pub(super) fn openable(a: &App, acc: &sharing::Access, id: &str) -> Option<String> {
+    acc.file_paths.get(id).filter(|p| opens(acc, id, p, |p| a.store.safe_file(p).is_some())).cloned()
 }
 
 /// Whether `acc`'s person may know where picture `id` was taken.
@@ -448,7 +455,7 @@ async fn open_album(app: &Shared, me: Option<auth::User>, id: String) -> Respons
     };
     let mut photos: Vec<Value> = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
     mark_stars(&mut photos, &stars);
-    let note = super::shared_albums::view_only_words(rows.iter().filter(|r| view_only.contains(&r.0)).count());
+    let note = super::shared_albums::view_only_words(rows.iter().filter(|r| view_only.contains(&r.0)).count(), false);
     send_json(&json!({"id": al["id"], "name": al["name"], "members": al["members"], "photos": photos, "waiting": waiting, "note": note}), 200)
 }
 
@@ -479,7 +486,7 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
                 all[at]["files"] = json!(files);
                 super::shared_albums::forget_removed(&mut all[at], &changed);
                 if super::shared_albums::is_shared(&all[at]) {
-                    note = super::shared_albums::view_only_words(changed.iter().filter(|f| !acc.may_pass_on(f)).count());
+                    note = super::shared_albums::view_only_words(changed.iter().filter(|f| !acc.may_pass_on(f)).count(), true);
                 }
             }
             _ => changed = super::shared_albums::take_out(&mut all[at], &ids, who(&me)),

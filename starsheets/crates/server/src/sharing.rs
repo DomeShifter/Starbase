@@ -1234,7 +1234,8 @@ impl Access {
     /// person like the others here: what is shared with them counts (by name or link, or a server folder
     /// given to them). Folders of no account, a removed one's too, are theirs as everywhere.
     pub fn may_pass_on(&self, file: &str) -> bool {
-        if self.file_role(file) < Role::Edit {
+        // A server folder given as "Can view" is that for the server's owner too.
+        if self.file_role(file) < Role::Edit || self.file_paths.get(file).is_some_and(|p| self.view_only(p)) {
             return false;
         }
         // `others` is filled for the server's owner only.

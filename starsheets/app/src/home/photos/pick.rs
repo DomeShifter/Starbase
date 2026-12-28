@@ -537,7 +537,7 @@ impl PhotoMode {
 
     /// Adds `ids` to album `c`; the server's answer brings the note.
     pub(in crate::home) fn add_to(&mut self, ctx: &egui::Context, store: &Backend, c: &Card, ids: Vec<String>) {
-        let (id, name, asked) = (c.id.clone(), c.name.clone(), ids.len() as u64);
+        let (album, asked) = (c.clone(), ids.len() as u64);
         self.used(store, &c.id);
         let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());
         let act = self.begins();
@@ -546,7 +546,7 @@ impl PhotoMode {
             Method::Post,
             &format!("{}/add", c.api()),
             Some(json!({ "files": ids }).to_string().into_bytes()),
-            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, lost(&a), Box::new(answer(a, id, name, asked))))),
+            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, lost(&a), Box::new(answer(a, album, asked))))),
         );
         self.clear_selection();
     }
@@ -596,7 +596,7 @@ impl PhotoMode {
             Method::Post,
             "api/photos/albums",
             Some(json!({ "name": name, "files": ids }).to_string().into_bytes()),
-            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, lost(&a), Box::new(answer(a, String::new(), String::new(), asked))))),
+            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, lost(&a), Box::new(answer(a, Card::default(), asked))))),
         );
         self.clear_selection();
     }
@@ -630,7 +630,7 @@ impl PhotoMode {
         let text = added_text(&c.name, n, asked);
         self.used(store, &c.id);
         let undo = !ids.is_empty();
-        let steps = if undo { vec![crate::home::undo::Step::AlbumAdd { album: c.id.clone(), ids }] } else { Vec::new() };
+        let steps = if undo { vec![crate::home::undo::Step::AlbumAdd { album: c.key(), ids }] } else { Vec::new() };
         self.out.push(Out::Ended(act, format!("Added to {}", c.name), steps));
         match more {
             Some(m) => self.say_long(ctx, super::share::with_note(&text, &m), Some(c)),
@@ -1171,16 +1171,17 @@ pub(super) fn lost(a: &Result<(u16, Vec<u8>), String>) -> bool {
     a.as_ref().map_or(true, |(s, _)| crate::home::undo::lost(*s))
 }
 
-fn answer(a: Result<(u16, Vec<u8>), String>, id: String, name: String, asked: u64) -> Got {
+/// `c`: the album as it is known here (a new one: nothing yet); its id and name are the answer's.
+fn answer(a: Result<(u16, Vec<u8>), String>, c: Card, asked: u64) -> Got {
     match a {
         Ok((200, b)) => {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
             let n = v["added"].as_u64().or(v["count"].as_u64()).unwrap_or(0);
-            let id = v["id"].as_str().map_or(id, str::to_string);
-            let name = v["name"].as_str().map_or(name, str::to_string);
+            let id = v["id"].as_str().map_or(c.id, str::to_string);
+            let name = v["name"].as_str().map_or(c.name, str::to_string);
             let ids = v["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
             let note = v["note"].as_str().map(str::to_string);
-            Got::Added(Card { id, name, ..Default::default() }, n, asked, ids, note)
+            Got::Added(Card { id, name, ..c }, n, asked, ids, note)
         }
         Ok((s, b)) => {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -1431,18 +1432,18 @@ mod tests {
 
     #[test]
     fn the_server_answer_becomes_the_note() {
-        let ok = |b: Json| answer(Ok((200, b.to_string().into_bytes())), "a1".into(), "Trip".into(), 4);
+        let ok = |b: Json| answer(Ok((200, b.to_string().into_bytes())), Card { id: "a1".into(), name: "Trip".into(), ..Card::default() }, 4);
         // An add: "added" counts only the new ones.
         match ok(json!({"id": "a1", "name": "Trip", "count": 5, "added": 2})) {
             Got::Added(c, n, asked, _, None) => assert_eq!((c.id.as_str(), c.name.as_str(), n, asked), ("a1", "Trip", 2, 4)),
             _ => panic!("not added"),
         }
         // A new album: its count is how many went in.
-        match answer(Ok((200, json!({"id": "b2", "name": "New", "count": 3}).to_string().into_bytes())), String::new(), String::new(), 3) {
+        match answer(Ok((200, json!({"id": "b2", "name": "New", "count": 3}).to_string().into_bytes())), Card::default(), 3) {
             Got::Added(c, n, _, _, None) => assert_eq!((c.id.as_str(), c.name.as_str(), n), ("b2", "New", 3)),
             _ => panic!("not added"),
         }
-        match answer(Ok((400, br#"{"error":"Too many"}"#.to_vec())), String::new(), String::new(), 1) {
+        match answer(Ok((400, br#"{"error":"Too many"}"#.to_vec())), Card::default(), 1) {
             Got::Error(e) => assert_eq!(e, "Too many"),
             _ => panic!("not an error"),
         }
