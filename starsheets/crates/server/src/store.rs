@@ -694,7 +694,7 @@ fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
         }
     }
     // Never a copy across disks here: callers send those to a transfer job ([`crosses`]).
-    let moved = if copy { fs::copy(src, dst).map(|_| ()) } else { fs::rename(src, dst) };
+    let moved = if copy { fs::copy(src, dst).map(|_| ()) } else { rename(src, dst) };
     if let Err(e) = moved {
         if let Some(to) = carried {
             let _ = if copy { fs::remove_file(&to) } else { move_new(&to, side) };
@@ -943,6 +943,9 @@ thread_local! {
     pub(crate) static CRASH_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Tests: pretend every Bin move crosses disks.
     static FORCE_CROSS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: this folder is another mount of the same disk: st_dev is equal, and a rename into it or out of it
+    /// fails with EXDEV.
+    static OWN_MOUNT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     /// Tests: stop right after the Bin record is written, as a crash would.
     static CRASH_AFTER_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests: every account has its server folders granted (no real mounts in a test).
@@ -956,6 +959,7 @@ thread_local! {
 /// Card 275 Photos tests: Moves as transfer jobs (as across disks), paused and waited on.
 #[cfg(test)]
 pub(crate) mod job_test {
+    pub(crate) use super::batch::copies::tests::planted;
     pub(crate) use super::batch::tests::{job_state, slim_job};
     pub(crate) use super::transfer::tests::{
         Knobs, MOVE_KILL_POINTS, move_as_job, move_killed_at, next_job, pause_every, pause_next, progress, resume_job, wait_job, wait_job_copying,
@@ -1025,6 +1029,15 @@ fn same_disk(a: &Path, dir: &Path) -> bool {
     }
 }
 
+/// `fs::rename`; in tests a folder can be a mount of its own ([`OWN_MOUNT`]).
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if OWN_MOUNT.with(|m| m.borrow().as_ref().is_some_and(|m| from.starts_with(m) != to.starts_with(m))) {
+        return Err(io::Error::from_raw_os_error(libc::EXDEV));
+    }
+    fs::rename(from, to)
+}
+
 /// Moving `a` into the folder `dir` can't be one rename: another disk, or another mount of the
 /// same disk (two server folders on one NAS share are separate binds: rename gives EXDEV though
 /// st_dev is equal). Probed with an empty folder renamed across and removed again.
@@ -1038,7 +1051,7 @@ fn crosses(a: &Path, dir: &Path) -> bool {
     if fs::create_dir(&here).is_err() {
         return true;
     }
-    let moved = fs::rename(&here, &there);
+    let moved = rename(&here, &there);
     let _ = fs::remove_dir(if moved.is_ok() { &there } else { &here });
     moved.is_err()
 }
