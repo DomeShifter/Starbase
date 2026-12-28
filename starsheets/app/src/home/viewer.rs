@@ -566,6 +566,8 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     if pm.viewer.is_none() || pm.pics.is_empty() {
         pm.viewer = None;
         pm.editor = None;
+        // The words typed in Info went with the picture they were for.
+        pm.info_edit = None;
         super::video::hide();
         return false;
     }

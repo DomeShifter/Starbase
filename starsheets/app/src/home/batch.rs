@@ -294,7 +294,10 @@ impl Job {
             })
             .collect();
         let failed = v["failed"].as_array().map_or(&[][..], Vec::as_slice);
-        self.again = failed.iter().filter(|f| f["again"] == true).filter_map(key).collect();
+        // Read long after its end, an undo names what failed but no longer what failed only for the moment:
+        // all of it may be asked for again, and the server judges anew.
+        let unmarked = restore && v["summary"] == true;
+        self.again = failed.iter().filter(|f| unmarked || f["again"] == true).filter_map(key).collect();
         let both = |f: &&Json| {
             // Its picture failed too: one line for the two.
             let of = key(f).and_then(|k| self.with.get(&k));

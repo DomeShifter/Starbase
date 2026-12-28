@@ -490,6 +490,19 @@ async fn what_failed_for_the_moment_is_marked_and_goes_back_later() {
     let again: Vec<Value> =
         rows.iter().filter(|r| failed.iter().any(|f| f["again"] == true && f["bin"] == r["bin"] && f["space"] == r["space"])).cloned().collect();
     assert_eq!((failed.len(), again.iter().map(|r| &r["id"]).collect::<Vec<_>>()), (3, vec![&json!(ids[0]), &json!(ids[2])]), "{v}");
+    assert_eq!(v["summary"], Value::Null, "{v}");
+    // Read long after its end, it has no marks left, and says so: what failed is still named, with its reason.
+    let job = v["job"].as_str().unwrap();
+    store::job_test::slim_job(w.store(), job);
+    let late = w.ok("bob", "GET", &format!("/api/files/batch/{job}"), Value::Null).await;
+    assert_eq!((&late["summary"], &late["restored"]), (&json!(true), &json!(1)), "{late}");
+    let plain = |v: &Value| {
+        let mut rows: Vec<String> = v["failed"].as_array().unwrap().iter().map(|f| format!("{} {} {}", f["space"], f["bin"], f["why"])).collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(plain(&late), plain(&v));
+    assert!(late["failed"].as_array().unwrap().iter().all(|f| f["again"].is_null()), "{late}");
     let v = w.put_back("bob", &again).await;
     assert_eq!((&v["restored"], &v["failed"]), (&json!(2), &json!([])), "{v}");
     assert!(ids.iter().all(|id| w.at(id).is_some() && w.put_back_lines(id) == ["bob"]));
@@ -569,7 +582,7 @@ async fn the_person_of_a_job_is_removed() {
     };
     same("removed");
     w.restart();
-    crate::kept_by_name::forget(w.store(), "bob").unwrap();
+    crate::kept_by_name::forget(w.store(), "bob", false).unwrap();
     auth::add(w.store(), "bob", "bob", "bobpassword1").unwrap();
     let v = w.put_back("bob", &rows).await;
     assert_eq!((&v["restored"], v["failed"].as_array().unwrap().len()), (&json!(0), 4), "{v}");
@@ -605,7 +618,7 @@ async fn the_owner_of_the_bin_is_removed() {
         assert_eq!(w.put_back_lines(id), ["bob"], "{place}");
     }
     // Another cem, whose Bin has something of the same name.
-    crate::kept_by_name::forget(w.store(), "cem").unwrap();
+    crate::kept_by_name::forget(w.store(), "cem", false).unwrap();
     auth::add(w.store(), "cem", "cem", "cempassword1").unwrap();
     w.put("cem/Pics/p3.jpg", &picture(95));
     w.scan();

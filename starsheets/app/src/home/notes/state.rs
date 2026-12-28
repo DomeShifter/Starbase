@@ -460,6 +460,14 @@ pub(super) struct Arrived {
     asked: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Deleting {
+    /// For what was typed to be saved: the Bin gets the notebook as the server has it.
+    Waits,
+    /// The server was asked.
+    Asked,
+}
+
 #[derive(Default)]
 pub(in crate::home) struct Notes {
     pub(super) id: String,
@@ -485,6 +493,8 @@ pub(in crate::home) struct Notes {
     pub(super) waits_since: Option<f64>,
     /// When a key was last pressed (seconds).
     pub(super) typed_at: Option<f64>,
+    /// "Delete notebook" was clicked: nothing more can be typed here until the answer (card 700).
+    pub(super) deleting: Option<Deleting>,
     /// A word is being composed in the open note.
     pub(super) composing: bool,
     /// The tab was shown again: read the notebook again. That call is out.
@@ -855,6 +865,9 @@ impl Notes {
                 .map(str::to_string)
                 .unwrap_or_else(|| if no_answer(s) { UNREACHABLE.into() } else { "That didn't work. Nothing has been changed.".into() })
         };
+        if what == "delete" {
+            self.deleting = None;
+        }
         match what {
             "list" => {
                 self.shelf.take_list(status, v);
@@ -967,6 +980,11 @@ impl Notes {
                     // The Bin now holds it: ask for the Bin too, so the Bin view and Undo agree.
                     self.todo.push(Todo::BinList);
                 }
+                _ if no_answer(status) => {
+                    // The server may have done it, or do it still.
+                    self.said = Some(PERHAPS_DELETED.into());
+                    self.todo.extend([Todo::List, Todo::BinList]);
+                }
                 _ => not_done(self, said(v, status)),
             },
             "forever" => {
@@ -1020,6 +1038,11 @@ impl Notes {
 
 /// What a notebook says when the server could not be reached (never "empty").
 pub(super) const UNREACHABLE: &str = "Notes can't be reached right now. Your notebooks are safe.";
+
+pub(super) const NOT_DELETED: &str = "The notebook wasn't deleted: your last changes aren't saved yet.";
+
+/// Card 700: "Delete notebook" got no answer.
+const PERHAPS_DELETED: &str = "Notes can't be reached right now. This notebook may be in the Notebook Bin.";
 
 /// Somebody else saved the notebook since it was opened here.
 pub(super) const CHANGED_ELSEWHERE: &str = "A newer version of this notebook was saved elsewhere. What you typed is still here: copy it first, then reload the page to see the newer version.";
@@ -1153,12 +1176,15 @@ impl Notes {
             self.typed_at = Some(now);
         }
         let composes = ctx.input(|i| {
-            i.events.iter().rev().find_map(|e| match e {
+            let ime = i.events.iter().rev().find_map(|e| match e {
                 egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => Some(!text.is_empty()),
                 #[allow(deprecated, reason = "an older integration may still send it")]
                 egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => Some(false),
                 _ => None,
-            })
+            });
+            // Letters and keys that don't belong to a composing: it ended, also if the browser never said so.
+            let types_on = i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }));
+            ime.or(types_on.then_some(false))
         });
         // Never longer than a field of the open note has the keyboard.
         self.composing = composes.unwrap_or(self.composing && self.editor.as_ref().is_some_and(|e| e.keyboard.is_here()));
@@ -1253,7 +1279,7 @@ impl Notes {
         self.dirty = self.writable && (!same_book(&merged.book, &theirs) || self.ops.iter().any(|o| o.words != Words::Saved));
         self.starts_from(Some(a.bytes), a.version);
         self.book = Some(merged.book);
-        if !self.unsent() {
+        if !self.unsaved() {
             // What failed had arrived after all, or somebody else wrote the same: nothing waits any more.
             self.answered();
             (self.error, self.op_held) = (None, false);
@@ -1389,10 +1415,13 @@ impl Notes {
         opened
     }
 
-    /// Another notebook is about to take this one's place: nothing more can be typed here (card 700).
+    /// Another notebook is about to take this one's place, or it is being deleted: nothing more can be typed here (card 700).
     pub(super) fn opens_another(&self) -> bool {
         self.book.is_some()
-            && ((self.finding && self.want.is_some()) || self.pending_open.is_some() || self.todo.iter().any(|t| matches!(t, Todo::Open(_))))
+            && (self.deleting.is_some()
+                || (self.finding && self.want.is_some())
+                || self.pending_open.is_some()
+                || self.todo.iter().any(|t| matches!(t, Todo::Open(_))))
     }
 
     /// The notebook the list chose, once nothing typed here is unsaved or in flight (the same rule as leaving by the side menu).
@@ -1428,7 +1457,39 @@ impl Notes {
     /// Something here the server hasn't taken yet: typing, or a Bin op queued, out or held for "Try again".
     /// Switching notebook or leaving the app waits for it (or asks), as for unsaved typing.
     pub(super) fn unsent(&self) -> bool {
+        self.unsaved() || self.deleting == Some(Deleting::Waits) || self.todo.iter().any(|t| matches!(t, Todo::Delete(_)))
+    }
+
+    fn unsaved(&self) -> bool {
         self.dirty || self.op_out || !self.ops.is_empty()
+    }
+
+    /// "Delete notebook": what was typed is saved first, so that the Bin has it too (card 700).
+    pub(super) fn delete_book(&mut self) {
+        self.said = None;
+        if self.settle_typed() {
+            self.deleting = Some(Deleting::Waits);
+            self.delete_goes();
+        } else {
+            // Why the words can't go in (a full notebook), and what that means here.
+            self.said = Some(self.said.take().map_or(NOT_DELETED.into(), |why| format!("{why} The notebook wasn't deleted.")));
+        }
+    }
+
+    /// The delete that waits goes once nothing is unsaved. If that can't be saved it is given up: it mustn't happen later,
+    /// when nobody expects it any more.
+    fn delete_goes(&mut self) {
+        if self.deleting != Some(Deleting::Waits) {
+            return;
+        }
+        if !self.unsaved() && !self.pending {
+            self.deleting = Some(Deleting::Asked);
+            self.todo.push(Todo::Delete(self.id.clone()));
+        } else if self.error.is_some() || self.op_held || self.pauses() {
+            // Not for `waiting` alone: that may be about something else, long ago.
+            self.deleting = None;
+            self.said = Some(NOT_DELETED.into());
+        }
     }
 
     /// Leaving the page now would lose something: anything [`Self::unsent`] (a failed or refused save
@@ -1561,6 +1622,7 @@ impl Notes {
     /// What to send this frame (`now`: seconds): a Bin op, or a save of these bytes (then on its way: `pending`).
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(super) fn sends_now(&mut self, now: f64) -> (Option<ItemOp>, Option<Vec<u8>>) {
+        self.delete_goes();
         let retry = self.again_due(now) | std::mem::take(&mut self.retry);
         let (op, save) = self.next_send(retry);
         let bytes = if save { self.begin_save() } else { None };

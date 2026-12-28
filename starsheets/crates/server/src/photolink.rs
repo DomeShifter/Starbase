@@ -101,10 +101,32 @@ pub(crate) fn save_album_lists(store: &Store, lists: AlbumLists) -> std::io::Res
     photos::shared_albums::save_lists(store, lists)
 }
 
-/// After `username`'s account is removed: their own albums go, and nothing in other people's
-/// albums names them.
-pub(crate) fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
-    photos::shared_albums::forget_person(store, username)
+/// What is handed over, or would be: how many albums, and how many pictures that showed in them are left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Handed {
+    pub albums: usize,
+    pub left_out: usize,
+    /// Their list is damaged, so nothing of it came along: what it is called now.
+    pub aside: Option<String>,
+}
+
+impl Handed {
+    /// What the owner has to know about it.
+    pub(crate) fn message(&self) -> Option<String> {
+        let name = self.aside.as_ref()?;
+        Some(format!("Their list of albums is damaged, so no album came along. It is kept in the server's settings folder as {name}."))
+    }
+}
+
+/// After `from`'s account is removed (`users`: everybody else): their albums go to `to`, and nothing in other people's albums
+/// names them.
+pub(crate) fn hand_over_albums(store: &Store, users: &[crate::auth::User], from: &str, to: &str) -> std::io::Result<Handed> {
+    photos::album_handover::hand_over(store, users, from, to)
+}
+
+/// What [`hand_over_albums`] would do now.
+pub(crate) fn albums_preview(store: &Store, from: &str, to: &str) -> std::io::Result<Handed> {
+    photos::album_handover::preview(store, from, to)
 }
 
 /// Where `username`'s own albums are kept.

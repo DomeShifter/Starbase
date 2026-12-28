@@ -251,7 +251,10 @@ impl AltColoursPanel {
                     house::form_style(ui);
                     ui.set_width(PANEL_W);
                     house::label(ui, "Apply to range", "");
-                    let r = ui.add_sized([PANEL_W, house::FIELD_HEIGHT], house::field(&mut self.range_text, house::BODY));
+                    let r = ui.add_sized(
+                        [PANEL_W, house::FIELD_HEIGHT],
+                        house::field(&mut starbase_design::half_written::WindowField(&mut self.range_text), house::BODY),
+                    );
                     if r.lost_focus() || (r.changed() && RangeRef::parse(&crate::refs::plain(&self.range_text)).is_some()) {
                         match RangeRef::parse(&crate::refs::plain(&self.range_text)) {
                             Some(range) => b.range = range,

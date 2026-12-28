@@ -826,7 +826,11 @@ impl PhotoMode {
         let (mut into, mut create) = (None, None);
         house::dialog(ctx, "photos_add_to_album", 360.0, "Add to album", Some(&mut close), |ui| {
             if d.naming {
-                let r = ui.add(house::field(&mut d.text, house::BODY).hint_text("Album name").desired_width(f32::INFINITY));
+                let r = ui.add(
+                    house::field(&mut starbase_design::half_written::WindowField(&mut d.text), house::BODY)
+                        .hint_text("Album name")
+                        .desired_width(f32::INFINITY),
+                );
                 if !d.focused {
                     r.request_focus();
                     d.focused = true;
@@ -847,7 +851,11 @@ impl PhotoMode {
                 return;
             }
             let before = d.search.clone();
-            let r = ui.add(house::field(&mut d.search, house::BODY).hint_text("Search albums").desired_width(f32::INFINITY));
+            let r = ui.add(
+                house::field(&mut starbase_design::half_written::Search(&mut d.search), house::BODY)
+                    .hint_text("Search albums")
+                    .desired_width(f32::INFINITY),
+            );
             if !d.focused {
                 r.request_focus();
                 d.focused = true;

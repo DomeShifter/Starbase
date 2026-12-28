@@ -120,7 +120,11 @@ impl ConnectDialog {
                         RichText::new("The address of your Starbase server, as you open it in the browser.").size(14.0).color(text_dim),
                     ));
                     ui.add_space(6.0);
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.address).hint_text("https://files.example.org").desired_width(f32::INFINITY));
+                    let r = ui.add(
+                        starbase_design::half_written::edit_line(&mut starbase_design::half_written::WindowField(&mut self.address))
+                            .hint_text("https://files.example.org")
+                            .desired_width(f32::INFINITY),
+                    );
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Server address"));
                     // Asked until it has it (the first frames of a new dialog can't take it yet).
                     if self.focus {

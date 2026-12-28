@@ -26,6 +26,8 @@ struct World {
     lose: RefCell<Option<(String, bool)>>,
     /// In this job (its number) Sam's Bin couldn't be looked into for "b".
     away: Cell<usize>,
+    /// That job is read long after its end: its counts and what failed, without marks.
+    late: Cell<bool>,
 }
 
 impl World {
@@ -53,8 +55,13 @@ impl World {
                 None => json!({"id": i["id"], "bin": i["bin"], "space": i["space"], "path": i["original"], "ok": true}),
             })
             .collect();
-        json!({"job": id, "op": op, "state": "done", "total": total, "done": total, "moved": results.len(), "results": results, "failed": failed,
-            "mark": b["mark"]})
+        let mut v = json!({"job": id, "op": op, "state": "done", "total": total, "done": total, "moved": results.len(), "results": results,
+            "failed": failed, "mark": b["mark"]});
+        if self.late.get() && self.away.get() == n {
+            (v["results"], v["summary"]) = (json!([]), json!(true));
+            v["failed"].as_array_mut().unwrap().iter_mut().for_each(|f| drop(f.as_object_mut().unwrap().remove("again")));
+        }
+        v
     }
     fn answer(&self, r: &Req) -> Reply {
         if r.method == Method::Get {
@@ -313,12 +320,13 @@ fn kittest_card586_a_lost_start_is_not_taken_for_another_tabs() {
 
 /// Sam's Bin couldn't be looked into for one of them: the Undo has ended, and that one can still be asked for again,
 /// with the keys or on the bar, until it is back.
-fn undone_again(keys: bool) {
+fn undone_again(keys: bool, late: bool) {
     let mut t = page(&["a", "b", "c"], &["a", "b", "c"]);
     t.bin_all();
     t.hit(YES);
     t.ends();
     t.w.away.set(2);
+    t.w.late.set(late);
     t.hit("job-bar:undo");
     t.ends();
     assert_eq!(t.bar(), ("2 pictures are back".into(), "1 couldn't be put back".into()));
@@ -346,13 +354,19 @@ fn undone_again(keys: bool) {
 
 #[test]
 fn kittest_card586_what_failed_for_the_moment_can_be_undone_again() {
-    undone_again(false);
+    undone_again(false, false);
+}
+
+/// The answer is read only after the server has put the job's details away.
+#[test]
+fn kittest_card586_what_failed_can_be_undone_again_from_a_summary() {
+    undone_again(false, true);
 }
 
 /// (A second page in the same test would start without its fonts.)
 #[test]
 fn kittest_card586_what_failed_for_the_moment_can_be_undone_again_with_the_keys() {
-    undone_again(true);
+    undone_again(true, false);
 }
 
 /// The answer comes when the person has gone to another page: no question opens there, and nothing goes.
