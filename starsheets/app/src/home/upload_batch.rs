@@ -28,7 +28,7 @@ use crate::theme;
 use pause::{Halt, NOT_UNDERSTOOD, said};
 
 const AT_ONCE: usize = 2;
-const TRIES: u32 = 3;
+pub(super) const TRIES: u32 = 3;
 /// One piece of a big file (the server takes up to 200 MB per request; small pieces keep each
 /// write short and a break costs little).
 pub(in crate::home) const CHUNK: usize = 8 * 1024 * 1024;
@@ -146,8 +146,9 @@ pub(in crate::home) struct Item {
     breaks: u32,
     /// How often the server refused it since it last got further.
     refusals: u32,
-    /// The answer to the request that finishes it was lost: it can be on the server already.
-    maybe_there: bool,
+    /// The answer to the request that finishes it was lost: it can be on the server already. The upload
+    /// that request was for ("" for a file sent whole).
+    maybe_there: Option<String>,
     retry_at: f64,
     key: String,
     /// The key sent to the server: `key` + this item's mark ([`server_key_of`]).
@@ -208,7 +209,7 @@ impl Item {
             tries: 0,
             breaks: 0,
             refusals: 0,
-            maybe_there: false,
+            maybe_there: None,
             retry_at: 0.0,
             key: String::new(),
             server_key: String::new(),
@@ -676,7 +677,8 @@ impl UploadBatch {
             Go(Step),
             Restart,
             Error(String),
-            /// The server says no; the third time it stays no.
+            /// No to a piece (the start before it always passes), for this moment, or not in the server's
+            /// words; the third time it stays no.
             Refused(String),
             Fail(String),
         }
@@ -737,7 +739,7 @@ impl UploadBatch {
                 }
             }
             // The server's upload is gone (cleared after 24 h): a fresh one from 0.
-            (Step::Piece(..), Ok((404 | 410, _))) => {
+            (Step::Piece(..), Ok((404 | 410, b))) if pause::own_words(&b) => {
                 u.upload = None;
                 Next::Go(Step::Start)
             }
@@ -746,13 +748,10 @@ impl UploadBatch {
                 u.upload = None;
                 Next::Go(Step::Start)
             }
-            // Not allowed there (any more), or that folder is gone: no later try changes that, so the
-            // server's words show at once instead of "waiting to resume" (card 675).
-            (_, Ok((403, b))) => Next::Fail(said(403, &b)),
-            (Step::Whole | Step::Start, Ok((404, b))) => Next::Fail(said(404, &b)),
-            // No room there: waiting doesn't make any (a big file used to wait to resume).
-            (_, Ok((507, b))) => Next::Fail(said(507, &b)),
-            // 423: another tab sends it; 425 and 429: not now.
+            // Not allowed there (any more), no room: the server's words show at once instead of "waiting to
+            // resume" (card 675). The same for every other last word about a whole file or a start.
+            (_, Ok((c @ (403 | 507), b))) if pause::last_word(c, &b) => Next::Fail(said(c, &b)),
+            (Step::Whole | Step::Start, Ok((c, b))) if pause::last_word(c, &b) => Next::Fail(said(c, &b)),
             (_, Ok((c @ 400..=499, b))) if !matches!(c, 423 | 425 | 429) => Next::Refused(said(c, &b)),
             (_, Ok((c, b))) => Next::Error(said(c, &b)),
             (_, Err(e)) if pause::cut_off(&e) => Next::Fail(e),
@@ -784,8 +783,10 @@ impl UploadBatch {
                     (u.tries, u.breaks, u.refusals) = (0, 0, 0);
                     u.error = None;
                 }
-                // The server named it as unfinished.
-                u.maybe_there &= !matches!(step, Step::Piece(..) | Step::Check(..));
+                // That upload is unfinished. (Another one says nothing: a restarted server begins anew.)
+                if matches!(step, Step::Piece(..) | Step::Check(..)) && u.maybe_there == u.upload {
+                    u.maybe_there = None;
+                }
                 u.sent = off;
                 u.step = step;
                 u.status = Status::Waiting;
