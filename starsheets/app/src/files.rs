@@ -18,6 +18,7 @@ use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
 use starbase_design::saved::{By, LastSave};
+use starbase_design::to_bin::{LIVE_LIMIT_S, Page};
 use starbase_design::ui::not_open::{Act, Why};
 use starbase_design::ui::version_client::{self as vc, Listing};
 use wasm_bindgen::JsCast as _;
@@ -144,6 +145,12 @@ pub struct Files {
     renaming: bool,
     /// File › Details is showing.
     details: bool,
+    /// File › Move to bin (card 679), how far the page is with what was typed, and how often that went into a copy.
+    to_bin: starbase_design::to_bin::ToBin,
+    saves: starbase_design::to_bin::Saves,
+    copies: u32,
+    /// A note or a comment is being written (web.rs says so every frame).
+    pub writing_note: bool,
     /// A big file that arrived and is opened next frame, after "Opening …" has been drawn once:
     /// reading it keeps the page busy for a few seconds (two million cells: about three).
     opening: Option<(Reply, bool)>,
@@ -180,6 +187,11 @@ impl Files {
     /// The open file on the server: (document uid, file id).
     pub fn linked(&self) -> Option<(u64, String)> {
         self.link.as_ref().map(|l| (l.doc, l.id.clone()))
+    }
+
+    /// The file's name on the server.
+    pub fn linked_name(&self) -> Option<&str> {
+        self.link.as_ref().map(|l| l.name.as_str())
     }
 
     /// The version (ETag) of the file as it was opened, for live editing's Hello.
@@ -350,9 +362,13 @@ impl Files {
                     unsaved,
                     self.link.as_ref().is_some_and(|l| app.session.active().is_some_and(|d| d.uid == l.doc)),
                 );
-                crate::liveline::own_line(crate::liveline::cut_on_opening(&app.session), own)
+                crate::liveline::own_line(crate::liveline::cut_on_opening(&app.session, self.linked_name()), own)
             }),
         };
+        let waiting = app.editor.is_some()
+            || self.renaming
+            || app.session.active().is_some_and(|d| app.session.sync_log.as_ref().is_some_and(|steps| steps.iter().any(|s| s.doc == d.uid)));
+        self.saves = crate::liveline::saves(status.as_ref().map(|s| s.state), waiting);
         crate::shell::set_save_status(ctx, status);
         ctx.data_mut(|m| {
             m.insert_temp(egui::Id::unique(crate::shell::LAST_SAVE), last);
@@ -498,15 +514,9 @@ impl Files {
                     app.message = Some(("Move to bin".into(), "This spreadsheet hasn't been saved yet.".into()));
                     return;
                 };
-                // The shared Move to bin (Docs uses it too): to the Bin, then Drive's home.
-                let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
-                starbase_design::drive::move_to_bin_then_go(&format!("{API}/{}", l.id), &page_url(""), move |r| match r {
-                    Ok(()) => set_unsaved_flag(false),
-                    Err(e) => {
-                        inbox.borrow_mut().push(Reply::Failed(e));
-                        ctx.request_repaint();
-                    }
-                });
+                if crate::shell::settle_for_bin(app, self.writing_note) {
+                    self.start_bin(ctx, &l);
+                }
             }
             _ => {}
         }
@@ -552,7 +562,10 @@ impl Files {
                 self.link = Some(link);
             }
             // Someone saved this file elsewhere since we opened it: keep both.
-            Reply::Conflict { doc, sent, folder } => self.save_copy(ctx, doc, sent, folder, false),
+            Reply::Conflict { doc, sent, folder } => {
+                self.copies += 1;
+                self.save_copy(ctx, doc, sent, folder, false);
+            }
             Reply::Failed(e) if e == "please sign in" => {
                 self.save_failed();
                 self.status.clear();
@@ -662,7 +675,7 @@ impl Files {
                         let (saved, by) = last_save(last);
                         self.link = Some(Link { doc, id, name, version, folder, saved, by });
                         self.absent = None;
-                        app.session.read_only = crate::liveline::cut_on_opening(&app.session);
+                        app.session.read_only = crate::liveline::cut_on_opening(&app.session, self.linked_name());
                         self.restore = Some(doc);
                         app.after_engine();
                     }
@@ -918,7 +931,31 @@ impl Files {
         if self.details {
             self.details_ui(app, ui.ctx());
         }
+        self.bin_ui(ui.ctx());
         self.new_popup_ui(ui.ctx());
+    }
+
+    /// Move to bin was chosen for `l`: to_bin.rs in the design crate has the steps, the same as in Docs and Slides.
+    fn start_bin(&mut self, ctx: &egui::Context, l: &Link) {
+        let me = crate::account::me().map(|me| me.username);
+        self.to_bin.begin(ctx, self.bin_page(&l.id), LIVE_LIMIT_S, &l.folder, me.as_deref(), API);
+    }
+
+    fn bin_page<'a>(&self, id: &'a str) -> Page<'a> {
+        Page { id, saves: self.saves, copies: self.copies, refused: crate::arrived::refusals() }
+    }
+
+    /// Every frame: the window over the page while Move to bin runs, and what comes of it.
+    fn bin_ui(&mut self, ctx: &egui::Context) {
+        let page = self.bin_page(self.link.as_ref().map_or("", |l| l.id.as_str()));
+        let bar = ctx.clone();
+        // On the bar, not in a box: the last words can come when the person is typing again.
+        let say = move |words: String| match words.as_str() {
+            starbase_design::drive::SIGN_IN => crate::account::ask_sign_in(),
+            words => starbase_design::to_bin::say(&bar, words),
+        };
+        let draw = |window| crate::house::to_bin(ctx, window);
+        self.to_bin.frame(ctx, page, draw, (API, &page_url("")), say, || set_unsaved_flag(false));
     }
 
     /// The New popup, each frame while it is open. Create opens the blank tab on the click itself

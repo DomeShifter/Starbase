@@ -10,7 +10,7 @@ from starbase_ui import Session
 
 NEEDS = {}
 MENUS = {
-    "File": ["New presentation", "Open", "Share", "Download", "Export…", "Rename", "Version history", "Page setup",
+    "File": ["New presentation", "Open", "Share", "Download", "Export…", "Rename", "Move to bin", "Version history", "Page setup",
              "Slide numbers, date and footer", "Print"],
     "Edit": ["Undo", "Redo", "Cut", "Copy", "Paste", "Paste without formatting", "Select all", "Delete", "Duplicate",
              "Find and replace"],

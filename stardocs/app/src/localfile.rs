@@ -734,8 +734,18 @@ impl Link {
     }
 
     /// File › Move to bin: local files have no Bin (only a Starbase server keeps one).
-    pub fn move_to_bin(&self) {
+    pub fn move_to_bin(&self, _app: &mut WordApp) {
         self.news("Move to bin needs a Starbase server".into());
+    }
+
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn bin_ui(
+        &self,
+        _app: &WordApp,
+        _ctx: &egui::Context,
+        _draw: impl FnOnce(starbase_design::to_bin::Window) -> starbase_design::ui::Confirm,
+    ) -> bool {
+        false
     }
 
     pub fn rename(&self, stem: &str) {

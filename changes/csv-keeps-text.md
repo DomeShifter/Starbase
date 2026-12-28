@@ -6,7 +6,5 @@
 - Sheets: a .csv or .tsv opens with its columns wide enough for what stands in them, so dates and numbers don't show as #######. The file itself is not changed by that.
 - Sheets: a .csv with more rows or columns than a sheet can hold opens to read only and says "View only". Until now the part that did not fit was lost at the next save.
 
-Known limits: numbers with zeros in front (007), zeros at the end (1.50) and very long numbers in a .csv are still shortened when the file is saved. That follows in the next change.
-
 Can now: change a cell in a .csv without its dates being rewritten
 Area: Sheets

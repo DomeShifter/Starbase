@@ -121,11 +121,12 @@ pub fn blank_in(kind: Kind, english: English) -> &'static [u8] {
     }
 }
 
-/// Whether `file` is one of the documents above, byte for byte: made here and not saved since.
-pub fn is_own_document(file: &[u8]) -> bool {
-    [English::British, English::American]
-        .into_iter()
-        .any(|e| file == blank_in(Kind::Document, e) || of(Kind::Document).any(|t| bytes_in(t.key, e) == Some(file)))
+/// Whether `file` is a blank file or a template of ours, byte for byte: made here and not saved since.
+pub fn is_own_file(file: &[u8]) -> bool {
+    [English::British, English::American].into_iter().any(|e| {
+        [Kind::Document, Kind::Spreadsheet, Kind::Presentation].into_iter().any(|kind| file == blank_in(kind, e))
+            || ALL.iter().any(|t| bytes_in(t.key, e) == Some(file))
+    })
 }
 
 /// The template's file (a document's is British; see [`bytes_in`]).

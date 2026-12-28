@@ -41,25 +41,29 @@ pub fn account_page(value: Option<&str>) -> Option<&'static str> {
 }
 
 /// Moves a file to the Bin (`DELETE file_url`, signed in by the page's own cookie), then goes to
-/// `then_url`. `done` hears the answer first: `Ok` just before the page leaves (clear any
-/// "unsaved changes" guard there), `Err` with the reason when the file stayed where it was.
-pub fn move_to_bin_then_go(file_url: &str, then_url: &str, done: impl FnOnce(Result<(), String>) + 'static) {
+/// `then_url`. `done` hears the answer first: `Ok` when it is in the Bin, and then says whether the page
+/// leaves now (clear any "unsaved changes" guard there); `Err` with the reason when the file stayed where it was.
+pub fn move_to_bin_then_go(file_url: &str, then_url: &str, done: impl FnOnce(Result<(), String>) -> bool + 'static) {
     #[cfg(target_arch = "wasm32")]
     {
         let (file_url, then_url) = (file_url.to_string(), then_url.to_string());
         wasm_bindgen_futures::spawn_local(async move {
-            match web::delete(&file_url).await {
+            match web::send("DELETE", &file_url).await {
                 Ok(answer) => {
+                    if !done(Ok(())) {
+                        return;
+                    }
                     #[cfg(feature = "settings")]
                     web::leave(&Binned::from_answer(&file_url, &answer));
                     #[cfg(not(feature = "settings"))]
                     let _ = answer;
-                    done(Ok(()));
                     if let Some(w) = web_sys::window() {
                         let _ = w.location().set_href(&then_url);
                     }
                 }
-                Err(e) => done(Err(e)),
+                Err(e) => {
+                    done(Err(e));
+                }
             }
         });
     }
@@ -69,6 +73,26 @@ pub fn move_to_bin_then_go(file_url: &str, then_url: &str, done: impl FnOnce(Res
         done(Err("Move to bin needs a Starbase server".into()));
     }
 }
+
+/// Reads the file list (`GET list_url`): whoever moves a file to the bin is asked first when they can't take it back
+/// (to_bin.rs). `done` gets nothing when it can't be read.
+pub fn read_list(list_url: &str, done: impl FnOnce(Option<String>) + 'static) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let list_url = list_url.to_string();
+        wasm_bindgen_futures::spawn_local(async move { done(web::send("GET", &list_url).await.ok()) });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = list_url;
+        done(None);
+    }
+}
+
+/// No answer came to the request to move a file to the Bin: whether it is there isn't known.
+pub const NO_ANSWER: &str = "No answer from the server; it may already be in the bin.";
+/// The person isn't signed in (any more).
+pub const SIGN_IN: &str = "please sign in";
 
 /// A file an editor just moved to the bin: what Drive, the page that opens next, needs to say so and to put it
 /// back with one click.
@@ -138,8 +162,8 @@ pub fn go(url: &str) {
 pub fn bin_reason(status: u16, body: &str) -> String {
     let said = body.split("\"error\"").nth(1).and_then(|r| r.split('"').nth(1)).filter(|s| !s.is_empty());
     match (status, said) {
+        (401, _) => SIGN_IN.into(),
         (_, Some(s)) => s.to_string(),
-        (401, _) => "please sign in".into(),
         (403, _) => "you can't move this file".into(),
         (404, _) => "the file isn't there any more".into(),
         _ => format!("error {status}"),
@@ -175,16 +199,16 @@ mod web {
     }
 
     /// The server's answer.
-    pub async fn delete(url: &str) -> Result<String, String> {
+    pub async fn send(method: &str, url: &str) -> Result<String, String> {
         let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
         let w = web_sys::window().ok_or("no window")?;
         let init = web_sys::RequestInit::new();
-        init.set_method("DELETE");
+        init.set_method(method);
         init.set_credentials(web_sys::RequestCredentials::SameOrigin);
         let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(js)?;
         let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req))
             .await
-            .map_err(|_| "the file server can't be reached".to_string())?
+            .map_err(|_| super::NO_ANSWER.to_string())?
             .dyn_into()
             .map_err(js)?;
         let status = resp.status();
@@ -223,6 +247,7 @@ mod tests {
     #[test]
     fn bin_failures_say_why() {
         assert_eq!(bin_reason(409, r#"{"error":"the file is locked"}"#), "the file is locked");
+        assert_eq!(bin_reason(401, r#"{"error":"your session ended"}"#), SIGN_IN, "the apps know it by these words");
         assert_eq!(bin_reason(403, ""), "you can't move this file");
         assert_eq!(bin_reason(500, "oops"), "error 500");
     }
@@ -256,7 +281,10 @@ mod tests {
     fn off_the_browser_the_file_stays() {
         let got = std::rc::Rc::new(std::cell::RefCell::new(None));
         let g = got.clone();
-        move_to_bin_then_go("api/files/x", "../", move |r| *g.borrow_mut() = Some(r));
+        move_to_bin_then_go("api/files/x", "../", move |r| {
+            *g.borrow_mut() = Some(r);
+            false
+        });
         assert!(matches!(&*got.borrow(), Some(Err(_))));
     }
 }
