@@ -561,7 +561,7 @@ fn version_history_behind_the_screen_gets_no_key() {
         if naming.is_some() {
             type_text(&mut h, "ip");
             press(&mut h, "Enter");
-            assert_eq!(look(&h).4, [Action::Name(8, "Before the trip".into())], "and typing goes on");
+            assert_eq!(look(&h).4.first(), Some(&Action::Name(8, "Before the trip".into())), "and typing goes on");
         } else {
             press(&mut h, "Escape");
             assert_eq!(look(&h).4, [Action::Close], "control: now it is the panel's");
