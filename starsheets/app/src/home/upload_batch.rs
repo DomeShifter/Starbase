@@ -258,6 +258,7 @@ pub(in crate::home) struct UploadBatch {
     list_at: Option<f64>,
     link: pause::Link,
     /// The sign-ins (`account::came_back`) already acted on.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "signing in again is the web page's"))]
     came_back: u32,
     /// Uploads (their ids and keys) that ended here: a list made before that may still have them.
     through: Vec<String>,

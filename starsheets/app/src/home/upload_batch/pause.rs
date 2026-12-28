@@ -108,6 +108,7 @@ impl UploadBatch {
     }
 
     /// `times`: how often the page's person came back (`account::came_back`). Then it goes on.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "signing in again is the web page's"))]
     pub fn signed_in(&mut self, times: u32) {
         if std::mem::replace(&mut self.came_back, times) != times && self.link == Link::SignedOut {
             self.link = Link::Up;
