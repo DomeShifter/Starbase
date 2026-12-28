@@ -175,11 +175,15 @@ fn move_all(
     Ok(moves.len())
 }
 
+enum Step {
+    Made(PathBuf),
+    Renamed(PathBuf, PathBuf),
+}
+
 /// What was done on the disk so far, so that it can be undone.
 #[derive(Default)]
 struct Steps {
-    renamed: Vec<(PathBuf, PathBuf)>,
-    made: Vec<PathBuf>,
+    done: Vec<Step>,
     /// Folders with nothing left in them once all is done.
     emptied: Vec<PathBuf>,
     /// Whether the lists of files may say something new.
@@ -202,29 +206,33 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 impl Steps {
     fn make(&mut self, dir: &Path) -> io::Result<()> {
         fs::create_dir(dir).map_err(|e| cant_write(dir, &e))?;
-        self.made.push(dir.to_path_buf());
+        self.done.push(Step::Made(dir.to_path_buf()));
         Ok(())
     }
 
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         rename_new(from, to)?;
-        self.renamed.push((from.to_path_buf(), to.to_path_buf()));
+        self.done.push(Step::Renamed(from.to_path_buf(), to.to_path_buf()));
         Ok(())
     }
 
     /// Everything back, the last step first. One that fails doesn't stop the others.
     fn back(&mut self) -> io::Result<()> {
         let mut first = Ok(());
-        for (from, to) in self.renamed.drain(..).rev() {
+        for step in self.done.drain(..).rev() {
+            let (from, to) = match step {
+                // Only when nothing is in it. Before what was there earlier goes back to its name.
+                Step::Made(dir) => {
+                    let _ = fs::remove_dir(dir);
+                    continue;
+                }
+                Step::Renamed(from, to) => (from, to),
+            };
             let done = twice(|| rename_new(&to, &from));
             if let Err(e) = &done {
                 eprintln!("{} could not go back to {}: {e}", to.display(), from.display());
             }
             first = first.and(done);
-        }
-        for dir in self.made.drain(..).rev() {
-            // Only when nothing is in it.
-            let _ = fs::remove_dir(dir);
         }
         first
     }
