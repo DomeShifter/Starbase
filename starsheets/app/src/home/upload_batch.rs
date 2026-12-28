@@ -676,7 +676,8 @@ impl UploadBatch {
             Go(Step),
             Restart,
             Error(String),
-            /// The server says no; the third time it stays no.
+            /// The server says no to a piece (the start before it always passes), or for this moment; the
+            /// third time it stays no.
             Refused(String),
             Fail(String),
         }
@@ -749,10 +750,11 @@ impl UploadBatch {
             // Not allowed there (any more), or that folder is gone: no later try changes that, so the
             // server's words show at once instead of "waiting to resume" (card 675).
             (_, Ok((403, b))) => Next::Fail(said(403, &b)),
-            (Step::Whole | Step::Start, Ok((404, b))) => Next::Fail(said(404, &b)),
+            // The same for every other no to a whole file or a start (a name that can't be used, say), but
+            // for "not now" (423: another tab sends it; 425, 429) and what depends on the moment.
+            (Step::Whole | Step::Start, Ok((c @ 400..=499, b))) if !matches!(c, 409 | 422 | 423 | 425 | 429) => Next::Fail(said(c, &b)),
             // No room there: waiting doesn't make any (a big file used to wait to resume).
             (_, Ok((507, b))) => Next::Fail(said(507, &b)),
-            // 423: another tab sends it; 425 and 429: not now.
             (_, Ok((c @ 400..=499, b))) if !matches!(c, 423 | 425 | 429) => Next::Refused(said(c, &b)),
             (_, Ok((c, b))) => Next::Error(said(c, &b)),
             (_, Err(e)) if pause::cut_off(&e) => Next::Fail(e),
