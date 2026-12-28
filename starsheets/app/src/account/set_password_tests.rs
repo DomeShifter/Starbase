@@ -286,7 +286,7 @@ fn removing_asks_first_and_escape_keeps_the_person() {
     let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
         |ui, said: &mut Vec<Confirm>| {
             let ctx = ui.ctx().clone();
-            said.push(ask_remove(&ctx, "ben", "Ben", "you"));
+            said.push(ask_remove(&ctx, "ben", "Ben"));
         },
         Vec::new(),
     );
@@ -303,17 +303,12 @@ fn removing_asks_first_and_escape_keeps_the_person() {
 
 #[test]
 fn the_question_names_who_gets_the_files_and_what_is_lost() {
-    let (ada, olga, ben) = (("ada", "Ada", true), ("olga", " ", true), ("ben", "Ben", false));
-    assert_eq!(heir("ada", [ben, ada, olga].into_iter()), "you");
-    assert_eq!(heir("olga", [ben, ada, olga].into_iter()), "Ada", "the first owner, whoever asks");
-    assert_eq!(heir("ada", [olga, ada].into_iter()), "olga", "no name: the username");
-    assert_eq!(heir("ada", [ben].into_iter()), "the owner of this server", "not read yet");
-    let line = what_remove_does("ben", "Ada");
+    let line = what_remove_does("ben");
     assert!(
         line.ends_with("Pictures in their Locked folder stay hidden from everybody, you too: ask them to take out first what should be kept."),
         "{line}"
     );
-    for part in ["files go to Ada", "\u{201c}Removed – ben\u{201d}", "notebooks go to Ada", "albums", "names they gave in Photos", "settings", "bin"]
+    for part in ["files go to you", "\u{201c}Removed – ben\u{201d}", "notebooks go to you", "albums", "names they gave in Photos", "settings", "bin"]
     {
         assert!(line.contains(part), "{part}: {line}");
     }

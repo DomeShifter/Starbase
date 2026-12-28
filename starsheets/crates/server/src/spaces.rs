@@ -14,6 +14,7 @@ use std::io;
 use serde_json::{Map, Value, json};
 
 use crate::auth::User;
+use crate::removal::{self, Ask, Refused};
 use crate::sharing::{self, Item, Role};
 use crate::store::{Store, join, now};
 
@@ -113,30 +114,49 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
 }
 
 /// Removes `username`'s account and puts away what they had ([`retire_to`]). Card 514: every list
-/// it changes is read before the first change, so an unreadable one refuses with nothing changed.
-/// Who they are, whether they are an owner and who gets their things come from that one read of
-/// the accounts; it is never read again.
-pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, String> {
-    let read = |name: &str| store.read_whole(name).map(|(_, map)| map).map_err(|e| e.to_string());
+/// it changes is read before the first change, so an unreadable or damaged one refuses with nothing changed.
+/// Who they are, whether they are an owner and whether `ask.by` still is one come from that one
+/// read of the accounts; it is never read again. Their files and notebooks go to `ask.by`
+/// (card 694); a shared drive with nobody left goes to the first owner, as drives.rs works it out.
+pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Option<String>, Refused> {
+    let no = |why: String| (400, why);
+    // Strict: a damaged list is an error that names it.
+    let read =
+        |name: &str| crate::kept_by_name::whole(store, name).and_then(|_| store.read_whole(name)).map(|(_, map)| map).map_err(|e| no(e.to_string()));
     let all = read("users.json")?;
     for name in ["sharing.json", "index.json", "folders.json", "bin.json", "publiclinks.json", "sessions.json", "devices.json", "locked.json"] {
         read(name)?;
     }
-    let users: Vec<User> = crate::auth::accounts(&all).iter().map(crate::auth::to_user).collect();
-    let owner = users.iter().find(|u| u.owner).map(|u| u.username.as_str()).unwrap_or_default();
-    let them = users.iter().find(|u| u.username == username && !u.owner).ok_or("That person can't be removed.")?;
+    let accounts = crate::auth::accounts(&all);
+    let users: Vec<User> = accounts.iter().map(crate::auth::to_user).collect();
+    let first = users.iter().find(|u| u.owner).map(|u| u.username.as_str()).unwrap_or_default();
+    if !users.iter().any(|u| u.owner && u.username == ask.by) {
+        return Err((403, removal::NOT_OWNER.into()));
+    }
+    let at = users.iter().position(|u| u.username == username && !u.owner).ok_or_else(|| no(removal::CANT.into()))?;
+    if ask.id.is_some_and(|id| id != crate::auth::id_of(&accounts[at])) {
+        return Err((409, removal::SOMEBODY_ELSE.into()));
+    }
+    let them = &users[at];
     let others: Vec<String> = users.iter().map(|u| u.username.clone()).filter(|u| u != username).collect();
     let albums = crate::photolink::album_lists_without(store, &others, username)
-        .map_err(|e| format!("{e} Nothing was changed: the account is still there."))?;
+        .map_err(|e| no(format!("{e} Nothing was changed: the account is still there.")))?;
+    // Which links end is worked out before the first change too; files put in by hand get their ids first.
+    let linked = if ask.end_links {
+        store.synced_index().and_then(|_| crate::publiclink::ids_of_person(store, username)).map_err(|e| no(e.to_string()))?
+    } else {
+        Default::default()
+    };
+    // Whoever gets the files has a folder to put them in.
+    ensure_space(store, ask.by).map_err(|e| no(e.to_string()))?;
     // Shared drives first (card 303 D13): the name is retired before anything else, so a
     // retired.json that can't be written stops the removal with the account still there.
-    crate::drives::retire_name(store, username, owner).map_err(|e| e.to_string())?;
-    // Their notebooks come to the server owner first; if that can't finish, the account stays.
-    // Card 303 1b: a later step that fails says the drive memberships are already gone.
-    let after = |e: String| format!("{e} Their shared drive memberships were already removed.");
-    crate::notes::hand_over(store, username, &them.name, owner).map_err(after)?;
-    let after =
-        |e: String| format!("{e} Their shared drive memberships were already removed, and any notebooks they had are now the server owner's.");
+    crate::drives::retire_name(store, username, first).map_err(|e| no(e.to_string()))?;
+    // Their notebooks come to the owner who removes them first; if that can't finish, the account
+    // stays. Card 303 1b: a later step that fails says the drive memberships are already gone.
+    let after = |e: String| no(format!("{e} Their shared drive memberships were already removed."));
+    crate::notes::hand_over(store, username, &them.name, ask.by).map_err(after)?;
+    let after = |e: String| no(format!("{e} Their shared drive memberships were already removed, and any notebooks they had are now yours."));
     // Card 512: off the shared albums while the account is still there. If that can't be saved the
     // account stays, so removing it can be tried again, and no later account with this name is on them.
     crate::photolink::save_album_lists(store, albums).map_err(|e| {
@@ -144,12 +164,23 @@ pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, S
         after("Not every shared album they are in could be saved, so the account is still there. Try again.".to_string())
     })?;
     let after = |e: String| {
-        format!("{e} Their shared drive and shared album memberships were already removed, and any notebooks they had are now the server owner's.")
+        no(format!("{e} Their shared drive and shared album memberships were already removed, and any notebooks they had are now yours."))
     };
-    crate::auth::remove_from(store, all, username).map_err(after)?;
-    retire_to(store, username, owner).map_err(|e| {
+    // Card 694: the links last, just before the account goes; it stays, so do they.
+    let ended = crate::publiclink::end(store, linked).map_err(|e| after(e.to_string()))?;
+    if let Err(e) = crate::auth::remove_from(store, all, username) {
+        let back = ended.map_or(Ok(()), |before| crate::publiclink::put_back(store, before));
+        return Err(after(match back {
+            Ok(()) => e,
+            Err(why) => {
+                eprintln!("account {username:?} not removed, and its public links can't be put back: {why}");
+                format!("{e} Their public links have ended all the same.")
+            }
+        }));
+    }
+    retire_to(store, username, ask.by).map_err(|e| {
         eprintln!("account {username:?} removed, but not all they had is put away: {e}");
-        "The account is removed, but their files and shares may not all be put away yet.".to_string()
+        no("The account is removed, but their files and shares may not all be put away yet.".to_string())
     })
 }
 
@@ -169,7 +200,7 @@ pub(crate) fn forget_settings(store: &Store, username: &str) -> io::Result<()> {
     crate::kept_by_name::gone(&path)
 }
 
-/// After `username`'s account is removed: their folder goes into the server owner's folder as
+/// After `username`'s account is removed: their folder goes into the folder of `owner` (who removed it) as
 /// "Removed – <username>" (nothing is lost, and the owner decides what to keep), everything
 /// kept under their name goes (kept_by_name.rs). A new account with the same name then
 /// starts empty. Returns where the folder went.
@@ -448,6 +479,13 @@ pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
     crate::drives::retire_name(store, username, &owner)?;
     crate::notes::hand_over(store, username, username, &owner).map_err(io::Error::other)?;
     retire_to(store, username, &owner)
+}
+
+/// [`remove`] as a page from before card 694 asks for it, by the first owner.
+#[cfg(test)]
+pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, String> {
+    let by = sharing::server_owner(store);
+    remove(store, username, &Ask { by: &by, id: None, end_links: false }).map_err(|(_, why)| why)
 }
 
 #[cfg(test)]
