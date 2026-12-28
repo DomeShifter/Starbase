@@ -81,7 +81,7 @@
     #ss_signin .ss_note { font-size: 12px; color: #444746; }
     #ss_signin .ss_error { font-size: 12px; color: #B3261E; }
     #ss_signin .ss_error:empty { display: none; }
-    #ss_signin .ss_link { align-self: flex-start; border: 0; background: none; padding: 0; font: inherit; color: #146C2E; cursor: pointer; }
+    #ss_signin .ss_link { align-self: flex-start; border: 0; background: none; padding: 0; font: inherit; color: #146C2E; cursor: pointer; text-align: left; }
     #ss_signin .ss_actions { display: flex; justify-content: flex-end; margin-top: 16px; }
     #ss_signin .ss_primary { min-width: 88px; height: 36px; padding: 0 24px; border: 0; border-radius: 18px; background: #146C2E;
       color: #fff; font: inherit; cursor: pointer; }
@@ -144,21 +144,21 @@
       <input id="ss_username" name="username" type="text" autocomplete="username" placeholder="Username" autocapitalize="none" spellcheck="false" required>
       <input id="ss_password" name="password" type="password" autocomplete="current-password" placeholder="Password" required>
       <input id="ss_code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code (or backup code)" hidden>
+      <h1 class="ss_waypart">Use a code from the server</h1>
+      <div class="ss_waypart ss_note">On the server, run <code>docker exec starbase starsheets-server way-in</code>. The code it shows works once, for 15 minutes, for an owner's account.</div>
+      <input class="ss_waypart" id="ss_way_code" type="text" autocomplete="off" placeholder="Code" aria-label="Code" autocapitalize="characters" spellcheck="false">
+      <input class="ss_waypart" id="ss_way_password" type="password" autocomplete="new-password" placeholder="New password" aria-label="New password">
+      <h1 class="ss_donepart">You're signed in</h1>
+      <div class="ss_donepart" id="ss_done_link"></div>
+      <div class="ss_donepart ss_note" id="ss_done_ask">Not yours? Remove the link, and that sign-in no longer opens this account.</div>
       <div class="ss_error" id="ss_signin_error"></div>
       <div class="ss_note" id="ss_forgot">Forgotten your password? The person who runs this server can set a new one.</div>
       <button type="button" class="ss_link" id="ss_signup_link">New here? Create an account</button>
       <button type="button" class="ss_link" id="ss_way_link">Run this server and can't get in? Use a code from the server.</button>
       <div class="ss_actions" id="ss_signin_actions"><button type="submit" class="ss_primary" id="ss_signin_go">Sign in</button></div>
-      <h1 class="ss_waypart">Use a code from the server</h1>
-      <div class="ss_waypart ss_note">On the server, run <code>docker exec starbase starsheets-server way-in</code>. The code it shows works once, for 15 minutes, for an owner's account.</div>
-      <input class="ss_waypart" id="ss_way_code" type="text" autocomplete="off" placeholder="Code" aria-label="Code" autocapitalize="characters" spellcheck="false">
-      <input class="ss_waypart" id="ss_way_password" type="password" autocomplete="new-password" placeholder="New password" aria-label="New password">
       <div class="ss_waypart ss_note">This turns two-step sign-in off and signs out your other devices.</div>
       <button type="button" class="ss_waypart ss_link" id="ss_way_back">Back to sign in</button>
       <div class="ss_waypart ss_actions"><button type="submit" class="ss_primary" id="ss_way_go">Sign in</button></div>
-      <h1 class="ss_donepart">You're signed in</h1>
-      <div class="ss_donepart" id="ss_done_link"></div>
-      <div class="ss_donepart ss_note" id="ss_done_ask">Not yours? Remove the link, and that sign-in no longer opens this account.</div>
       <div class="ss_donepart" id="ss_done_note"></div>
       <div class="ss_donepart ss_actions"><button type="button" class="ss_sso" id="ss_done_remove">Remove link</button><button type="button" class="ss_primary" id="ss_done_go">Continue</button></div>
     </form>
