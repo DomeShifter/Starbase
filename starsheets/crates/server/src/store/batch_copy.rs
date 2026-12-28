@@ -292,7 +292,7 @@ impl Store {
 
     /// POST files/batch/<id>/there `{"again": true or false}`: the answer about the pictures that were in
     /// the folder already. Yes: a job of its own copies exactly those. The question is gone after it, and the
-    /// job is seen: a no also says that somebody read what was refused.
+    /// job is seen: a no also says that somebody read what was refused. It is answered once.
     pub(super) fn answer_there(&self, id: &str, mut rec: Value, body: &[u8]) -> R<Reply> {
         let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let again = v["again"].as_bool().ok_or_else(|| Bad::new(400, "send {\"again\": true or false}"))?;
@@ -300,11 +300,13 @@ impl Store {
             return Err(Bad::new(409, "It is still copying."));
         }
         let ids: Vec<String> = rec["there"].as_object().into_iter().flatten().map(|(id, _)| id.clone()).collect();
-        if again && ids.is_empty() {
+        // Also a no: said twice, or after a yes in another tab, nothing was skipped by it.
+        if rec["seen"] == json!(true) || again && ids.is_empty() {
             return Err(Bad::new(409, "That was answered already."));
         }
         // The new job first: a stop in between asks once more, instead of losing the answer.
-        let reply = if again { self.create_copy(s(&rec, "who"), &ids, &rec, true)? } else { Reply::Json(json!({"ok": true}), 200) };
+        let reply =
+            if again { self.create_copy(s(&rec, "who"), &ids, &rec, true)? } else { Reply::Json(json!({"ok": true, "skipped": ids.len()}), 200) };
         answered(&mut rec);
         self.save_batch(id, &rec)?;
         Ok(reply)
@@ -402,27 +404,18 @@ impl Store {
         Ok(())
     }
 
-    /// Where the hidden files of a job into `target` go: as high above it in the space as its disk reaches,
-    /// so that giving a copy its name is a rename, and the folder may move meanwhile.
+    /// Where the hidden files of a job into `target` go: as high above it in the space as a rename from there into
+    /// it works ([`crosses`]: tried, as two mounts of one disk look the same), so that giving a copy its name is
+    /// a rename, and the folder may move meanwhile.
     fn stage_home(&self, target: &str) -> String {
-        let (disk, space) = (self.disk_of(target), space_of(target));
-        let mut home = target;
-        while home != space
-            && let Some((up, _)) = home.rsplit_once('/')
-            && self.disk_of(up) == disk
-        {
-            home = up;
+        let ups = target.match_indices('/').map(|(at, _)| at).filter(|at| *at >= space_of(target).len());
+        for at in ups {
+            let inside = target[at + 1..].split('/').next().unwrap_or_default();
+            if !crosses(&self.full(&join(&target[..at], inside)), &self.full(target)) {
+                return target[..at].to_string();
+            }
         }
-        home.to_string()
-    }
-
-    fn disk_of(&self, folder: &str) -> Option<u64> {
-        use std::os::unix::fs::MetadataExt;
-        #[cfg(test)]
-        if tests::OTHER_DISK.with(|d| d.borrow().as_ref().is_some_and(|d| folder == d || folder.starts_with(&format!("{d}/")))) {
-            return Some(0);
-        }
-        fs::metadata(self.full(folder)).ok().map(|m| m.dev())
+        target.to_string()
     }
 
     /// One chunk of the copy job `id`. Takes the store lock itself, twice, and copies in between.
