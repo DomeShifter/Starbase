@@ -166,9 +166,9 @@ def run(case):
             s.click_text("notes:card:0:forever")
             s.click_text("notes:confirm:ok")
             assert s.wait_for(lambda: held, 10), nt()
-            s.pg.unroute("**/items/n1/bin*")
             for x in held:
                 x.continue_()
+            s.pg.unroute("**/items/n1/bin*")
             s.wait_for(lambda: not nt().get("itemOps"), 15)
             s.pg.wait_for_timeout(1500)
             rec("the colleague's words are still in the Bin", (of(nb, "n1") or {}).get("text") == "six by a colleague", stored(nb))
