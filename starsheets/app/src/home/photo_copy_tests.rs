@@ -184,28 +184,7 @@ impl T {
     /// Selects all and copies them to the folder the window opens in.
     fn copy(&mut self) {
         self.pick_all();
-        // TMP>
-        self.d.home_mut().sel_log = None;
-        let c = crate::house::targets(&self.d.h.ctx).get(COPY).unwrap().clone();
-        let at = egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32);
-        let mut tr = Vec::new();
-        for n in 0..6 {
-            match n {
-                0 => self.d.h.event(egui::Event::PointerMoved(at)),
-                1 | 2 => self.d.h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: n == 1, modifiers: egui::Modifiers::NONE }),
-                _ => {}
-            }
-            self.d.h.step();
-            let ctx = &self.d.h.ctx;
-            tr.push(format!("{n}: window {} asking {} log {:?} layer {:?} now {:?} t {}", self.d.home().copies.chooser.is_some(), self.d.home().copies.asking.is_some(), self.d.home().sel_log.is_some(), ctx.layer_id_at(at), crate::house::targets(ctx).get(COPY).map(|c| c.to_string()), ctx.input(|i| i.time)));
-        }
-        if !self.d.home().copies.window_open() {
-            let all: Vec<String> = crate::house::targets(&self.d.h.ctx).as_object().unwrap().iter().filter(|(k, _)| k.starts_with("cop") || k.contains("sel:") || k.contains("photos:copy")).map(|(k, v)| format!("{k} {v}")).collect();
-            eprintln!("panicked TMP at {at:?} {tr:?} {all:?}");
-        }
-        // <TMP
-        let h = self.d.home();
-        assert!(h.copies.window_open(), "no window: {}", self.state());
+        self.hit(COPY);
         self.press("Copy here");
     }
 
@@ -471,6 +450,9 @@ fn any_order(round: u64) {
         log.push(step);
         match step {
             0 if started < 5 && !t.d.home().copies.window_open() => {
+                // A bar that went away under a click let it through to a picture, which opened.
+                t.d.home_mut().photos.viewer = None;
+                t.d.frames(2);
                 t.w.borrow_mut().there = rnd(3) as usize;
                 started += 1;
                 t.copy();
