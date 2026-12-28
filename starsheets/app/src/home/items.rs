@@ -1857,6 +1857,8 @@ mod card234_steady_grid {
 /// What the selection bar can do (card 250), in its order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SelAct {
+    /// Photos only, for pictures others shared with me (photo_copy.rs).
+    CopyToMine,
     Share,
     Move,
     Download,
@@ -1866,6 +1868,7 @@ pub(super) enum SelAct {
 impl SelAct {
     pub(super) fn name(self) -> &'static str {
         match self {
+            SelAct::CopyToMine => "copy-to-mine",
             SelAct::Share => "share",
             SelAct::Move => "move",
             SelAct::Download => "download",
@@ -1874,6 +1877,7 @@ impl SelAct {
     }
     pub(super) fn label(self) -> &'static str {
         match self {
+            SelAct::CopyToMine => "Copy to my files",
             SelAct::Share => "Share",
             SelAct::Move => "Move",
             SelAct::Download => "Download",
@@ -1882,6 +1886,7 @@ impl SelAct {
     }
     pub(super) fn icon(self) -> &'static str {
         match self {
+            SelAct::CopyToMine => "content_copy",
             SelAct::Share => "share",
             SelAct::Move => "drive_file_move",
             SelAct::Download => "download",
@@ -1924,6 +1929,8 @@ impl Home {
         let Some(first) = items.first().cloned() else { return };
         self.sel_log = Some((act.name().to_string(), items.iter().map(|i| self.label_of(i)).collect()));
         match act {
+            // Never on Drive's own bar.
+            SelAct::CopyToMine => {}
             SelAct::Share => self.open_share(ctx, &first, &self.label_of(&first)),
             SelAct::Move => self.open_move_to(ctx, &first, items, true),
             SelAct::Download => self.download_items(ctx, &items),

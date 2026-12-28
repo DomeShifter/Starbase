@@ -474,6 +474,8 @@ pub(super) enum More {
     RotateLeft,
     RotateRight,
     AddTo,
+    /// Others' picture: a copy into my own files (card 586).
+    CopyToMine,
     Remove,
     OpenWith,
     /// The photo's folder, with the photo selected (card 127 step 3).
@@ -486,7 +488,7 @@ impl More {
         match self {
             More::Slideshow => 0,
             More::RotateLeft | More::RotateRight => 2,
-            More::AddTo | More::Remove | More::OpenWith | More::ShowInFolder => 3,
+            More::AddTo | More::CopyToMine | More::Remove | More::OpenWith | More::ShowInFolder => 3,
         }
     }
 
@@ -497,6 +499,7 @@ impl More {
             More::RotateLeft => "rotate-left",
             More::RotateRight => "rotate-right",
             More::AddTo => "add-to-album",
+            More::CopyToMine => "copy-to-my-files",
             More::Remove => "remove-from-album",
             More::OpenWith => "open-with",
             More::ShowInFolder => "show-in-folder",
@@ -936,6 +939,11 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         let mut rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
         let look_only = pm.drive_view_only();
         rows.retain(|r| !look_only || !matches!(r.0, More::RotateLeft | More::RotateRight));
+        if pm.may(super::photos::Act::CopyToMine) && !pm.shared.look_only.contains(&id) {
+            // First of the last group, after a slideshow and the turns.
+            let at = rows.iter().position(|r| r.0.group() == More::CopyToMine.group()).unwrap_or(rows.len());
+            rows.insert(at, (More::CopyToMine, "content_copy", "Copy to my files\u{2026}", ""));
+        }
         let words = bar.width() >= BAR_WORDS_MIN;
         let keys = bar_keys(guest, !rows.is_empty(), raw_file.is_some(), cfg!(target_arch = "wasm32"));
         let mut keys = keys;
@@ -1099,6 +1107,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     More::RotateLeft => acts.push(Act::RotateLeft),
                     More::RotateRight => acts.push(Act::RotateRight),
                     More::AddTo => acts.push(Act::AddTo),
+                    More::CopyToMine => acts.push(Act::CopyToMine),
                     More::Remove => acts.push(Act::Remove),
                     More::OpenWith => {}
                     More::ShowInFolder => acts.push(Act::ShowInFolder),

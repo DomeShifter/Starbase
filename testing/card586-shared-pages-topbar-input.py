@@ -183,7 +183,7 @@ def main():
         p.mouse.move(800, 700); click(p, "photos:tile:0"); wait(lambda: photos(p).get("viewer"), 10); p.keyboard.press("Escape"); wait(lambda: not photos(p).get("viewer"), 10)
         p.keyboard.press("Control+a")
         sel = wait(lambda: head(p).get("selection"), 10) or {}
-        check(sel.get("count") == len(want) and [a["name"] for a in sel.get("actions") or []] == ["download"], "Ctrl+A ticks them all; Download is all that is offered", sel)
+        check(sel.get("count") == len(want) and [a["name"] for a in sel.get("actions") or []] == ["copy-to-mine", "download"], "Ctrl+A ticks them all; Copy to my files and Download are all that is offered", sel)
         s.shot(f"586-{B}-selected-1280", page=p)
         before = len(asked)
         p.keyboard.press("Delete"); time.sleep(1)

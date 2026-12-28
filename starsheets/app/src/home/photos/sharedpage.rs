@@ -26,7 +26,7 @@ pub(super) const LOOK_ONLY: &str = "These come from a shared album: you can only
 const MISSING: &str = "Some shared pictures may be missing right now.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Page {
+pub(in crate::home) enum Page {
     WithMe,
     Drives,
 }
@@ -69,7 +69,7 @@ impl Page {
 
 /// Where the page is in reading the route.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) enum Load {
+pub(in crate::home) enum Load {
     /// Not asked yet (also: asked again, "Try again" or every time the page is opened).
     #[default]
     Idle,
@@ -80,7 +80,7 @@ pub(super) enum Load {
 
 /// One folder shared with me, or a drive I'm in.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct SharedFolder {
+pub(in crate::home) struct SharedFolder {
     pub path: String,
     pub name: String,
     /// The line under its name: "Sam \u{b7} Can view", "Manager".
@@ -90,7 +90,7 @@ pub(super) struct SharedFolder {
 }
 
 #[derive(Default)]
-pub(super) struct Shared {
+pub(in crate::home) struct Shared {
     pub load: Load,
     pub folders: Vec<SharedFolder>,
     pub albums: Vec<Card>,
@@ -122,7 +122,7 @@ pub(super) fn role_words(role: &str) -> &'static str {
 
 impl PhotoMode {
     /// The shared page that is open.
-    pub(super) fn shared_page(&self) -> Option<Page> {
+    pub(in crate::home) fn shared_page(&self) -> Option<Page> {
         [Page::WithMe, Page::Drives].into_iter().find(|p| p.tab() == self.alb.tab)
     }
 
