@@ -476,8 +476,11 @@ impl DvPanel {
     }
 }
 
+/// Engine commands with their parameters, in the order they run.
+type Commands = Vec<(&'static str, Json)>;
+
 /// What the draft puts on this sheet (or what is missing), and the key that tells one plan from another.
-fn plan(app: &SheetApp, d: &Draft) -> (Result<Vec<(&'static str, Json)>, String>, String) {
+fn plan(app: &SheetApp, d: &Draft) -> (Result<Commands, String>, String) {
     let plan = match crate::refs::other_sheet(&d.range, &active_sheet_name(app)) {
         Some(other) => Err(format!("The range must be on this sheet, not \"{other}\".")),
         None => commands(d),
@@ -657,7 +660,7 @@ fn default_help(d: &Draft) -> String {
 }
 
 /// The commands that put the draft on the sheet, in order.
-fn commands(d: &Draft) -> Result<Vec<(&'static str, Json)>, String> {
+fn commands(d: &Draft) -> Result<Commands, String> {
     // Sheet names and `$` are allowed in the box (`Sheet1!$A$2:A`); the rule goes on this sheet.
     let range = crate::refs::plain(&d.range);
     let tl = top_left(&range).ok_or("Choose the cells the rule applies to (e.g. A1:A10).")?;
