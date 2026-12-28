@@ -186,7 +186,7 @@ pub(crate) struct Away {
     pub notebooks: usize,
     /// How many shared drives were left with nobody: the first owner has those now.
     pub drives_left: usize,
-    pub drives_to: Option<auth::User>,
+    pub drives_to: Option<crate::auth::User>,
 }
 
 /// The folder `from` and its Bin go to `owner`. After an error the folder is where it was, and doing
