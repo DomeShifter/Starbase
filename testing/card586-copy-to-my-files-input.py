@@ -287,6 +287,42 @@ def main():
         p = c.new_page(); s.goto("/?test", page=p)
         check(wait(lambda: ended(p).get("action") == "Choose", 20), "in Drive the bar asks too", copies(p))
         shot("15-drive-light"); click(p, "copied-bar:choose"); wait(lambda: copies(p).get("asking"), 5); shot("16-drive-light-question")
+
+        # 8. The server hears the answer and its word is lost on the way back: the page asks no more. (The real server keeps `there_n`.)
+        def lost(route): route.fetch(); route.fulfill(status=502, content_type="application/json", body='{"error": "no word"}')
+        p.route("**/there", lost); click(p, "copy-there:skip")
+        check(wait(lambda: copies(p).get("asking") is False and not bars(p, "ended"), 15), "a lost Skip: the bar asks no more, and nothing was copied, so it goes", copies(p))
+        check(len([x for x in inside(into) if x.startswith("lake")]) == 5, "nothing was added", inside(into)[:12])
+        p = page(bob); wait(lambda: targets(p).get("photos:tree:row:h:shared")); lake_page(); again(into)
+        p.route("**/there", lost); click(p, "copied-bar:choose"); click(p, "copy-there:again")
+        check(wait(lambda: "lake4 (2).png" in inside(into), 30), "a lost Copy anyway: the server copied them", inside(into)[:12])
+        check(wait(lambda: ended(p).get("title", "").startswith("5 pictures"), 20) and ended(p).get("action") != "Choose", "and the bar says so instead of asking again", copies(p))
+        check(copies(p).get("asking") is False and not [b for b in bars(p, "ended") if "already" in b["detail"]], "no question is left", copies(p))
+        p.unroute("**/there")
+
+        # 9. Two looks. A copy the server lost the thread of (its status as the server gives it, from the server's tests), and × on it.
+        kept = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../starsheets/crates/server/src/testdata/copy-answers.json")))
+        dead = {**kept["status"]["stopped"], "folder": keep, "total": 12, "done": 4, "copied": 4}
+        p = page(bob); cancels = []
+        def say(v): return lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(v))
+        def cancelled(route): cancels.append(route.request.method); say({"ok": True})(route)
+        p.route("**/api/files/batch", say([dead])); p.route("**/api/files/batch/job", say(dead)); p.route("**/api/files/batch/job/cancel", cancelled)
+        p.reload(); wait(lambda: state(p).get("home"))
+        check(wait(lambda: "unless you close this" in ended(p).get("detail", ""), 20), "a stopped copy says what closing does", copies(p))
+        shot("17-stopped"); click(p, "copied-bar:close")
+        check(wait(lambda: cancels == ["POST"] and not bars(p, "ended"), 10), "closing it cancels it", (cancels, copies(p)))
+        p.unroute_all()
+
+        # A long way to a folder: Drive's Move window names the one it is in.
+        deep = who["bob"]
+        for name in ("Family pictures of every summer", "Holidays by the sea and the lake", "Garden through the four seasons"): deep = folder(bob, deep, name)
+        pic(bob, deep, "deep.png")
+        p = bob.new_page(); s.goto("/?test", page=p); wait(lambda: state(p).get("home"))
+        p.evaluate("async () => await starsheets.wait(starsheets.run('home:photos', {on: false}))")
+        p.evaluate("async (f) => await starsheets.wait(starsheets.run('home:folder', {path: f}))", deep); time.sleep(1.5)
+        p.mouse.move(700, 600); p.keyboard.press("Control+a"); time.sleep(0.5)
+        click(p, "drive:head:sel:move"); check(wait(lambda: [k for k in targets(p) if k.startswith("drive:move:")], 10), "Drive's Move window is open", sorted(targets(p))[:40])
+        shot("18-long-way")
     print(f"{len(FAILS)} FAILED" if FAILS else "ALL PASS", flush=True)
     sys.exit(1 if FAILS else 0)
 
