@@ -132,7 +132,7 @@ fn page(ids: &[&str], w: World) -> T {
     s.on(Method::Get, "api/drives", json!({"drives": [], "notices": []}));
     let list: Vec<Json> = ids.iter().map(|i| pic(i)).collect();
     s.on_fn(Method::Get, "api/photos", move |r| {
-        let photos = if r.query("shared").is_some() || r.query("folder").as_deref() == Some("sam/Trip") { list.clone() } else { Vec::new() };
+        let photos = if r.query("shared").is_some() || r.query("folder").as_deref() == Some("sam%2FTrip") { list.clone() } else { Vec::new() };
         Reply::Json(
             200,
             json!({"enabled": true, "role": "view", "photos": photos, "waiting": 0, "reading": false, "incomplete": false, "folders": {"bob": 0},
@@ -423,7 +423,7 @@ fn why_it_stopped_is_read_from_the_servers_words() {
 /// lost: every copy the server knows is on one bar at most, nothing hangs, and none is started twice.
 #[test]
 fn kittest_card586_any_order_ends_with_one_bar_for_each_copy() {
-    std::panic::set_hook(Box::new(|i| eprintln!("TMP {i}\n{}", std::backtrace::Backtrace::force_capture()))); // TMP
+    std::panic::set_hook(Box::new(|i| { let b = std::backtrace::Backtrace::force_capture().to_string(); for l in b.lines().filter(|l| l.contains("starsheets::") || l.contains("egui::") || l.contains("app/src")).take(45) { eprintln!("panicked TMP {l}"); } eprintln!("panicked {i}") })); // TMP
     for round in 0..24_u64 {
         let mut seed = 586 + round;
         let mut rnd = move |n: u64| {
@@ -441,6 +441,7 @@ fn kittest_card586_any_order_ends_with_one_bar_for_each_copy() {
         for _ in 0..40 {
             let step = rnd(9);
             log.push(step);
+            eprintln!("panicked TMP round {round} {log:?}"); // TMP
             match step {
                 0 if started < 5 && !t.d.home().copies.window_open() => {
                     t.w.borrow_mut().there = rnd(3) as usize;
