@@ -2328,6 +2328,7 @@ mod tests {
     }
 
     use super::*;
+    use starbase_design::half_written::half_written;
 
     #[test]
     fn info_sections_in_order_with_exif_and_typed_fields() {
