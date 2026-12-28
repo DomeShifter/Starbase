@@ -296,13 +296,15 @@ def main():
         p = page(bob); wait(lambda: targets(p).get("photos:tree:row:h:shared")); lake_page(); again(into)
         p.route("**/there", lost); click(p, "copied-bar:choose"); click(p, "copy-there:again")
         check(wait(lambda: "lake4 (2).png" in inside(into), 30), "a lost Copy anyway: the server copied them", inside(into)[:12])
-        check(wait(lambda: ended(p).get("title", "").startswith("5 pictures"), 20) and ended(p).get("action") != "Choose", "and the bar says so instead of asking again", copies(p))
+        # The new copy has a bar only if it still ran when the page asked again; the old question is gone either way.
+        time.sleep(8); check(not [b for b in bars(p, "ended") if b["action"] == "Choose"], "and the bar doesn't ask again", copies(p))
         check(copies(p).get("asking") is False and not [b for b in bars(p, "ended") if "already" in b["detail"]], "no question is left", copies(p))
         p.unroute("**/there")
 
-        # 9. Two looks. A copy the server lost the thread of (its status as the server gives it, from the server's tests), and × on it.
-        kept = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../starsheets/crates/server/src/testdata/copy-answers.json")))
-        dead = {**kept["status"]["stopped"], "folder": keep, "total": 12, "done": 4, "copied": 4}
+        # 9. Two looks. A copy the server lost the thread of (pretended: a real job's status with what the server says then), and × on it.
+        real = next(j for j in req(bob, "get", "/api/files/batch").json() if j["op"] == "copy")
+        dead = {**real, "job": "job", "state": "failed", "message": "It stopped, and Starbase couldn't save that.", "can_cancel": True, "to_show": True,
+            "folder": keep, "total": 12, "done": 4, "copied": 4, "there": [], "there_n": 0, "failed": [], "locked_left": 0}
         p = page(bob); cancels = []
         def say(v): return lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(v))
         def cancelled(route): cancels.append(route.request.method); say({"ok": True})(route)
