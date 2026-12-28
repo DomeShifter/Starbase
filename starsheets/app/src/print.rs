@@ -642,18 +642,11 @@ impl Print {
         (self.open, self.coming) = (None, false);
     }
 
-    /// Before the frame: what is typed or pressed while the screen comes is for nothing under it. Letting go of a
-    /// key stays: egui takes its next press for a repeat otherwise.
-    pub(crate) fn keep_from_the_sheet(&self, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
-        use egui::{Event, Key};
-        if self.open.is_some() {
-            // Open would put another file under the screen.
-            events.retain(|e| !matches!(e, Event::Key { key: Key::O, pressed: true, modifiers, .. } if modifiers.command));
-        } else if self.is_asked(ctx) {
-            events.retain(|e| match e {
-                Event::Key { pressed, .. } | Event::PointerButton { pressed, .. } => !pressed,
-                e => !crate::input::is_key(e),
-            });
+    /// Before the frame: Ctrl+O would put another file under the open screen. Every other key is the screen's:
+    /// nothing else is drawn while it is there, and on its way `ask` makes the sheet deaf.
+    pub(crate) fn keep_from_the_sheet(&self, events: &mut Vec<egui::Event>) {
+        if self.is_open() {
+            events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::O, pressed: true, modifiers, .. } if modifiers.command));
         }
     }
 

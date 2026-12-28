@@ -520,6 +520,21 @@ fn a_click_while_the_screen_comes_selects_nothing() {
     }
 }
 
+/// files.rs reads Ctrl+O on every page.
+#[test]
+fn ctrl_o_opens_no_other_file_under_the_screen() {
+    let (mut h, _) = table(3);
+    let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+    let left = |h: &Sheets| {
+        let mut events = vec![key(Key::O), key(Key::P)];
+        h.state().print.keep_from_the_sheet(&mut events);
+        events.len()
+    };
+    assert_eq!(left(&h), 2, "control: on the cells it opens a file");
+    open(&mut h);
+    assert_eq!(left(&h), 1);
+}
+
 fn push_key_and_letters(h: &mut Sheets) {
     super::push(h, Key::Delete, Modifiers::NONE);
     h.input_mut().events.push(Event::Text("x".into()));

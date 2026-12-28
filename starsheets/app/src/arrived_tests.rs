@@ -84,7 +84,7 @@ fn page_sized(w: f32, h: f32) -> Sheets {
             |ui, p: &mut Page| {
                 let ctx = ui.ctx().clone();
                 let mut events = ctx.input_mut(|i| std::mem::take(&mut i.events));
-                p.print.keep_from_the_sheet(&ctx, &mut events);
+                p.print.keep_from_the_sheet(&mut events);
                 ctx.input_mut(|i| i.events = events);
                 let (wait, fonts) = p.waits.clone();
                 wait.tick(&mut p.app, &fonts, &ctx);

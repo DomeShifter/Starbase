@@ -406,7 +406,7 @@ impl eframe::App for WebShell {
         crate::emacs_keys::strip(ctx, raw);
         drop_alt_text(raw);
         starbase_design::copy_out::begin(ctx, &mut raw.events);
-        self.print.keep_from_the_sheet(ctx, &mut raw.events);
+        self.print.keep_from_the_sheet(&mut raw.events);
         self.input.raw_input(raw);
         self.autolink.saw_input(raw);
         crate::textmenu::raw_input(raw);
