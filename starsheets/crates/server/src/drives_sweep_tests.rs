@@ -423,6 +423,10 @@ fn every_body_id_read_is_counted() {
         // name is hidden from the job's result; nothing is opened or allowed by it.
         ("store/batch.rs", 3),
         ("store/batch_move.rs", 3),
+        // 1: card 701, the `["id"]` of an answer the SERVER kept for this same person and request, never a
+        // request body. It only decides whether that answer is still true (the file is there); if not, the
+        // request runs as a new one, with all its checks. Nothing is opened or given out by the id.
+        ("store/once.rs", 1),
         ("store/transfer.rs", 2),
     ];
     let pinned: Vec<(String, usize)> = pinned.iter().map(|(f, n)| (f.to_string(), *n)).collect();
@@ -557,8 +561,10 @@ fn raw_path_of_only_where_allowed() {
     // the room's look for its own file (live_away.rs).
     // publiclink.rs 1 (card 355 S3a, was 2): `live_path` alone, with the id saved in the link entry the
     // token found; nothing in the request names it (publicview_a_token_reaches_only_its_own_file).
+    // store/once.rs 1 (card 701): is the file of the server's own kept answer still there, yes or no; the id is
+    // not from the request, and the place found goes nowhere.
     let allowed: Vec<(String, usize)> =
-        [("imports.rs", 1), ("live.rs", 7), ("live_away.rs", 1), ("preview.rs", 1), ("publiclink.rs", 1), ("sharing.rs", 1)]
+        [("imports.rs", 1), ("live.rs", 7), ("live_away.rs", 1), ("preview.rs", 1), ("publiclink.rs", 1), ("sharing.rs", 1), ("store/once.rs", 1)]
             .iter()
             .map(|(f, n)| (f.to_string(), *n))
             .collect();
