@@ -138,10 +138,9 @@ fn notes_cursor_on_a_new_line_does_not_join_theirs() {
     settle(h.state_mut(), &mut s);
     settle(h.state_mut(), &mut s);
     assert_eq!(s.text("a").as_deref(), Some("eggs!"));
-    h.state_mut().editor.as_mut().unwrap().text.push('\n');
+    h.key_press(Key::Enter);
     h.run_steps(1);
-    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
-    h.run_steps(1);
+    assert_eq!(as_put(h.state()), ["eggs!\n"]);
     s.other(|b| put(b, &["eggs!\nmilk"]));
     look(h.state_mut(), &s);
     write(&mut h, "XY");
