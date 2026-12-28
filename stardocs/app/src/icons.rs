@@ -112,6 +112,7 @@ pub(crate) static ICONS: &[(&str, &[u8])] = icons!(
 static MENU_ICONS: &[(&str, &str)] = &[
     // File
     ("New document", "note_add"),
+    ("Document details", "info"),
     ("Open", "folder_open"),
     ("Download", "download"),
     ("Rename", "drive_file_rename_outline"),

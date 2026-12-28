@@ -577,6 +577,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Sub("Image", IMAGE),
             Cmd("Borders and shading", "stardocs.borders", NO, ""),
             Cmd("Page border", "stardocs.pageBorder", NO, ""),
+            Sep,
             Cmd(menus::CLEAR_FORMATTING.name, "format.clear", NO, menus::CLEAR_FORMATTING.keys),
         ],
     ),

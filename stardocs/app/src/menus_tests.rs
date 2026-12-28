@@ -79,6 +79,8 @@ fn docs_own_rows_stand_in_their_places() {
     assert_eq!(names("Insert")[..11], [
         "Image", "Table", "Chart", "Drawing", "Emoji", "Date", "|", "Link", "Comment", "Special characters", "|",
     ]);
+    let format = names("Format");
+    assert_eq!(format[format.len() - 3..], ["Page border", "|", "Clear formatting"]);
 }
 
 #[test]
