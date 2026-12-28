@@ -308,8 +308,13 @@ fn the_question_names_who_gets_the_files_and_what_is_lost() {
         line.ends_with("Pictures in their Locked folder stay hidden from everybody, you too: ask them to take out first what should be kept."),
         "{line}"
     );
-    for part in ["files go to you", "\u{201c}Removed – ben\u{201d}", "notebooks go to you", "albums", "names they gave in Photos", "settings", "bin"]
-    {
+    for part in [
+        "files go to you",
+        "\u{201c}Removed – ben\u{201d}",
+        "Their notebooks, their albums and what is in their Bin go to you",
+        "may drop out of those albums",
+        "names they gave in Photos and their settings can't",
+    ] {
         assert!(line.contains(part), "{part}: {line}");
     }
 }

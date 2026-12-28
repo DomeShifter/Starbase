@@ -30,6 +30,7 @@
 
 #[cfg(test)]
 pub(crate) mod access_people_tests;
+pub(crate) mod album_handover;
 pub mod albums;
 pub mod best_copy;
 #[cfg(test)]

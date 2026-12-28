@@ -14,7 +14,7 @@ use gridcraft_engine::{KeptComments, Session, SyncStep};
 use serde_json::Value as Json;
 
 use crate::taken::Done;
-use crate::{Change, ToServer};
+use crate::{Change, ToServer, Undid};
 
 #[cfg(test)]
 #[path = "queue_tests.rs"]
@@ -90,7 +90,7 @@ pub struct Heard {
     /// For the cell being typed in, as `Refusal::draft`, after either of the first two.
     pub draft: Option<bool>,
     /// The rows, columns and cells someone else's change put in, took out or moved: the sheet's
-    /// name and the edit. Empty doesn't mean that nothing moved: a sort, for one, isn't listed.
+    /// name and the edit (`apply_noting`), or what the server says that an undo did.
     pub edits: Vec<(String, Edit)>,
     /// The server's change came in while one of this tab's own that `could_move` cells still waits:
     /// `edits` count the server's rows, not the ones on screen.
@@ -99,6 +99,10 @@ pub struct Heard {
     /// what waited here: a value of this tab's that is not in the file after all is no change by
     /// somebody else. None before there was one, or when a change that `could_move` cells waited.
     pub server: Option<(Arc<Workbook>, Arc<Workbook>)>,
+    /// The answer to this tab's own undo or redo: nobody else did anything.
+    pub own_undo: bool,
+    /// An undo or redo after which every cell is where it was, as the server says.
+    pub stays: bool,
     /// Deletes of ours that are in the file now, but left notes or comments that others changed.
     pub kept: Vec<KeptComments>,
 }
@@ -109,11 +113,16 @@ pub const CHECK_LAST: &str = "Please check your last changes";
 impl Heard {
     /// Does someone else's change, and notes its `edits`.
     fn apply(&mut self, s: &mut Session, change: &Change) -> Result<(), String> {
-        let log = |s: &mut Session, to| s.active_mut().and_then(|d| std::mem::replace(&mut d.edits, to));
-        let before = log(s, Some(Vec::new()));
-        let done = crate::apply(s, change);
-        self.edits = log(s, before).unwrap_or_default();
+        let (done, edits) = crate::apply_noting(s, change);
+        self.edits = edits;
         done
+    }
+
+    /// After `Queue::applied`, with what the server said of an undo or redo (`ToClient::Applied`); `you`:
+    /// this tab's connection. The finished state it came as tells nothing of this.
+    pub fn undid(self, undo: Option<&Undid>, you: &str) -> Heard {
+        let Some(undo) = undo else { return self };
+        Heard { own_undo: undo.by == you, stays: !undo.moves, edits: undo.edits(), ..self }
     }
 
     /// The box after `welcome` (title, text), None when nothing is said. `closed`: the cell being
@@ -471,6 +480,7 @@ impl Queue {
     /// meant for that one, and would reach the step before.
     pub fn welcome(&mut self, s: &mut Session, seq: u64, wb: Arc<Workbook>, done: &Done) -> Heard {
         self.welcomed = true;
+        let view = View::of(s);
         let mut unsent: Vec<u64> = self.pending.iter().filter(|p| !p.sent).map(|p| p.cseq).collect();
         unsent.extend(self.asked.iter().filter(|a| !a.sent).map(|a| a.cseq));
         unsent.sort_unstable();
@@ -531,6 +541,7 @@ impl Queue {
         let from = lost.iter().find(|(p, why)| !typing(p) || why.is_some()).map(|(p, _)| p.cseq);
         let moved = lost.iter().any(|(p, _)| crate::could_move(&p.change));
         let (mut heard, given_up, moved) = self.rebuild_without(s, None, from.map(|n| (n, moved)));
+        view.back(s);
         let unsure: Vec<&Pending> = lost.iter().filter(|(p, why)| why.is_none() && !crate::is_recalculation(&p.id)).map(|(p, _)| p).collect();
         if !unsure.is_empty() {
             heard.unsure = Some(format!("{}{}", unsure_text(&unsure), given_up_text(&given_up.iter().collect::<Vec<_>>())));
@@ -567,6 +578,13 @@ impl Queue {
 
     /// The server applied a change: from this tab (`mine`, with its `cseq`) or someone else's.
     pub fn applied(&mut self, s: &mut Session, seq: u64, mine: bool, cseq: u64, change: &Change) -> Heard {
+        let view = View::of(s);
+        let heard = self.took(s, seq, mine, cseq, change);
+        view.back(s);
+        heard
+    }
+
+    fn took(&mut self, s: &mut Session, seq: u64, mine: bool, cseq: u64, change: &Change) -> Heard {
         self.seq = seq;
         // Ours, unless it was given up here with a refused one and the server took it after all:
         // then it comes as news, like someone else's.
@@ -659,6 +677,7 @@ impl Queue {
         let Some(confirmed) = self.confirmed.clone() else { return (heard, Vec::new(), moved) };
         let mut given_up = Vec::new();
         heard.rebuilt = true;
+        let view = View::of(s);
         crate::restore_workbook(s, &confirmed);
         for c in std::mem::take(&mut self.acked) {
             let _ = crate::apply(s, &c);
@@ -708,8 +727,28 @@ impl Queue {
             kept.push_back(p);
         }
         self.pending = kept;
+        view.back(s);
         heard.own_waits = remote.is_some() && self.pending.iter().any(|p| crate::could_move(&p.change));
         (heard, given_up, moved)
+    }
+}
+
+/// The sheet in view: a new one of this tab's own is not in the server's copy, and comes back on top
+/// of it. The workbook that was on screen says again which sheet was in view: somebody else's change is
+/// done on their sheet, and a workbook that is shared remembers that.
+struct View(Option<(Arc<Workbook>, usize)>);
+
+impl View {
+    fn of(s: &Session) -> View {
+        View(s.active().map(|d| (d.wb.clone(), d.wb.active_sheet())))
+    }
+
+    fn back(self, s: &Session) {
+        let Some((d, (shown, view))) = s.active().zip(self.0) else { return };
+        shown.set_active_sheet(view);
+        if let Some(i) = crate::same_sheet(&shown, view, &d.wb) {
+            d.wb.set_active_sheet(i);
+        }
     }
 }
 

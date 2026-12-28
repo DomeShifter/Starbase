@@ -70,9 +70,14 @@ async fn the_arms_read_and_write_what_they_did() {
     let list = send(&app, &ip, "GET", "/api/users", &boss, &[], vec![]).await;
     let row = list.json.as_array().unwrap().iter().find(|u| u["username"] == "s336pann").expect("listed").clone();
     assert_eq!(row["password"], json!(true), "the owner sees whether a password is set: {row:?}");
+    let shown = send(&app, &ip, "GET", "/api/users/removal?username=s336pann", &boss, &[], vec![]).await;
+    assert!(row["id"].as_str().is_some_and(|id| !id.is_empty()) && row["id"] == shown.json["id"], "which account it is: {row:?}");
     let seen = send(&app, &ip, "GET", "/api/users", &sam, &[], vec![]).await;
     let row = seen.json.as_array().unwrap().iter().find(|u| u["username"] == "s336pann").expect("listed").clone();
-    assert!(row.get("password").is_none() && row.get("two_step").is_none(), "another person does not see sign-in fields: {row:?}");
+    assert!(
+        row.get("password").is_none() && row.get("two_step").is_none() && row.get("id").is_none(),
+        "another person does not see sign-in fields: {row:?}"
+    );
     let reset = post(&app, &ip, "/api/users/password", &boss, json!({"username": "s336pann", "password": "s336pnewpassword"})).await;
     assert_eq!(reset.status, 200, "{:?}", reset.json);
     let login = post(&app, &ip, "/api/login", "", json!({"username": "s336pann", "password": "s336pnewpassword"})).await;

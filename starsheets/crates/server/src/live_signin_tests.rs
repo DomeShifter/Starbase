@@ -154,7 +154,7 @@ async fn takes_in(p: &mut Page, wait: Duration) -> bool {
         }
         match p.hear().await {
             None => return hang_up(p),
-            Some(ToClient::Applied { seq, client, cseq, change }) => {
+            Some(ToClient::Applied { seq, client, cseq, change, .. }) => {
                 let mine = client == p.you;
                 p.q.applied(&mut p.s, seq, mine, cseq, &change);
             }

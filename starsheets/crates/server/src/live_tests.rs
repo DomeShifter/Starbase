@@ -193,7 +193,7 @@ pub(crate) fn take_applied(t: &mut Tab) -> (String, u64) {
         m = next(t);
     }
     match m {
-        ToClient::Applied { seq, client, cseq, change } => {
+        ToClient::Applied { seq, client, cseq, change, .. } => {
             if client != t.name {
                 sync::apply(&mut t.session, &change).unwrap();
             }
