@@ -200,7 +200,7 @@ impl T {
             tr.push(format!("{n}: window {} asking {} log {:?} layer {:?} now {:?} t {}", self.d.home().copies.chooser.is_some(), self.d.home().copies.asking.is_some(), self.d.home().sel_log.is_some(), ctx.layer_id_at(at), crate::house::targets(ctx).get(COPY).map(|c| c.to_string()), ctx.input(|i| i.time)));
         }
         if !self.d.home().copies.window_open() {
-            let all: Vec<String> = crate::house::targets(&self.d.h.ctx).iter().filter(|(k, _)| k.starts_with("cop") || k.contains("sel:") || k.contains("photos:copy")).map(|(k, v)| format!("{k} {v}")).collect();
+            let all: Vec<String> = crate::house::targets(&self.d.h.ctx).as_object().unwrap().iter().filter(|(k, _)| k.starts_with("cop") || k.contains("sel:") || k.contains("photos:copy")).map(|(k, v)| format!("{k} {v}")).collect();
             eprintln!("panicked TMP at {at:?} {tr:#?} {all:?}");
         }
         // <TMP
