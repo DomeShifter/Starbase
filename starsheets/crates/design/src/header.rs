@@ -839,7 +839,7 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         ui.data_mut(|d| {
             d.remove_temp::<bool>(egui::Id::unique(NAME_PICKED_KEY));
             d.remove_temp::<String>(egui::Id::unique(NAME_FROM_KEY));
-            d.remove_temp::<egui::Id>(egui::Id::unique(NAME_UNDER_KEY));
+            d.remove_temp::<Option<egui::Id>>(egui::Id::unique(NAME_UNDER_KEY));
         });
         return None;
     };
@@ -848,7 +848,7 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
     let from = ui.data_mut(|d| d.get_temp_mut_or_insert_with(egui::Id::unique(NAME_FROM_KEY), || text.clone()).clone());
     let covered = crate::ui::is_covered(ui);
     // Before the box is drawn: a letter typed in this very frame is for the name.
-    if !covered && let Some(id) = ui.data_mut(|d| d.remove_temp::<egui::Id>(egui::Id::unique(NAME_UNDER_KEY))) {
+    if !covered && let Some(id) = ui.data_mut(|d| d.remove_temp::<Option<egui::Id>>(egui::Id::unique(NAME_UNDER_KEY))).flatten() {
         ui.memory_mut(|m| m.request_focus(id));
     }
     // The box hugs the name (it grows as you type): 6 px margins, a 2 px accent outline.
@@ -892,7 +892,7 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         r.request_focus();
     }
     if covered {
-        ui.data_mut(|d| d.insert_temp(egui::Id::unique(NAME_UNDER_KEY), r.id));
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(NAME_UNDER_KEY), Some(r.id)));
         // Nothing says when the window above closes.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
