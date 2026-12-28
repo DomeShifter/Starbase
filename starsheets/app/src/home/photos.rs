@@ -398,8 +398,8 @@ pub(super) enum Got {
     /// and the accounts on this server.
     AlbumMembers(u64, Json),
     AlbumUsers(u64, Json),
-    /// The album's sharing was saved (which opening of the window).
-    AlbumShared(u64),
+    /// The album's sharing was saved (which opening of the window, the server's answer).
+    AlbumShared(u64, Json),
     /// A request of the album's Share window failed: which opening of it, and why.
     AlbumShareFailed(u64, String),
     /// The album made to share several pictures (card 127 step 10).
@@ -428,8 +428,9 @@ pub(super) enum Got {
     Alike(String, Json),
     Merged(Json, String, String),
     Unmerged(String),
-    /// Pictures went into an album (pick.rs): the album, how many were new, how many were asked.
-    Added(albums::Card, u64, u64, Vec<String>),
+    /// Pictures went into an album (pick.rs): the album, how many were new, how many were asked, the new
+    /// ones, and what the server says about them.
+    Added(albums::Card, u64, u64, Vec<String>, Option<String>),
     /// The answer to adding (an `Added` or an `Error`), with the action's number (pick.rs `begins`) and
     /// whether the answer was lost.
     AddEnded(u64, bool, Box<Got>),
@@ -1317,8 +1318,8 @@ impl PhotoMode {
                         self.error = Some(e);
                     }
                 }
-                Got::AlbumShared(opening) => {
-                    self.alb.share.saved(ctx, opening);
+                Got::AlbumShared(opening, v) => {
+                    self.alb.share.saved(ctx, opening, &v);
                     self.alb.changed(ctx, store, &self.library_inbox);
                 }
                 Got::ShareNew(v) => self.share_new(ctx, store, &v),
@@ -1353,7 +1354,7 @@ impl PhotoMode {
                 Got::Merged(v, words, name) => self.merged(ctx, store, &v, words, name),
                 Got::Unmerged(words) => self.unmerged(ctx, store, &words),
                 Got::AddEnded(act, gone, inner) => match *inner {
-                    Got::Added(c, n, asked, ids) => self.added(ctx, store, act, c, n, asked, ids),
+                    Got::Added(c, n, asked, ids, note) => self.added(ctx, store, act, c, n, asked, ids, note),
                     other => {
                         if gone {
                             self.out.push(Out::Lost(act, "in the album"));

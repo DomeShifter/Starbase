@@ -262,6 +262,9 @@ fn retry_pause(fails: u32) -> f64 {
     (3.0 * f64::from(1u32 << fails.min(5))).min(60.0)
 }
 
+/// How much longer (seconds) a note stays that also tells what the server said about the pictures.
+const LONG_NOTE: f64 = 8.0;
+
 /// The note at the bottom; `album` gives it an "Open album" button.
 #[derive(Clone, Debug)]
 pub(in crate::home) struct Note {
@@ -270,6 +273,14 @@ pub(in crate::home) struct Note {
     /// Shows an Undo button, for this action ([`PhotoMode::new_act`]).
     pub undo: Option<u64>,
     until: f64,
+}
+
+#[cfg(test)]
+impl Note {
+    /// How long (seconds) it still shows.
+    pub fn left(&self, ctx: &egui::Context) -> f64 {
+        self.until - ctx.input(|i| i.time)
+    }
 }
 
 #[derive(Default)]
@@ -592,8 +603,21 @@ impl PhotoMode {
 
     /// The server added pictures to an album (action `act`): the note, and the album list again.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn added(&mut self, ctx: &egui::Context, store: &Backend, act: u64, c: Card, n: u64, asked: u64, ids: Vec<String>) {
-        let text = added_text(&c.name, n, asked);
+    pub(super) fn added(
+        &mut self,
+        ctx: &egui::Context,
+        store: &Backend,
+        act: u64,
+        c: Card,
+        n: u64,
+        asked: u64,
+        ids: Vec<String>,
+        more: Option<String>,
+    ) {
+        let mut text = added_text(&c.name, n, asked);
+        if let Some(m) = &more {
+            text = super::share::with_note(&text, m);
+        }
         self.used(store, &c.id);
         let undo = !ids.is_empty();
         let steps = if undo { vec![crate::home::undo::Step::AlbumAdd { album: c.id.clone(), ids }] } else { Vec::new() };
@@ -601,6 +625,9 @@ impl PhotoMode {
         self.say(ctx, text, Some(c));
         if let Some(note) = &mut self.pick.note {
             note.undo = undo.then_some(act);
+            if more.is_some() {
+                note.until += LONG_NOTE;
+            }
         }
         self.alb.changed(ctx, store, &self.library_inbox);
     }
@@ -1142,7 +1169,8 @@ fn answer(a: Result<(u16, Vec<u8>), String>, id: String, name: String, asked: u6
             let id = v["id"].as_str().map_or(id, str::to_string);
             let name = v["name"].as_str().map_or(name, str::to_string);
             let ids = v["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
-            Got::Added(Card { id, name, ..Default::default() }, n, asked, ids)
+            let note = v["note"].as_str().map(str::to_string);
+            Got::Added(Card { id, name, ..Default::default() }, n, asked, ids, note)
         }
         Ok((s, b)) => {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -1396,12 +1424,12 @@ mod tests {
         let ok = |b: Json| answer(Ok((200, b.to_string().into_bytes())), "a1".into(), "Trip".into(), 4);
         // An add: "added" counts only the new ones.
         match ok(json!({"id": "a1", "name": "Trip", "count": 5, "added": 2})) {
-            Got::Added(c, n, asked, _) => assert_eq!((c.id.as_str(), c.name.as_str(), n, asked), ("a1", "Trip", 2, 4)),
+            Got::Added(c, n, asked, _, None) => assert_eq!((c.id.as_str(), c.name.as_str(), n, asked), ("a1", "Trip", 2, 4)),
             _ => panic!("not added"),
         }
         // A new album: its count is how many went in.
         match answer(Ok((200, json!({"id": "b2", "name": "New", "count": 3}).to_string().into_bytes())), String::new(), String::new(), 3) {
-            Got::Added(c, n, _, _) => assert_eq!((c.id.as_str(), c.name.as_str(), n), ("b2", "New", 3)),
+            Got::Added(c, n, _, _, None) => assert_eq!((c.id.as_str(), c.name.as_str(), n), ("b2", "New", 3)),
             _ => panic!("not added"),
         }
         match answer(Ok((400, br#"{"error":"Too many"}"#.to_vec())), String::new(), String::new(), 1) {

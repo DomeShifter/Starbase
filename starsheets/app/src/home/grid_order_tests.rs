@@ -871,6 +871,26 @@ fn kittest_card539_photos_undo_of_add_to_album_waits_for_the_albums_answer() {
     early("api/photos/albums/*", json!({"added": 2, "ids": ["p2", "p3"]}), add, 1, |r| r.path() == "api/photos/albums/a1/remove");
 }
 
+/// What the server says about the added pictures stands in the note, which then stays longer.
+#[test]
+fn kittest_photos_adding_to_an_album_shows_what_the_server_says_about_the_pictures() {
+    let said = |note: serde_json::Value| {
+        let mut t = grid(Tab::Favourites);
+        t.d.server.on(Method::Post, "api/photos/albums/*", json!({"id": "a1", "name": "Trip", "added": 1, "ids": ["p2"], "note": note}));
+        let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+        let album = super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), ..Default::default() };
+        t.d.home_mut().photos.add_to(&ctx, &store, &album, vec!["p2".into()]);
+        t.d.frames(4);
+        let n = t.d.home().photos.pick.note.clone().expect("a note");
+        assert!(n.undo.is_some());
+        (n.text.clone(), n.left(&ctx))
+    };
+    let (plain, short) = said(json!(null));
+    let (told, long) = said(json!("Only some people see it."));
+    assert_eq!((plain.as_str(), told.as_str()), ("Added 1 to Trip", "Added 1 to Trip. Only some people see it."));
+    assert!(long > short + 6.0, "{short} and {long}");
+}
+
 /// The note of an earlier action must not stand there with its Undo while a delete is on its way.
 #[test]
 fn kittest_card539_photos_a_delete_takes_the_older_note_away() {

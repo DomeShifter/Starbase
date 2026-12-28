@@ -421,19 +421,22 @@ async fn create(app: &Shared, me: Option<auth::User>, b: Value) -> Response<Body
 
 async fn open_album(app: &Shared, me: Option<auth::User>, id: String) -> Response<Body> {
     let stars = stars_of(app, me.as_ref()).await;
-    let got = blocking(app, move |a| -> Result<(Value, Vec<Seen>), Response<Body>> {
+    let got = blocking(app, move |a| -> Result<(Value, Vec<Seen>, HashSet<String>), Response<Body>> {
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let al = load(a, &me).into_iter().find(|al| al["id"] == id.as_str()).ok_or_else(|| error(404, "no such album"))?;
-        let vis = files_of(&al).iter().filter_map(|f| seen(a, &acc, f)).collect();
+        let vis: Vec<Seen> = files_of(&al).iter().filter_map(|f| seen(a, &acc, f)).collect();
+        // The pictures I put in that not everyone in it sees (shared_albums.rs).
+        let mine = |f: &&Seen| al["added"][&f.0].as_str().is_none() && !acc.may_pass_on(&f.0);
+        let view_only = if super::shared_albums::is_shared(&al) { vis.iter().filter(mine).map(|s| s.0.clone()).collect() } else { HashSet::new() };
         // The owner's own view also lists who the album is shared with (the Share dialog and the album header).
         let mut al = al;
         if let Some(u) = &me {
             al["members"] = super::shared_albums::people(a, &u.username, &al);
         }
-        Ok((al, vis))
+        Ok((al, vis, view_only))
     })
     .await;
-    let (al, vis) = match got {
+    let (al, vis, view_only) = match got {
         Some(Ok(g)) => g,
         Some(Err(e)) => return e,
         None => return error(500, "server error"),
@@ -445,7 +448,8 @@ async fn open_album(app: &Shared, me: Option<auth::User>, id: String) -> Respons
     };
     let mut photos: Vec<Value> = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
     mark_stars(&mut photos, &stars);
-    send_json(&json!({"id": al["id"], "name": al["name"], "members": al["members"], "photos": photos, "waiting": waiting}), 200)
+    let note = super::shared_albums::view_only_words(rows.iter().filter(|r| view_only.contains(&r.0)).count());
+    send_json(&json!({"id": al["id"], "name": al["name"], "members": al["members"], "photos": photos, "waiting": waiting, "note": note}), 200)
 }
 
 async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b: Value) -> Response<Body> {
@@ -469,7 +473,9 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
                 changed = add_new(&mut files, ids.iter().map(String::as_str), MAX_FILES, |f| addable(a, &acc, f));
                 added = changed.len();
                 all[at]["files"] = json!(files);
-                note = me.as_ref().and_then(|u| super::shared_albums::view_only_note(a, &u.username, &all[at], &changed));
+                if super::shared_albums::is_shared(&all[at]) {
+                    note = super::shared_albums::view_only_words(changed.iter().filter(|f| !acc.may_pass_on(f)).count());
+                }
             }
             _ => {
                 let gone: HashSet<&String> = ids.iter().collect();
