@@ -17,6 +17,17 @@ fn a_pivot_filter_reads_a_typed_number_like_a_cell() {
     assert!(!passes(6, "3.4.2026", "1"));
 }
 
+/// The item is written in the pivot with the column's format (#,##0), the box as it is typed.
+#[test]
+fn an_item_equals_the_text_it_is_listed_as() {
+    let _l = region(GERMANY).enter();
+    for value in ["1.000", "1000"] {
+        assert!(passes(10, "1.000", value), "is equal to {value}");
+        assert!(!passes(11, "1.000", value), "is not equal to {value}");
+    }
+    assert!(!passes(10, "1.000", "2000") && passes(11, "1.000", "2000"));
+}
+
 #[test]
 fn a_decimal_point_and_thousands_commas_still_work() {
     for at in [UK, US] {

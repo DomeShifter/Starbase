@@ -98,6 +98,45 @@ fn a_saved_rule_keeps_its_meaning() {
     }
 }
 
+#[test]
+fn opening_a_rule_and_pressing_done_leaves_it_equal() {
+    for (value, kept) in [
+        ("=B1", "B1"),
+        ("=2*3", "2*3"),
+        ("=$G$5", "$G$5"),
+        ("=\"a\"&\"b\"", "\"a\"&\"b\""),
+        ("=1/2", "1/2"),
+        ("=(5)", "(5)"),
+        ("abc", "\"abc\""),
+        ("1.5", "1.5"),
+    ] {
+        let rule = json!({ "type": "cellIs", "operator": "between", "value": value, "value2": value, "style": { "fill": "#B7E1CD" } });
+        let mut s = gridcraft_engine::Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("home.conditionalFormat", json!({ "range": "A1:A9", "rule": rule })).unwrap();
+        let CfRule::CellIs { a, b, .. } = stored(&s) else { panic!() };
+        assert_eq!((a.as_str(), b.as_deref()), (kept, Some(kept)), "as the file keeps it");
+        for at in [UK, US, GERMANY] {
+            let _l = region(at).enter();
+            let CfRule::CellIs { a, b, .. } = opened_and_kept(&stored(&s)) else { panic!() };
+            assert_eq!((a.as_str(), b.as_deref()), (kept, Some(kept)), "{value} opened in locale {at}");
+        }
+    }
+}
+
+#[test]
+fn text_is_exactly_keeps_the_text_typed() {
+    let _l = region(GERMANY).enter();
+    let mut d = draft("Text is exactly", "1,5", "");
+    let text = stored(&sheet_with(&d));
+    let CfRule::CellIs { a, .. } = &text else { panic!() };
+    assert_eq!(a, "\"1,5\"");
+    assert_eq!(opened_and_kept(&text), text, "opened again and kept");
+    let _l = region(UK).enter();
+    d.follow_locale();
+    assert_eq!(stored(&sheet_with(&d)), text, "the Locale changed while it was open");
+}
+
 /// What the panel's list says, and the editor opened from it, for a rule on cells holding `cells`.
 fn shown(value: &str, cells: &[&str]) -> Option<(String, String)> {
     let mut s = sheet_with(&draft("Is equal to", value, ""));

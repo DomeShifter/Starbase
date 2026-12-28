@@ -101,3 +101,47 @@ fn a_changed_locale_keeps_the_open_rule() {
     d.follow_locale();
     assert_eq!((d.v1.as_str(), d.v2.as_str()), ("4/3/2026", "6/5/2026"));
 }
+
+/// Excel's kinds the panel has no words for ("whole number", "text length") are shown as a number
+/// rule. Looking at one, with Done or a changed Locale, must not turn it into that.
+#[test]
+fn a_rule_only_looked_at_stays_as_it_is() {
+    use egui_kittest::kittest::Queryable;
+    for kind in ["whole", "textLength"] {
+        let uk = region(UK).enter();
+        let mut app = SheetApp::new(Session::new(), gridcraft_ui_egui::Services::default());
+        app.fonts_ready = true;
+        app.session.execute("file.new", json!({})).unwrap();
+        let rule = json!({ "range": "B2:B9", "type": kind, "operator": "between", "formula1": "1", "formula2": "10", "errorMessage": "Mine" });
+        app.session.execute("data.validation", rule).unwrap();
+        let rules = |app: &SheetApp| app.session.active().unwrap().wb.active().unwrap().validations.clone();
+        let was = rules(&app);
+        app.grid.edit_validation = Some(gridcraft_engine::core::CellRef::new(2, 1));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(500.0, 700.0)).allow_missing_glyphs().build_ui_state(
+            |ui, (app, panel): &mut (SheetApp, DvPanel)| {
+                let ctx = ui.ctx().clone();
+                panel.intercept(app, &ctx);
+                panel.ui(app, ui);
+            },
+            (app, DvPanel::default()),
+        );
+        h.run();
+        assert!(h.state().1.writing(), "{kind}: open in the editor");
+        assert_eq!(rules(&h.state().0), was, "{kind}: opened");
+        drop(uk);
+        let _l = region(GERMANY).enter();
+        h.run();
+        assert_eq!(rules(&h.state().0), was, "{kind}: the Locale changed");
+        h.get_by_label("Done").click();
+        h.run();
+        assert!(!h.state().1.writing(), "{kind}: Done closed it");
+        assert_eq!(rules(&h.state().0), was, "{kind}: Done");
+        // A change is still applied.
+        let (app, panel) = h.state_mut();
+        app.grid.edit_validation = Some(gridcraft_engine::core::CellRef::new(2, 1));
+        panel.intercept(app, &egui::Context::default());
+        panel.draft.as_mut().unwrap().v2 = "20".into();
+        h.run();
+        assert_eq!(rules(&h.state().0)[0].f2.as_deref(), Some("20"), "{kind}: changed");
+    }
+}
