@@ -3,8 +3,8 @@
 Bob and ada have the same spreadsheet open, ada has Drive open too. Bob types and, before that is saved, ada
  1 restores the first version in Drive > Version history
  2 uploads a file in Drive > Version history > Upload new version
-Checked each time: the file is ada's version, a copy next to it has bob's words, and both open sheets say what happened
-and the name of that copy. 3: ada restores with nothing unsaved: no copy, and the sheets only say it was opened again.
+Checked each time: the file is ada's version, bob's words are in a copy next to it and in one in his own files (he can't open
+ada's folder), and both open sheets say what happened and where their copy is. 3: ada restores with nothing unsaved: no copy, and the sheets only say it was opened again.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card682-restore-keeps-typing-input.py
 Exit 1 on any FAIL, 3 when the test itself is broken (also when bob's words were saved before ada was there)."""
 import io, json, os, secrets, sys, time, zipfile
@@ -116,14 +116,17 @@ def main():
         def outcome(c, tag, words):
             check(f"{tag}: the file is ada's version", bool(wait(lambda: data(c["fid"]) == old(c["fid"], c["first"]), 30)), len(data(c["fid"])))
             if any(has(old(c["fid"], v["v"]), words) for v in versions(c["fid"])): invalid("bob's words were saved before ada was there")
-            got = wait(lambda: copies(c), 30) or []
-            check(f"{tag}: one copy next to it", len(got) == 1, [f["name"] for f in got])
-            check(f"{tag}: bob's words are in the copy", bool(got) and has(data(got[0]["id"]), words), "")
+            home = next(f["folder"] for f in files() if f["id"] == c["fid"])
+            got = wait(lambda: len(copies(c)) >= 2 and copies(c), 30) or copies(c)
+            # Bob typed last and can't open ada's folder: he has one in his own files as well (live_away.rs, `Own`).
+            places = sorted(f["folder"] for f in got)
+            check(f"{tag}: one copy next to it and one in bob's own files", places == sorted([home, "bob"]) and home != "bob", places)
+            check(f"{tag}: bob's words are in both", len(got) == 2 and all(has(data(f["id"]), words) for f in got), "")
             check(f"{tag}: and not in the file", not has(data(c["fid"]), words), "")
-            for who, p in (("bob", c["pb"]), ("ada", c["pa"])):
+            for who, p, where in (("bob", c["pb"], "at the top of your own files"), ("ada", c["pa"], "in the same folder")):
                 p.bring_to_front()
-                ok = wait(lambda: c["how"] in said(p) and bool(got) and got[0]["name"] in said(p), 20)
-                check(f"{tag}: {who}'s sheet says what happened and names the copy", bool(ok), said(p))
+                ok = wait(lambda: c["how"] in said(p) and bool(got) and f"“{got[0]['name']}” {where}." in said(p), 20)
+                check(f"{tag}: {who}'s sheet says what happened, the copy's name and where it is", bool(ok), said(p))
                 p.screenshot(path=os.path.join(s.shots, f"{B}-{tag}-{who}.png"))
 
         def close(c):
@@ -158,7 +161,7 @@ def main():
         c = scene("u", UPLOADED); up = spot(c["pd"], "history:upload")
         picked = Path(f"/tmp/c682-{B}-{secrets.token_hex(4)}.xlsx"); picked.write_bytes(old(c["fid"], c["first"]))
         c["pd"].bring_to_front(); choosers = []
-        c["pd"].on("filechooser", choosers.append)
+        c["pd"].on("filechooser", lambda f: choosers.append(f))
         for _ in range(3):  # a busy page can swallow the first click
             if not choosers: c["pd"].mouse.move(up[0] - 3, up[1]); time.sleep(0.5); c["pd"].mouse.click(*up); c["pd"].wait_for_timeout(4000)
         if not choosers: invalid("the button Upload new version opened no file chooser")
