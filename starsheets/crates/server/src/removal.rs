@@ -31,11 +31,11 @@ pub(crate) const BUSY: &str = "Something is being copied or moved from or to the
 const NO_FOLDER: &str = "There is no such folder without an account.";
 const OWN: &str = "You can't remove your own account.";
 
-/// What to do about a folder of the server that is still under `name`. Detaching it leaves its empty folder behind.
+/// What to do about a folder of the server that is still under `name`. Docker leaves an empty folder behind for each.
 fn still_mounted(name: &str) -> String {
     format!(
-        "A server folder is still connected inside {name}'s folder. Take it out of the server's Docker settings, delete the empty folder \
-         \u{201c}{}\u{201d} in {name}'s folder on the server, then try again.",
+        "A server folder is still connected inside {name}'s folder. Take it out of the server's Docker settings, then delete the \
+         folder \u{201c}{}\u{201d} in {name}'s folder on the server (only empty folders may be left in it) and try again.",
         mounts::DIRECTORY
     )
 }
