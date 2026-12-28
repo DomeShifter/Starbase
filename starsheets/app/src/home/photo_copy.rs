@@ -77,11 +77,12 @@ struct CopyJob {
     total: usize,
     done: usize,
     copied: usize,
-    /// (name, the name of the one that is there).
+    /// Those still to be answered for: (name, the name of the one that is there).
     there: Vec<(String, String)>,
-    there_n: usize,
     locked: usize,
     left_out: usize,
+    /// Its start's answer was lost: some ticked ones may have been only to look at.
+    maybe_left_out: bool,
     skipped: usize,
     refused: Vec<(String, String)>,
     in_photos: bool,
@@ -126,8 +127,7 @@ impl CopyJob {
         self.in_photos = v["in_photos"] == true;
         self.state = v["state"].as_str().unwrap_or("failed").to_string();
         let words = |r: &Json, k: &str| r[k].as_str().unwrap_or("").to_string();
-        self.there = v["there"].as_array().into_iter().flatten().map(|r| (words(r, "name"), words(r, "there_name"))).collect();
-        self.there_n = n("there_n").max(self.there.len());
+        self.there = still_asked(v).iter().map(|r| (words(r, "name"), words(r, "there_name"))).collect();
         self.refused = v["failed"]
             .as_array()
             .into_iter()
@@ -175,10 +175,11 @@ impl CopyJob {
             stop: self.stop.clone(),
             total: self.total,
             copied: self.copied,
-            there: self.there_n,
+            there: self.there.len(),
             skipped: self.skipped,
             refused: self.refused.clone(),
             left_out: self.left_out,
+            maybe_left_out: self.maybe_left_out,
             locked: self.locked,
             in_photos: self.in_photos,
         };
@@ -186,6 +187,7 @@ impl CopyJob {
             e.total = b.total;
             e.copied += b.copied;
             e.left_out += b.left_out;
+            e.maybe_left_out |= b.maybe_left_out;
             e.locked += b.locked;
             e.refused.splice(0..0, b.refused.iter().cloned());
         }
@@ -194,13 +196,19 @@ impl CopyJob {
 
     /// Its pictures that are there already are still to be answered for.
     fn asks(&self) -> bool {
-        !self.running() && self.state == "done" && self.there_n > 0
+        !self.running() && self.state == "done" && !self.there.is_empty()
     }
 
     /// The server's list or status `v` says that the question was answered, not here or without this page hearing it.
     fn answered_elsewhere(&self, v: &Json) -> bool {
-        self.asks() && !self.answering && v["state"] == "done" && v["there_n"].as_u64() == Some(0)
+        self.asks() && !self.answering && v["state"] == "done" && still_asked(v).is_empty()
     }
+}
+
+/// The pictures a status or list entry still asks about: its rows. (`there_n` says how many there were, also after
+/// the answer.)
+fn still_asked(v: &Json) -> &[Json] {
+    v["there"].as_array().map_or(&[], Vec::as_slice)
 }
 
 /// Why the server stopped, from its status.
@@ -231,6 +239,8 @@ pub(super) struct Copies {
     next: u64,
     /// A start's answer was lost: when to ask the server which copies it has.
     recheck: Option<f64>,
+    /// That start left out pictures that are only to look at.
+    lost_left_out: bool,
     /// When Photos' numbers are to be read again.
     recount: Vec<f64>,
 }
@@ -420,6 +430,7 @@ impl Home {
     /// answer): the copies among them that this page doesn't know yet.
     pub(super) fn copies_found(&mut self, ctx: &egui::Context, list: &Json) {
         let after_loss = self.copies.recheck.take().is_some();
+        let maybe_left_out = after_loss && std::mem::take(&mut self.copies.lost_left_out);
         for v in list.as_array().into_iter().flatten().filter(|v| v["op"] == "copy") {
             let id = v["job"].as_str().unwrap_or("");
             let shown = v["state"] == "running" || v["to_show"] == true;
@@ -453,6 +464,7 @@ impl Home {
                 place: if folder.is_empty() { "your files".into() } else { self.folder_label(&folder) },
                 folder,
                 reloaded: !after_loss,
+                maybe_left_out,
                 ..Default::default()
             };
             job.update(v, |id| self.file(id).map(|f| f.name.clone()));
@@ -512,6 +524,7 @@ impl Home {
                 if undo::lost(status) {
                     // The server may have begun it all the same: then its bar comes back.
                     self.copies.recheck = Some(now + 1.0);
+                    self.copies.lost_left_out |= job.left_out > 0;
                     let words = format!("it isn't known whether copying began. Look in {}.", job.place);
                     self.copy_undo(begun.group, Err(Some(format!("The connection was lost: {words}"))), now);
                     self.error = Some(format!("The connection was lost, so {words}"));
@@ -594,7 +607,7 @@ impl Home {
                     id: new,
                     folder: j.folder.clone(),
                     place: j.place.clone(),
-                    total: v["total"].as_u64().map_or(j.there_n, |n| n as usize),
+                    total: v["total"].as_u64().map_or(j.there.len(), |n| n as usize),
                     in_photos: j.in_photos,
                     names: std::mem::take(&mut j.names),
                     state: "running".into(),
@@ -611,7 +624,6 @@ impl Home {
                     }
                     // How many is the server's word, not what was clicked.
                     j.skipped = v["skipped"].as_u64().unwrap_or(0) as usize;
-                    j.there_n = 0;
                     j.there.clear();
                     (j.answering, j.seen, j.until) = (false, true, None);
                 }

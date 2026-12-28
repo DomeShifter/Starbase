@@ -58,6 +58,8 @@ pub struct CopyEnd {
     pub refused: Vec<(String, String)>,
     /// Not asked for at all: from a shared album, only to look at.
     pub left_out: usize,
+    /// Some may have been left out like that: this page lost the count.
+    pub maybe_left_out: bool,
     /// Left out by the server: in the person's own Locked folder.
     pub locked: usize,
     /// Photos shows the folder.
@@ -215,6 +217,8 @@ pub fn copy_end_words(c: &CopyEnd) -> JobBar {
     }
     if c.left_out > 0 {
         detail.push(format!("{} left out: from a shared album, only to look at.", thousands(c.left_out)));
+    } else if c.maybe_left_out {
+        detail.push("Pictures from a shared album, only to look at, may have been left out.".into());
     }
     if c.locked > 0 {
         detail.push(format!("{} left out: in your Locked folder.", thousands(c.locked)));
@@ -222,7 +226,7 @@ pub fn copy_end_words(c: &CopyEnd) -> JobBar {
     if c.copied > 0 && !c.in_photos {
         detail.push("Photos doesn't show this folder. The pictures are in Drive.".into());
     }
-    let warn = refused + c.left_out + c.locked > 0;
+    let warn = refused + c.left_out + c.locked > 0 || c.maybe_left_out;
     let named = c.refused.iter().filter(|(name, _)| !name.is_empty());
     JobBar {
         warn,

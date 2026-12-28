@@ -43,6 +43,8 @@ fn a_copy_that_went_well() {
 fn what_was_left_out_and_why() {
     let c = CopyEnd { left_out: 1, ..end() };
     is(&c, "12 pictures copied to Holiday 2025", "1 left out: from a shared album, only to look at.", OPEN, true);
+    let c = CopyEnd { maybe_left_out: true, ..end() };
+    is(&c, "12 pictures copied to Holiday 2025", "Pictures from a shared album, only to look at, may have been left out.", OPEN, true);
     let c = CopyEnd { copied: 10, locked: 2, ..end() };
     is(&c, "10 pictures copied to Holiday 2025", "2 left out: in your Locked folder.", OPEN, true);
     let refused = |n: usize| (0..n).map(|i| (format!("p{i}.jpg"), NOT.to_string())).collect::<Vec<_>>();

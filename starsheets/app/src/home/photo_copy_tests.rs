@@ -450,7 +450,7 @@ fn kittest_card586_cancel_before_the_answer_is_kept() {
 /// The start's answer is lost, and the server had begun: the bar comes back, once.
 #[test]
 fn kittest_card586_a_lost_answer_brings_the_bar_back() {
-    let mut t = page(&["a", "b"], World::default());
+    let mut t = page(&["a", "b", "inalbum"], World::default());
     let w = t.w.clone();
     t.s.on_fn(Method::Post, "api/files/batch", move |r| {
         w.borrow_mut().answer(r);
@@ -461,7 +461,8 @@ fn kittest_card586_a_lost_answer_brings_the_bar_back() {
     t.d.frames(12);
     assert_eq!(t.state()["running"].as_array().unwrap().len(), 1);
     t.finish("job1");
-    assert_eq!(t.ended().0, "2 pictures copied to My files");
+    let left = "Pictures from a shared album, only to look at, may have been left out.";
+    assert_eq!(t.ended(), ("2 pictures copied to My files".into(), left.into()));
 }
 
 /// × on a copy the server lost the thread of: it is cancelled, so that nothing more is copied after a restart.
