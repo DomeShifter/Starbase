@@ -2173,6 +2173,40 @@ pub enum Confirm {
     Yes,
 }
 
+/// The window of [`confirm_dialog_with`] and [`wait_dialog_at`]: a title, one line, then what `rest` draws.
+fn confirm_window(
+    ctx: &egui::Context,
+    look: &Look,
+    id: &str,
+    title: &str,
+    line: &str,
+    rest: impl FnOnce(&mut Ui) -> Vec<Response>,
+) -> egui::ModalResponse<Vec<Response>> {
+    let frame = Frame::new()
+        .fill(look.dialog)
+        .inner_margin(Margin::same(space::XL as i8))
+        .corner_radius(CornerRadius::same(DIALOG_RADIUS))
+        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
+    egui::Modal::new(egui::Id::unique(("starbase_confirm", id))).frame(frame).backdrop_color(scrim()).show(ctx, |ui| {
+        ui.set_width(360.0);
+        ui.label(RichText::new(title).size(text::TITLE).color(look.text));
+        ui.add_space(space::M);
+        dim_sentence(ui, look, line);
+        rest(ui)
+    })
+}
+
+/// A window over the page while something runs that the page must wait for, with a Cancel (also Esc) if `cancel`.
+/// A click beside it does nothing. Also says where the button is (for test hooks).
+pub fn wait_dialog_at(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, cancel: bool) -> (Confirm, Vec<egui::Rect>) {
+    let shown = confirm_window(ctx, look, id, title, line, |ui| {
+        if cancel { footer(ui, &["Cancel"], |_, l| (secondary_button(look, l), true)) } else { Vec::new() }
+    });
+    let rects = shown.inner.iter().map(|r| r.rect).collect();
+    let stop = cancel && (shown.inner.first().is_some_and(Response::clicked) || ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+    (if stop { Confirm::Cancel } else { Confirm::Open }, rects)
+}
+
 /// A confirm dialog for something that can't be undone ("Delete forever"): a title, one line,
 /// then Cancel and the red `action` button at the bottom right. [`DIALOG_RADIUS`] corners.
 pub fn confirm_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, action: &str) -> Confirm {
@@ -2194,16 +2228,7 @@ pub fn confirm_dialog_with(
     action: &str,
     extra: impl FnOnce(&mut Ui),
 ) -> (Confirm, Vec<egui::Rect>) {
-    let frame = Frame::new()
-        .fill(look.dialog)
-        .inner_margin(Margin::same(space::XL as i8))
-        .corner_radius(CornerRadius::same(DIALOG_RADIUS))
-        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
-    let shown = egui::Modal::new(egui::Id::unique(("starbase_confirm", id))).frame(frame).backdrop_color(scrim()).show(ctx, |ui| {
-        ui.set_width(360.0);
-        ui.label(RichText::new(title).size(text::TITLE).color(look.text));
-        ui.add_space(space::M);
-        dim_sentence(ui, look, line);
+    let shown = confirm_window(ctx, look, id, title, line, |ui| {
         extra(ui);
         let labels = ["Cancel", action];
         footer(ui, &labels, |i, l| if i == 1 { (danger_button(look, l), true) } else { (secondary_button(look, l), true) })

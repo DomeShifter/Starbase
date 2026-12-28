@@ -79,8 +79,16 @@ impl Deck {
 
     /// Slide `i` clicked in the list.
     fn choose(&mut self, i: usize) {
-        self.run("slide.go", json!({ "index": i }));
-        self.run("slide.selectSlides", json!({ "indices": [i] }));
+        let pos = egui::pos2(130.0, 185.0 + 130.0 * i as f32);
+        self.h.event(Event::PointerMoved(pos));
+        self.h.step();
+        for pressed in [true, false] {
+            self.h.event(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            self.h.step();
+        }
+        self.h.run_steps(2);
+        let st = self.h.state().app.session.active().unwrap();
+        assert_eq!((st.selection.slide, st.selection.slides.as_slice()), (i, [st.doc.slides[i].id].as_slice()), "slide {} is clicked", i + 1);
     }
 
     fn slides(&self) -> Vec<String> {

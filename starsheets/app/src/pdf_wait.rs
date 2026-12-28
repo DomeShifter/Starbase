@@ -239,7 +239,7 @@ impl PdfWait {
     }
 }
 
-/// Makes the PDF or print of what is entered. The press entered what was typed by then (shell.rs `enters_draft`); a
+/// Makes the PDF or print of what is entered. The press entered what was typed by then (shell.rs `run_entry_with`); a
 /// cell or text box opened since is put aside, for the engine's command would enter it half typed, and stays open
 /// as it was.
 fn make(app: &mut SheetApp, id: &str, params: Value) {

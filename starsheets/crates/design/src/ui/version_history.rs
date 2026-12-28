@@ -182,6 +182,8 @@ pub struct HistoryState {
     pub can_upload: bool,
     pub error: bool,
     pub restoring: bool,
+    /// The picked version is still on its way and the page shows another: Restore waits.
+    pub opening: bool,
     pub has_more: bool,
 }
 
@@ -206,6 +208,7 @@ impl HistoryState {
             can_upload: false,
             error: false,
             restoring: false,
+            opening: false,
             has_more: false,
         }
     }
@@ -853,7 +856,7 @@ pub fn history_bar(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut Histo
             }
             if !current {
                 let label = if st.restoring { "Restoring…" } else { "Restore" };
-                let restore = ui.add_enabled(!st.restoring, primary_button(look, label));
+                let restore = ui.add_enabled(!st.restoring && !st.opening, primary_button(look, label));
                 out.target("history:restore", restore.rect);
                 if restore.clicked() {
                     st.restoring = true;

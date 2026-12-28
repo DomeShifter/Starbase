@@ -164,11 +164,11 @@ def sheets():
         p = Page(s, "sheets")
         s.pg.goto(os.environ["SBK_BASE"].rstrip("/") + "/?file=notthere648&test"); time.sleep(6)
         for how, press in (("ctrl+p", lambda: s.key("ctrl+p", settle=1.5)), ("File > Print", p.menu_print)):
+            unsaid = message_closed(s)
             press(); time.sleep(1.5)
             screen("sheets-notopen-" + how[:4])
-            said = json.dumps(s.snapshot())
-            print("  sheets, not open:", how, p.n(), "isn't open" in said, flush=True)
-            res[f"sheets: a file that isn't open is not printed ({how})"] = p.n()["pdfs"] == 0 and "isn't open" in said
+            print("  sheets, not open:", how, p.n(), "none before", unsaid, "said", not_open_said(s), flush=True)
+            res[f"sheets: a file that isn't open is not printed ({how})"] = p.n()["pdfs"] == 0 and unsaid and not_open_said(s)
         not_downloaded(s, "that can't be opened")
     with Session(BR, base=os.environ["SBK_BASE"], outdir="shots", theme="light") as s:
         p = Page(s, "sheets"); never_comes(s, "/?file=notthere648&test")
@@ -210,6 +210,15 @@ def typing_while_it_waits():
         res["sheets: nothing typed is lost"] = '"half"' in cells and '"firstlast"' in cells
 
 
+def not_open_said(s): return "isn't open" in (s.snapshot("arrived.text") or "")
+
+
+def message_closed(s):
+    """Closes the message of the press before: it stays until its Close, and would answer for the next press too."""
+    if "arrived:close" in (s.snapshot().get("targets") or {}): s.click_text("arrived:close", settle=0.6)
+    return not s.snapshot("arrived")
+
+
 def never_comes(s, address):
     """Opens a file whose bytes never arrive: the page goes on loading."""
     s.ctx.route("**/api/files/notthere648*", lambda route: None)
@@ -220,11 +229,11 @@ def not_downloaded(s, when):
     got = []
     s.pg.on("download", lambda d: got.append(d.suggested_filename))
     for row in ("Microsoft Excel (.xlsx)", "PDF (.pdf)", "Web page (.html)", "Comma-separated values (.csv)"):
-        if "Close" in json.dumps(s.snapshot().get("targets") or {}): s.key("Escape", settle=0.6)
+        unsaid = message_closed(s)
         s.click_text("menu:File", settle=0.6); s.click_text("Download", settle=0.6); s.click_text(row, settle=1.5)
-        said = "isn't open" in json.dumps(s.snapshot())
-        print("  sheets, download of a file", when, row, got, said, flush=True)
-        res[f"sheets: a file {when} is not downloaded ({row})"] = not got and said
+        said = not_open_said(s)
+        print("  sheets, download of a file", when, row, got, "none before", unsaid, "said", said, flush=True)
+        res[f"sheets: a file {when} is not downloaded ({row})"] = not got and unsaid and said
         s.key("Escape", settle=0.8)
 
 
