@@ -487,6 +487,8 @@ fn nothing_moves_without_known_edits() {
             vec![clear("B5:E5"), set("F5", "100")],
             vec![("home.deleteColumns", cols("B:B")), ("home.insertColumns", cols("E:E"))],
         ),
+        // Her row holds only what stands left of the new column: the heading alone tells.
+        ("an empty cell, a column between", "C5", vec![clear("B5:E5")], vec![("home.insertColumns", cols("B:B"))]),
         // The one value she was on, now in another cell.
         ("a value gone elsewhere", "A5", vec![clear("A1:E10"), set("A5", "10")], vec![set("A5", "11"), set("A9", "10")]),
     ] {
