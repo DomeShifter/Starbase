@@ -32,7 +32,7 @@ struct World {
 /// - own: bob's
 async fn world(name: &str) -> World {
     let s = Store { root: tmp(&format!("album-view-{name}")), keep: 3, spaces: true };
-    for u in ["boss", "ann", "bob", "cy", "deb", "dan"] {
+    for u in ["boss", "ann", "bob", "cy", "deb", "dan", "eve"] {
         auth::add(&s, u, u, &format!("{u}password")).unwrap();
     }
     let disk = format!("{DISK}/disk.jpg");
@@ -177,8 +177,8 @@ async fn an_album_follows_the_rights_of_now() {
     assert_eq!((w.seen("cy", &al).await, w.seen("dan", &al).await), ("look own*".into(), "own*".into()));
 }
 
-const ONE: &str = "1 picture you added is shared with you as view only. In this album it shows only to people who can already open it.";
-const TWO: &str = "2 pictures you added are shared with you as view only. In this album they show only to people who can already open them.";
+const ONE: &str = "In this album, 1 picture you added shows only to people who can already open it: it isn't shared with you as \"Can edit\".";
+const TWO: &str = "In this album, 2 pictures you added show only to people who can already open them: they aren't shared with you as \"Can edit\".";
 
 /// Whoever shares an album is told how many of its pictures not everyone will see.
 #[tokio::test]
@@ -274,7 +274,7 @@ async fn an_album_opened_by_its_link_shows_the_same_as_to_a_member() {
     let al = format!("bob/{}", w.album("bob", &ALL).await);
     let settings = format!("/api/photos/albums/{al}/settings");
     let g = post(&w.app, &settings, "bob", json!({"link": true})).await;
-    assert!(g.json["note"].as_str().is_some_and(|n| n.starts_with("3 pictures you added")), "{}", g.json);
+    assert!(g.json["note"].as_str().is_some_and(|n| n.starts_with("In this album, 3 pictures you added")), "{}", g.json);
     assert!(post(&w.app, &settings, "bob", json!({"link": true})).await.json["note"].is_null(), "it was on already");
     for (who, want) in [("dan", "link own* work*"), ("cy", "disk link look own* work*"), ("deb", "link look* own* work*")] {
         assert_eq!(w.seen(who, &al).await, want, "{who}");
@@ -283,4 +283,246 @@ async fn an_album_opened_by_its_link_shows_the_same_as_to_a_member() {
     }
     let g = get(&w.app, &format!("/api/photos/thumb/{}/256?album={al}", w.ids["look"]), Some("dan"), &[]).await;
     assert_eq!(g.status, 404);
+}
+
+impl World {
+    /// Asserts that `who` sees `picture` in album `al` as `want` ("" = not at all): on the page, on the
+    /// card with its count and cover, as a thumbnail and in the details. `named`: a member, so with a card.
+    async fn shows(&self, who: &str, al: &str, picture: &str, want: &str, named: bool, when: &str) {
+        assert_eq!(self.seen(who, al).await, want, "{who}, {when}");
+        for what in ["thumb/ID/256", "info/ID"] {
+            let g = get(&self.app, &format!("/api/photos/{}?album={al}", what.replace("ID", &self.ids[picture])), Some(who), &[]).await;
+            assert_eq!([200, 202].contains(&g.status), !want.is_empty(), "{who} {what}, {when}: {}", g.status);
+        }
+        if named {
+            let cards = get(&self.app, "/api/photos/albums", Some(who), &[]).await;
+            let card = &cards.json["shared"][0];
+            assert_eq!((&card["count"], card["cover"].is_null()), (&json!(usize::from(!want.is_empty())), want.is_empty()), "{who}, {when}: {card}");
+        }
+    }
+
+    async fn note(&self, who: &str, album: &str) -> Value {
+        get(&self.app, &format!("/api/photos/albums/{album}"), Some(who), &[]).await.json["note"].clone()
+    }
+
+    /// Look shared with the server's owner as `boss`, and by link as `link`.
+    fn look_for_boss(&self, boss: Role, link: Role) {
+        let people: &[(&str, Role)] = if boss == Role::None { &[("cy", Role::View)] } else { &[("cy", Role::View), ("boss", boss)] };
+        self.share("ann/Look", people, link);
+    }
+}
+
+/// How Look is shared with the server's owner, one after the other, and whether an album of theirs shows it
+/// to everyone in it then.
+const STAGES: [(&str, Role, Role, bool); 5] = [
+    ("not shared yet", Role::None, Role::None, false),
+    ("Can view", Role::View, Role::None, false),
+    ("Can edit", Role::Edit, Role::None, true),
+    ("no longer shared", Role::None, Role::None, false),
+    ("its link can edit", Role::None, Role::Edit, true),
+];
+
+/// The server's owner in an album is a person like the others: a picture in somebody's own files goes on to
+/// everyone only while it is shared with them to change.
+#[tokio::test]
+async fn the_server_owners_album_follows_what_is_shared_with_them() {
+    let w = world("owners").await;
+    w.look_for_boss(Role::None, Role::None);
+    let id = w.album("boss", &["look"]).await;
+    let al = format!("boss/{id}");
+    let g =
+        post(&w.app, &format!("/api/photos/albums/{al}/members"), "boss", json!({"people": {"dan": "viewer", "cy": "viewer"}, "link": true})).await;
+    assert_eq!(g.json["note"], json!(ONE), "{}", g.json);
+    for (when, named, link, all) in STAGES {
+        w.look_for_boss(named, link);
+        let want = if all { "look*" } else { "" };
+        w.shows("dan", &al, "look", want, true, when).await;
+        w.shows("eve", &al, "look", want, false, when).await;
+        assert!(w.seen("cy", &al).await.starts_with("look"), "cy has it in their own account, {when}");
+        assert!(w.seen("boss", &al).await.starts_with("look"), "{when}");
+        for page in [&id, &al] {
+            assert_eq!(w.note("boss", page).await, if all { Value::Null } else { json!(ONE) }, "{when}");
+        }
+    }
+}
+
+/// The same for a picture the server's owner put in somebody else's album.
+#[tokio::test]
+async fn what_the_server_owner_adds_follows_what_is_shared_with_them() {
+    let w = world("adds").await;
+    w.look_for_boss(Role::None, Role::None);
+    let al = format!("bob/{}", w.album("bob", &[]).await);
+    let members = format!("/api/photos/albums/{al}/members");
+    post(&w.app, &members, "bob", json!({"people": {"boss": "editor", "dan": "viewer"}, "link": true})).await;
+    let add = format!("/api/photos/albums/{al}/add");
+    let g = post(&w.app, &add, "boss", json!({"files": w.files(&["look"])})).await;
+    assert_eq!((&g.json["added"], &g.json["note"], &g.json["count"]), (&json!(1), &json!(ONE), &json!(1)), "{}", g.json);
+    for (when, named, link, all) in STAGES {
+        w.look_for_boss(named, link);
+        let want = if all { "look*" } else { "" };
+        w.shows("dan", &al, "look", want, true, when).await;
+        w.shows("eve", &al, "look", want, false, when).await;
+        assert!(w.seen("boss", &al).await.starts_with("look"), "{when}");
+        assert_eq!(w.note("boss", &al).await, if all { Value::Null } else { json!(ONE) }, "{when}");
+    }
+    // One that is there already goes on through them only when it is theirs to pass on.
+    let al = format!("cy/{}", w.album("cy", &["look"]).await);
+    w.look_for_boss(Role::None, Role::None);
+    post(&w.app, &format!("/api/photos/albums/{al}/members"), "cy", json!({"people": {"boss": "editor", "eve": "viewer"}})).await;
+    let g = post(&w.app, &format!("/api/photos/albums/{al}/add"), "boss", json!({"files": w.files(&["look"])})).await;
+    assert!(g.json["added"] == 0 && g.json["note"].is_null(), "{}", g.json);
+    assert_eq!(w.seen("eve", &al).await, "");
+}
+
+/// Folders in nobody's own files, and those of an account that is gone, are the server owner's to pass on.
+#[tokio::test]
+async fn folders_of_no_account_go_on_through_the_server_owner() {
+    let w = world("nobodys").await;
+    let s = &w.app.store;
+    auth::add(s, "gil", "gil", "gilpassword").unwrap();
+    for (i, p) in ["gil/Old/old.jpg", "Family/fam.jpg"].iter().enumerate() {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), picture(60 + 2 * i as u32)).unwrap();
+    }
+    s.synced_index().unwrap();
+    let album = |files: Vec<String>| json!({"name": "Trip", "files": files});
+    let id_of = |p: &str| s.index().iter().find(|(_, x)| x.as_str() == p).unwrap().0.clone();
+    let files = vec![id_of("gil/Old/old.jpg"), id_of("Family/fam.jpg")];
+    for f in ["gil/Old", "Family"] {
+        post(&w.app, &format!("/api/photos/enable?folder={f}"), "boss", json!({})).await;
+    }
+    testkit::settle_async(&service(s).unwrap()).await;
+    let g = post(&w.app, "/api/photos/albums", "boss", album(files)).await;
+    assert_eq!(g.json["count"], 2, "{}", g.json);
+    let al = format!("boss/{}", g.json["id"].as_str().unwrap());
+    post(&w.app, &format!("/api/photos/albums/{al}/members"), "boss", json!({"people": {"dan": "viewer"}})).await;
+    assert_eq!(w.seen("dan", &al).await, "fam*", "gil is still here");
+    auth::remove(s, "gil").unwrap();
+    assert_eq!(w.seen("dan", &al).await, "fam* old*");
+}
+
+/// Taken out of an album and put back by Undo, a picture shows to the same people as before, whoever did it.
+#[tokio::test]
+async fn undo_of_a_removal_shows_the_picture_to_the_same_people() {
+    let w = world("undo").await;
+    let people = json!({"people": {"cy": "editor", "deb": "editor", "dan": "viewer"}});
+    // Bob may only view it, deb may change it: she takes it out and undoes that.
+    let id = w.album("bob", &["look"]).await;
+    let al = format!("bob/{id}");
+    post(&w.app, &format!("/api/photos/albums/{al}/members"), "bob", people.clone()).await;
+    for who in ["deb", "cy"] {
+        let g = post(&w.app, &format!("/api/photos/albums/{al}/remove"), who, json!({"files": w.files(&["look"])})).await;
+        assert_eq!((&g.json["ids"], &g.json["count"]), (&json!(w.files(&["look"])), &json!(0)), "{}", g.json);
+        assert_eq!(w.seen("cy", &al).await, "");
+        // A name in the request is nobody's word for it.
+        let undo = json!({"files": w.files(&["look"]), "undo": true, "added": {(w.ids["look"].as_str()): "deb"}, "by": "deb"});
+        let g = post(&w.app, &format!("/api/photos/albums/{al}/add"), who, undo).await;
+        assert_eq!((&g.json["ids"], &g.json["count"]), (&json!(w.files(&["look"])), &json!(1)), "{who}: {}", g.json);
+        assert_eq!((w.seen("cy", &al).await, w.seen("dan", &al).await), ("look".into(), "".into()), "undone by {who}");
+        assert_eq!((w.note("bob", &id).await, w.note(who, &al).await), (json!(ONE), Value::Null), "still bob's");
+    }
+    // Deb put it in: bob takes it out and undoes that, by both ways to his own album.
+    let id = w.album("bob", &["own"]).await;
+    let al = format!("bob/{id}");
+    post(&w.app, &format!("/api/photos/albums/{al}/members"), "bob", people).await;
+    post(&w.app, &format!("/api/photos/albums/{al}/add"), "deb", json!({"files": w.files(&["look"])})).await;
+    for url in [&id, &al] {
+        post(&w.app, &format!("/api/photos/albums/{url}/remove"), "bob", json!({"files": w.files(&["look", "own"])})).await;
+        assert_eq!(w.seen("dan", &al).await, "");
+        let g = post(&w.app, &format!("/api/photos/albums/{url}/add"), "bob", json!({"files": w.files(&["look", "own"]), "undo": true})).await;
+        assert_eq!((g.json["added"].clone(), g.json["count"].clone(), w.seen("dan", &al).await), (json!(2), json!(2), "look* own*".into()), "{url}");
+        assert!(w.note("bob", &id).await.is_null(), "still hers");
+    }
+}
+
+/// Undo puts back only what the server wrote down when that person took it out, and only for somebody who may
+/// still change the album.
+#[tokio::test]
+async fn undo_of_a_removal_is_for_whoever_did_it_and_may_still_change_the_album() {
+    let w = world("undo-who").await;
+    let id = w.album("bob", &["look", "own"]).await;
+    let al = format!("bob/{id}");
+    let url = |act: &str| format!("/api/photos/albums/{al}/{act}");
+    let look = json!({"files": w.files(&["look"])});
+    let undo = json!({"files": w.files(&["look"]), "undo": true});
+    let role = |r: &str| json!({"people": {"deb": r}});
+    post(&w.app, &url("members"), "bob", json!({"people": {"cy": "viewer", "deb": "editor"}})).await;
+    async fn say(w: &World, uri: &str, who: &str, b: &Value) -> (u16, String) {
+        let g = send(&w.app, "POST", uri, Some(who), &[], &b.to_string()).await;
+        (g.status, g.json["error"].as_str().unwrap_or_default().to_string())
+    }
+    const CHANGED: &str = "That can't be undone any more: the album has changed since.";
+    // Bob took it out himself: nobody else's Undo brings it back.
+    post(&w.app, &url("remove"), "bob", look.clone()).await;
+    assert_eq!(say(&w, &url("add"), "deb", &undo).await, (409, CHANGED.into()));
+    assert_eq!(w.seen("cy", &al).await, "own*");
+    post(&w.app, &url("add"), "bob", undo.clone()).await;
+    assert_eq!(w.seen("cy", &al).await, "look own*");
+    // Once more: it is there, so there is nothing to do.
+    let g = post(&w.app, &url("add"), "bob", undo.clone()).await;
+    assert_eq!((&g.json["added"], &g.json["ids"]), (&json!(0), &json!([])));
+    // Deb took it out, and lost the album since.
+    post(&w.app, &url("remove"), "deb", look.clone()).await;
+    for (r, status) in [("viewer", 403), ("remove", 404)] {
+        post(&w.app, &url("members"), "bob", role(r)).await;
+        assert_eq!(say(&w, &url("add"), "deb", &undo).await.0, status, "{r}");
+        assert_eq!(w.seen("cy", &al).await, "own*", "{r}");
+    }
+    post(&w.app, &url("members"), "bob", role("editor")).await;
+    post(&w.app, &url("add"), "deb", undo.clone()).await;
+    assert_eq!(w.seen("cy", &al).await, "look own*", "she may change it again");
+    // Put back by hand in between, and taken out by somebody else: bob's own removal is over.
+    post(&w.app, &url("remove"), "bob", look.clone()).await;
+    post(&w.app, &url("add"), "deb", look.clone()).await;
+    post(&w.app, &url("remove"), "deb", look.clone()).await;
+    assert_eq!(say(&w, &url("add"), "bob", &undo).await, (409, CHANGED.into()));
+    // All of it, or nothing.
+    post(&w.app, &url("remove"), "bob", json!({"files": w.files(&["own"])})).await;
+    let both = json!({"files": w.files(&["own", "look"]), "undo": true});
+    assert_eq!(say(&w, &url("add"), "bob", &both).await.0, 409);
+    assert_eq!(w.seen("bob", &al).await, "");
+    // She had put it in, bob took it out, and her account is gone: it comes back as the album owner's.
+    post(&w.app, &url("add"), "deb", undo.clone()).await;
+    post(&w.app, &url("remove"), "bob", look.clone()).await;
+    shared_albums::forget_person(&w.app.store, "deb").unwrap();
+    assert!(!json!(albums::load_for(&w.app, "bob")).to_string().contains("\"deb\""));
+    post(&w.app, &url("add"), "bob", undo.clone()).await;
+    assert_eq!((w.seen("cy", &al).await, w.note("bob", &id).await), ("look".into(), json!(ONE)));
+    // The list of what was taken out is kept for a day.
+    post(&w.app, &url("remove"), "bob", look.clone()).await;
+    let mut all = albums::load_for(&w.app, "bob");
+    all[0]["removed"][&w.ids["look"]][2] = json!(1);
+    assert!(albums::save_for(&w.app, "bob", all).is_ok());
+    assert_eq!(say(&w, &url("add"), "bob", &undo).await, (409, CHANGED.into()));
+    post(&w.app, &url("add"), "bob", json!({"files": w.files(&["work"])})).await;
+    post(&w.app, &url("remove"), "bob", json!({"files": w.files(&["work"])})).await;
+    let kept = albums::load_for(&w.app, "bob")[0]["removed"].clone();
+    assert!(kept[&w.ids["look"]].is_null() && kept[&w.ids["work"]].is_array(), "the old line went: {kept}");
+}
+
+/// After a change the count is of the pictures the person sees, as on the album's page.
+#[tokio::test]
+async fn a_change_counts_the_pictures_the_person_sees() {
+    let w = world("count").await;
+    let id = w.album("bob", &["look", "link", "own"]).await;
+    let al = format!("bob/{id}");
+    post(&w.app, &format!("/api/photos/albums/{al}/members"), "bob", json!({"people": {"dan": "manager", "deb": "editor"}})).await;
+    let calls = [
+        ("rename", json!({"name": "Trip 2"})),
+        ("members", json!({"people": {"cy": "viewer"}})),
+        ("add", json!({"files": []})),
+        ("remove", json!({"files": []})),
+    ];
+    for (act, b) in &calls {
+        let g = post(&w.app, &format!("/api/photos/albums/{al}/{act}"), "dan", b.clone()).await;
+        assert_eq!(g.json["count"], 2, "{act}, own and link: {}", g.json);
+    }
+    // One deb put in that bob can't open: his own answers don't count it.
+    w.share("ann/Work", &[("deb", Role::Edit)], Role::None);
+    let g = post(&w.app, &format!("/api/photos/albums/{al}/add"), "deb", json!({"files": w.files(&["work"])})).await;
+    assert_eq!((&g.json["added"], &g.json["count"]), (&json!(1), &json!(4)), "all of them: {}", g.json);
+    for url in [&id, &al] {
+        let g = post(&w.app, &format!("/api/photos/albums/{url}/rename"), "bob", json!({"name": "Trip"})).await;
+        assert_eq!(g.json["count"], 3, "{url}: {}", g.json);
+    }
 }

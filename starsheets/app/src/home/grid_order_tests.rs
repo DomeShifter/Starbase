@@ -871,6 +871,24 @@ fn kittest_card539_photos_undo_of_add_to_album_waits_for_the_albums_answer() {
     early("api/photos/albums/*", json!({"added": 2, "ids": ["p2", "p3"]}), add, 1, |r| r.path() == "api/photos/albums/a1/remove");
 }
 
+/// The server took one of the two out (the other had gone before): Undo is for that one, and says it is an Undo.
+#[test]
+fn kittest_photos_undo_of_remove_from_album_asks_for_what_the_server_took_out() {
+    let remove = |t: &mut T| {
+        let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+        let photos = &mut t.d.home_mut().photos;
+        photos.alb.tab = Tab::Albums;
+        photos.alb.open = Some(super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), ..Default::default() });
+        photos.act(&ctx, &store, super::photos::Act::Remove, vec!["p2".into(), "p3".into()], None);
+        photos.alb.open = None;
+        photos.alb.tab = Tab::Favourites;
+    };
+    early("api/photos/albums/*", json!({"id": "a1", "ids": ["p2"]}), remove, 1, |r| {
+        let body = r.body.as_deref().and_then(|b| serde_json::from_slice::<Json>(b).ok());
+        r.path() == "api/photos/albums/a1/add" && body == Some(json!({"files": ["p2"], "undo": true}))
+    });
+}
+
 /// What the server says about the added pictures stands in the note, which then stays longer.
 #[test]
 fn kittest_photos_adding_to_an_album_shows_what_the_server_says_about_the_pictures() {
