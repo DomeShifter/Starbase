@@ -102,3 +102,49 @@ fn a_person_with_several_tabs_is_one_entry() {
     assert_eq!(names("c1", "ada"), ["Ben edit", "Guest 1 edit", "Guest 2 edit"], "his strongest right; not your own other tab");
     assert_eq!(names("c5", ""), ["Ada edit", "Ben edit", "Guest 2 edit"]);
 }
+
+/// In a header of 1200 px, the smallest window: everything else stays where the shared header has
+/// it, and the circles cover nothing.
+#[test]
+fn the_header_holds_nobody_one_and_nine_people() {
+    use crate::header::{Bar, HEIGHT, Info, Kind, Part, Share, check_app, last_targets, two_line};
+    for n in [0, 1, 9] {
+        let ctx = egui::Context::default();
+        let mut at = Vec::new();
+        let people = some(n);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))), ..Default::default() };
+        let mut frame = ctx.run_ui(input, |ui| {
+            egui::Panel::top("h").exact_size(HEIGHT).show(ui, |ui| {
+                let info = Info::new(Kind::Saved);
+                let bar = Bar {
+                    save: &info,
+                    dark: false,
+                    page: egui::Color32::WHITE,
+                    comments: Some(false),
+                    share: Some(Share { enabled: true, shared_with: None }),
+                    search: true,
+                    app: "sheets",
+                    me: Some(crate::account::Me { name: "Zoe", username: "zoe", colour: "#3366cc", ..Default::default() }),
+                    place: None,
+                };
+                two_line(ui, &Look::LIGHT, &bar, &["File", "Edit"], &mut |ui, part| {
+                    match part {
+                        Part::Name(_) => drop(ui.label("Budget")),
+                        Part::Menu(_) => drop(ui.label("File")),
+                        Part::Extras => at = people_here(ui, &Look::LIGHT, &people, |_, _| None),
+                        _ => {}
+                    }
+                    None
+                });
+            });
+        });
+        frame.textures_delta.clear();
+        assert_eq!(check_app(&ctx, 1200.0), Vec::<String>::new(), "{n} people");
+        assert_eq!(at.len(), n.min(CIRCLES + 1), "{n} people");
+        for (key, r) in &at {
+            for (name, t) in last_targets(&ctx).iter().filter(|(name, t)| name.starts_with("bar:") && t.is_positive()) {
+                assert!(!r.shrink(0.5).intersects(*t), "{n} people: {key} {r:?} covers {name} {t:?}");
+            }
+        }
+    }
+}

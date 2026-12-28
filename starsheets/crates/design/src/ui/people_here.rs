@@ -5,7 +5,7 @@
 use super::Look;
 use crate::current::text;
 use crate::people::SameNames;
-use egui::{Response, RichText, Ui};
+use egui::{RichText, Ui};
 
 /// The size of a circle, and the most that are drawn before "+N".
 const CIRCLE: f32 = 30.0;
@@ -24,24 +24,35 @@ pub struct Here {
 }
 
 /// The other people, one entry each however many tabs they have: `tabs` is every tab with its
-/// connection, `you` this tab's, `me` the username of this page. Guests can't be told apart, so
-/// each of their tabs counts.
+/// connection, `you` this tab's, `me` the username of this page. Somebody whose tabs may do
+/// different things is shown with the most. Guests can't be told apart, so each of their tabs counts.
 pub fn others_here(tabs: impl IntoIterator<Item = (String, Here)>, you: &str, me: &str) -> Vec<Here> {
+    let much = |p: &Here| ["view", "comment", "edit"].iter().position(|c| *c == p.can);
     let mut out: Vec<Here> = Vec::new();
     for (tab, p) in tabs {
         if tab == you || (!p.username.is_empty() && p.username == me) {
             continue;
         }
-        if p.username.is_empty() || !out.iter().any(|o| o.username == p.username) {
-            out.push(p);
+        match out.iter_mut().find(|o| !p.username.is_empty() && o.username == p.username) {
+            Some(had) if much(&p) > much(had) => *had = p,
+            Some(_) => {}
+            None => out.push(p),
         }
     }
     out
 }
 
-/// What the pointer shows for one of them.
-fn hint(p: &Here, _same: &SameNames) -> String {
-    format!("{} is here", p.name)
+/// What the pointer shows for one of them. "Can edit" and not "editing": having the file open is
+/// all that is known.
+fn hint(p: &Here, same: &SameNames) -> String {
+    let name = if p.name.trim().is_empty() { &p.username } else { p.name.trim() };
+    let who = if same.username_shown(&p.name, &p.username, "") { format!("{name} ({})", p.username) } else { name.to_string() };
+    match p.can.as_str() {
+        "edit" => format!("{who}: can edit"),
+        "comment" => format!("{who}: can comment"),
+        "view" => format!("{who}: viewing"),
+        _ => format!("{who} is here"),
+    }
 }
 
 /// Draws them, in the order given from left to right in either direction of `ui`; `picture` is the
@@ -53,22 +64,33 @@ pub fn people_here(
     mut picture: impl FnMut(&egui::Context, &str) -> Option<egui::TextureHandle>,
 ) -> Vec<(String, egui::Rect)> {
     let same = SameNames::of_people(people.iter().map(|p| (p.name.as_str(), p.username.as_str())));
+    let (circles, rest) = people.split_at(people.len().min(CIRCLES));
+    let mut parts: Vec<Option<&Here>> = circles.iter().map(Some).collect();
+    if !rest.is_empty() {
+        parts.push(None);
+    }
+    if ui.layout().prefer_right_to_left() {
+        parts.reverse();
+    }
     let mut at = Vec::new();
-    let mut note = |r: Response, key: &str, words: String| {
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            ui.add_space(2.0);
+        }
+        let (r, key, words) = match part {
+            Some(p) => {
+                let pic = picture(ui.ctx(), &p.username);
+                let r = crate::account::avatar(ui, &p.name, &p.colour, pic.as_ref(), CIRCLE);
+                (r, if p.username.is_empty() { p.name.as_str() } else { p.username.as_str() }, hint(p, &same))
+            }
+            None => {
+                let r = ui.label(RichText::new(format!("+{}", rest.len())).size(text::NOTE).color(look.dim));
+                (r, "more", rest.iter().map(|p| hint(p, &same)).collect::<Vec<_>>().join("\n"))
+            }
+        };
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &words));
         at.push((format!("here:{key}"), r.rect));
         r.on_hover_text(words);
-    };
-    for p in people.iter().rev().take(CIRCLES) {
-        let pic = picture(ui.ctx(), &p.username);
-        let r = crate::account::avatar(ui, &p.name, &p.colour, pic.as_ref(), CIRCLE);
-        note(r, if p.username.is_empty() { &p.name } else { &p.username }, hint(p, &same));
-        ui.add_space(2.0);
-    }
-    if people.len() > CIRCLES {
-        let words = people[CIRCLES..].iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("\n");
-        let r = ui.label(RichText::new(format!("+{}", people.len() - CIRCLES)).size(text::NOTE).color(look.dim));
-        note(r, "more", words);
     }
     at
 }
