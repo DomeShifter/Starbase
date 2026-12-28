@@ -503,6 +503,45 @@ async fn a_link_belongs_to_the_password_it_was_started_with() {
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
+/// Card 695: a one-time code keeps the owner's link (it may be their only other way in) and says
+/// whose it is; a link still under way ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_one_time_code_keeps_the_link_shows_it_and_ends_one_under_way() {
+    let way_in = async |app: &Shared| {
+        let said = crate::way_in::command(&app.store, None).unwrap();
+        let code = said.lines().next().unwrap().rsplit(' ').next().unwrap().to_string();
+        send(app, "POST", "/api/way-in", "", json!({"code": code, "password": "a brand new one"})).await
+    };
+    let f = provider().await;
+    // Owners use a password also where everybody else signs in through single sign-on only.
+    for only in [false, true] {
+        let app = server(Config { only, ..config(&f.issuer) });
+        auth::add(&app.store, "boss", "Boss", "bosspassword").unwrap();
+        let boss = send(&app, "POST", "/api/login", "", json!({"username": "boss", "password": "bosspassword"})).await.cookie(crate::COOKIE).unwrap();
+        // Somebody at the owner's open tab has begun to link their own sign-in.
+        let body = json!({"current_password": "bosspassword", "next": "/"});
+        let (back, pending) = link_started(&app, &f, &boss, body, &person("sub-mallory", "mallory", &[])).await;
+        let g = way_in(&app).await;
+        assert_eq!((g.status, &g.json["link"]), (200, &Value::Null), "no link yet: {:?}", g.json);
+        let late = send(&app, "GET", &back, &pending, Value::Null).await;
+        assert!(late.location.ends_with("sso=expired"), "{}", late.location);
+        assert!(!auth::is_linked(&app.store, "boss"), "the link under way is over");
+
+        let boss = g.cookie(crate::COOKIE).unwrap();
+        link_trip(&app, &f, &boss, "a brand new one", &person("sub-boss", "bossy", &[])).await;
+        assert!(auth::is_linked(&app.store, "boss"), "positive control");
+        let through_sso = session(&sign_in(&app, &f, &person("sub-boss", "bossy", &[])).await);
+        let g = way_in(&app).await;
+        assert_eq!(g.json["link"], json!({"provider": "Example ID", "who": "bossy"}), "{:?}", g.json);
+        assert!(auth::is_linked(&app.store, "boss"), "the link stays");
+        assert_eq!(me(&app, &through_sso).await["signed_in"], false, "sign-ins through it end too");
+        let boss = g.cookie(crate::COOKIE).unwrap();
+        assert_eq!(send(&app, "POST", "/api/oidc/unlink", &boss, json!({})).await.status, 200, "Remove link");
+        assert!(!auth::is_linked(&app.store, "boss"));
+        assert_eq!(me(&app, &boss).await["signed_in"], true);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_password_removes_the_link_and_the_owner_sees_and_removes_links() {
     let f = provider().await;
