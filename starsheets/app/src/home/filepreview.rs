@@ -445,18 +445,22 @@ impl FilePreview {
         }
     }
 
+    /// The rows of the Details panel.
+    pub(super) fn details(&self) -> [(&'static str, String); 4] {
+        [
+            ("Type", super::viewopts::type_word(&self.name).to_string()),
+            ("Size", super::size_text(self.size)),
+            ("Modified", date_words(self.modified)),
+            ("Owner", self.owner.clone()),
+        ]
+    }
+
     fn info_ui(&self, ui: &mut egui::Ui, r: Rect) {
         ui.painter().rect_filled(r, 0, Color32::from_gray(32));
         let mut p = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(20.0)).layout(egui::Layout::top_down(egui::Align::Min)));
         p.label(RichText::new("Details").size(16.0).color(Color32::WHITE));
         p.add_space(12.0);
-        let date = chrono_like(self.modified);
-        for (k, v) in [
-            ("Type", super::items::file_kind(&self.name).to_string()),
-            ("Size", super::size_text(self.size)),
-            ("Modified", date),
-            ("Owner", self.owner.clone()),
-        ] {
+        for (k, v) in self.details() {
             p.label(RichText::new(k).size(12.0).color(Color32::from_gray(170)));
             p.add(starbase_design::ui::copyable(RichText::new(v).size(14.0).color(Color32::WHITE)));
             p.add_space(8.0);
@@ -464,20 +468,9 @@ impl FilePreview {
     }
 }
 
-/// A modification time (Unix seconds) as a UTC date.
-fn chrono_like(secs: i64) -> String {
-    let days = secs.div_euclid(86_400);
-    // Civil from days (Howard Hinnant).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
+/// The day of a modification time (Unix seconds), as the list shows it: in the person's own time zone.
+fn date_words(unix: i64) -> String {
+    super::grouping::local_day(unix).map_or_else(|| "Unknown".to_string(), starbase_design::days::iso)
 }
 
 fn push(got: &Arc<Mutex<Vec<(String, Got)>>>, ctx: &egui::Context, id: String, g: Got) {
@@ -786,7 +779,8 @@ mod tests {
 
     #[test]
     fn dates() {
-        assert_eq!(chrono_like(0), "1970-01-01");
-        assert_eq!(chrono_like(1_764_000_000), "2025-11-24");
+        super::super::grouping::TEST_ZONE.set(Some(|_| 0));
+        assert_eq!(date_words(0), "Unknown");
+        assert_eq!(date_words(1_764_000_000), "2025-11-24");
     }
 }
