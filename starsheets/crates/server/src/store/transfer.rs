@@ -954,6 +954,7 @@ impl Store {
                     // of a drive (a cancelled or failed transfer never gets here and keeps it).
                     // Idempotent on a redo after a crash.
                     crate::sharing::after_move_landed(self, &old, &target)?;
+                    crate::spaces::away_moved(self, &old, &target)?;
                     crash_at(4)?;
                     let aside = self.full(s(&rec, "aside"));
                     let side = sidecar_of(&src);

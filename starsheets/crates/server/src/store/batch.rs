@@ -483,7 +483,10 @@ impl Store {
         let mut back = Vec::new();
         for (name, dir, target) in planned {
             match self.move_back(&dir, &name, &target) {
-                Ok(()) => back.push((name, target)),
+                Ok(()) => {
+                    crate::spaces::away_binned(self, &dir.join(&name), &self.full(&target));
+                    back.push((name, target));
+                }
                 Err(b) => {
                     self.free_reserved(&target);
                     if !free_place::went(fs::symlink_metadata(dir.join(&name)), self.lstat(&target)) {

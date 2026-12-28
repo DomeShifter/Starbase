@@ -160,6 +160,8 @@ pub(crate) async fn route(
                             v["sso"] = json!({ "issuer": l.iss, "subject": l.sub, "provider": name, "who": l.known() });
                         }
                         if owner {
+                            // Which account, whatever its username is called: a removal is for this one only.
+                            v["id"] = json!(auth::account_id(&app.store, &u.username));
                             v["password"] = json!(auth::has_password(&app.store, &u.username));
                             v["two_step"] = json!(twostep::is_on(&app.store, &u.username));
                         }
