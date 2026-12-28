@@ -10,6 +10,9 @@ macro_rules! icons {
 
 static ICONS: &[(&str, &[u8])] = icons!(
     "add",
+    "arrow_back",
+    "chevron_left",
+    "chevron_right",
     "undo",
     "content_paste_go",
     "fullscreen",
