@@ -231,6 +231,7 @@ pub(super) struct Editor {
     /// Counts the times the title and the text were replaced from outside: a new field each time, so that its Ctrl+Z
     /// doesn't bring back the old words over somebody else's.
     pub fields: (u32, u32),
+    pub keyboard: super::cursor::Keyboard,
     /// The "List item" field under the rows.
     pub new_item: String,
     pub pinned: bool,
@@ -258,6 +259,7 @@ impl Editor {
             items: note.items.clone(),
             row_ids: Vec::new(),
             fields: (0, 0),
+            keyboard: Default::default(),
             new_item: String::new(),
             pinned: note.pinned,
             colour: note.colour.clone(),
@@ -400,13 +402,14 @@ impl Editor {
         self.id.clone_from(&note.id);
         let mut replaced = false;
         if self.title.trim() != note.title.trim() {
-            self.title.clone_from(&note.title);
+            self.retitle(&note.title);
             self.fields.0 += 1;
             replaced = true;
         }
         let text = if self.list { "" } else { self.text.trim_end() };
         if (text, self.rows()) != (note.text.trim_end(), book::tidy(&note.items)) {
             self.count_rows();
+            let before = self.before();
             let mut old: Vec<(u64, Item)> = self.row_ids.drain(..).zip(self.items.drain(..)).collect();
             let mut next = old.iter().map(|o| o.0 + 1).max().unwrap_or(0);
             for (on, words) in &note.items {
@@ -427,6 +430,7 @@ impl Editor {
             self.list = note.is_list();
             self.drag = None;
             self.fields.1 += 1;
+            self.follow_body(&before);
             replaced = true;
         }
         self.pinned = note.pinned;
