@@ -57,8 +57,6 @@ starbase-spell = { path = "../crates/spell", features = ["embed"] }
 starsheets-sync = { path = "../crates/sync", features = ["thumbs"] }
 trash = "5"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-# A new, empty document for Starbase Docs (already in the build through GridCraft).
-zip = { version = "3", default-features = false, features = ["deflate"] }
 # "Connect to a server…" (remote.rs): device sign-in, the token in the system keyring, the files API.
 starbase-connect = { path = "../crates/connect" }
 # Photos (home/photos.rs): the desktop decodes pictures itself (the browser does on the web).
@@ -82,3 +80,4 @@ egui_kittest = { version = "0.37" }
 ab_glyph = "0.2"
 # slowsheet_parse_profile_tests: tokenises the same xlsx parts as the engine's reader (0.41, already in the lock for it).
 quick-xml = "0.41"
+zip = { version = "3", default-features = false, features = ["deflate"] }

@@ -60,8 +60,6 @@ egui = { workspace = true, features = ["default_fonts"] }
 starbase-spell = { path = "../../starsheets/crates/spell", features = ["web"] }
 # The page command API (storytold/craft-libs#413): window.deckcraft over the control channel.
 craft-web-api = { git = "https://github.com/storytold/craft-libs", rev = "fd5e2feff6ea25bed371a99cc732b3968d621505", version = "0.1.0" }
-# The host messages (storytold/craft-libs): one contract and one bridge for the web builds.
-craft-web-host = { git = "https://github.com/storytold/craft-libs", rev = "fd5e2feff6ea25bed371a99cc732b3968d621505", version = "0.1.0" }
 # `glow` draws with WebGL2 only: wgpu + naga (WebGPU) cost download size, and DeckCraft draws
 # slides on the CPU (vello_cpu) into ordinary textures (docs/research/wordcraft-trim.md).
 eframe = { workspace = true, features = ["default_fonts", "glow", "accesskit"] }

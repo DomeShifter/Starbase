@@ -131,6 +131,12 @@ pub trait Drive {
     }
     /// Opens the Share dialog.
     fn share(&self) {}
+    /// File › Move to bin (card 679): what was typed is saved first, then the file goes.
+    fn move_to_bin(&self, _app: &mut SlideApp) {}
+    /// Its window over the slides, every frame.
+    fn bin_ui(&self, _app: &SlideApp, _ctx: &egui::Context) {}
+    /// Says why the file is not in the bin.
+    fn say_not_binned(&self, _words: &str) {}
     /// Opens the Version history dialog.
     fn history(&self) {}
     /// The Version history dialog is open (for the test hook).
@@ -204,6 +210,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             ),
             Cmd("Export…", "app.exportDialog", NO, ""),
             Cmd(menus::RENAME.name, "slides.rename", NO, menus::RENAME.keys),
+            Cmd(menus::BIN.name, "slides.bin", NO, menus::BIN.keys),
             Sep,
             Cmd(menus::HISTORY.name, "slides.history", NO, menus::HISTORY.keys),
             Sep,
@@ -674,6 +681,7 @@ impl Shell {
         self.find.ui(app, ui, around);
         if let Some(d) = drive {
             d.dialogs(&ctx);
+            d.bin_ui(app, &ctx);
             self.new_popup_ui(&ctx, d, pal.dark);
             let look = starbase_design::ui::Look::pick(pal.dark);
             let top = ui.available_rect_before_wrap().top();
@@ -1182,7 +1190,7 @@ impl Shell {
             return match own {
                 "rename" | "home" | "new" => drive.is_some() || own == "new",
                 "share" => drive.is_some_and(|d| d.file_id().is_some() && !d.desktop()),
-                "history" => drive.is_some_and(|d| d.file_id().is_some() && !d.desktop()),
+                "history" | "bin" => drive.is_some_and(|d| d.file_id().is_some() && !d.desktop()),
                 _ => true,
             };
         }
@@ -1285,6 +1293,14 @@ impl Shell {
             "share" => drive.filter(|d| d.file_id().is_some()).ok_or("sharing needs a presentation saved on a Starbase server")?.share(),
             "history" => drive.filter(|d| d.file_id().is_some()).ok_or("version history needs a presentation saved on a Starbase server")?.history(),
             "print" => self.print.start(app, drive.and_then(|d| d.file_id()))?,
+            "bin" => {
+                let d = drive.filter(|d| d.file_id().is_some()).ok_or("Move to bin needs a presentation saved on a Starbase server")?;
+                if self.comment.unsent() {
+                    d.say_not_binned(&starbase_design::to_bin::half_written("a comment"));
+                } else {
+                    d.move_to_bin(app);
+                }
+            }
             "openRecent" => {
                 let path = p.get("path").and_then(Value::as_str).ok_or("missing `path`")?;
                 drive.filter(|d| d.desktop()).ok_or("the desktop program opens files")?.open_path(path.into());
@@ -1483,6 +1499,16 @@ fn menu_bar_menu(ui: &mut Ui, look: &starbase_design::ui::Look, title: &str, pal
 
 #[derive(Clone, Default)]
 struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
+
+/// The windows of Move to bin (card 679).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
+pub(crate) fn to_bin_window(ctx: &egui::Context, window: starbase_design::to_bin::Window) -> starbase_design::ui::Confirm {
+    let (answer, rects) = starbase_design::to_bin::draw(ctx, starbase_design::ui::Look::pick(ctx.global_style().visuals.dark_mode), window);
+    for (rect, which) in rects.into_iter().zip(["cancel", "ok"]) {
+        target(ctx, &format!("tobin:{which}"), rect);
+    }
+    answer
+}
 
 /// Remembers where a control was drawn, for the test hook's `targets`: real-click tests read
 /// the spot from there instead of guessing positions (as in Starbase Sheets and Docs).

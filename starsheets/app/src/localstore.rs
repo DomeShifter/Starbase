@@ -565,34 +565,6 @@ fn system_open(path: &Path) -> std::process::Command {
     cmd
 }
 
-/// A new, empty Word document (the smallest .docx Word and Starbase Docs open).
-pub(crate) fn empty_docx() -> Vec<u8> {
-    use zip::write::SimpleFileOptions;
-    let parts: [(&str, &str); 3] = [
-        (
-            "[Content_Types].xml",
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
-        ),
-        (
-            "_rels/.rels",
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
-        ),
-        (
-            "word/document.xml",
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p/></w:body></w:document>"#,
-        ),
-    ];
-    let mut out = std::io::Cursor::new(Vec::new());
-    let mut z = zip::ZipWriter::new(&mut out);
-    for (name, text) in parts {
-        if z.start_file(name, SimpleFileOptions::default()).is_err() || z.write_all(text.as_bytes()).is_err() {
-            return Vec::new();
-        }
-    }
-    let _ = z.finish();
-    out.into_inner()
-}
-
 // ------------------------------------------------------------ the store
 
 /// The home screen's files, in a folder on this computer.
@@ -660,26 +632,8 @@ impl Store for LocalStore {
         true
     }
 
-    fn new_file(&self, folder: &str, document: bool) -> Result<(), String> {
-        let dir = rel(&self.root, folder).map_err(|(_, e)| e)?;
-        if document {
-            let path = claim_file(&dir, "Untitled document", ".docx", None).map_err(|e| e.to_string())?;
-            write_atomic(&path, &empty_docx()).map_err(|e| e.to_string())?;
-            note_opened(&self.data, &path);
-            launch("stardocs", &[path.as_os_str()])
-        } else {
-            launch("starsheets", &["--new".as_ref(), dir.as_os_str()])
-        }
-    }
-
     fn has_slides(&self) -> bool {
         program("starslides").is_some() || std::env::var_os("APPIMAGE").is_some()
-    }
-
-    /// Starbase Slides makes "Untitled presentation.pptx" in the folder on its first change.
-    fn new_presentation(&self, folder: &str) -> Result<(), String> {
-        let dir = rel(&self.root, folder).map_err(|(_, e)| e)?;
-        launch("starslides", &["--new".as_ref(), dir.as_os_str()])
     }
 
     fn pick_files(&self, got: crate::store::GotFile) {
@@ -1319,12 +1273,6 @@ mod tests {
         assert_eq!(f.save(b"mine").unwrap(), Saved::Copy(copy.clone()));
         assert_eq!(fs::read(&copy).unwrap(), b"mine");
         let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn empty_document_is_a_zip() {
-        let b = empty_docx();
-        assert_eq!(&b[..2], b"PK");
     }
 }
 

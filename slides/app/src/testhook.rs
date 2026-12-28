@@ -195,6 +195,7 @@ fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &
         "shapeCount": app.session.active().and_then(|d| d.doc.slides.get(d.selection.slide)).map(|s| s.shapes.len()),
         // Debug text of the current slide's shapes: lets a test see pasted text without a shape-list command.
         "shapeDump": app.session.active().and_then(|d| d.doc.slides.get(d.selection.slide)).map(|s| format!("{:?}", s.shapes)),
+        "editing": app.session.active().is_some_and(|d| d.selection.text.is_some()),
         "pastePromptShown": starbase_clipboard::prompt_shown(),
         "ownCopyCurrent": starbase_clipboard::own_copy_current(),
         "presenterView": app.ui.presenter_view,

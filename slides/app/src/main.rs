@@ -6,8 +6,6 @@
 //!
 //! - Opened from the Starbase home screen (`?file=<id>`, or `?new=1&folder=<folder>`), the
 //!   presentation is read from and saved to the Starbase server as a .pptx (`server`).
-//! - `?host=parent` (inside a same-origin `<iframe>`) or `data-host="page"` on the canvas: the
-//!   page keeps the files instead (`host`, DeckCraft's bridge), `&author=` names the user.
 //! - Otherwise a new presentation (`?sample`: DeckCraft's sample deck); saves download.
 //! - `?test` puts the test hook `window.starslides` on the page (`testhook`); DeckCraft's own
 //!   `window.deckcraft` page API is always there (`api`).
@@ -53,6 +51,9 @@ mod public;
 mod public_web;
 #[cfg(any(target_arch = "wasm32", test))]
 mod savequeue;
+// Card 676: which answer counts (dialogs.rs, history_web.rs); tested natively.
+#[cfg(any(target_arch = "wasm32", test))]
+mod newest;
 // Card 458: which presentation is the file's (server.rs); tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod once;

@@ -34,7 +34,7 @@ pub fn start() {
         };
         // Card 355 S3e: a public link (`?view=public#pl=<token>`) is the read-only viewer and nothing
         // else: this check comes first, so none of the editor's set-up below (unload guard, preview
-        // on leaving, settings sync, host bridge, server link) ever runs for a visitor.
+        // on leaving, settings sync, server link) ever runs for a visitor.
         if let Some(token) = crate::public_web::token() {
             crate::public_web::start(canvas, token).await;
             return;
@@ -42,17 +42,11 @@ pub fn start() {
         starbase_design::page_person::install();
         crate::menu_keys::keep();
         // Opened from the Starbase home screen (`?file=` / `?new=`): the server keeps the file
-        // (server.rs). Otherwise a page framing the app (`?host=parent`, `data-host="page"`) may
-        // keep it (host.rs); the presenter popup is neither.
+        // (server.rs); the presenter popup is not.
         let popup = crate::presenter::token().is_some();
         let from_server = !popup && (query_param("file").is_some() || query_param("new").is_some());
-        let bridge = if popup || from_server { None } else { crate::host::Bridge::detect(&canvas) };
-        let app_bridge = bridge.clone();
         let dirty = Rc::new(Cell::new(false));
-        if !popup
-            && bridge.is_none()
-            && let Err(e) = guard_unload(dirty.clone())
-        {
+        if !popup && let Err(e) = guard_unload(dirty.clone()) {
             log::error!("no unsaved-changes guard: {e}");
         }
         if !popup && let Err(e) = send_preview_on_leave() {
@@ -87,17 +81,14 @@ pub fn start() {
                     let mut shell = Shell::new(mode);
                     shell.appearance = Some(appearance);
                     let mut services = services(inbox.clone(), cc.egui_ctx.clone(), shell.presenter_flag());
-                    if let Some(bridge) = &app_bridge {
-                        bridge.connect(&mut services, cc.egui_ctx.clone());
-                    }
                     let link = if from_server { Link::detect(cc.egui_ctx.clone()) } else { None };
                     if let Some(link) = &link {
                         link.connect(&mut services);
                     }
                     let mut app = SlideApp::new(Session::new(), services).with_chrome(crate::shell::chrome());
-                    // The server or the host page sends the presentation; an empty one meanwhile,
+                    // The server sends the presentation; an empty one meanwhile,
                     // which the first file takes the place of.
-                    if link.is_some() || app_bridge.is_some() {
+                    if link.is_some() {
                         // The empty one is also what `?new=1` saves as the new file (`Link::open`), so it
                         // starts in the shared default font too; a file that arrives replaces it.
                         match app.start_for_host() {
@@ -115,11 +106,6 @@ pub fn start() {
                         link.stands_in(&app);
                         link.open(&mut app);
                     }
-                    if app_bridge.is_some()
-                        && let Some(author) = query_param("author")
-                    {
-                        crate::host::Bridge::set_author(&mut app, &author);
-                    }
                     crate::api::install(&mut app, cc.egui_ctx.clone());
                     let hook = crate::testhook::TestHook::install(&cc.egui_ctx);
                     let fonts = Rc::new(Cell::new(0));
@@ -129,7 +115,6 @@ pub fn start() {
                     Ok(Box::new(WebShell {
                         app,
                         inbox,
-                        bridge: app_bridge,
                         link,
                         shell,
                         once: crate::once::Once::default(),
@@ -144,12 +129,6 @@ pub fn start() {
             .await;
         if result.is_ok() {
             crash.started(|target, name, mut heard| runner.add_event_listener::<web_sys::Event>(target, name, move |_, _| heard()).is_ok());
-        }
-        if let Some(bridge) = &bridge {
-            match &result {
-                Ok(()) => bridge.post_ready(),
-                Err(e) => bridge.post_failed(&format!("{e:?}")),
-            }
         }
         if let Some(el) = document.get_element_by_id(LOADING_ID) {
             match result {
@@ -179,7 +158,6 @@ fn query_has(key: &str) -> bool {
 struct WebShell {
     app: SlideApp,
     inbox: Inbox,
-    bridge: Option<crate::host::Bridge>,
     link: Option<Link>,
     shell: Shell,
     /// Cut, copy and paste happen once (card 430).
@@ -212,9 +190,6 @@ impl eframe::App for WebShell {
         if !starbase_design::settings_ask::hold() {
             let _ = starbase_design::scheme::follow_account();
         }
-        if let Some(bridge) = &self.bridge {
-            bridge.open_files(&mut self.app);
-        }
         if let Some(link) = &self.link {
             link.before(&mut self.app);
         }
@@ -234,9 +209,6 @@ impl eframe::App for WebShell {
         self.app.logic(ctx);
         if let Some(link) = &self.link {
             link.tick(&mut self.app, ctx);
-        }
-        if let Some(bridge) = &self.bridge {
-            bridge.report_dirty(&self.app);
         }
         let no_file = self.link.as_ref().is_some_and(|l| l.no_file().is_some());
         self.dirty.set(crate::shell::unsaved_here(&self.app, &self.shell));
