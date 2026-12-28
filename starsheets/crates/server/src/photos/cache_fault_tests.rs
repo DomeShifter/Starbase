@@ -12,7 +12,7 @@ use crate::photos::{Config, Photos, is_owner, not_set_up_told};
 use crate::store::Store;
 
 fn user(name: &str, owner: bool) -> User {
-    User { username: name.into(), name: name.into(), colour: "#123456".into(), owner }
+    User { username: name.into(), name: name.into(), colour: "#123456".into(), owner, id: String::new() }
 }
 
 #[test]

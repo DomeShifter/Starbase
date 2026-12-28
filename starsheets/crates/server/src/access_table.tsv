@@ -22,9 +22,10 @@ GET|POST	/api/me/settings	self	signin	n	run
 POST	/api/me/appearance	self	signin	n	run	
 POST	/api/me	self	signin	n	run	
 GET	/api/users	self	signin	n	run	
+GET|POST	/api/users/removal	admin	admin	n	run	
 DELETE	/api/users/sso	admin	admin	n	run	
 POST|DELETE	/api/users	admin	admin	n	run	
-POST|DELETE	/api/users/password	admin	admin	n	run	
+POST	/api/users/password	admin	admin	n	run	
 POST	/api/library-folders	self	signin	n	run	
 GET|POST|PATCH|DELETE	/api/library-paths	self	signin	n	run	
 GET|PUT	/api/library-roots	self	signin	n	run	

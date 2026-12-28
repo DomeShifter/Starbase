@@ -3775,9 +3775,7 @@ impl Account {
     fn remove_ask_ui(&mut self, ctx: &egui::Context) {
         use starbase_design::ui::Confirm;
         let Some((who, name)) = &self.remove_ask else { return };
-        let me = me().unwrap_or_default();
-        let heir = set_password::heir(&me.username, self.people.iter().map(|p| (p.me.username.as_str(), p.me.name.as_str(), p.me.owner)));
-        match set_password::ask_remove(ctx, who, name, &heir) {
+        match set_password::ask_remove(ctx, who, name) {
             Confirm::Open => {}
             Confirm::Cancel => self.remove_ask = None,
             Confirm::Yes => {

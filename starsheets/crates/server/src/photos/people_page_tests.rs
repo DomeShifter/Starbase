@@ -348,7 +348,7 @@ async fn a_persons_pictures_carry_my_stars_and_nobody_elses() {
         out
     };
     let pic = get(&app, "/api/photos/people/p1", Some("ada"), &[]).await.json["photos"][0]["id"].as_str().unwrap().to_string();
-    let bob = crate::auth::User { username: "bob".into(), name: "Bob".into(), colour: String::new(), owner: false };
+    let bob = crate::auth::User { username: "bob".into(), name: "Bob".into(), colour: String::new(), owner: false, id: String::new() };
     crate::spaces::set_star(&app.store, &bob, &format!("f:{pic}"), true).unwrap();
     assert_eq!(stars(app.clone()).await, [json!(false), json!(false)], "Bob's star is his own");
     assert_eq!(post(&app, &format!("/api/files/{pic}/star"), "ada", json!({"on": true})).await.status, 200);
