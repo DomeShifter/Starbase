@@ -244,7 +244,7 @@ def do_shots(s):
         window("F", (200, done), True, [])
         window("G", (400, {"error": half + "“stuck.jpg” couldn't be moved to your Bin."}), True, [user, "bob", "carl", "dora"])
         window("E", (400, {"error": "Something is being copied or moved from or to their folder. Wait until that is done, then try again."}), False, [])
-        window("D", None, False, [], {"why": "A server folder is still connected inside Ann's folder. Take it out of the server's Docker settings, delete the empty folder “starbase-mounts” in Ann's folder on the server, then try again."})
+        window("D", None, False, [], {"why": "A server folder is still connected inside Ann's folder. Take it out of the server's Docker settings, then delete the folder “starbase-mounts” in Ann's folder on the server (only empty folders may be left in it) and try again."})
     rec("pictures made", True)
 
 
