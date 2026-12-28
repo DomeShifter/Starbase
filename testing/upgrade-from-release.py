@@ -4,7 +4,8 @@
     python3 -I testing/upgrade-from-release.py OLD_IMAGE NEW_IMAGE [--back] [--control] [--kill-only N] [--keep]
     e.g. ... ghcr.io/domeshifter/starbase:0.5.0 ghcr.io/domeshifter/starbase:latest --back
 
-Needs Python 3 (standard library only) and Docker (on this machine, or see "Where Docker runs").
+Needs Python 3 (standard library only) and Docker, run as root or with sudo on the Docker machine (the guide's
+`chown 1000:1000`, and removing the files the server made, need it) (on this machine, or see "Where Docker runs").
 Takes about 6 minutes with --back (clean scenario 3 min, kill scenario 3 min), about 2 minutes for
 --control. It follows docs/install/docker.md literally: the same `mkdir`/`chown 1000:1000`, the same
 `docker run` (only the name, the port and the folder differ, so a test never meets a real install),
@@ -45,7 +46,8 @@ none are checked for them.
 Where Docker runs: STARBASE_UPGRADE_RUNNER = a command that runs the shell script it is given on
 stdin on the Docker machine (default `bash -s`; to use another machine put ssh in front, e.g.
 `ssh DOCKER_HOST bash -s`); STARBASE_UPGRADE_HOST = the address to reach that machine's ports
-(default 127.0.0.1); STARBASE_UPGRADE_ROOT = parent folder for the test folders (default
+(default 127.0.0.1, and then the test servers listen on 127.0.0.1 only; with another value they listen on all
+network addresses while the test runs); STARBASE_UPGRADE_ROOT = parent folder for the test folders (default
 /var/tmp/sb-upgrade). Containers and folders are named sb-upgrade-* and are removed at the end
 (--keep leaves them). Passwords are made up per run, kept in memory, never printed and never put in
 a command line. Exit 1 on any FAIL."""
@@ -76,6 +78,10 @@ import fixtures  # noqa: E402
 RUNNER = shlex.split(os.environ.get("STARBASE_UPGRADE_RUNNER", "bash -s"))
 HOST = os.environ.get("STARBASE_UPGRADE_HOST", "127.0.0.1")
 ROOT = os.environ.get("STARBASE_UPGRADE_ROOT", "/var/tmp/sb-upgrade")
+if not ROOT.startswith("/") or ".." in ROOT.split("/"):
+    sys.exit(f"STARBASE_UPGRADE_ROOT must be an absolute path without '..', not {ROOT!r}")
+BIND = "127.0.0.1" if HOST == "127.0.0.1" else "0.0.0.0"  # a test server is open to the network only if HOST says so
+shq = shlex.quote
 FAILS = []
 NOTES = []  # what the guide must say / what was seen, for the closing summary
 
@@ -113,7 +119,9 @@ LOG_BAD = re.compile(r"error|panic|fail|warn|cannot|can't|couldn't|denied|corrup
 def sh(script, check_rc=True):
     p = subprocess.run(RUNNER, input=script, capture_output=True, text=True)
     if check_rc and p.returncode:
-        sys.exit(f"command failed ({p.returncode}): {script.strip()[:200]}\n{p.stderr[-500:]}")
+        hint = ("\nThis script needs root (or sudo) on the Docker machine: it chowns the data folder to 1000:1000 "
+                "like the guide and removes files the server made." if re.search(r"chown|rm -rf", script) else "")
+        sys.exit(f"command failed ({p.returncode}): {script.strip()[:200]}\n{p.stderr[-500:]}{hint}")
     return p.stdout + (p.stderr if not check_rc else "")
 
 
@@ -130,14 +138,15 @@ class Box:
 
     def __init__(self, scenario):
         self.name = f"sb-upgrade-{scenario}-{secrets.token_hex(2)}"
-        self.dir = f"{ROOT}/{self.name}"
+        self.dir = f"{ROOT.rstrip('/')}/{self.name}"
         self.port = free_port()
         self.base = f"http://{HOST}:{self.port}/"
-        sh(f"mkdir -p {self.dir}/data {self.dir}/backups && chown 1000:1000 {self.dir}/data {self.dir}/backups")
+        d = shq(self.dir)
+        sh(f"mkdir -p {d}/data {d}/backups && chown 1000:1000 {d}/data {d}/backups")
 
     def run(self, image):  # the guide's docker run (name, port and folders are the test's own)
-        sh(f"docker run -d --name {self.name} --restart unless-stopped -p {self.port}:8080 "
-           f"--memory 1536m --memory-swap 1536m -v {self.dir}/data:/data -v {self.dir}/backups:/backups {image}")
+        sh(f"docker run -d --name {self.name} --restart unless-stopped -p {BIND}:{self.port}:8080 "
+           f"--memory 1536m --memory-swap 1536m -v {shq(self.dir + '/data')}:/data -v {shq(self.dir + '/backups')}:/backups {shq(image)}")
         return self.wait_up()
 
     def wait_up(self, limit=120):
@@ -164,7 +173,13 @@ class Box:
         sh(f"docker kill {self.name} && docker rm {self.name}")
 
     def drop(self):
-        sh(f"docker rm -f {self.name} >/dev/null 2>&1; rm -rf {self.dir}", False)
+        sh(f"docker rm -f {self.name} >/dev/null 2>&1", False)
+        if not os.path.basename(self.dir).startswith("sb-upgrade-"):
+            print(f"not removing {self.dir}: not one of this test's folders")
+            return
+        sh(f"rm -rf {shq(self.dir)}", False)
+        if "exists" in sh(f"test -e {shq(self.dir)} && echo exists", False):
+            print(f"CLEAN-UP LEFT BEHIND on the Docker machine: folder {self.dir} (needs root to remove)")
 
 
 # ---------------------------------------------------------------- HTTP
@@ -678,7 +693,7 @@ def scenario(kind, old, new, back, ph_dir):
             f, n = compare(p.username, S0[p.username], S1[p.username], EXPECTED_UPDATE, "update")
             faults += f
             total += n
-        check(True, f"every account signs in again with its password (two-step code for {people[2].username})")
+        info(f"every account signed in again for the recording (password; two-step code for {people[2].username}); a refused sign-in stops the run")
         if kind == "control":
             paths = " ".join(p for p, _, _ in faults)
             seen_file = tampered["file"] in paths or "notes \U0001F4DD.md" in paths
