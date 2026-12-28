@@ -174,7 +174,7 @@ fn kittest_an_album_share_windows_late_accounts_stay_out_of_the_next_window() {
     late_load("api/users", json!([{"username": "ann", "name": "Ann", "colour": ""}]));
 }
 
-const NOTE: &str = "2 pictures you added are shared with you as view only.";
+const NOTE: &str = "In this album, 2 pictures you added show only to some people.";
 
 /// What the server says about the album's pictures comes with "saved", in Photos' own
 /// note: no message without an end may lie over the next one.

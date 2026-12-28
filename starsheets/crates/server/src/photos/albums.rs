@@ -467,33 +467,31 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
                 all.remove(at);
             }
             "rename" => all[at]["name"] = Value::String(clean_name(&b)?),
+            "add" if b["undo"].as_bool() == Some(true) => {
+                changed = super::shared_albums::put_back(&mut all[at], &ids, who(&me))?;
+                added = changed.len();
+            }
             "add" => {
                 let mut files = files_of(&all[at]);
                 // Only pictures I may see (no hint about files I may not).
                 changed = add_new(&mut files, ids.iter().map(String::as_str), MAX_FILES, |f| addable(a, &acc, f));
                 added = changed.len();
                 all[at]["files"] = json!(files);
+                super::shared_albums::forget_removed(&mut all[at], &changed);
                 if super::shared_albums::is_shared(&all[at]) {
                     note = super::shared_albums::view_only_words(changed.iter().filter(|f| !acc.may_pass_on(f)).count());
                 }
             }
-            _ => {
-                let gone: HashSet<&String> = ids.iter().collect();
-                let have = files_of(&all[at]);
-                changed = have.iter().filter(|f| gone.contains(f)).cloned().collect();
-                let files: Vec<String> = files_of(&all[at]).into_iter().filter(|f| !gone.contains(f)).collect();
-                all[at]["files"] = json!(files);
-                if let Some(m) = all[at]["added"].as_object_mut() {
-                    m.retain(|f, _| !gone.contains(f));
-                }
-            }
+            _ => changed = super::shared_albums::take_out(&mut all[at], &ids, who(&me)),
         }
         let out = if act == "delete" {
             json!({"deleted": true})
         } else {
             // `added`: how many were new (pictures already in the album aren't added twice).
             // `note`: what the people it is shared with won't all see, or null.
-            json!({"id": all[at]["id"], "name": all[at]["name"], "count": files_of(&all[at]).len(), "added": added, "ids": changed, "note": note})
+            // `count`: the pictures I see in it, as on its page.
+            let count = files_of(&all[at]).iter().filter(|f| seen(a, &acc, f).is_some()).count();
+            json!({"id": all[at]["id"], "name": all[at]["name"], "count": count, "added": added, "ids": changed, "note": note})
         };
         save(a, &me, all)?;
         Ok(out)

@@ -65,9 +65,12 @@ impl Step {
             Step::AlbumAdd { album, ids } => {
                 (Method::Post, format!("api/photos/albums/{}/remove", crate::home::photos::albums::album_path(album)), files(ids))
             }
-            Step::AlbumRemove { album, ids } => {
-                (Method::Post, format!("api/photos/albums/{}/add", crate::home::photos::albums::album_path(album)), files(ids))
-            }
+            // `undo`: the server puts back what it wrote down when they were taken out, who had added each one too.
+            Step::AlbumRemove { album, ids } => (
+                Method::Post,
+                format!("api/photos/albums/{}/add", crate::home::photos::albums::album_path(album)),
+                Some(serde_json::json!({ "files": ids, "undo": true }).to_string().into_bytes()),
+            ),
             _ => {
                 let (m, u) = self.drive_request();
                 (m, u, None)

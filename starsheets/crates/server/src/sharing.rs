@@ -1229,10 +1229,19 @@ impl Access {
         self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), false)
     }
 
-    /// Whether an album of mine may show `file` to other people: only one I may change. One I may
-    /// only view shows to whoever may open it anyway.
+    /// Whether an album may show `file` to other people through me: only one I may change. One I may
+    /// only view shows to whoever may open it anyway. In another account's space the server's owner is a
+    /// person like the others here: what is shared with them counts (by name or link, or a server folder
+    /// given to them). Folders of no account, a removed one's too, are theirs as everywhere.
     pub fn may_pass_on(&self, file: &str) -> bool {
-        self.file_role(file) >= Role::Edit
+        if self.file_role(file) < Role::Edit {
+            return false;
+        }
+        // `others` is filled for the server's owner only.
+        let anothers = |p: &&String| self.others.contains(crate::store::space_of(p)) && !self.in_given_folder(p);
+        let Some(path) = self.file_paths.get(file).filter(anothers) else { return true };
+        let own = self.files.get(file).cloned().into_iter();
+        self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), false) >= Role::Edit
     }
 
     /// What I may do with `file` by where it was last seen (`path`), for a file that is not there now, so in no

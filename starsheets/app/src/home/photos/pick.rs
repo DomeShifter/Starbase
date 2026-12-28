@@ -504,7 +504,7 @@ impl PhotoMode {
                 let Some(c) = self.open_album() else { return };
                 let act = self.begins();
                 let (inbox, ctx2, label) = (self.library_inbox.clone(), ctx.clone(), format!("Removed from {}", c.name));
-                let step = crate::home::undo::Step::AlbumRemove { album: c.key(), ids: ids.clone() };
+                let (album, asked) = (c.key(), ids.clone());
                 store.call(
                     ctx,
                     Method::Post,
@@ -513,7 +513,12 @@ impl PhotoMode {
                     Box::new(move |a| {
                         let gone = lost(&a);
                         let r = match a {
-                            Ok((200, _)) => Ok(step),
+                            Ok((200, b)) => {
+                                // Undo is for the ones that were still there.
+                                let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                                let ids = v["ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
+                                Ok(crate::home::undo::Step::AlbumRemove { album, ids: ids.unwrap_or(asked) })
+                            }
                             Ok((s, b)) => Err(super::said(&serde_json::from_slice(&b).unwrap_or_default(), s)),
                             Err(e) => Err(e),
                         };
