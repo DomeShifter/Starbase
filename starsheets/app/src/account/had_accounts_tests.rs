@@ -51,3 +51,40 @@ fn a_server_that_had_accounts_says_so_at_once() {
     }
     assert!(!says(&h, "no accounts yet") && !says(&h, ASK));
 }
+
+/// The whole window at `height`: the form is as tall as the real one, with a line about what went wrong.
+fn low_window(height: f32, had: bool, wrong: &'static str) -> Harness<'static> {
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, height)).with_accessibility_check(false).allow_missing_glyphs().build_ui(move |ui| {
+        let ctx = ui.ctx().clone();
+        house::dialog(&ctx, "starsheets_setup", 400.0, "Welcome to Starbase", None, |ui| {
+            form(ui, &[wrong], |ui| {
+                super::ui(ui, had);
+                ui.add_space(500.0);
+                ui.label("Password again");
+            });
+            ui.label(RichText::new(wrong).size(house::NOTE));
+            house::actions(ui, &["Create account"]);
+        });
+    });
+    h.run();
+    h
+}
+
+#[test]
+fn the_title_and_the_button_stay_in_view_on_a_low_screen() {
+    const WRONG: &str = "That setup code isn't right. Look in the server's log for the newest one, and type it here once more, please.";
+    for height in [500.0, 600.0, 700.0, 900.0] {
+        for (had, open) in [(false, false), (false, true), (true, false)] {
+            let mut h = low_window(height, had, WRONG);
+            if open {
+                h.get_by_label(ASK).click();
+                h.run();
+                assert!(says(&h, "don't make an account here"));
+            }
+            for words in ["Welcome to Starbase", WRONG, "Create account"] {
+                let r = h.get_by_label(words).rect();
+                assert!(r.top() >= 0.0 && r.bottom() <= height, "{words} at {r:?} in {height} (had {had}, open {open})");
+            }
+        }
+    }
+}

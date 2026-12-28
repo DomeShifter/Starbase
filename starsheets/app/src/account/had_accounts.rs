@@ -37,6 +37,19 @@ pub(crate) fn ui(ui: &mut Ui, had: bool) {
     }
 }
 
+/// The title, the margins and the button's row of the window: what the form can't have of its height.
+const AROUND: f32 = 156.0;
+
+/// The form under the window's title. On a low screen it scrolls, so the title, what went wrong (`said`)
+/// and "Create account" stay in view.
+pub(crate) fn form<R>(ui: &mut Ui, said: &[&str], body: impl FnOnce(&mut Ui) -> R) -> R {
+    let font = egui::FontId::proportional(house::NOTE);
+    let line =
+        |l: &&str| ui.painter().layout(l.to_string(), font.clone(), theme::text(), ui.available_width()).size().y + ui.spacing().item_spacing.y;
+    let room = (ui.ctx().content_rect().height() - AROUND - said.iter().map(line).sum::<f32>()).max(120.0);
+    starbase_design::ui::dialog_scroll(ui, starbase_design::ui::window_scroll("setup-form", room), body).inner
+}
+
 #[cfg(test)]
 #[path = "had_accounts_tests.rs"]
 mod tests;

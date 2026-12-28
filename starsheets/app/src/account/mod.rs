@@ -3160,59 +3160,63 @@ impl Account {
     fn setup(&mut self, ctx: &egui::Context) {
         let mut go = false;
         let mut choose = false;
+        let said: Vec<String> = [&self.error, &self.done].into_iter().flatten().cloned().collect();
+        let said: Vec<&str> = said.iter().map(String::as_str).collect();
         house::dialog(ctx, "starsheets_setup", 400.0, "Welcome to Starbase", None, |ui| {
-            crate::account_had_accounts::ui(ui, self.had_accounts);
-            ui.add_space(house::S);
-            house::note(
-                ui,
-                "The setup code is printed in the server's log when it starts (with Docker: docker logs followed by the container's name). If the server was started with STARBASE_PASSWORD (or the older STARSHEETS_PASSWORD), that is the code.",
-            );
-            if let Some(sso) = self.sso.as_ref().filter(|s| s.owner_group) {
-                house::note(ui, "Or, if you are in the owner group at your sign-in service, sign in with it: you become the owner.");
-                if ui.add(house::secondary(&sso.label)).clicked() {
-                    go_sso_login();
-                }
-            }
-            house::gap(ui);
-            house::label(ui, "Setup code", "");
-            let r = Self::field(ui, &mut self.code, "From the server's log", false);
-            self.first(&r);
-            // With the code typed, ask again for the folders files could be kept in.
-            let code = self.code.trim().to_string();
-            if code.len() >= 10 && code != self.storage_code {
-                self.storage_code = code.clone();
-                let url = format!("api/storage?code={}", crate::files::enc(&code));
-                call(&self.inbox, ctx, Method::Get, &url, None, Reply::Storage);
-            }
-            house::gap(ui);
-            house::label(ui, "Your name", "What other people see next to your cursor.");
-            Self::field(ui, &mut self.name, "Name", false);
-            ui.add_space(house::S);
-            house::label(ui, "Username and password", "For signing in. The username is letters and numbers.");
-            Self::field(ui, &mut self.username, "Username", false);
-            ui.add_space(house::S);
-            Self::field(ui, &mut self.password, "Password (8 characters or more)", true);
-            ui.add_space(house::S);
-            let r = Self::field(ui, &mut self.password2, "Password again", true);
-            go |= Self::enter(ui, &r);
-            // Where files go: the server's own folder, or a folder inside it (the shared picker).
-            if self.storage.as_ref().is_some_and(|v| !storage_folders(v, "folders").is_empty()) {
-                house::gap(ui);
-                house::label(
+            crate::account_had_accounts::form(ui, &said, |ui| {
+                crate::account_had_accounts::ui(ui, self.had_accounts);
+                ui.add_space(house::S);
+                house::note(
                     ui,
-                    "Where to keep files",
-                    "Your spreadsheets are saved here. You can change it later (your avatar › Where files are kept).",
+                    "The setup code is printed in the server's log when it starts (with Docker: docker logs followed by the container's name). If the server was started with STARBASE_PASSWORD (or the older STARSHEETS_PASSWORD), that is the code.",
                 );
-                let pick = self.storage_pick.clone().unwrap_or_default();
-                ui.horizontal(|ui| {
-                    house::text(ui, &if pick.is_empty() { "The top folder".to_string() } else { pick.replace('/', " › ") });
-                    let r = ui.add(house::secondary("Choose folder…"));
-                    house::target(ctx, "setup:storage:choose", r.rect);
-                    if r.clicked() {
-                        choose = true;
+                if let Some(sso) = self.sso.as_ref().filter(|s| s.owner_group) {
+                    house::note(ui, "Or, if you are in the owner group at your sign-in service, sign in with it: you become the owner.");
+                    if ui.add(house::secondary(&sso.label)).clicked() {
+                        go_sso_login();
                     }
-                });
-            }
+                }
+                house::gap(ui);
+                house::label(ui, "Setup code", "");
+                let r = Self::field(ui, &mut self.code, "From the server's log", false);
+                self.first(&r);
+                // With the code typed, ask again for the folders files could be kept in.
+                let code = self.code.trim().to_string();
+                if code.len() >= 10 && code != self.storage_code {
+                    self.storage_code = code.clone();
+                    let url = format!("api/storage?code={}", crate::files::enc(&code));
+                    call(&self.inbox, ctx, Method::Get, &url, None, Reply::Storage);
+                }
+                house::gap(ui);
+                house::label(ui, "Your name", "What other people see next to your cursor.");
+                Self::field(ui, &mut self.name, "Name", false);
+                ui.add_space(house::S);
+                house::label(ui, "Username and password", "For signing in. The username is letters and numbers.");
+                Self::field(ui, &mut self.username, "Username", false);
+                ui.add_space(house::S);
+                Self::field(ui, &mut self.password, "Password (8 characters or more)", true);
+                ui.add_space(house::S);
+                let r = Self::field(ui, &mut self.password2, "Password again", true);
+                go |= Self::enter(ui, &r);
+                // Where files go: the server's own folder, or a folder inside it (the shared picker).
+                if self.storage.as_ref().is_some_and(|v| !storage_folders(v, "folders").is_empty()) {
+                    house::gap(ui);
+                    house::label(
+                        ui,
+                        "Where to keep files",
+                        "Your spreadsheets are saved here. You can change it later (your avatar › Where files are kept).",
+                    );
+                    let pick = self.storage_pick.clone().unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        house::text(ui, &if pick.is_empty() { "The top folder".to_string() } else { pick.replace('/', " › ") });
+                        let r = ui.add(house::secondary("Choose folder…"));
+                        house::target(ctx, "setup:storage:choose", r.rect);
+                        if r.clicked() {
+                            choose = true;
+                        }
+                    });
+                }
+            });
             self.messages(ui);
             go |= house::actions(ui, &["Create account"]).is_some();
         });
