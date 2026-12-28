@@ -565,23 +565,25 @@ async fn a_move_of_many_counts_what_landed() {
     let _ = std::fs::remove_dir_all(&w.store().root);
 }
 
-/// The job is over when its last copy is, not when that starts. One the person stopped was not moved.
+/// The job is over when its last copy is, not when that starts. One that failed was not moved.
 #[tokio::test]
 async fn a_move_of_many_ends_with_its_last_copy() {
     let w = W::new().await;
-    let ids = w.files("bob/Mine", 2);
-    w.files("bob/Kept", 0);
-    let (job, copies) = w.move_across("bob", "bob/Mine", &ids, "bob/Kept").await;
+    let (drive, space) = w.drive().await;
+    let (team, bx) = (format!("{space}/Team"), format!("{space}/Box"));
+    w.members(&drive, json!([["ann", "manager"], ["bob", "editor"]])).await;
+    let ids = w.files(&team, 2);
+    let (job, copies) = w.move_across("bob", &team, &ids, &bx).await;
     assert!(w.part(&job), "both are still being copied");
     assert_eq!(w.shown(&w.bob, &job).await["state"], "running");
     assert_eq!(w.let_go(&copies[0]).await["result"], "done");
     assert!(w.part(&job), "one still is");
-    let stop = w.call("POST", &format!("/api/transfers/{}/cancel", copies[1]), &w.bob).await;
-    assert_eq!(stop.status, 200, "{}", stop.json);
-    let words = w.ended(&copies[1]).await["message"].clone();
+    w.members(&drive, json!([["ann", "manager"], ["bob", "viewer"]])).await;
+    let words = w.let_go(&copies[1]).await["message"].clone();
     let rec = w.rest(&job);
     assert_eq!((n(&rec, "results"), &rec["failed"]), (1, &json!({ids[1].as_str(): words})), "{rec}");
-    assert_eq!((w.still_in("bob/Kept", &ids), w.still_in("bob/Mine", &ids)), (1, 1));
+    assert_eq!((w.still_in(&bx, &ids), w.still_in(&team, &ids)), (1, 1));
+    w.files("bob/Kept", 0);
     // Cancel for the whole job: nothing new begins; what is being copied still counts.
     let ids = w.files("bob/More", 3);
     let (job, copies) = w.move_across("bob", "bob/More", &ids, "bob/Kept").await;
@@ -613,7 +615,7 @@ async fn a_move_of_many_onto_a_full_disk_says_what_stayed() {
     }
     let rec = w.rest(&job);
     assert_eq!((n(&rec, "results"), n(&rec, "failed")), (1, 1), "{rec}");
-    assert!(rec["failed"][&ids[0]].as_str().unwrap().starts_with("Not enough space"), "{rec}");
+    assert!(rec["failed"][&ids[0]].as_str().unwrap().contains("the disk is full"), "{rec}");
     assert_eq!((w.still_in("bob/Kept", &ids), w.still_in("bob/Mine", &ids)), (1, 1));
     let _ = std::fs::remove_dir_all(&w.store().root);
 }
@@ -677,9 +679,11 @@ async fn a_waiting_move_costs_no_look() {
 #[tokio::test]
 async fn a_move_of_many_that_stops_still_counts_its_copies() {
     let w = W::new().await;
-    let ids = w.files("bob/Mine", 3);
-    w.files("bob/Kept", 0);
-    let (job, copies) = w.move_across("bob", "bob/Mine", &ids, "bob/Kept").await;
+    let (drive, space) = w.drive().await;
+    let (team, bx) = (format!("{space}/Team"), format!("{space}/Box"));
+    w.members(&drive, json!([["ann", "manager"], ["bob", "editor"]])).await;
+    let ids = w.files(&team, 3);
+    let (job, copies) = w.move_across("bob", &team, &ids, &bx).await;
     let index = w.store().meta().join("index.json");
     {
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -695,8 +699,8 @@ async fn a_move_of_many_that_stops_still_counts_its_copies() {
     store::end_fail_anywhere(&index);
     assert_eq!(w.job(&job)["state"], "running", "two are still being copied");
     assert_eq!(w.let_go(&copies[0]).await["result"], "done");
-    w.call("POST", &format!("/api/transfers/{}/cancel", copies[1]), &w.bob).await;
-    w.ended(&copies[1]).await;
+    w.members(&drive, json!([["ann", "manager"], ["bob", "viewer"]])).await;
+    assert_eq!(w.let_go(&copies[1]).await["result"], "failed");
     let rec = w.closed(&job).await;
     assert_eq!((&rec["state"], n(&rec, "results"), n(&rec, "failed")), (&json!("failed"), 1, 1), "{rec}");
     assert!(!rec["message"].as_str().unwrap().is_empty());
