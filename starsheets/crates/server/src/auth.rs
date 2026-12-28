@@ -179,6 +179,14 @@ pub fn any_users(store: &Store) -> bool {
     !load(store).is_empty()
 }
 
+/// Card 702, for a server without accounts: whether it had some. Only what nothing but an account
+/// leaves behind counts: not files put there first, not a server used with sign-in off, and not a
+/// first account that couldn't be made. False also when a data folder isn't connected and so is empty.
+pub(crate) fn had_accounts(store: &Store) -> bool {
+    crate::spaces::try_json_strict(store, &users_path(store)).is_err()
+        || ["sessions.json", "layout.json"].iter().any(|f| store.meta().join(f).exists())
+}
+
 // ---------------------------------------------------------------- passwords
 
 /// The password hasher: Argon2's default (slow on purpose) cost in the server.

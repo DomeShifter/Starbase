@@ -1,0 +1,42 @@
+//! Card 702: the top of the window for a server's first account. A data folder that isn't connected
+//! looks like a new server, and an account made then would start a second, empty one. A file of its
+//! own, declared in main.rs, so its tests run on the build box too (`account/mod.rs` is for the browser only).
+
+use egui::{RichText, Ui};
+
+use crate::{house, theme};
+
+pub(crate) const ASK: &str = "Did this server have accounts before?";
+
+/// `had`: the server knows that it had accounts (`had_accounts` in /api/info).
+pub(crate) fn ui(ui: &mut Ui, had: bool) {
+    if had {
+        ui.label(RichText::new("This server had accounts before").size(house::BODY).strong().color(theme::text()));
+        for line in [
+            "But their list, in the folder .starsheets of the data folder (/data), is missing or can't be read. Don't make an account here yet.",
+            "Stop Starbase and look in your Docker settings (-v or volumes): is the folder before :/data the right one, and is its disk connected? If the files were copied, copy .starsheets too. Then start Starbase again.",
+        ] {
+            ui.label(RichText::new(line).size(house::NOTE).color(theme::text()));
+        }
+        return;
+    }
+    house::note(ui, "This server has no accounts yet. Make yours: you'll be its owner and can add other people afterwards.");
+    let id = ui.id().with("had-accounts");
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let r = ui.link(RichText::new(ASK).size(house::NOTE)).on_hover_cursor(egui::CursorIcon::Default);
+    house::target(ui.ctx(), "setup:had-accounts", r.rect);
+    if r.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    if open {
+        house::note(
+            ui,
+            "Then don't make an account here. The folder with your files is probably not connected, or its hidden folder .starsheets wasn't copied along. Stop Starbase, check the folder before :/data in your Docker settings (-v or volumes), and start it again.",
+        );
+    }
+}
+
+#[cfg(test)]
+#[path = "had_accounts_tests.rs"]
+mod tests;

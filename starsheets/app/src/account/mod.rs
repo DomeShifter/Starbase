@@ -441,6 +441,7 @@ enum Reply {
     Info {
         auth: bool,
         setup: bool,
+        had_accounts: bool,
         signup: bool,
         signup_code: bool,
         signed_in: bool,
@@ -841,6 +842,8 @@ pub struct Account {
     /// First-time setup: the setup code the folder list was last asked for with (the server
     /// lists folders only to someone with the code).
     storage_code: String,
+    /// First-time setup: the server had accounts before (card 702).
+    had_accounts: bool,
     restarting: Option<f64>,
     polled: f64,
     /// Backups (owner): what the server said, the backups kept (None = loading, or not set up),
@@ -1058,6 +1061,7 @@ impl Account {
             call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::Info {
                 auth: v["auth"].as_bool().unwrap_or(false),
                 setup: v["setup"].as_bool().unwrap_or(false),
+                had_accounts: v["had_accounts"].as_bool().unwrap_or(false),
                 signup: v["signup"].as_bool().unwrap_or(false),
                 signup_code: v["signup_code"].as_bool().unwrap_or(false),
                 signed_in: v["signed_in"].as_bool().unwrap_or(true),
@@ -1115,8 +1119,9 @@ impl Account {
                         ME.with(|m| *m.borrow_mut() = Some(fresh));
                     }
                 }
-                Reply::Info { auth, setup, signup, signup_code, signed_in, user, sso } => {
+                Reply::Info { auth, setup, had_accounts, signup, signup_code, signed_in, user, sso } => {
                     self.auth = auth;
+                    self.had_accounts = had_accounts;
                     self.signup = signup;
                     self.signup_code = signup_code;
                     self.sso = sso;
@@ -3156,7 +3161,8 @@ impl Account {
         let mut go = false;
         let mut choose = false;
         house::dialog(ctx, "starsheets_setup", 400.0, "Welcome to Starbase", None, |ui| {
-            house::note(ui, "This server has no accounts yet. Make yours: you'll be its owner and can add other people afterwards.");
+            crate::account_had_accounts::ui(ui, self.had_accounts);
+            ui.add_space(house::S);
             house::note(
                 ui,
                 "The setup code is printed in the server's log when it starts (with Docker: docker logs followed by the container's name). If the server was started with STARBASE_PASSWORD (or the older STARSHEETS_PASSWORD), that is the code.",

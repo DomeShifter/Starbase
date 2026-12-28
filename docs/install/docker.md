@@ -398,8 +398,8 @@ Everything else is named in the log, and Starbase starts. With a full disk: sign
 When it can't write its own records (`:ro`, or files that are somebody else's) nobody new can sign
 in and saving can fail, but whoever is still signed in, and public links, can often still look at files.
 
-**It starts as if it were new** (`No accounts yet` in the log), and this server had accounts
-before? Make no account. When the disk behind `/data` isn't connected, or the files were copied without
+**It starts as if it were new** (the browser asks for a first account, the log says `No accounts yet`),
+and this server had accounts before? Make no account. When the disk behind `/data` isn't connected, or the files were copied without
 `.starsheets` (`cp data/*` leaves it out), Starbase can't tell that from a new server. Stop it,
 connect the disk or copy `.starsheets` too, and start it again.
 
