@@ -1263,8 +1263,10 @@ fn a_stop_while_a_backup_is_written_over_costs_nothing() {
         age_marks(&fx, 8, true);
         let (file, copy) = (snapshot_file(&fx, &first), fx.base.join("copy"));
         std::fs::copy(&file, &copy).unwrap();
+        let key = load(&fx.base)["key"].as_str().unwrap().to_string();
         if halfway {
-            run_one(&fx.base, &fx.root).unwrap();
+            // Stopped here, so the clean-up that comes next in a run didn't start.
+            mend(&fx.base, fx.to.to_str().unwrap(), &key).unwrap();
             assert!(!file.exists(), "control: written over");
             std::fs::copy(&copy, &file).unwrap();
             // Until the next look there are two: neither gives a short file without a word.
@@ -1275,7 +1277,6 @@ fn a_stop_while_a_backup_is_written_over_costs_nothing() {
                 assert_eq!(got, Ok((2, vec!["james/f2.bin".to_string()], 0)));
             }
         } else {
-            let key = load(&fx.base)["key"].as_str().unwrap().to_string();
             let (_, over) = look(&fx.base, fx.to.to_str().unwrap(), &key).unwrap();
             assert_eq!(
                 over.iter().map(|sn| sn.id.to_string()).collect::<Vec<_>>(),
