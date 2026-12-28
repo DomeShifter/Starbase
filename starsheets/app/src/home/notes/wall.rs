@@ -1360,8 +1360,7 @@ impl Notes {
             for (i, (name, typed)) in ui_state.rows.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() - 44.0).max(60.0);
-                    let words =
-                        ui.add(house::field(&mut WindowField(typed), house::BODY).id_salt(("notes_label_row", &*name)).desired_width(width));
+                    let words = ui.add(house::field(&mut WindowField(typed), house::BODY).id_salt(("notes_label_row", &*name)).desired_width(width));
                     words.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Name of label {name}")));
                     house::target(ui.ctx(), &format!("notes:label-row:{i}"), words.rect);
                     if can_edit && words.lost_focus() && typed.trim() != name.as_str() {
