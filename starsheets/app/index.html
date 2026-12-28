@@ -81,7 +81,7 @@
     #ss_signin .ss_note { font-size: 12px; color: #444746; }
     #ss_signin .ss_error { font-size: 12px; color: #B3261E; }
     #ss_signin .ss_error:empty { display: none; }
-    #ss_signin .ss_link { align-self: flex-start; border: 0; background: none; padding: 0; font: inherit; color: #146C2E; cursor: pointer; }
+    #ss_signin .ss_link { align-self: flex-start; border: 0; background: none; padding: 0; font: inherit; color: #146C2E; cursor: pointer; text-align: left; }
     #ss_signin .ss_actions { display: flex; justify-content: flex-end; margin-top: 16px; }
     #ss_signin .ss_primary { min-width: 88px; height: 36px; padding: 0 24px; border: 0; border-radius: 18px; background: #146C2E;
       color: #fff; font: inherit; cursor: pointer; }
@@ -91,6 +91,14 @@
     #ss_signin .ss_sso:hover { background: #F2F2F2; }
     #ss_signin .ss_or { font-size: 12px; color: #444746; text-align: center; }
     #ss_signin [hidden] { display: none !important; }
+    /* Card 695: the same box takes a one-time code from the server (ss_way), and then says who else can
+       open the account (ss_done; that stays up when the app closes the sign-in box). */
+    #ss_signin:not(.ss_way) .ss_waypart, #ss_signin:not(.ss_done) .ss_donepart,
+    #ss_signin.ss_way > :not(.ss_waypart):not(.ss_logo):not(.ss_error),
+    #ss_signin.ss_done > :not(.ss_donepart):not(.ss_logo):not(.ss_error) { display: none !important; }
+    #ss_signin_back.ss_done { display: flex !important; }
+    #ss_signin .ss_actions .ss_sso { margin-right: 8px; }
+    #ss_signin code { font: 12px ui-monospace, monospace; overflow-wrap: anywhere; user-select: all; }
     html.sb-dark #ss_signin_back { background: #0F1117; color-scheme: dark; }
     html.sb-dark #ss_signin { background: #1B1E27; color: #E6E8EE; }
     html.sb-dark #ss_signin .ss_lead { color: #E6E8EE; }
@@ -136,10 +144,24 @@
       <input id="ss_username" name="username" type="text" autocomplete="username" placeholder="Username" autocapitalize="none" spellcheck="false" required>
       <input id="ss_password" name="password" type="password" autocomplete="current-password" placeholder="Password" required>
       <input id="ss_code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code (or backup code)" hidden>
+      <h1 class="ss_waypart">Use a code from the server</h1>
+      <div class="ss_waypart ss_note">In the console of the Starbase container, run <code>starsheets-server way-in</code>. With Docker, for example: <code>docker exec starbase starsheets-server way-in</code>. The code it shows works once, for 15 minutes, for an owner's account.</div>
+      <input class="ss_waypart" id="ss_way_code" type="text" autocomplete="off" placeholder="Code" aria-label="Code" autocapitalize="characters" spellcheck="false">
+      <input class="ss_waypart" id="ss_way_password" type="password" autocomplete="new-password" placeholder="New password" aria-label="New password">
+      <input class="ss_waypart" id="ss_way_again" type="password" autocomplete="new-password" placeholder="New password again" aria-label="New password again">
+      <h1 class="ss_donepart">You're signed in</h1>
+      <div class="ss_donepart" id="ss_done_link"></div>
+      <div class="ss_donepart ss_note" id="ss_done_ask">Not yours? Remove the link, and that sign-in no longer opens this account.</div>
       <div class="ss_error" id="ss_signin_error"></div>
       <div class="ss_note" id="ss_forgot">Forgotten your password? The person who runs this server can set a new one.</div>
       <button type="button" class="ss_link" id="ss_signup_link">New here? Create an account</button>
+      <button type="button" class="ss_link" id="ss_way_link">Run this server and can't get in? Use a code from the server.</button>
       <div class="ss_actions" id="ss_signin_actions"><button type="submit" class="ss_primary" id="ss_signin_go">Sign in</button></div>
+      <div class="ss_waypart ss_note">This turns two-step sign-in off and signs out your other devices.</div>
+      <button type="button" class="ss_waypart ss_link" id="ss_way_back">Back to sign in</button>
+      <div class="ss_waypart ss_actions"><button type="submit" class="ss_primary" id="ss_way_go">Sign in</button></div>
+      <div class="ss_donepart" id="ss_done_note"></div>
+      <div class="ss_donepart ss_actions"><button type="button" class="ss_sso" id="ss_done_remove">Remove link</button><button type="button" class="ss_primary" id="ss_done_go">Continue</button></div>
     </form>
   </div>
   <script>
@@ -241,17 +263,77 @@
         if (why && err.textContent !== why && !form.password.value) { err.textContent = why; form.username.value = username; form.password.value = ''; }
       };
       link.addEventListener('click', function () { window.__ssWantSignUp = true; ssWake(); });
+      // Signed in, by a password or a code: on to the link that was opened while signed out (?next=, a path
+      // on this server only: account.rs checks it), else start Drive again.
+      var goOn = function () { if (window.__ssNext) location.replace(window.__ssNext); else location.reload(); };
+      // Card 695: an owner who can't sign in types a code made on the server, and a new password.
+      var $ = function (id) { return document.getElementById(id); };
+      var way = function (on) {
+        form.classList.toggle('ss_way', on); form.noValidate = on; err.textContent = '';
+        $('ss_way_code').value = $('ss_way_password').value = $('ss_way_again').value = '';
+        (on ? $('ss_way_code') : ssoBtn.hidden || !form.username.hidden ? form.username : ssoBtn).focus();
+      };
+      $('ss_way_link').addEventListener('click', function () { way(true); });
+      $('ss_way_back').addEventListener('click', function () { way(false); });
+      // What the owner has to know after it. Kept for this tab until Continue: the app may start again under it.
+      var DONE = 'ss_way_done', done = null, after = null;
+      var showDone = function (d) {
+        done = d; form.classList.add('ss_done'); back.classList.add('ss_done');
+        $('ss_done_link').textContent = d.link ? 'This account also opens with ' + d.link.provider + (d.link.who ? ': ' + d.link.who : '') : '';
+        $('ss_done_link').hidden = !d.link; $('ss_done_ask').hidden = $('ss_done_remove').hidden = !d.link || d.gone;
+        $('ss_done_note').textContent = d.gone ? 'Link removed.' : d.note || ''; $('ss_done_note').hidden = !(d.gone || d.note);
+        if (d.gone) $('ss_done_link').hidden = true;
+        $('ss_done_go').focus();
+      };
+      var keepDone = function (d) { try { if (d) sessionStorage.setItem(DONE, JSON.stringify(d)); else sessionStorage.removeItem(DONE); } catch (_) {} };
+      $('ss_done_remove').addEventListener('click', function () {
+        var b = this; b.disabled = true; err.textContent = '';
+        fetch('api/oidc/unlink', { method: 'POST', credentials: 'same-origin', body: '{}',
+          headers: { 'Content-Type': 'application/json', 'x-starbase-page-person': done.user } })
+          .then(function (r) { return r.json().catch(function () { return {}; }).then(function (v) {
+            b.disabled = false;
+            if (r.status < 400) { done.gone = true; keepDone(done); showDone(done); return; }
+            err.textContent = v.error || ('The server said ' + r.status + '.');
+          }); })
+          .catch(function () { b.disabled = false; err.textContent = 'Could not reach the server.'; });
+      });
+      $('ss_done_go').addEventListener('click', function () {
+        keepDone(null); form.classList.remove('ss_done'); back.classList.remove('ss_done'); err.textContent = '';
+        if (after) after();
+      });
+      // An answer that got lost: the code may be used up and the new password saved.
+      var LOST = 'The connection was lost. Your new password may already work: try to sign in with it first.', lost = false;
+      var enterWay = function () {
+        if ($('ss_way_password').value !== $('ss_way_again').value) { err.textContent = "The two passwords aren't the same."; return; }
+        var b = $('ss_way_go'); b.disabled = true; err.textContent = '';
+        fetch('api/way-in', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+          body: JSON.stringify({ code: $('ss_way_code').value, password: $('ss_way_password').value }) })
+          .then(function (r) { return r.json().catch(function () { return {}; }).then(function (v) {
+            b.disabled = false;
+            // A proxy's own answer (no words of the server's) is a lost one too.
+            if (r.status >= 500 && !v.error) { lost = true; err.textContent = LOST; return; }
+            if (r.status >= 400) { err.textContent = (v.error || ('The server said ' + r.status + '.')) + (lost && r.status === 401 ? ' ' + LOST : ''); return; }
+            var d = v.link || v.note ? { user: v.user.username, link: v.link, note: v.note } : null;
+            if (d) keepDone(d);
+            way(false);
+            // Text that isn't saved yet stays on this page: the app closes the box by itself.
+            if (keeps) { window.__ssBack = true; ssWake(); if (d) showDone(d); return; }
+            if (d) { after = goOn; showDone(d); } else goOn();
+          }); })
+          .catch(function () { b.disabled = false; lost = true; err.textContent = LOST; });
+      };
+      try { var left = JSON.parse(sessionStorage.getItem(DONE)); if (left) fetch('api/info', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (v) {
+        if (v.signed_in && v.user && v.user.username === left.user) showDone(left); else keepDone(null); }).catch(function () {}); } catch (_) {}
       form.addEventListener('submit', function (e) {
         e.preventDefault();
+        if (form.classList.contains('ss_way')) { enterWay(); return; }
         go.disabled = true; err.textContent = '';
         fetch('api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
           body: JSON.stringify({ username: form.username.value, password: form.password.value, code: form.code.value }) })
           .then(function (r) { return r.json().catch(function () { return {}; }).then(function (v) { return [r.status, v]; }); })
           .then(function (sv) {
-            // Go on to the link that was opened while signed out (?next=, a path on this server
-            // only: account.rs checks it), else start Drive again.
             if (sv[0] < 400 && keeps) { go.disabled = false; form.password.value = form.code.value = ''; form.code.hidden = true; window.__ssBack = true; ssWake(); return; }
-            if (sv[0] < 400) { if (window.__ssNext) location.replace(window.__ssNext); else location.reload(); return; }
+            if (sv[0] < 400) { goOn(); return; }
             go.disabled = false;
             if (sv[1].two_step) { form.code.hidden = false; form.code.focus(); }
             err.textContent = sv[1].error || ('The server said ' + sv[0] + '.');

@@ -16,7 +16,7 @@ const ACCOUNT: &str = "x-starbase-account";
 /// Not 401, 403, 404, 409 or 502-504: no app takes it for signed out, no access, a conflict or offline.
 const REFUSED: u16 = 422;
 /// Requests that sign a person in or out: they must work from anybody's page.
-const ANY_PAGE: &[&str] = &["setup", "signup", "login", "logout"];
+const ANY_PAGE: &[&str] = &["setup", "way-in", "signup", "login", "logout"];
 
 struct World {
     app: Shared,

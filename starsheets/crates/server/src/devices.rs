@@ -92,12 +92,17 @@ pub fn clean_code(s: &str) -> String {
 }
 
 fn new_user_code() -> String {
+    random_code(8)
+}
+
+/// A code of `len` characters a person types over, from the system's random source.
+pub(crate) fn random_code(len: usize) -> String {
     // 256 isn't a multiple of the alphabet: bytes in the uneven top are skipped, so every letter
     // is as likely.
     let n = ALPHABET.len() as u16;
     let limit = 256 - 256 % n;
     let mut out = String::new();
-    while out.len() < 8 {
+    while out.len() < len {
         let mut b = [0u8; 1];
         rand::fill(&mut b[..]);
         if u16::from(b[0]) < limit {
