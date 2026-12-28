@@ -1168,12 +1168,15 @@ impl Notes {
             self.typed_at = Some(now);
         }
         let composes = ctx.input(|i| {
-            i.events.iter().rev().find_map(|e| match e {
+            let ime = i.events.iter().rev().find_map(|e| match e {
                 egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => Some(!text.is_empty()),
                 #[allow(deprecated, reason = "an older integration may still send it")]
                 egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => Some(false),
                 _ => None,
-            })
+            });
+            // Letters and keys that don't belong to a composing: it ended, also if the browser never said so.
+            let types_on = i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }));
+            ime.or(types_on.then_some(false))
         });
         // Never longer than a field of the open note has the keyboard.
         self.composing = composes.unwrap_or(self.composing && self.editor.as_ref().is_some_and(|e| e.keyboard.is_here()));
