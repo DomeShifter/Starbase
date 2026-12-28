@@ -434,11 +434,12 @@ you kept somewhere else. Use your own paths:
      restic/restic -r /repo --no-lock restore latest --target /out --include /starbase/.starsheets/users.json
    ```
 
-4. Put it in place, owned by the same user as the other files of `.starsheets`:
+4. Put it in place, owned by the same user as the other files of `.starsheets`, and readable only by that user (it holds password hashes):
 
    ```sh
    sudo cp ~/users-back/starbase/.starsheets/users.json "$DATA/.starsheets/users.json"
    sudo chown --reference="$DATA/.starsheets" "$DATA/.starsheets/users.json"
+   sudo chmod 600 "$DATA/.starsheets/users.json"
    ```
 
 5. Start Starbase, and delete the temporary folder, as it holds password hashes:
