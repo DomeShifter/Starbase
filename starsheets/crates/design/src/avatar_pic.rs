@@ -3,7 +3,7 @@
 //! every app: one absolute `/api/avatar/<username>` call (a page under /docs/ or /slides/ would get
 //! the HTML fallback from a relative one), decoded by the browser, kept as a texture per person.
 //!
-//! The picture is asked for once per page; "this person has none" (404) is remembered, a failed
+//! The picture is asked for once per page; "this person has none" (204) is remembered, a failed
 //! call is asked again after a few seconds.
 
 use std::cell::RefCell;
@@ -91,6 +91,12 @@ pub fn picture(ctx: &egui::Context, username: &str) -> Option<egui::TextureHandl
     ask.0
 }
 
+/// Whether an answer means "there is no picture" for good: 204 is what the server says of somebody without one.
+#[cfg(any(target_arch = "wasm32", test))]
+fn is_none(status: u16) -> bool {
+    matches!(status, 204 | 401 | 403 | 404)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn request(_ctx: &egui::Context, _username: &str) {}
 
@@ -100,7 +106,7 @@ fn request(ctx: &egui::Context, username: &str) {
     wasm_bindgen_futures::spawn_local(async move {
         let got = match web::fetch(&url(&who)).await {
             Some((200, bytes)) => web::decode(bytes, 256).await.map_or(Got::NoPicture, Got::Image),
-            Some((401 | 403 | 404, _)) => Got::NoPicture,
+            Some((status, _)) if is_none(status) => Got::NoPicture,
             _ => Got::Failed,
         };
         deliver(&ctx, &who, got);
@@ -144,6 +150,13 @@ mod web {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Card 661: 204 counted as a failure, so somebody without a picture was asked for every 5 s, for ever.
+    #[test]
+    fn somebody_without_a_picture_is_not_asked_for_again() {
+        assert!([204, 401, 403, 404].into_iter().all(is_none));
+        assert!(![200, 429, 500, 502, 503].into_iter().any(is_none), "these are asked again or shown");
+    }
 
     #[test]
     fn every_server_call_is_an_absolute_url() {

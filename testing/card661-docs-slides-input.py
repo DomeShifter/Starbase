@@ -166,6 +166,7 @@ def run(s, app):
     for u in pa.asked:
         u = u.split("?")[0].replace(s.base, "").replace(fid, "<id>"); kinds[u] = kinds.get(u, 0) + 1
     check(f"{app}: left open for a minute: the line stays one", pa.lines == n0, f"requests {kinds}")
+    check(f"{app}: nobody's picture is asked for again and again", not any("/api/avatar/" in u for u in kinds), "")
     ca.close(); cb.close()
 
 
