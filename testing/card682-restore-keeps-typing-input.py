@@ -108,11 +108,13 @@ def main():
         def copies(c): return [f for f in files() if f["id"] != c["fid"] and c["name"] in f["name"]]
 
         def restore_ready(c):
-            click_target(c["pd"], f"history:menu-{c['first']}")
+            # The rows are numbered from the top; the current version is row 0 and not in the server's list.
+            row = 1 + [v["v"] for v in versions(c["fid"])].index(c["first"])
+            click_target(c["pd"], f"history:menu-{row}")
             return spot(c["pd"], "history:menu:restore")
 
         def outcome(c, tag, words):
-            check(f"{tag}: the file is ada's version", bool(wait(lambda: not has(data(c["fid"]), "SecondWords"), 30)), len(data(c["fid"])))
+            check(f"{tag}: the file is ada's version", bool(wait(lambda: data(c["fid"]) == old(c["fid"], c["first"]), 30)), len(data(c["fid"])))
             if any(has(old(c["fid"], v["v"]), words) for v in versions(c["fid"])): invalid("bob's words were saved before ada was there")
             got = wait(lambda: copies(c), 30) or []
             check(f"{tag}: one copy next to it", len(got) == 1, [f["name"] for f in got])
@@ -140,20 +142,28 @@ def main():
         time.sleep(3)
         c["pd"].close(); c["pd"] = ca.new_page(); s.goto("/?test", page=c["pd"]); time.sleep(2)
         drive_search(c["pd"], c["name"]); context_menu(c["pd"], c["full"], "Version history")
-        at = restore_ready(c); c["pd"].mouse.click(*at)
+        at = restore_ready(c)
+        c["pb"].bring_to_front(); c["pb"].mouse.click(600, 660); c["pb"].keyboard.type("HalfTyped")  # no Enter: still in the cell
+        c["pd"].bring_to_front(); c["pd"].mouse.click(*at)
         c["pb"].bring_to_front()
         ok = wait(lambda: said(c["pb"]) == RESTORED + ", so it was opened again.", 30)
         check("nothing unsaved: bob's sheet only says it was opened again", bool(ok), said(c["pb"]))
         check("nothing unsaved: no copy is made", len(copies(c)) == before, [f["name"] for f in copies(c)])
+        c["pb"].screenshot(path=os.path.join(s.shots, f"{B}-half-typed.png")); c["pb"].keyboard.press("Enter")
+        ok = wait(lambda: has(data(c["fid"]), "HalfTyped") or "HalfTyped" in said(c["pb"]), 20)
+        check("a half-typed cell: Enter puts it in the restored version, or a message has it", bool(ok), said(c["pb"]))
         close(c)
 
         # 2. bob types, ada uploads at once
         c = scene("u", UPLOADED); up = spot(c["pd"], "history:upload")
         picked = Path(f"/tmp/c682-{B}-{secrets.token_hex(4)}.xlsx"); picked.write_bytes(old(c["fid"], c["first"]))
-        c["pd"].bring_to_front()
-        with c["pd"].expect_file_chooser(timeout=20000) as chooser: c["pd"].mouse.click(*up)
+        c["pd"].bring_to_front(); choosers = []
+        c["pd"].on("filechooser", choosers.append)
+        for _ in range(3):  # a busy page can swallow the first click
+            if not choosers: c["pd"].mouse.move(up[0] - 3, up[1]); time.sleep(0.5); c["pd"].mouse.click(*up); c["pd"].wait_for_timeout(4000)
+        if not choosers: invalid("the button Upload new version opened no file chooser")
         typed(c["pb"], "BobsOther", 580)
-        chooser.value.set_files(str(picked))
+        choosers[-1].set_files(str(picked))
         outcome(c, "upload", "BobsOther"); picked.unlink(); close(c)
     print(f"DONE {B}: failed {FAILS}", flush=True)
     sys.exit(1 if FAILS else 0)
