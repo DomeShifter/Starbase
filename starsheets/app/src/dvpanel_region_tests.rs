@@ -112,7 +112,7 @@ fn a_rule_only_looked_at_stays_as_it_is() {
         let mut app = SheetApp::new(Session::new(), gridcraft_ui_egui::Services::default());
         app.fonts_ready = true;
         app.session.execute("file.new", json!({})).unwrap();
-        let rule = json!({ "range": "B2:B9", "type": kind, "operator": "between", "formula1": "1", "formula2": "10", "errorMessage": "Mine" });
+        let rule = json!({ "range": "B2:B9", "type": kind, "operator": "between", "formula1": "1.5", "formula2": "10", "errorMessage": "Mine" });
         app.session.execute("data.validation", rule).unwrap();
         let rules = |app: &SheetApp| app.session.active().unwrap().wb.active().unwrap().validations.clone();
         let was = rules(&app);
