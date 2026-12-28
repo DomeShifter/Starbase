@@ -12,7 +12,7 @@ use super::albums::{self, files_of};
 use super::shared_albums::{drop_adder, drop_member, edited, is_shared, save_lists, shows};
 use crate::photolink::Handed;
 use crate::sharing::Access;
-use crate::store::{Store, failed_reads, space_of};
+use crate::store::{Store, base_of, failed_reads, join, space_of};
 use crate::{auth, spaces};
 
 /// Which pictures of `from`'s albums `to` gets with them. One rule: afterwards nobody sees a picture in
@@ -44,8 +44,12 @@ impl<'a> Rights<'a> {
         let mut rights = Rights { store, from, to, users, paths, deleted: HashMap::new(), folder, elsewhere, locked, accs: HashMap::new() };
         for (key, rec) in crate::kept_by_name::whole(store, "bin.json")? {
             let was = rec["original"].as_str().unwrap_or(&key);
-            let theirs = rights.theirs_at(was) && !crate::mounts::private_path(was);
-            rights.deleted.extend(rec["files"].as_object().into_iter().flatten().filter_map(|(_, id)| Some((id.as_str()?.to_string(), theirs))));
+            // The folder that went to somebody can be in their Bin itself, or in a folder that is.
+            let at = join(rec["bin"].as_str().unwrap_or(".bin"), &base_of(&key));
+            for (rest, id) in rec["files"].as_object().into_iter().flatten() {
+                let theirs = (rights.theirs_at(was) || rights.theirs_at(&join(&at, rest))) && !crate::mounts::private_path(was);
+                rights.deleted.extend(id.as_str().map(|id| (id.to_string(), theirs)));
+            }
         }
         Ok(rights)
     }
