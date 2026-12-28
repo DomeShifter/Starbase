@@ -146,3 +146,12 @@ starsheets/app/src/smartfill.rs text-size 1
 starsheets/app/src/textmenu.rs raw-button 2
 starsheets/app/src/theme.rs raw-colour 2
 starsheets/app/src/versions.rs raw-loading 1
+starsheets/crates/design/src/header.rs raw-textbox 4
+starsheets/crates/design/src/typing.rs raw-textbox 2
+starsheets/crates/design/src/ui.rs raw-textbox 8
+starsheets/crates/design/src/ui/comment_composer.rs raw-textbox 1
+starsheets/crates/design/src/ui/find_bar.rs raw-textbox 1
+starsheets/crates/design/src/ui/keyboard.rs raw-textbox 5
+starsheets/crates/design/src/ui/share_public.rs raw-textbox 1
+starsheets/crates/design/src/ui/share_window.rs raw-textbox 1
+starsheets/crates/design/src/ui/size_box.rs raw-textbox 1

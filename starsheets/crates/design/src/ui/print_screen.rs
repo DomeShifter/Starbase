@@ -9,6 +9,7 @@
 use super::{Dropdown, Fill, Look, Slider, dialog_scroll, list_below, plural, primary_button, quiet_button, rgb, scroll_style, secondary_button};
 use super::{notice_strip_button, shared_style, text_button, text_field, tick_box, tick_list};
 use crate::current::{sheets, size, space, text};
+use crate::half_written::WindowField;
 use egui::{Align, Color32, Id, Layout, Rect, Response, RichText, Stroke, TextureId, Ui, UiBuilder, Vec2, pos2, vec2};
 
 /// The left column, the space beside what is in it, and how wide the fields are.
@@ -427,7 +428,7 @@ pub fn print_note(ui: &mut Ui, look: &Look, words: &str) {
 
 /// The box for "1-3, 5" under a field that says Some; `now`: it was chosen this frame, so typing starts there.
 pub fn print_range(ui: &mut Ui, look: &Look, typed: &mut String, now: bool) -> Response {
-    let r = text_field(ui, look, "print_range", typed, "1-3, 5");
+    let r = text_field(ui, look, "print_range", &mut WindowField(typed), "1-3, 5");
     if now {
         r.request_focus();
     }

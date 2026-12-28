@@ -1,0 +1,554 @@
+//! Card 702: turning accounts on, the one-time move of what is at the top into people's own
+//! folders (see the top of spaces.rs). It happens whole or not at all: whatever can't be moved is
+//! named, everything goes back to its place and no account is made, so it can be tried again.
+//! Before, one disk connected inside the files folder stopped it half way: the account was made,
+//! some files were left hidden in `.moving-…`, and the server never started again.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+
+use super::*;
+use crate::store::whole_change::twice;
+
+/// Where things wait while they are moved (`.moving-` and 8 letters of a random number).
+const WAITING: &str = ".moving-";
+
+/// Folders a NAS, Windows or the disk itself keeps at the top of a share: nobody's files.
+const SYSTEM: [&str; 7] = ["@eaDir", "#recycle", "#snapshot", "@Recycle", "lost+found", "$RECYCLE.BIN", "System Volume Information"];
+
+fn system(name: &str) -> bool {
+    SYSTEM.iter().any(|s| s.eq_ignore_ascii_case(name))
+}
+
+/// Whether everyone has a folder of their own already. A layout.json that can't be read is an
+/// error, never "not yet": moving a second time would put everybody's folder into the owner's.
+fn migrated(store: &Store) -> io::Result<bool> {
+    let layout = try_json_strict(store, &layout_path(store)).map_err(|e| {
+        io::Error::new(e.kind(), format!(
+            "{} can't be read ({e}). Put a good copy back, for example from a backup. Without one: if everyone's files are in folders with their usernames already, write {{\"layout\": \"spaces\"}} into it as its only text. Then start Starbase again.",
+            layout_path(store).display()
+        ))
+    })?;
+    Ok(layout.get("layout").and_then(Value::as_str) == Some("spaces"))
+}
+
+/// Makes the server's owner (`username`) with `make` and gives them what is in the files folder. When that can't
+/// be moved there is no account and nothing was moved; `refused` gets why, in words for the person.
+/// Call under the store lock.
+pub(crate) fn first_owner<E>(
+    store: &Store,
+    username: &str,
+    make: impl FnOnce() -> Result<User, E>,
+    refused: impl Fn(String) -> E,
+) -> Result<User, E> {
+    let checked = migrated(store).and_then(|done| if store.spaces && !done { what_moves(store, username).map(|_| ()) } else { Ok(()) });
+    if let Err(e) = checked {
+        eprintln!("The first account was not made: {e}");
+        return Err(refused(e.to_string()));
+    }
+    let user = make()?;
+    let Err(e) = migrate(store) else { return Ok(user) };
+    eprintln!("The first account was not made: {e}");
+    match twice(|| crate::auth::forget_first(store, &user.username)) {
+        Ok(()) => Err(refused(e.to_string())),
+        Err(also) => {
+            eprintln!("The account {:?} could not be taken back: {also}", user.username);
+            Err(refused(format!("{e} The account is there all the same. Restart Starbase once this is mended.")))
+        }
+    }
+}
+
+/// Moves a server from before into people's own folders (see the top of spaces.rs). Returns how
+/// many things were moved. Safe to call at every start: it does nothing once done. After an error
+/// everything is where it was. Call under the store lock.
+pub fn migrate(store: &Store) -> io::Result<usize> {
+    if !store.spaces || migrated(store)? {
+        return Ok(0);
+    }
+    let users = crate::auth::users(store);
+    let Some(owner) = users.iter().find(|u| u.owner).map(|u| u.username.clone()) else { return Ok(0) };
+    let names: Vec<String> = users.iter().map(|u| u.username.clone()).collect();
+    let (tops, left) = what_moves(store, &owner)?;
+    let mut index = store.synced_index()?;
+    store.synced_folders()?;
+    let before = store.before(&index, &["bin.json", "sharing.json"])?;
+    let mut steps = Steps::default();
+    match move_all(store, &owner, &names, &tops, &index, &mut steps) {
+        Ok(moved) => {
+            for dir in &steps.emptied {
+                let _ = fs::remove_dir(dir);
+            }
+            for line in left {
+                println!("{line}");
+            }
+            Ok(moved)
+        }
+        Err(e) => {
+            let back = steps.back();
+            // Nothing written yet: a full disk must not turn this into another error.
+            if back.is_ok() && !steps.records { Err(e) } else { Err(store.take_back(before, &mut index, e, back)) }
+        }
+    }
+}
+
+/// The move itself. layout.json is written last: until then every step can be taken back.
+fn move_all(
+    store: &Store,
+    owner: &str,
+    names: &[String],
+    tops: &[OsString],
+    index: &BTreeMap<String, String>,
+    steps: &mut Steps,
+) -> io::Result<usize> {
+    // Old per-file owners, before paths change.
+    let old_owner: Vec<(String, String, String)> = index
+        .iter()
+        .filter_map(|(id, path)| sharing::old_owner(store, id).filter(|o| names.contains(o)).map(|o| (id.clone(), path.clone(), o)))
+        .collect();
+    // A top-level folder already named after a person would be taken for their own folder:
+    // those are moved too (into the owner's folder), so first get them out of the way.
+    let staging = store.full(&format!("{WAITING}{}", crate::store::random_hex(4)));
+    steps.make(&staging)?;
+    let mut waiting = Vec::new();
+    for name in tops {
+        let from = store.root.join(name);
+        match steps.rename(&from, &staging.join(name)) {
+            Ok(()) => waiting.push(name),
+            // An empty disk, or a folder of the system's: nothing of anybody's is in it.
+            Err(e) if from.is_dir() => match look(store, &name.to_string_lossy(), &BTreeSet::new())? {
+                Look::Files => return Err(cant_move(&from, &e)),
+                Look::Empty => println!("Left {} where it is: it can't be moved ({e}), and Starbase finds no files in it.", from.display()),
+                Look::Closed(at) => println!("Left {} where it is. {}", from.display(), closed(&at)),
+            },
+            Err(e) => return Err(cant_move(&from, &e)),
+        }
+    }
+    for u in names {
+        let own = store.full(u);
+        let there = own.is_dir();
+        if !there {
+            steps.make(&own)?;
+        }
+        if there && u == owner {
+            can_write(&own)?;
+        }
+    }
+    let mut moves: Vec<(String, String)> = Vec::new();
+    for name in waiting {
+        let from = staging.join(name);
+        let shown = name.to_string_lossy();
+        // A file at the top goes home to whoever it belonged to.
+        let who = old_owner.iter().find(|(_, p, _)| *p == shown).map_or(owner, |(_, _, o)| o);
+        let target = free_name(store, who, &shown, from.is_dir())?;
+        // A name that isn't proper text keeps its own letters.
+        let to = store.full(who).join(if name.to_str().is_some() { OsStr::new(&target) } else { name.as_os_str() });
+        steps.rename(&from, &to).map_err(|e| cant_move(&store.root.join(name), &e))?;
+        moves.push((shown.into_owned(), join(who, &target)));
+    }
+    steps.records = true;
+    // All at once: a later move must not catch a path an earlier one produced.
+    save_rewritten(store, rewritten(store, &moves)?).map_err(cant_save)?;
+    // Bin: the old shared bin goes into the owner's bin.
+    let old_bin = store.root.join(".bin");
+    if old_bin.is_dir() {
+        let new_bin = store.full(owner).join(".bin");
+        if !new_bin.is_dir() {
+            steps.make(&new_bin)?;
+        }
+        let (bin_index, mut bins) = store.read_whole("bin.json")?;
+        for e in fs::read_dir(&old_bin)? {
+            let e = e?;
+            steps.rename(&e.path(), &new_bin.join(e.file_name())).map_err(|why| cant_move(&e.path(), &why))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(mut info) = bins.remove(&name) {
+                if let Some(o) = info.get("original").and_then(Value::as_str) {
+                    info["original"] = json!(join(owner, o));
+                }
+                bins.insert(format!("{owner}/{name}"), info);
+            }
+        }
+        store.save_json(&bin_index, &Value::Object(bins)).map_err(cant_save)?;
+        steps.emptied.push(old_bin);
+    }
+    // Files someone else made inside the owner's folders: they keep editing them.
+    let index = store.synced_index()?;
+    for (id, _, o) in &old_owner {
+        if let Some(path) = index.get(id)
+            && crate::store::space_of(path) != o
+        {
+            let mut share = sharing::get(store, Item::File(id));
+            if !share.people.iter().any(|(p, _)| p == o) {
+                share.people.push((o.clone(), Role::Edit));
+                sharing::set(store, Item::File(id), &share).map_err(cant_save)?;
+            }
+        }
+    }
+    // On the disk before the file that says so: after a power cut that file must not say more than
+    // is true.
+    steps.flush();
+    store.save_json(&layout_path(store), &json!({ "layout": "spaces", "since": now() as i64, "moved": moves.len() })).map_err(cant_save)?;
+    steps.emptied.push(staging);
+    Ok(moves.len())
+}
+
+enum Step {
+    Made(PathBuf),
+    Renamed(PathBuf, PathBuf),
+}
+
+/// What was done on the disk so far, so that it can be undone.
+#[derive(Default)]
+pub(super) struct Steps {
+    done: Vec<Step>,
+    /// Folders with nothing left in them once all is done.
+    emptied: Vec<PathBuf>,
+    /// Whether the lists of files may say something new.
+    records: bool,
+}
+
+/// A rename that never replaces something.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if super::turn_on_tests::refuses(from) {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    match fs::symlink_metadata(to) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} is there already", to.display()))),
+    }
+}
+
+impl Steps {
+    pub(super) fn make(&mut self, dir: &Path) -> io::Result<()> {
+        // The folder it would be in is the one to mend.
+        fs::create_dir(dir).map_err(|e| cant_write(dir.parent().unwrap_or(dir), &e))?;
+        self.done.push(Step::Made(dir.to_path_buf()));
+        Ok(())
+    }
+
+    fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        rename_new(from, to)?;
+        self.done.push(Step::Renamed(from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    }
+
+    /// Flushes every folder a step took something from or put something in.
+    fn flush(&self) {
+        let touched = self.done.iter().flat_map(|step| match step {
+            Step::Made(dir) => vec![dir.parent()],
+            Step::Renamed(from, to) => vec![from.parent(), to.parent()],
+        });
+        for dir in touched.flatten().collect::<BTreeSet<_>>() {
+            crate::store::sync_dir(dir);
+        }
+    }
+
+    /// Everything back, the last step first. One that fails doesn't stop the others.
+    fn back(&mut self) -> io::Result<()> {
+        let mut first = Ok(());
+        for step in self.done.drain(..).rev() {
+            let (from, to) = match step {
+                // Only when nothing is in it. Before what was there earlier goes back to its name.
+                Step::Made(dir) => {
+                    let _ = fs::remove_dir(dir);
+                    continue;
+                }
+                Step::Renamed(from, to) => (from, to),
+            };
+            let done = twice(|| rename_new(&to, &from));
+            if let Err(e) = &done {
+                eprintln!("{} could not go back to {}: {e}", to.display(), from.display());
+            }
+            first = first.and(done);
+        }
+        first
+    }
+}
+
+// ---------------------------------------------------------------- what can be moved
+
+const TAKE_OUT: &str = "out of your Docker command or Compose file (-v or volumes), start Starbase again and make the owner's account if there is none yet. Then connect it once more as the Docker guide says under \"Separate Starbase Drive and Photos locations\".";
+
+/// The names at the top that go into people's folders, `owner`'s unless a file was somebody else's.
+/// A disk or folder connected from outside can't go along: one without files stays where it is, one
+/// with files is an error that names it (left at the top nobody would see them), and so is one at a
+/// place things have to go to. Returns what moves and what to say about what stays. Changes nothing.
+pub(super) fn what_moves(store: &Store, owner: &str) -> io::Result<(Vec<OsString>, Vec<String>)> {
+    let mounts = crate::mounts::below(&store.root);
+    let (mut out, mut left) = (Vec::new(), Vec::new());
+    for e in fs::read_dir(&store.root)? {
+        let name = e?.file_name();
+        let shown = name.to_string_lossy();
+        if shown.starts_with('.') || system(&shown) {
+            continue;
+        }
+        if let Some(at) = mounts.iter().find(|m| crate::mounts::within(m, &shown)) {
+            let here = store.full(&shown);
+            match look(store, &shown, &mounts)? {
+                Look::Files => {
+                    return Err(io::Error::other(format!(
+                        "\"{shown}\" has files in it, and a disk or folder from outside is connected at {at}. With accounts, everyone has a folder of their own, and nobody would see these files. Nothing was changed. Take the line for {at} {TAKE_OUT}",
+                        at = store.full(at).display()
+                    )));
+                }
+                Look::Empty => left.push(format!(
+                    "Left {} where it is: a disk or folder from outside is connected there, and Starbase finds no files in it to move.",
+                    here.display()
+                )),
+                Look::Closed(at) => {
+                    left.push(format!("Left {} where it is: a disk or folder from outside is connected there. {}", here.display(), closed(&at)));
+                }
+            }
+            continue;
+        }
+        out.push(name);
+    }
+    out.sort();
+    let old_bin = store.full(".bin");
+    let binned = match fs::read_dir(&old_bin) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(cant_move(&old_bin, &e)),
+    };
+    let in_the_way =
+        |m: &&String| (**m == owner && (binned || !out.is_empty())) || (binned && (crate::mounts::within(m, ".bin") || **m == join(owner, ".bin")));
+    if let Some(at) = mounts.iter().find(in_the_way) {
+        return Err(io::Error::other(format!(
+            "A disk or folder from outside is connected at {at}. The files that are here already go into the owner's own folder, and Starbase can't move them across that. Nothing was changed. Take the line for {at} {TAKE_OUT}",
+            at = store.full(at).display()
+        )));
+    }
+    Ok((out, left))
+}
+
+/// What a look into a folder at the top gave.
+enum Look {
+    /// A file that would show in Drive.
+    Files,
+    Empty,
+    /// No file seen, but this folder may not be read.
+    Closed(PathBuf),
+}
+
+/// Whether Starbase finds a file in `rel` (or it is one) that would show in Drive. Not counted:
+/// people's connected folders (those are in their right place), a disk with another Starbase's
+/// files, and the folders of a NAS ([`SYSTEM`]). An error that isn't about rights is one: a share
+/// that doesn't answer isn't empty.
+fn look(store: &Store, rel: &str, mounts: &BTreeSet<String>) -> io::Result<Look> {
+    let full = store.full(rel);
+    let unsure = |e: io::Error| match e.kind() {
+        io::ErrorKind::NotFound => Ok(Look::Empty),
+        io::ErrorKind::PermissionDenied => Ok(Look::Closed(full.clone())),
+        _ => Err(io::Error::new(e.kind(), format!("{} can't be looked at: {e}. Nothing was changed.", full.display()))),
+    };
+    let kind = match fs::symlink_metadata(&full) {
+        Ok(m) => m.file_type(),
+        Err(e) => return unsure(e),
+    };
+    if !kind.is_dir() {
+        return Ok(if kind.is_file() { Look::Files } else { Look::Empty });
+    }
+    if crate::mounts::private_path(rel) || (mounts.contains(rel) && full.join(".starsheets").is_dir()) {
+        return Ok(Look::Empty);
+    }
+    let entries = match open(&full) {
+        Ok(entries) => entries,
+        Err(e) => return unsure(e),
+    };
+    let mut found = Look::Empty;
+    for e in entries {
+        let name = match e {
+            Ok(e) => e.file_name(),
+            Err(e) => return unsure(e),
+        };
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || system(&name) {
+            continue;
+        }
+        match look(store, &join(rel, &name), mounts)? {
+            Look::Files => return Ok(Look::Files),
+            Look::Closed(at) if matches!(found, Look::Empty) => found = Look::Closed(at),
+            _ => {}
+        }
+    }
+    Ok(found)
+}
+
+fn open(dir: &Path) -> io::Result<fs::ReadDir> {
+    #[cfg(test)]
+    if super::turn_on_tests::closed(dir) {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    fs::read_dir(dir)
+}
+
+fn closed(at: &Path) -> String {
+    format!("Starbase can't look into {}, so nobody sees the files that may be in it.{} Then start Starbase again.", at.display(), give_it())
+}
+
+/// At a start, once everyone has a folder: what is at the top all the same, where nobody sees it,
+/// for the log. `known` = a folder of the server's own (the photo index). Changes nothing; it can
+/// take a while on a slow disk, so nothing waits for it.
+pub(crate) fn left_behind(store: &Store, known: Option<&Path>) -> Vec<String> {
+    if !store.spaces || !migrated(store).unwrap_or(false) {
+        return Vec::new();
+    }
+    let Ok(all) = fs::read_dir(&store.root) else { return Vec::new() };
+    let mut names: Vec<OsString> = all.flatten().map(|e| e.file_name()).collect();
+    names.sort();
+    // After the names: the folder of an account made meanwhile is known then.
+    let users = crate::auth::users(store);
+    let mounts = crate::mounts::below(&store.root);
+    let (mut files, mut said) = (Vec::new(), Vec::new());
+    for name in names {
+        let shown = name.to_string_lossy();
+        // "+" and an id: a shared drive.
+        let ours = shown.starts_with(['.', '+']) || system(&shown) || users.iter().any(|u| u.username == *shown);
+        if ours || known.is_some_and(|k| k.starts_with(store.root.join(&name))) {
+            continue;
+        }
+        match look(store, &shown, &mounts) {
+            Ok(Look::Files) => files.push(format!("\"{shown}\"")),
+            Ok(Look::Closed(at)) => said.push(closed(&at)),
+            Ok(Look::Empty) => {}
+            Err(e) => said.push(e.to_string()),
+        }
+    }
+    if !files.is_empty() {
+        let more = if files.len() > 5 { format!(" and {} more", files.len() - 5) } else { String::new() };
+        files.truncate(5);
+        said.push(format!(
+            "Nobody sees these in {}: {}{more}. With accounts, everyone has a folder of their own. Move them into a person's folder; a disk or folder from outside is connected as the Docker guide says under \"Separate Starbase Drive and Photos locations\".",
+            store.root.display(),
+            files.join(", ")
+        ));
+    }
+    said
+}
+
+/// The owner's folder was there already (Docker makes it, as root, for a folder connected inside
+/// it): an owner who can't save anything there is no use.
+fn can_write(dir: &Path) -> io::Result<()> {
+    let probe = dir.join(format!(".starbase-try-{}", crate::store::random_hex(4)));
+    match fs::create_dir(&probe) {
+        Ok(()) => fs::remove_dir(&probe),
+        Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => Err(cant_write(dir, &e)),
+        // A full disk, say: not a reason to refuse the account.
+        Err(_) => Ok(()),
+    }
+}
+
+fn cant_write(dir: &Path, e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("Starbase can't write in {} ({e}). Nothing was changed.{}", dir.display(), whose(e)))
+}
+
+fn cant_move(from: &Path, e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{} can't be moved into its owner's folder ({e}). Nothing was changed.{}", from.display(), whose(e)))
+}
+
+fn cant_save(e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("Starbase couldn't save its own lists ({e}). Nothing was changed."))
+}
+
+/// What to do about an error, when there is something.
+fn whose(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => format!("{} Then try again.", give_it()),
+        io::ErrorKind::CrossesDevices => " One of the two is on another disk or in a folder connected from outside.".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// How to give a folder to the user Starbase runs as.
+fn give_it() -> String {
+    // SAFETY: both only read this process's own numbers and can't fail.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let map = |file: &str| fs::read_to_string(file).unwrap_or_default();
+    chown_line(user, group, &map("/proc/self/uid_map"), &map("/proc/self/gid_map"))
+}
+
+/// Rootless Docker and unprivileged Proxmox containers shift the numbers: outside, the same user has
+/// another one. The kernel says which (lines of: first inside, first outside, how many).
+pub(super) fn chown_line(user: u32, group: u32, users: &str, groups: &str) -> String {
+    let outside = |id: u32, map: &str| {
+        map.lines().find_map(|line| {
+            let n: Vec<u64> = line.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+            let [inside, out, count] = n[..] else { return None };
+            let at = u64::from(id).checked_sub(inside)?;
+            (at < count).then_some(out + at)
+        })
+    };
+    let (u, g) = (outside(user, users).unwrap_or(user.into()), outside(group, groups).unwrap_or(group.into()));
+    if (u, g) == (user.into(), group.into()) {
+        return format!(
+            " Give it to the user Starbase runs as, {user}:{group} inside the container: run chown -R {user}:{group} on that folder, on the machine where it is kept."
+        );
+    }
+    format!(
+        " Give it to the user Starbase runs as, which has two numbers here. On the machine itself (with rootless Docker, or the Proxmox host): run chown -R {u}:{g} on that folder. Inside a Proxmox container that Docker runs in: run chown -R {user}:{group} on it."
+    )
+}
+
+// ---------------------------------------------------------------- left over from before
+
+/// Files an earlier version (or a power cut) left hidden in `.moving-…` come back: to the top, from
+/// where [`migrate`] takes them along, or, when everyone has a folder already, into the owner's.
+/// A name that is taken gets " (2)"; nothing is replaced. Returns what to say in the log. Call
+/// under the store lock, before anything walks the folder.
+pub(crate) fn put_back(store: &Store) -> Vec<String> {
+    let mut said = Vec::new();
+    let Ok(all) = fs::read_dir(&store.root) else { return said };
+    let mut left: Vec<PathBuf> =
+        all.flatten().filter(|e| ours(&e.file_name()) && e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
+    if left.is_empty() {
+        return said;
+    }
+    left.sort();
+    let space = match migrated(store) {
+        Ok(false) => String::new(),
+        Ok(true) => match crate::auth::users(store).into_iter().find(|u| u.owner) {
+            Some(owner) => owner.username,
+            None => return vec![format!("Files are still hidden in {}: there is no owner to give them to yet.", store.root.display())],
+        },
+        Err(e) => return vec![format!("Files are still hidden in {}: {e}", store.root.display())],
+    };
+    // Fails below, by name, when it can't be made.
+    let _ = fs::create_dir_all(store.full(&space));
+    let mut n = 0;
+    for dir in left {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            said.push(format!("{} can't be read: files may still be hidden in it.", dir.display()));
+            continue;
+        };
+        for e in entries.flatten() {
+            let (from, name) = (e.path(), e.file_name());
+            let done = free_name(store, &space, &name.to_string_lossy(), from.is_dir()).and_then(|free| {
+                let free = if name.to_str().is_some() { OsString::from(free) } else { name.clone() };
+                rename_new(&from, &store.full(&space).join(free))
+            });
+            match done {
+                Ok(()) => n += 1,
+                Err(e) => said.push(format!(
+                    "{} is still hidden: {}",
+                    from.display(),
+                    if whose(&e).is_empty() { e.to_string() } else { format!("{e}.{}", whose(&e)) }
+                )),
+            }
+        }
+        let _ = fs::remove_dir(&dir);
+    }
+    if n > 0 {
+        said.push(format!(
+            "Put back {n} files and folders that were hidden when turning accounts on was cut off. They are in {} again; their older versions and shares may not have come along.",
+            store.full(&space).display()
+        ));
+    }
+    said
+}
+
+/// A waiting folder this file made, not one somebody gave such a name.
+fn ours(name: &OsStr) -> bool {
+    name.to_str().and_then(|n| n.strip_prefix(WAITING)).is_some_and(|r| r.len() == 8 && r.bytes().all(|b| b.is_ascii_hexdigit()))
+}

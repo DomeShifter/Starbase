@@ -82,6 +82,9 @@ const NOT_ROUTE_WORDS: &[&str] = &[
     "woff2",
     "xlsx",
     "yuv420p",
+    // Commands of the program (main.rs).
+    "photo-worker",
+    "photos-decisions",
 ];
 
 /// (kind of sweep, "METHOD pattern", reason). Found by the sweep, not fixed in this slice.
