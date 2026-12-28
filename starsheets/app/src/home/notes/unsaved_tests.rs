@@ -718,6 +718,17 @@ fn notes_two_pages_at_random_every_word_stays() {
     random_pages(700);
 }
 
+/// Page `who` deleted note `id`, or brought it back.
+fn clicked_last(bins: &mut Vec<(String, Vec<usize>, bool)>, id: &str, who: usize, binned: bool) {
+    match bins.iter_mut().find(|b| b.0 == id) {
+        Some(b) => {
+            b.1.push(who);
+            b.2 = binned;
+        }
+        None => bins.push((id.into(), vec![who], binned)),
+    }
+}
+
 fn random_pages(first_seed: u64) {
     let mut seed = first_seed;
     let mut dice = move |n: usize| {
@@ -754,13 +765,7 @@ fn random_pages(first_seed: u64) {
                     if before.iter().all(|b| b.0 != id || b.1 == binned) {
                         continue;
                     }
-                    match bins.iter_mut().find(|b| b.0 == id) {
-                        Some(b) => {
-                            b.1.push(who);
-                            b.2 = binned;
-                        }
-                        None => bins.push((id, vec![who], binned)),
-                    }
+                    clicked_last(&mut bins, &id, who, binned);
                 }
             };
             if let Some(e) = n.editor.as_mut().filter(|_| what < 14) {
@@ -839,6 +844,9 @@ fn random_pages(first_seed: u64) {
                         delete(n, &id);
                         log.push(format!("{who} deletes {id}, undoes that and deletes it again: {went:?} {then}"));
                     }
+                    // Not what the answers meanwhile changed on the page: only what was clicked.
+                    clicked_last(&mut bins, &id, who, true);
+                    continue;
                 }
                 (4 | 5, State::Binned) => {
                     undo(n, &id);
