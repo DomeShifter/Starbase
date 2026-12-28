@@ -742,6 +742,10 @@ impl W {
         let link = self.call("GET", &format!("/api/public/{token}"), "").await.status;
         (self.call("GET", &format!("/api/files/{id}"), &self.bob).await.status, link)
     }
+    /// Whether the lists of who shares what and of links still name file `id`.
+    fn still_listed(&self, id: &str) -> bool {
+        ["sharing.json", "publiclinks.json"].iter().any(|f| std::fs::read_to_string(self.store().meta().join(f)).unwrap().contains(id))
+    }
     /// How many times the file's Activity says it was moved.
     async fn times_moved(&self, id: &str) -> usize {
         let r = self.call("GET", &format!("/api/files/{id}/activity"), &self.ann).await;
@@ -760,6 +764,7 @@ async fn a_cut_off_move_of_many_ends_like_any_other() {
     for id in &ids {
         tokens.push(w.share_file(id).await);
         assert_eq!(w.seen(id, tokens.last().unwrap()).await, (200, 200));
+        assert!(w.still_listed(id));
     }
     let bx = format!("{space}/Box");
     let job = w.move_job("ann", &ids, &bx);
@@ -771,6 +776,7 @@ async fn a_cut_off_move_of_many_ends_like_any_other() {
     for (i, id) in ids.iter().enumerate() {
         let (bob, link) = w.seen(id, &tokens[i]).await;
         assert!(bob != 200 && link != 200, "file {i}: {bob} {link}");
+        assert!(!w.still_listed(id), "file {i}: its old sharing is still in the lists");
         assert_eq!(w.times_moved(id).await, 1, "file {i}");
     }
     let feed = w.call("GET", &format!("/api/drives/{drive}/activity"), &w.ann).await.json.to_string();
@@ -804,6 +810,8 @@ async fn a_cut_off_move_of_many_waits_for_the_next_start_when_a_list_cannot_be_r
         store::fail_read_anywhere(&list, usize::MAX);
         w.restart();
         store::end_fail_anywhere(&list);
+        // Long enough for a job that went on all the same to have done its next part.
+        tokio::time::sleep(Duration::from_millis(1000)).await;
         let rec = w.job(&job);
         assert_eq!((n(&rec, "pending"), n(&rec, "results")), (2, 0), "{list:?}: {rec}");
         w.restart();
