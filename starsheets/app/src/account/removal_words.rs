@@ -377,8 +377,9 @@ pub(crate) fn nobody(who: &str, username: &str) -> Said {
 /// The account is gone, and something is still kept under its name.
 pub(crate) fn half(who: &str, why: Option<&str>) -> Said {
     let why = why.map_or("No answer came from the server. It may still be busy with it.", reason);
-    let lines = vec![Text(why.into()), Text("What is left waits in People, under Without an account.".into())];
-    (format!("{who} is removed, but not everything is put away"), lines)
+    // The title has one line, and a long name would push its end out of view.
+    let lines = vec![Text(format!("{who} is removed.")), Text(why.into()), Text("What is left waits in People, under Without an account.".into())];
+    ("Not everything is put away yet".into(), lines)
 }
 
 pub(crate) fn not_yet(why: &str) -> Said {

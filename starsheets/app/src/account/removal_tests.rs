@@ -262,7 +262,8 @@ fn check(case: &Case, end: bool, (title, body, then): &(String, String, Then), s
             assert_eq!(body.contains("Files: in “Removed – ann”"), case.truth("folder"), "{at}");
         }
         "Ann still has an account" => assert!(account, "{at}"),
-        "Ann is removed, but not everything is put away" => {
+        "Not everything is put away yet" => {
+            assert!(body.contains("Ann is removed."), "{at}");
             assert!(!account && waits && *then == Then::PutAway, "{at}");
         }
         "Ann has no account any more" => assert!(!account && !waits, "{at}"),

@@ -83,6 +83,7 @@ def shown(s, text):
 
 def people(s):
     s.click_text("account:avatar")
+    s.need_text("People…")
     s.click_text("People…")
     s.need_text("Add")
 
@@ -135,8 +136,12 @@ def do_remove(s, end):
     rec(f"asked once, with {word}", len(sent) == 1 and word in sent[0] and "&id=" in sent[0], sent)
     s.shot(f"{BR}-{'end' if end else 'keep'}-done")
     s.click_text("Open folder")
-    rec("it shows the folder with the file", said(s, "item:plan.csv"), s.pg.url)
-    s.shot(f"{BR}-{'end' if end else 'keep'}-folder")
+    went = s.wait_for(lambda: "dir=" in s.pg.url and user in s.pg.url, 15)
+    s.wait_for(lambda: False, 5)
+    s.shot(f"{BR}-{'end' if end else 'keep'}-opened")
+    # The same address once more, now with the test hook, to read what is in it.
+    s.open("drive", path=s.pg.url[len(s.base):] + "&test")
+    rec("it shows the folder with the file", went and said(s, "item:plan.csv"), (s.pg.url, sorted(targets(s))[:40]))
 
 
 def do_lost(s, arrives):
