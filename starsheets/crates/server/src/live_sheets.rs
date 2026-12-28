@@ -64,6 +64,8 @@ impl Room {
     fn kept_follows(&mut self, wb: &Arc<Workbook>) -> bool {
         let Some(mut kept) = self.kept.take() else { return false };
         let Ok(bytes) = gridcraft_engine::io::save_bytes(wb, &kept.name) else { return false };
+        // Hashed before the lock: a big file takes a while.
+        let sha = super::points::hash(&bytes);
         let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
         crate::listcache::changed();
         let store = &self.app.store;
@@ -80,8 +82,11 @@ impl Room {
             let full = store.full(path);
             // What it held stays in its Version history, as at any other save.
             let id = store.load_index().iter().find(|(_, p)| *p == path).map(|(id, _)| id.clone());
-            let held = id.is_none_or(|id| store.keep_version(&id, &full).is_ok());
+            let held = id.as_ref().is_none_or(|id| store.keep_version_before(id, &full, crate::store::Writer::App).is_ok());
             let done = held && version.is_some() && store.write_over(&full, &bytes, version.as_deref()).unwrap_or(false);
+            if let Some(id) = id.filter(|_| done) {
+                store.note_wrote_as(&id, &full, &bytes, Some(&sha));
+            }
             *version = store.version_of(&full).ok().filter(|_| done);
             done
         };
