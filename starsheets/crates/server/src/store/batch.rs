@@ -7,7 +7,7 @@
 //! The job is recorded in `.starsheets/batches.json` (ids, how far it got, the result or the
 //! reason per id, state). `chunk: true` is written BEFORE a chunk's work and cleared with its
 //! results, so a restart knows which chunk was cut off ([`Store::recover_batches`]): Bin records
-//! of items still in their place are dropped, items already in the Bin count as done, and the
+//! of items still in their place are dropped, items it had put in the Bin count as done, and the
 //! job carries on from that chunk. So every item ends in exactly one place, never two.
 //!
 //! An id the person may not change, or one that is gone, fails alone with its reason (checked up
@@ -38,6 +38,13 @@ pub(crate) mod restore;
 
 /// Most ids in one batch (a bigger selection is split by the client).
 pub(crate) const BATCH_MAX: usize = 20_000;
+/// Why an item of a Bin job isn't the job's work: it is gone, or was in the Bin before the job got to it.
+const NO_LONGER: &str = "It is no longer there.";
+const ALREADY: &str = "It was already in the Bin.";
+/// What a job's record keeps in `marks` about an item that failed, for the page to go by (never by the words):
+/// it was in the Bin already; it failed for the moment only and can be asked for again.
+const MARK_ALREADY: &str = "already";
+const MARK_AGAIN: &str = "again";
 /// How long a finished job's record is kept (a page reloaded later still reads its result).
 const KEEP_CLOSED: i64 = 86_400;
 /// How long a closed job keeps its full detail (every id and result) after the watching tab has
@@ -96,7 +103,7 @@ pub(crate) fn slim(rec: &mut Value) -> bool {
         }
     }
     let bulky: Vec<String> =
-        o.iter().filter(|(k, v)| !["failed", "there"].contains(&k.as_str()) && (v.is_array() || v.is_object())).map(|(k, _)| k.clone()).collect();
+        o.iter().filter(|(k, v)| !["failed", "marks", "there"].contains(&k.as_str()) && (v.is_array() || v.is_object())).map(|(k, _)| k.clone()).collect();
     for k in &bulky {
         o.remove(k);
     }
@@ -171,6 +178,14 @@ fn s<'a>(rec: &'a Value, k: &str) -> &'a str {
 /// Whether the job isn't over yet.
 fn open(rec: &Value) -> bool {
     ["running", copies::COPYING].contains(&s(rec, "state"))
+}
+
+/// What bin.json says of a file in a Bin.
+struct BinnedAs {
+    key: String,
+    original: String,
+    /// The job that put it there ("" = none).
+    job: String,
 }
 
 fn ids_of(rec: &Value, key: &str) -> Vec<String> {
@@ -304,9 +319,6 @@ impl Store {
             self.close_batch(id, rec, "failed", "This version of Starbase doesn't know this job. Nothing was changed.")?;
             return Ok(false);
         }
-        // A chunk cut off by a stop: its items already in the Bin are this job's work, and their
-        // Activity entry was not written yet (it is written after the chunk's record).
-        let resumed = rec["resumed"] == json!(true);
         rec["chunk"] = json!(true);
         self.save_batch(id, &rec)?;
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
@@ -318,7 +330,8 @@ impl Store {
         let view = std::cell::OnceCell::new();
         // Card 356: what the starter may do now, not when the job began.
         let starter = crate::starter::Starter::of(self, &rec);
-        let mut in_bin: Option<HashMap<String, (String, String)>> = None;
+        let mut in_bin = None;
+        let mut marks = rec["marks"].as_object().cloned().unwrap_or_default();
         let (mut paths, mut which, mut dropped) = (Vec::new(), Vec::new(), false);
         let mut trashed: Vec<String> = Vec::new();
         for fid in &ids[next..end] {
@@ -339,25 +352,33 @@ impl Store {
                 }
                 continue;
             }
-            // Not in its place: already in a Bin (a restart cut this chunk off after its renames,
-            // or another tab binned it) counts as done; otherwise it is gone.
+            // Not in its place. In a Bin with this job's id in the record: a stop cut this chunk off after its
+            // renames, so it is this job's work, and its Activity entry was not written yet (that comes after
+            // the chunk's record). In a Bin without it: somebody else's work, or the same person's in another
+            // tab, which this job neither counts nor undoes. Otherwise it is gone.
             let bins = in_bin.get_or_insert_with(|| self.bin_records_by_file());
-            if let Some((key, original)) = bins.get(fid.as_str()) {
+            let Some(BinnedAs { key, original, job }) = bins.get(fid.as_str()) else {
+                failed.insert(fid.clone(), json!(NO_LONGER));
+                continue;
+            };
+            dropped |= index.remove(fid).is_some();
+            if job == id {
                 let space = if self.spaces { space_of(original) } else { "" };
                 let name = key.strip_prefix(&format!("{space}/")).filter(|_| !space.is_empty()).unwrap_or(key).to_string();
                 results.insert(fid.clone(), self.binned_for(original, name, who_, &view));
-                if resumed {
-                    trashed.push(fid.clone());
-                }
-                dropped |= index.remove(fid).is_some();
+                trashed.push(fid.clone());
+            } else if starter.may_bring_back(fid, original).unwrap_or(false) {
+                failed.insert(fid.clone(), json!(ALREADY));
+                marks.insert(fid.clone(), json!(MARK_ALREADY));
             } else {
-                failed.insert(fid.clone(), json!("It is no longer there."));
+                // Who can't reach it there isn't told that it is there.
+                failed.insert(fid.clone(), json!(NO_LONGER));
             }
         }
         if dropped {
             self.save_index(&index)?;
         }
-        let out = self.to_bin_many_by(&paths, &mut index, who_);
+        let out = self.to_bin_many_by(&paths, &mut index, who_, id);
         #[cfg(test)]
         if CRASH_AFTER_RECORD.with(std::cell::Cell::get) || STOP_AFTER_RENAMES.get() {
             return Ok(false);
@@ -373,9 +394,9 @@ impl Store {
         }
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);
+        rec["marks"] = Value::Object(marks);
         rec["next"] = json!(end);
         rec["chunk"] = json!(false);
-        rec["resumed"] = json!(false);
         self.save_batch(id, &rec)?;
         // Activity (Details): "moved it to the bin" per file, as a single DELETE writes it.
         crate::activity::note_many(self, &trashed, s(&rec, "who"), "trashed", "");
@@ -397,10 +418,14 @@ impl Store {
         Ok(out)
     }
 
-    /// File id -> (bin.json key, original path), for every file's own Bin record.
-    fn bin_records_by_file(&self) -> HashMap<String, (String, String)> {
+    /// File id -> its own Bin record.
+    fn bin_records_by_file(&self) -> HashMap<String, BinnedAs> {
         let bins = self.load_json(&self.bin_index_path());
-        bins.into_iter().filter_map(|(k, v)| Some((v["files"][""].as_str()?.to_string(), (k, s(&v, "original").to_string())))).collect()
+        let row = |(key, v): (String, Value)| {
+            let id = v["files"][""].as_str()?.to_string();
+            Some((id, BinnedAs { key, original: s(&v, "original").to_string(), job: s(&v, "job").to_string() }))
+        };
+        bins.into_iter().filter_map(row).collect()
     }
 
     /// Job `id` can't go on (`why`): closed as failed. A move that still has transfers going begins
@@ -534,7 +559,7 @@ impl Store {
 
     /// At start (under the store lock): a job a restart cut off carries on from the chunk it was
     /// in. Bin records that chunk wrote for items still in their place are dropped (they would
-    /// otherwise be binned twice); items already in the Bin count as done at its next step.
+    /// otherwise be binned twice); items it had put in the Bin count as done at its next step.
     /// Old closed records are dropped.
     pub fn recover_batches(&self) {
         let mut all = self.load_batches();
@@ -588,7 +613,6 @@ impl Store {
                     let _ = self.save_json(&self.bin_index_path(), &Value::Object(bins));
                 }
                 rec["chunk"] = json!(false);
-                rec["resumed"] = json!(true);
                 let _ = self.save_batch(&id, &rec);
             }
             self.spawn_batch(&id);
@@ -606,12 +630,20 @@ impl Store {
         let none = Map::new();
         let failed = rec["failed"].as_object().unwrap_or(&none);
         let results = rec["results"].as_object().unwrap_or(&none);
+        let marks = rec["marks"].as_object().unwrap_or(&none);
         // A bin job's items are file ids; a restore job's are names in a Bin.
         let named = |f: &str, mut row: Value| {
             if s(rec, "op") == "restore" {
                 restore::name_row(rec, f, &mut row)
             } else {
                 row["id"] = json!(f)
+            }
+            row
+        };
+        let no = |f: &str, why: &Value| {
+            let mut row = named(f, json!({"why": why}));
+            if let Some(mark) = marks.get(f).and_then(Value::as_str) {
+                row[mark] = json!(true);
             }
             row
         };
@@ -630,9 +662,9 @@ impl Store {
             "done": n("ok", results.len()) + n("failed_n", failed.len()) + besides, "binned": n("ok", results.len()),
             "restored": n("ok", results.len()), "moved": n("ok", results.len()),
             "failed": if ids.is_empty() {
-                failed.iter().map(|(f, why)| named(f, json!({"why": why}))).collect::<Vec<_>>()
+                failed.iter().map(|(f, why)| no(f, why)).collect::<Vec<_>>()
             } else {
-                ids.iter().filter_map(|f| Some(named(f, json!({"why": failed.get(f)?})))).collect::<Vec<_>>()
+                ids.iter().filter_map(|f| Some(no(f, failed.get(f)?))).collect::<Vec<_>>()
             },
             "results": done_results, "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
         });

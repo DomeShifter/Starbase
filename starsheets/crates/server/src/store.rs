@@ -3992,7 +3992,7 @@ impl Store {
     /// [`Self::to_bin`] for the person `who` (from their session, never from the request): the
     /// record says who deleted it (card 148 step 1).
     fn to_bin_by(&self, relpath: &str, index: &mut Index, who: &str) -> io::Result<String> {
-        self.to_bin_many_by(&[relpath.to_string()], index, who).pop().unwrap_or_else(|| Err(io::Error::other("nothing to bin")))
+        self.to_bin_many_by(&[relpath.to_string()], index, who, "").pop().unwrap_or_else(|| Err(io::Error::other("nothing to bin")))
     }
 
     /// Moves many files and folders into their bins (card 189), one result per item in order:
@@ -4004,11 +4004,12 @@ impl Store {
     /// An item inside another item of the same call is refused (it goes with its folder).
     #[cfg(test)]
     fn to_bin_many(&self, relpaths: &[String], index: &mut Index) -> Vec<io::Result<String>> {
-        self.to_bin_many_by(relpaths, index, "")
+        self.to_bin_many_by(relpaths, index, "", "")
     }
 
-    /// [`Self::to_bin_many`] for the person `who`.
-    pub(crate) fn to_bin_many_by(&self, relpaths: &[String], index: &mut Index, who: &str) -> Vec<io::Result<String>> {
+    /// [`Self::to_bin_many`] for the person `who`; `job`: the id of the job that does it ("" = none), which the
+    /// records keep, so that after a stop it knows its own.
+    pub(crate) fn to_bin_many_by(&self, relpaths: &[String], index: &mut Index, who: &str, job: &str) -> Vec<io::Result<String>> {
         let listed: BTreeSet<&str> = relpaths.iter().map(String::as_str).collect();
         let mut seen = BTreeSet::new();
         let mut out: Vec<io::Result<String>> = Vec::with_capacity(relpaths.len());
@@ -4023,7 +4024,7 @@ impl Store {
             }
         }
         for chunk in todo.chunks(BIN_CHUNK) {
-            self.bin_chunk(relpaths, chunk, index, &mut out, who);
+            self.bin_chunk(relpaths, chunk, index, &mut out, (who, job));
         }
         // Card 303 slice 7b-B: one "binned" line per drive for what went (Drive, folder DELETE,
         // batch, Photos all end here).
@@ -4033,7 +4034,7 @@ impl Store {
     }
 
     /// One chunk of [`Self::to_bin_many`]: `chunk` holds indexes into `relpaths` and `out`.
-    fn bin_chunk(&self, relpaths: &[String], chunk: &[usize], index: &mut Index, out: &mut [io::Result<String>], who: &str) {
+    fn bin_chunk(&self, relpaths: &[String], chunk: &[usize], index: &mut Index, out: &mut [io::Result<String>], (who, job): (&str, &str)) {
         struct Item {
             i: usize,
             key: String,
@@ -4099,10 +4100,12 @@ impl Store {
             };
             let folder_ids: Map<String, Value> = folders.iter().filter_map(|(id, p)| Some((under(p)?, json!(id)))).collect();
             let key = self.bin_key(space, &target);
-            bins.insert(
-                key.clone(),
-                stamped(self, json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids, "bin": rel_bin}), who),
-            );
+            let info = json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids, "bin": rel_bin});
+            let mut info = stamped(self, info, who);
+            if !job.is_empty() {
+                info["job"] = json!(job);
+            }
+            bins.insert(key.clone(), info);
             items.push(Item { i, key, src, bin, target, was_file });
         }
         drop(file_of);
