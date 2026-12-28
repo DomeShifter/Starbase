@@ -49,7 +49,7 @@ pub fn restored_words(name: &str, copy: &str) -> String {
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{api, home_address, sign_in_address, title};
+    use super::{home_address, sign_in_address, title};
     use std::future::Future;
     use std::task::Poll;
     use wasm_bindgen::JsCast as _;
