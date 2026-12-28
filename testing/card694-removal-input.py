@@ -82,6 +82,9 @@ def shown(s, text):
 
 
 def people(s):
+    # A new browser asks which appearance to use, once `shots` has saved one for the account.
+    if s.wait_for(lambda: "Keep the ones here" in targets(s), 3):
+        s.click_text("Keep the ones here")
     s.click_text("account:avatar")
     s.need_text("People…")
     s.click_text("People…")
