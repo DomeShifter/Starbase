@@ -1890,6 +1890,38 @@ fn run_tool(app: &mut SheetApp, ctx: &egui::Context, id: &str, params: serde_jso
     run_entry_with(app, ctx, id, params);
 }
 
+/// Before Move to bin (card 679): what is being typed in a cell is entered, so that it is saved with the file. `false`:
+/// something half-written is open, or the cell takes nothing; it stays open and the file stays, with the reason.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn settle_for_bin(app: &mut SheetApp, writing_note: bool) -> bool {
+    use starbase_design::to_bin::half_written;
+    let changed = app.editor.as_ref().filter(|e| e.original.as_ref() != Some(&e.text));
+    let why = if crate::arrived::unread_changes() {
+        // Those words are only in that message: they would not be in the file that comes back.
+        Some("Not moved to the bin: a change you typed was not saved. Read and close that message first, then try again.".into())
+    } else if writing_note {
+        Some(half_written("a note or a comment"))
+    } else if app.text_box_editor.is_some() {
+        Some(half_written("in a text box"))
+    } else if changed.is_some_and(|e| e.python || e.text.starts_with('=')) {
+        Some(half_written("a formula"))
+    } else if changed.is_some_and(|e| app.session.locked_cell_message(e.sheet, e.cell).is_some()) {
+        Some("Not moved to the bin: the cell you are typing in is locked, so your text can't be saved. Copy it if you need it and press Escape, then try again.".into())
+    } else {
+        None
+    };
+    if let Some(why) = why {
+        app.message = Some(("Move to bin".into(), why));
+        return false;
+    }
+    // Also when it says yes: a cell whose sheet is gone takes nothing, and only the message tells.
+    let entered = app.settle_drafts().is_ok() && app.message.is_none();
+    if let Some((_, words)) = app.message.as_mut().filter(|_| !entered) {
+        *words += " The file was not moved to the bin.";
+    }
+    entered
+}
+
 /// Ctrl+P does what File > Print does wherever the keyboard is. The grid's own key is deaf while a cell or a box is
 /// being typed in, so that press had no answer (card 648). The print comes a frame later: letters of this frame
 /// are in the cell then, and like every File command it enters the cell first. `covered`: a window came over the

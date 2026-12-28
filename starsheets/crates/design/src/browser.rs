@@ -188,11 +188,6 @@ mod web {
         }
     }
 
-    /// Removes every key starting with `prefix`.
-    pub fn remove_prefixed(prefix: &str) {
-        keys_prefixed(prefix).iter().for_each(|k| remove(k));
-    }
-
     pub fn keys_prefixed(prefix: &str) -> Vec<String> {
         let Some(s) = storage() else { return Vec::new() };
         let n = s.length().unwrap_or(0);
@@ -361,12 +356,6 @@ pub fn forget_unsent(key: &str) {
     web::remove(key);
     #[cfg(not(target_arch = "wasm32"))]
     let _ = key;
-}
-
-/// Forgets every app's unsent changes in this browser, everybody's. Nothing calls it (card 542).
-pub fn forget_all_unsent() {
-    #[cfg(target_arch = "wasm32")]
-    web::remove_prefixed(crate::save::UNSENT_PREFIX);
 }
 
 /// Lets the person pick one file; `got` has its name and what is in it, or why there is nothing: more than

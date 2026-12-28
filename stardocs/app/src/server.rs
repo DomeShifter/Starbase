@@ -66,6 +66,7 @@ use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
 use starbase_design::saved::{Facts, LastSave};
+use starbase_design::to_bin;
 use starbase_design::ui::new_dialog::NewAsk;
 use starbase_design::ui::not_open::{KeptHere, SOMEBODY_ELSE, Why};
 use starbase_design::ui::version_client as vc;
@@ -239,6 +240,9 @@ struct State {
     /// Counts the times the document was (or is being) read again: a save reply whose comment ids
     /// are for an earlier one is not taken.
     generation: u64,
+    /// Move to bin (card 679), and how often what was typed went into a copy beside the file.
+    to_bin: to_bin::ToBin,
+    copies: u32,
     /// What waits for the save on its way: it is made from the server's file.
     after_save: crate::template::AfterSave<web_sys::Window>,
     /// Nothing on screen has to be saved, as of the last frame or the save made since.
@@ -1693,28 +1697,52 @@ impl Link {
         });
     }
 
-    /// File › Move to bin: the document goes to the Bin, then the page goes to Drive (its folder).
-    /// A refusal is said in the status line and the document stays open.
-    pub fn move_to_bin(&self) {
-        let Some(id) = self.id() else {
-            self.news("This document hasn't been saved yet".into());
-            self.ctx.request_repaint();
-            return;
-        };
-        if !self.was_read() {
-            self.news("This document isn't open yet, so it can't be moved to the bin here".into());
-            self.ctx.request_repaint();
-            return;
-        }
-        let folder = self.state.borrow().folder.clone();
-        let home = home_address(&folder);
-        let link = self.clone();
-        starbase_design::drive::move_to_bin_then_go(&api(&format!("api/files/{id}")), &home, move |r| {
-            if let Err(e) = r {
-                link.news(format!("Couldn't move to bin: {e}"));
-                link.ctx.request_repaint();
+    /// File › Move to bin: what was typed is saved first, then the document goes to the Bin and the page to Drive
+    /// (its folder). The steps are to_bin.rs in the design crate; [`Self::bin_ui`] takes them every frame.
+    pub fn move_to_bin(&self, app: &mut WordApp) {
+        let why = if self.id().is_none() {
+            "This document hasn't been saved yet".to_string()
+        } else if !self.was_read() {
+            "This document isn't open yet, so it can't be moved to the bin here".to_string()
+        } else if !app.replies_typed().is_empty() {
+            to_bin::half_written("a reply to a comment")
+        } else {
+            if app.session.dirty {
+                self.save_now(app);
             }
-        });
+            let id = self.id().unwrap_or_default();
+            let page = self.bin_page(app, &id);
+            let s = self.state.borrow();
+            let me = s.me.as_ref().map(|m| m.1.as_str());
+            return s.to_bin.begin(&self.ctx, page, to_bin::FILE_LIMIT_S, &s.folder, me, &api("api/files"));
+        };
+        to_bin::say(&self.ctx, &why);
+    }
+
+    fn bin_page<'a>(&self, app: &WordApp, id: &'a str) -> to_bin::Page<'a> {
+        let s = self.state.borrow();
+        let saves = match s.saved {
+            Saved::Offline => to_bin::Saves::Offline,
+            Saved::Failed(_) => to_bin::Saves::Failed,
+            // Typing in another document stood in front of this one, or a save is kept: neither goes by itself.
+            _ if s.left || s.saves.kept().is_some() => to_bin::Saves::Failed,
+            _ if app.session.dirty || s.saves.unsaved() => to_bin::Saves::Coming,
+            _ => to_bin::Saves::Done,
+        };
+        to_bin::Page { id, saves, copies: s.copies, refused: 0 }
+    }
+
+    /// Every frame: the window over the page while Move to bin runs, and what comes of it. Whether it is open.
+    pub fn bin_ui(&self, app: &WordApp, ctx: &egui::Context, draw: impl FnOnce(to_bin::Window) -> starbase_design::ui::Confirm) -> bool {
+        let steps = self.state.borrow().to_bin.clone();
+        let id = self.id().unwrap_or_default();
+        let home = home_address(&self.state.borrow().folder);
+        let say = {
+            let ctx = ctx.clone();
+            move |words: String| to_bin::say(&ctx, &words)
+        };
+        steps.frame(ctx, self.bin_page(app, &id), draw, (&api("api/files"), &home), say, || {});
+        steps.running()
     }
 
     /// Documents on the server have a version history (the desktop's local files don't).
@@ -2034,6 +2062,7 @@ impl Link {
             s.saved = Saved::Saving;
         }
         s.kept.confirmed(&Browser, turn);
+        s.copies += 1;
     }
 
     /// The file as it is now, which `save` was refused for. `None`: it goes into the document at a pause.

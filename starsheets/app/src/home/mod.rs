@@ -3421,7 +3421,8 @@ mod info_save_keeps_viewer_tests {
         let fake = Rc::new(Fake::default());
         let mut home = Home::with_store(Backend(fake.clone()));
         home.photos.open_from_drive(vec![photos::Pic { id: "p1".into(), name: "IMG_1.jpg".into(), ..Default::default() }], 0);
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+        // The picture arrives on another thread, and on a busy machine that wakes the page a few times more than four.
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(30).build_ui_state(
             |ui, st: &mut St| {
                 st.0.logic(ui.ctx());
                 st.0.ui(ui);
