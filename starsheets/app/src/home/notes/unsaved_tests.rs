@@ -878,9 +878,16 @@ fn random_pages(first_seed: u64) {
             }
         }
         for _ in 0..2 {
-            for n in &mut pages {
+            for (who, n) in pages.iter_mut().enumerate() {
                 look(n, &s);
+                // Done with a note that was emptied deletes it.
+                let open = n.editor.as_ref().map(|e| e.id.clone());
+                let binned = |n: &Notes| open.as_ref().and_then(|id| n.book.as_ref()?.get(id)).is_some_and(|x| x.state == State::Binned);
+                let before = binned(n);
                 assert!(n.close_note(Closing::Done));
+                if let Some(id) = open.as_ref().filter(|_| !before && binned(n)) {
+                    clicked_last(&mut bins, id, who, true);
+                }
                 settle(n, &mut s);
             }
         }
