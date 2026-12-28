@@ -169,3 +169,27 @@ fn a_very_long_list_still_names_every_file() {
         assert!(h.query_all_by_label_contains(&format!("Trip/p{i:03}.jpg")).next().is_some(), "p{i:03}.jpg is named");
     }
 }
+
+/// Ten answers lost: the file failed, and can be there all the same. One the server refused is not.
+#[test]
+fn a_failed_file_says_when_it_may_be_there() {
+    let mut b = UploadBatch { listed: true, ..Default::default() };
+    b.add("ada/Trip", "a.jpg".into(), vec![1; 10], 0, false);
+    b.add("ada/Trip", "b.jpg".into(), vec![2; 10], 0, false);
+    for t in 0..400 {
+        for s in b.next_to_send(f64::from(t)) {
+            let a = if s.id == LIST {
+                reply(200, serde_json::json!({"uploads": []}))
+            } else if s.url.contains("a.jpg") {
+                Err("no connection".to_string())
+            } else {
+                reply(403, serde_json::json!({"error": "You can only view that."}))
+            };
+            b.answer(s.id, a, f64::from(t));
+        }
+    }
+    assert_eq!(b.failed(), 2);
+    let h = harness(b);
+    h.get_by_label("failed (no connection; it may be there already)");
+    h.get_by_label("failed (You can only view that.)");
+}

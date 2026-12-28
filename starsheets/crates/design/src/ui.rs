@@ -113,10 +113,12 @@ mod keyboard;
 pub use keyboard::keep_keys;
 mod marked_words;
 pub use inline_message::{MessageTone, inline_message, warning_colour};
+pub mod copy_words;
+pub use copy_words::{CopyAnswer, CopyEnd, CopyRun, CopyStop, copy_end_words, copy_question, copy_run_words, copy_runs_words};
 pub mod job_bar;
 pub use job_bar::{
     BigKind, JobBar, JobBarOut, JobKind, JobRow, JobState, big_move_failure, big_move_words, big_moves_bar, big_row_words, gb_words, job_bar,
-    job_bar_width, job_words,
+    job_bar_above, job_bar_width, job_words,
 };
 #[cfg(test)]
 mod dialog_fill_tests;
@@ -2133,6 +2135,22 @@ pub fn question_dialog_with(
 ) -> (Option<usize>, Vec<egui::Rect>) {
     let (picked, rects, _) = question_dialog_parts(ctx, look, id, title, line, keep, action, 420.0, extra);
     (picked, rects)
+}
+
+/// A [`question_dialog_with`] that may be left unanswered: also whether Escape or a click outside closed it
+/// (card 586: the question then waits where it was asked from).
+#[allow(clippy::too_many_arguments)]
+pub fn question_dialog_later(
+    ctx: &egui::Context,
+    look: &Look,
+    id: &str,
+    title: &str,
+    line: &str,
+    keep: &str,
+    action: &str,
+    extra: impl FnOnce(&mut Ui),
+) -> (Option<usize>, Vec<egui::Rect>, bool) {
+    question_dialog_parts(ctx, look, id, title, line, keep, action, 420.0, extra)
 }
 
 #[allow(clippy::too_many_arguments)]

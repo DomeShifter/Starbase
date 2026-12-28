@@ -176,7 +176,7 @@ fn sharing_reply() -> serde_json::Value {
     })
 }
 
-type BoxState = (String, Vec<starbase_design::ui::comment_composer::ComposerEvent>, Option<(String, Vec<String>)>);
+type BoxState = (Draft, Vec<starbase_design::ui::comment_composer::ComposerEvent>, Option<(String, Vec<String>)>);
 
 /// Done when (slice 2): Sheets' reply box is the shared box: "@Pri" lists Priya from the sharing
 /// reply, Enter picks her, Ctrl+Enter replies on the cell and records the mention for her only.
@@ -192,7 +192,7 @@ fn sheets_reply_box_mentions_priya() {
             st.1.extend(out.event);
             st.2 = out.list;
         },
-        (String::new(), Vec::new(), None),
+        (Draft::empty("a reply"), Vec::new(), None),
     );
     h.run_steps(3);
     let words = |w| {

@@ -601,6 +601,8 @@ pub(super) struct PhotoMode {
     pub search_tab: albums::Tab,
     /// The shared viewer opened from Drive, independently of the photo library.
     pub drive_viewer: bool,
+    /// "Copy to my files" is offered: the pictures here are others' (Home says so each frame).
+    pub copy_offer: bool,
     booted: bool,
     /// The one-time "how to hide pictures" note: Got it was pressed (a setting, kept).
     hint_dismissed: bool,
@@ -694,7 +696,7 @@ pub(super) struct PhotoMode {
     /// (Null while asking).
     pub info_detail: Option<(String, Json)>,
     /// The Info panel field being typed in: (field, text).
-    pub info_edit: Option<(String, String)>,
+    pub info_edit: Option<(String, starbase_design::half_written::Draft)>,
     /// How many pictures were asked of the server (the test hook: one open = one request).
     pub image_requests: u64,
     /// Test-hook counters (card 312): uploads per frame, request gaps.
@@ -706,7 +708,7 @@ pub(super) struct PhotoMode {
     /// Albums and Places beside the grid (albums.rs).
     pub alb: albums::Albums,
     /// The Shared with me page (sharedpage.rs).
-    shared: sharedpage::Shared,
+    pub(super) shared: sharedpage::Shared,
     /// Places as a world map (map.rs).
     pub(super) map: map::PlacesMap,
     /// The Duplicates tab (dups.rs).
@@ -952,6 +954,23 @@ impl PhotoMode {
         );
     }
 
+    /// Asks for the numbers of the side menu and the heads, not for any list.
+    pub(super) fn recount(&mut self, ctx: &egui::Context, store: &Backend) {
+        self.counts_asked = true;
+        let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
+        store.call(
+            ctx,
+            Method::Get,
+            "api/photos?counts=1",
+            None,
+            Box::new(move |a| {
+                if let Ok((200, b)) = a {
+                    Self::push(&inbox, &ctx2, Got::Counted(serde_json::from_slice(&b).unwrap_or_default()));
+                }
+            }),
+        );
+    }
+
     /// Asks for the listing of `folder`.
     pub fn list(&mut self, ctx: &egui::Context, store: &Backend, folder: &str) {
         self.listed_at.0 = ctx.input(|i| i.time);
@@ -978,19 +997,7 @@ impl PhotoMode {
         };
         // The tree shows counts on every row: when this listing is not the whole library, ask for it once.
         if self.counts.is_none() && !self.counts_asked && url != format!("api/photos?all=1&sort=taken{order}") {
-            self.counts_asked = true;
-            let (inbox, ctx3) = (self.inbox.clone(), ctx.clone());
-            store.call(
-                ctx,
-                Method::Get,
-                "api/photos?counts=1",
-                None,
-                Box::new(move |a| {
-                    if let Ok((200, b)) = a {
-                        Self::push(&inbox, &ctx3, Got::Counted(serde_json::from_slice(&b).unwrap_or_default()));
-                    }
-                }),
-            );
+            self.recount(ctx, store);
         }
         // The Shared drives page's overview has no pictures of its own.
         if url.is_empty() {
@@ -2467,7 +2474,7 @@ impl PhotoMode {
                 let p = self.pics.get(v.index());
                 json!({
                     "index": v.index(), "pos": v.pos, "id": p.map(|p| &p.id), "name": p.map(|p| &p.name),
-                    "info": v.info, "info_width": v.info_width, "info_pushed": v.info_pushed, "info_sheet": v.info_sheet, "info_sections": p.map(|p| super::viewer::info_heads(&super::viewer::info_sections(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone()), &[]))), "menu": v.menu, "with": v.with, "slideshow": v.show, "toast": crate::house::toast_text(), "people": self.info_faces.as_ref().filter(|f| p.is_some_and(|p| p.id == f.0)).map(|f| f.1.clone()), "info_edit": self.info_edit, "info_detail": self.info_detail.as_ref().map(|f| f.1.clone()), "info_rows": p.map(|p| super::viewer::info_lines(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone())).iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()), "zoom": v.zoom, "scale": v.scale, "playing": v.playing, "shuffle": v.shuffle, "every": v.every, "showing": v.showing, "cant_play": v.cant_play.is_some(), "moving": p.and_then(|p| super::animated::known(&p.id)), "moving_img": super::animated::present(), "playable": v.prep.as_ref().filter(|p| v.cant_play.as_deref() == Some(p.id.as_str())).map(|p| p.snapshot()), "raw": v.raw, "zoom_label": super::viewer::zoom_label(v.scale),
+                    "info": v.info, "info_width": v.info_width, "info_pushed": v.info_pushed, "info_sheet": v.info_sheet, "info_sections": p.map(|p| super::viewer::info_heads(&super::viewer::info_sections(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone()), &[]))), "menu": v.menu, "with": v.with, "slideshow": v.show, "toast": crate::house::toast_text(), "people": self.info_faces.as_ref().filter(|f| p.is_some_and(|p| p.id == f.0)).map(|f| f.1.clone()), "info_edit": self.info_edit.as_ref().map(|(field, d)| (field, d.text())), "info_detail": self.info_detail.as_ref().map(|f| f.1.clone()), "info_rows": p.map(|p| super::viewer::info_lines(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone())).iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()), "zoom": v.zoom, "scale": v.scale, "playing": v.playing, "shuffle": v.shuffle, "every": v.every, "showing": v.showing, "cant_play": v.cant_play.is_some(), "moving": p.and_then(|p| super::animated::known(&p.id)), "moving_img": super::animated::present(), "playable": v.prep.as_ref().filter(|p| v.cant_play.as_deref() == Some(p.id.as_str())).map(|p| p.snapshot()), "raw": v.raw, "zoom_label": super::viewer::zoom_label(v.scale),
                 })
             }),
         });

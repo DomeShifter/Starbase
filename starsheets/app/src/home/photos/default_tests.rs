@@ -7,7 +7,7 @@ use super::*;
 fn photomode_starting_values_are_unchanged() {
     #[rustfmt::skip]
     let PhotoMode {
-        on, search_tab, drive_viewer, booted, hint_dismissed, hint_shown, folder, below, picks, sub, newest_first, pics,
+        on, search_tab, drive_viewer, copy_offer, booted, hint_dismissed, hint_shown, folder, below, picks, sub, newest_first, pics,
         open_when_listed, enabled, can_enable, can_disable, can_add, loading, error, people_retry, list_error, waiting, reading, repaired,
         relist_until, listed_at, list_request, list_gen, months, poll_out, inbox, library_inbox, tex, asking, disp, ready,
         drawn_now, drawn_prev, hashtiles, looks, looks_shown, last_wanted, uploads_per_frame, retry_at, ratios, ratios_gen,
@@ -23,6 +23,7 @@ fn photomode_starting_values_are_unchanged() {
         ("can_add", can_add.0, true),
         ("on", on, false),
         ("drive_viewer", drive_viewer, false),
+        ("copy_offer", copy_offer, false),
         ("booted", booted, false),
         ("hint_dismissed", hint_dismissed, false),
         ("hint_shown", hint_shown, false),

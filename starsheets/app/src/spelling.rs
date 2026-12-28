@@ -145,10 +145,11 @@ pub fn try_again(ctx: &egui::Context) {
     }
 }
 
-/// Closing the page asks first while `unsaved`, and while a word is nowhere but on this page.
+/// Closing the page asks first while something is typed in the spreadsheet (`engine`) or `unsaved`, and while a word
+/// is nowhere but on this page.
 #[cfg(target_arch = "wasm32")]
-pub fn guard_unload(unsaved: bool) {
-    crate::unload_guard::set(unsaved || with(|s| s.book.unsent()));
+pub fn guard_unload(engine: Option<&'static str>, unsaved: bool) {
+    crate::unload_guard::set(engine, unsaved || with(|s| s.book.unsent()));
 }
 
 /// Whether `word` is a word (true while the list hasn't loaded or spelling is off, so nothing is marked).

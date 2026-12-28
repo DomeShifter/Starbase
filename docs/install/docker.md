@@ -44,8 +44,9 @@ Open `http://<your server>:8080`. Keep `--restart unless-stopped`: the server re
 when the owner moves where files are kept. The `--memory` cap stops one enormous file from
 pushing the whole machine into swap; leave it out if you prefer.
 
-Forgot the `chown`? The container stops with `Can't use the folder /data: Permission denied`:
-run the `chown`, then `docker start starbase`.
+Forgot the `chown`? The container stops, and `docker logs starbase` says
+`Starbase can't start: it can't write in /data`: run the `chown`, then `docker start starbase`.
+More under [Starbase doesn't start](#starbase-doesnt-start).
 
 ## Docker Compose
 
@@ -366,6 +367,41 @@ To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.5.0` i
 
 To go back to an earlier version, make a backup first (**Back up now** in Settings › Backups), then do the same
 steps with the older tag. Going back from 0.5.0 to 0.4.0 keeps accounts, files, sharing and backups.
+
+## Starbase doesn't start
+
+Starbase stops at the start when the folder chosen for your files in Settings isn't there, when it
+can't read its lists of accounts or files, or when it can't make its own folder
+`.starsheets`. It changes nothing then, and the last lines of its log say which folder is wrong and
+what to do: `docker logs --tail 20 starbase`, or
+`docker compose logs --tail 20 starbase` with Compose. Mend it, then `docker start starbase` or
+`docker compose up -d`.
+
+The paths in the log are the ones inside the container: `/data` is the folder in front of `:/data`
+in your Docker command or Compose file. Commands like `chown` are run on the machine itself, on that
+folder: with `-v ~/starbase/data:/data` it is `sudo chown -R 1000:1000 ~/starbase/data`.
+
+| The log says | What to do |
+|---|---|
+| `can't write in …`, `can't read …` or `can't look into …`, and `Give it to the user Starbase runs as` | After a copy, a restore or a move to another machine the files are often somebody else's. Run the `chown -R` from the log, or start Starbase as the user it names (`--user`); the folders at `/cache` and `/backups` must then belong to that user too |
+| `… its rights are closed` | Run the `chmod -R u+rwX` from the log |
+| `It is connected read-only` | Take `:ro` out of the line of that folder and make the container again: `docker rm -f starbase` and the same `docker run`, or `docker compose up -d`. Your files are in the folder, not in the container |
+| `something else forbids it` | A share of a NAS (SMB): `chown` does nothing there. Mount it on the machine with `uid=1000,gid=1000`, or allow the user on the NAS. Fedora, RHEL and the like (SELinux): write `:Z` at the end of the line, as in `-v ~/starbase/data:/data:Z` |
+| `your files are kept in …, and that folder is missing or empty` | The disk with your files isn't connected. Mount it on the machine, look whether the files are there, then start Starbase again |
+| `… the folder .starsheets is missing there` | The files were copied without Starbase's own folder, which holds the accounts, versions and shares. Its name begins with a dot, so `cp data/*` leaves it out; `cp -a data/. new/` takes it along |
+| `.starsheets-root says which folder your files are in, and it can't be used` | Write the name of that folder into it as its only text, or empty the file when your files are at the top of the data folder |
+
+**Proxmox**, with Docker in an unprivileged container: a folder that comes from the Proxmox host
+needs other numbers there, 100000 more: `chown -R 101000:101000`. The log names both.
+
+Everything else is named in the log, and Starbase starts. With a full disk: sign in and make room.
+When it can't write its own records (`:ro`, or files that are somebody else's) nobody new can sign
+in and saving can fail, but whoever is still signed in, and public links, can often still look at files.
+
+**It starts as if it were new** (`No accounts yet` in the log), and this server had accounts
+before? Make no account. When the disk behind `/data` isn't connected, or the files were copied without
+`.starsheets` (`cp data/*` leaves it out), Starbase can't tell that from a new server. Stop it,
+connect the disk or copy `.starsheets` too, and start it again.
 
 ## From outside your home
 

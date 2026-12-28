@@ -1580,7 +1580,7 @@ mod tests {
         let hit = std::cell::Cell::new(None);
         let mut text = String::new();
         let mut h = Harness::builder().with_size(egui::vec2(500.0, 300.0)).build_ui(|ui| {
-            super::text_box(ui, "Format code", &mut text, "e.g. #,##0.00");
+            super::text_box(ui, "Format code", &mut starbase_design::half_written::WindowField(&mut text), "e.g. #,##0.00");
             if let Some(i) = super::actions_gated(ui, &["Cancel", "Save"], !text.is_empty()) {
                 hit.set(Some(i));
             }

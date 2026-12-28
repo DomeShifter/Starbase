@@ -45,6 +45,7 @@ impl Item {
     /// Why it is not there, for a file that failed or waits to go on.
     fn missing(&self) -> Option<String> {
         match &self.status {
+            Status::Failed(e) if self.maybe_there.is_some() => Some(format!("failed ({}; it may be there already)", e.trim_end_matches('.'))),
             Status::Failed(e) => Some(format!("failed ({e})")),
             Status::WaitingToResume => {
                 let sent = format!("{} of {} sent", bytes_words(self.sent), bytes_words(self.size));
@@ -78,7 +79,7 @@ impl UploadBatch {
         for u in self.items.iter().filter(|u| gone(u)) {
             let why = match u.status {
                 Status::Reading => STOPPED,
-                _ if u.maybe_there => MAYBE_THERE,
+                _ if u.maybe_there.is_some() => MAYBE_THERE,
                 _ => CANCELLED,
             };
             self.refused.push(LeftOut { name: u.shown.clone(), why: why.into(), to: format!("{}/{}", u.folder, u.name) });

@@ -897,19 +897,30 @@ impl Home {
         use super::pick::Act;
         use crate::home::items::SelAct;
         // On Shared with me and Shared drives only what may be done there (card 586).
+        let may_copy = self.photos.may(Act::CopyToMine);
         if self.photos.shared_page().is_some() {
             let some = self.photos.alb.selected.len() > self.photo_sel_look_only();
-            return vec![(SelAct::Download, some, (!some).then_some(sharedpage::LOOK_ONLY))];
+            let why = (!some).then_some(sharedpage::LOOK_ONLY);
+            let mut v = vec![(SelAct::Download, some, why)];
+            if may_copy {
+                v.insert(0, (SelAct::CopyToMine, some, why));
+            }
+            return v;
         }
         let may = |act: Act| self.photos.may(act);
         let edit = may(Act::Delete);
         let why = (!edit).then_some(crate::home::actions::VIEW_ONLY);
-        vec![
+        let mut v = vec![
             (SelAct::Share, may(Act::Share), (!may(Act::Share)).then_some("You can't share these")),
             (SelAct::Move, edit, why),
             (SelAct::Download, true, None),
             (SelAct::Bin, edit, why),
-        ]
+        ];
+        // Inside a folder shared with me or a drive.
+        if may_copy {
+            v.insert(0, (SelAct::CopyToMine, true, None));
+        }
+        v
     }
 
     /// How many of the ticked pictures I reach only through a shared album: to look at only.
@@ -946,6 +957,7 @@ impl Home {
         let names: Vec<String> = self.photos.pics.iter().filter(|p| ids.contains(&p.id)).map(|p| p.name.clone()).collect();
         self.sel_log = Some((a.name().to_string(), names));
         match a {
+            SelAct::CopyToMine => self.photos.act(ctx, &self.store, Act::CopyToMine, ids, None),
             SelAct::Share => self.photos.act(ctx, &self.store, Act::Share, ids, None),
             SelAct::Download => self.photos.act(ctx, &self.store, Act::Download, ids, None),
             SelAct::Bin => self.photos.act(ctx, &self.store, Act::Delete, ids, None),
@@ -955,6 +967,12 @@ impl Home {
                 self.open_move_to(ctx, &first, items, true);
             }
         }
+    }
+
+    /// Where the pictures shown are, as the head says it ("Shared drives \u{203a} Garden club").
+    pub(in crate::home) fn photo_place_words(&self) -> String {
+        let path: Vec<&str> = self.head_shown["path"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).collect();
+        if path.is_empty() { self.photo_folder().map(|f| self.folder_label(&f)).unwrap_or_default() } else { path.join(" \u{203a} ") }
     }
 
     /// The name of the shared drive whose top folder `base` is (`+id`), once the drives are loaded.
@@ -1127,8 +1145,10 @@ impl Home {
             let mut count = format!("{picked} selected");
             // Pictures from a shared album are to look at only: said, not left out silently.
             let look = if page.is_some() { self.photo_sel_look_only() } else { 0 };
-            if look > 0 {
-                count.push_str(&format!(" \u{b7} {look} can\u{2019}t be downloaded"));
+            if look == picked {
+                count.push_str(" \u{b7} only to look at");
+            } else if look > 0 {
+                count.push_str(&format!(" \u{b7} {look} only to look at"));
             }
             head.selection = Some(starbase_design::ui::HeadSelection { count, actions });
         }

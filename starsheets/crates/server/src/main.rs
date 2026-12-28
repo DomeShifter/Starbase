@@ -41,6 +41,7 @@ mod binpurge_route_tests;
 #[cfg(test)]
 mod caller_who_tests;
 mod changesource;
+mod chown;
 mod clock;
 mod commenting;
 mod compress;
@@ -167,6 +168,7 @@ mod spaces;
 #[cfg(test)]
 mod sso_devices_route_tests;
 mod start;
+mod start_check;
 mod starter;
 mod storage_api;
 mod store;
@@ -735,7 +737,7 @@ async fn read_body_within(body: Body, headers: &HeaderMap, limit: u64, wait: Dur
         let until = ends.min(tokio::time::Instant::now() + quiet);
         match tokio::time::timeout_at(until, parts.next()).await {
             Err(_) => return Err(error(408, "The request took too long to arrive.")),
-            Ok(Some(Err(_))) => return Err(error(400, "The request was cut off on the way.")),
+            Ok(Some(Err(_))) => return Err(error(408, "The request was cut off on the way.")),
             Ok(None) => return Ok(if joined.is_empty() { whole } else { joined.into() }),
             Ok(Some(Ok(part))) => {
                 if (whole.len().max(joined.len()) + part.len()) as u64 > limit {
@@ -1421,11 +1423,22 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 }
                 if let Some(id) = made {
                     let who = me.username.clone();
+                    // Card 701: an answer that may be given a second time (`once`): what was noted since
+                    // the first (a colleague's save, "Allow") stays.
+                    let again = m2 == "POST" && p2.len() <= 2 && act_q.contains_key("once");
                     if from_outside {
                         let (u, id) = (me.clone(), id.clone());
-                        blocking(&app, move |a| spaces::set_external(&a.store, &u, &id, false)).await;
+                        blocking(&app, move |a| match again && spaces::external_chosen(&a.store, &u, &id).is_some() {
+                            true => Ok(()),
+                            false => spaces::set_external(&a.store, &u, &id, false),
+                        })
+                        .await;
                     }
-                    blocking(&app, move |a| spaces::note_changed(&a.store, &id, &who)).await;
+                    blocking(&app, move |a| match again && spaces::last_change(&a.store, &id).is_some() {
+                        true => Ok(()),
+                        false => spaces::note_changed(&a.store, &id, &who),
+                    })
+                    .await;
                 }
             }
             // When it was last saved and by whom (card 640), after the change was noted above.

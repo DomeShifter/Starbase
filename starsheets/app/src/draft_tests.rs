@@ -395,38 +395,59 @@ fn typed_words_are_never_lost_in_any_order() {
 fn move_to_bin_enters_the_typed_cell_first() {
     let mut app = book();
     types(&mut app, 0, "B2", "last word");
-    assert!(crate::shell::settle_for_bin(&mut app, false));
+    assert!(crate::shell::settle_for_bin(&mut app));
     assert_eq!(being_typed(&app), None);
     let cell = gridcraft_engine::core::CellRef::parse("B2").unwrap();
     let entered = app.session.active().unwrap().wb.sheets[0].cell(cell).map(|c| c.input_text());
     assert_eq!(entered.as_deref(), Some("last word"));
-    assert!(crate::shell::settle_for_bin(&mut app, false), "nothing is being typed");
+    assert!(crate::shell::settle_for_bin(&mut app), "nothing is being typed");
     assert_eq!(app.message, None);
 }
 
 /// Card 679: what can't be entered, or is only half there, stays open with every letter, and the file stays.
 #[test]
 fn move_to_bin_waits_for_what_is_half_written() {
-    let stays = |app: &mut SheetApp, note: bool, words: &str| {
+    let stays = |app: &mut SheetApp, words: &str| {
         let typed = being_typed(app);
-        assert!(!crate::shell::settle_for_bin(app, note), "{words}");
+        assert!(!crate::shell::settle_for_bin(app), "{words}");
         assert_eq!(being_typed(app), typed, "{words}");
         let (_, said) = app.message.take().expect("it says why");
         assert!(said.starts_with("Not moved to the bin: ") && said.contains(words), "{said}");
     };
     let mut app = book();
-    stays(&mut app, true, "a note or a comment");
+    let mut note = starbase_design::half_written::Draft::empty("a note");
+    egui::TextBuffer::replace_with(&mut note, "words");
+    stays(&mut app, "a note");
+    drop(note);
     types(&mut app, 0, "B2", "=SUM(A1");
-    stays(&mut app, false, "a formula");
+    stays(&mut app, "a formula");
     let mut app = book();
     types(&mut app, 0, "B2", "mine");
     lock(&mut app, 0, true);
-    stays(&mut app, false, "locked");
+    stays(&mut app, "locked");
     let mut app = book();
     let made = app.session.execute("insert.textBox", json!({"text": "was"})).unwrap();
     assert!(app.begin_text_box_edit(u32::try_from(made["shape"].as_u64().unwrap()).unwrap()));
-    stays(&mut app, false, "in a text box");
+    stays(&mut app, "in a text box");
     assert!(app.text_box_editor.is_some());
+}
+
+/// Card 583: the page asks about a letter in a cell or a text box, not about one that was only opened.
+#[test]
+fn only_what_is_typed_in_the_sheet_is_asked_about() {
+    use crate::shell::typed_in_sheet;
+    let mut app = book();
+    types(&mut app, 0, "B2", "mine");
+    assert_eq!(typed_in_sheet(&app), Some("in a cell"));
+    let ed = app.editor.as_mut().unwrap();
+    ed.original = Some(ed.text.clone());
+    assert_eq!(typed_in_sheet(&app), None, "a cell that was only opened");
+    let mut app = book();
+    let made = app.session.execute("insert.textBox", json!({"text": "was"})).unwrap();
+    assert!(app.begin_text_box_edit(u32::try_from(made["shape"].as_u64().unwrap()).unwrap()));
+    assert_eq!(typed_in_sheet(&app), None, "a text box that was only opened");
+    app.text_box_editor.as_mut().unwrap().text.push('x');
+    assert_eq!(typed_in_sheet(&app), Some("in a text box"));
 }
 
 /// Card 679: a change the server refused is counted, whatever else is said is not.

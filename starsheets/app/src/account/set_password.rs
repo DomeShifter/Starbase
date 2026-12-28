@@ -5,6 +5,7 @@
 
 use egui::{RichText, Ui};
 use serde_json::{Value as Json, json};
+use starbase_design::half_written::WindowField;
 
 use crate::{house, theme};
 
@@ -248,7 +249,8 @@ impl NewPassword {
             house::note(ui, &what_it_does(&w.who, w.apps));
             house::gap(ui);
             let hint = "New password (8 characters or more)";
-            let r = if w.show { house::text_box(ui, BOX, &mut w.typed, hint) } else { house::password_box(ui, BOX, &mut w.typed, hint) };
+            let typed = &mut WindowField(&mut w.typed);
+            let r = if w.show { house::text_box(ui, BOX, typed, hint) } else { house::password_box(ui, BOX, typed, hint) };
             w.field = Some(r.id);
             if !w.focused {
                 r.request_focus();
