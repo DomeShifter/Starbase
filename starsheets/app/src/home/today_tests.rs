@@ -61,7 +61,7 @@ fn sorted(mut v: Vec<String>) -> Vec<String> {
 fn chip(home: &mut Home, when: u8) -> Vec<String> {
     home.finder.search = "f".into();
     home.filters.when = when;
-    let got = home.contents().1.into_iter().map(|f| f.id).collect();
+    let got = home.contents().1.iter().map(|f| f.id.clone()).collect();
     home.finder.search.clear();
     sorted(got)
 }
