@@ -818,15 +818,15 @@ impl W {
     async fn finished_later(&self, job: &str, moved: usize, left: usize) {
         let rec = self.closed(job).await;
         assert_eq!((&rec["state"], n(&rec, "results"), n(&rec, "failed")), (&json!("done"), moved, left), "{rec}");
-        assert_eq!(why_each(&rec), ["The server stopped during this move and could not finish it. This file was left where it is."]);
+        assert_eq!(why_each(&rec), ["The server stopped during this move and could not finish it. Look for this file in both folders."]);
     }
 }
 
-/// The list of files, or who shares what, can't be read at the start: the job stays as it is. The next
-/// start finishes what had moved, moves nothing more and ends the job.
+/// The list of files, or who shares what, can't be read at two starts: the job stays as it is. The next
+/// start finishes what had moved, if anything, moves nothing more and ends the job.
 #[tokio::test]
 async fn a_cut_off_move_of_many_waits_for_the_next_start_when_a_list_cannot_be_read() {
-    for list in ["index.json", "sharing.json"] {
+    for (list, moved) in [("index.json", 0), ("index.json", 1), ("sharing.json", 1)] {
         let w = W::new().await;
         let (_, space) = w.drive().await;
         let ids = w.files("ann/Team", 3);
@@ -834,16 +834,17 @@ async fn a_cut_off_move_of_many_waits_for_the_next_start_when_a_list_cannot_be_r
         let bx = format!("{space}/Box");
         let job = w.move_job("ann", &ids, &bx);
         // The third file's part had not begun.
-        w.cut_off(&job, &ids[..2], 1, "ann/Team", &bx);
-        w.restart_without(list).await;
-        let rec = w.job(&job);
-        assert_eq!((n(&rec, "pending"), n(&rec, "results")), (2, 0), "{list}: {rec}");
+        w.cut_off(&job, &ids[..2], moved, "ann/Team", &bx);
+        for _ in 0..2 {
+            w.restart_without(list).await;
+            let rec = w.job(&job);
+            assert_eq!((n(&rec, "pending"), n(&rec, "results")), (2, 0), "{list}: {rec}");
+        }
         w.restart();
-        w.finished_later(&job, 1, 2).await;
-        let (bob, link) = w.seen(&ids[0], &token).await;
-        assert!(bob != 200 && link != 200, "{list}: {bob} {link}");
-        assert!(!w.still_listed(&ids[0]), "{list}");
-        assert_eq!((w.times_moved(&ids[0]).await, w.still_in(&bx, &ids), w.still_in("ann/Team", &ids)), (1, 1, 2), "{list}");
+        w.finished_later(&job, moved, 3 - moved).await;
+        let shared = moved == 0;
+        assert_eq!((w.seen(&ids[0], &token).await == (200, 200), w.still_listed(&ids[0])), (shared, shared), "{list}");
+        assert_eq!((w.times_moved(&ids[0]).await, w.still_in(&bx, &ids), w.still_in("ann/Team", &ids)), (moved, moved, 3 - moved), "{list}");
         let _ = std::fs::remove_dir_all(&w.store().root);
     }
 }
@@ -869,54 +870,60 @@ async fn a_later_start_leaves_a_file_that_was_taken_back() {
     let _ = std::fs::remove_dir_all(&w.store().root);
 }
 
-/// Between the two starts the file goes elsewhere and another one takes its place: neither is touched.
+/// Between the two starts the file goes elsewhere and another one takes its place: neither is touched,
+/// whether or not the other one has an id yet.
 #[tokio::test]
 async fn a_later_start_leaves_another_file_at_the_same_place() {
-    let w = W::new().await;
-    let (_, space) = w.drive().await;
-    let ids = w.files("ann/Team", 3);
-    let (bx, at) = (format!("{space}/Box"), format!("{space}/Box/f0000.txt"));
-    let job = w.move_job("ann", &ids, &bx);
-    w.cut_off(&job, &ids[..2], 1, "ann/Team", &bx);
-    w.restart_without("sharing.json").await;
-    let r = w.call("POST", &format!("/api/files/{}/move?folder={}", ids[0], enc("ann/Other")), &w.ann).await;
-    assert_eq!(r.status, 200, "{}", r.json);
-    std::fs::write(w.store().full(&at), b"another").unwrap();
-    w.walk();
-    let (other, moved) = (w.ids_at(&at), w.times_moved(&ids[0]).await);
-    assert!(other.len() == 1 && other[0] != ids[0]);
-    w.restart();
-    w.finished_later(&job, 0, 3).await;
-    assert_eq!((w.ids_at(&at), w.ids_at("ann/Other/f0000.txt")), (other, vec![ids[0].clone()]));
-    assert_eq!(w.times_moved(&ids[0]).await, moved);
-    let _ = std::fs::remove_dir_all(&w.store().root);
+    for listed in [true, false] {
+        let w = W::new().await;
+        let (_, space) = w.drive().await;
+        let ids = w.files("ann/Team", 3);
+        let (bx, at) = (format!("{space}/Box"), format!("{space}/Box/f0000.txt"));
+        let job = w.move_job("ann", &ids, &bx);
+        w.cut_off(&job, &ids[..2], 1, "ann/Team", &bx);
+        w.restart_without("sharing.json").await;
+        let r = w.call("POST", &format!("/api/files/{}/move?folder={}", ids[0], enc("ann/Other")), &w.ann).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        std::fs::write(w.store().full(&at), b"another").unwrap();
+        if listed {
+            w.walk();
+        }
+        let (other, moved) = (w.ids_at(&at), w.times_moved(&ids[0]).await);
+        assert!(other.len() == usize::from(listed) && !other.contains(&ids[0]));
+        w.restart();
+        w.finished_later(&job, 0, 3).await;
+        assert_eq!((w.ids_at(&at), w.ids_at("ann/Other/f0000.txt")), (other, vec![ids[0].clone()]));
+        assert_eq!(w.times_moved(&ids[0]).await, moved);
+        let _ = std::fs::remove_dir_all(&w.store().root);
+    }
 }
 
-/// Between the two starts the moved file was given a new id: it gets its own back, and only that one.
-/// Unless another file lies there by now: that one keeps its own.
+/// A moved file gets its own id back at a later start. If it was given a new one meanwhile, it keeps that,
+/// with who may see it, and nothing more is moved, also when the job's record doesn't say that it waited.
 #[tokio::test]
-async fn a_later_start_gives_a_moved_file_its_one_id_back() {
-    for replaced in [false, true] {
+async fn a_later_start_never_takes_an_id_away() {
+    for (new_id, noted) in [(false, true), (true, true), (true, false)] {
         let w = W::new().await;
         let ids = w.files("ann/Team", 3);
-        let token = w.share_file(&ids[0]).await;
+        let mut token = w.share_file(&ids[0]).await;
         let job = w.move_job("ann", &ids, "ann/Box");
         w.cut_off(&job, &ids[..2], 1, "ann/Team", "ann/Box");
         w.restart_without("index.json").await;
-        if replaced {
-            std::fs::write(w.store().full("ann/Box/f0000.txt"), b"another").unwrap();
+        let mut has = vec![ids[0].clone()];
+        if new_id {
+            w.walk();
+            has = w.ids_at("ann/Box/f0000.txt");
+            assert!(has.len() == 1 && has[0] != ids[0], "{has:?}");
+            token = w.share_file(&has[0]).await;
         }
-        w.walk();
-        let new = w.ids_at("ann/Box/f0000.txt");
-        assert!(new.len() == 1 && new[0] != ids[0], "{new:?}");
+        if !noted {
+            w.edit_job(&job, |r| drop(r.as_object_mut().unwrap().remove("waited")));
+        }
         w.restart();
-        w.finished_later(&job, usize::from(!replaced), 2 + usize::from(replaced)).await;
-        assert_eq!(w.ids_at("ann/Box/f0000.txt"), if replaced { new } else { vec![ids[0].clone()] }, "replaced: {replaced}");
-        if replaced {
-            assert_ne!(w.seen(&ids[0], &token).await, (200, 200));
-        } else {
-            assert_eq!(w.seen(&ids[0], &token).await, (200, 200));
-        }
+        let moved = usize::from(!new_id);
+        w.finished_later(&job, moved, 3 - moved).await;
+        assert_eq!(w.ids_at("ann/Box/f0000.txt"), has, "new id: {new_id}, noted: {noted}");
+        assert_eq!(w.seen(&has[0], &token).await, (200, 200), "new id: {new_id}, noted: {noted}");
         assert_eq!(w.still_in("ann/Team", &ids), 2);
         let _ = std::fs::remove_dir_all(&w.store().root);
     }
