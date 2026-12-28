@@ -328,6 +328,34 @@ async fn a_restore_queued_before_a_second_delete_does_not_undo_it() {
     assert_eq!(now.status, 200, "{:?}", now.json);
 }
 
+/// Card 700: "Delete forever" is about the delete that the page showed, not a later one of the same note.
+#[tokio::test]
+async fn delete_forever_does_not_reach_a_later_delete_of_the_same_note() {
+    let (app, ip, ann, _bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Work").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one"}]}"#).await;
+    assert_eq!(op(&app, &ip, &id, "a", "bin", &ann).await.status, 200);
+    let seen = note(&app, &ip, &id, &ann, "a").await["binned"].as_str().unwrap().to_string();
+    // Another tab restores it, writes in it and deletes it again a minute later.
+    assert_eq!(op(&app, &ip, &id, "a", "restore", &ann).await.status, 200);
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one and more"}]}"#).await;
+    let d = dir(&app, "ann");
+    notes::CLOCK_SHIFT.lock().unwrap().push((d.clone(), 60));
+    assert_eq!(op(&app, &ip, &id, "a", "bin", &ann).await.status, 200);
+    notes::CLOCK_SHIFT.lock().unwrap().retain(|(x, _)| *x != d);
+    let stored = note(&app, &ip, &id, &ann, "a").await;
+    let again = stored["binned"].as_str().unwrap().to_string();
+    assert_ne!(again, seen);
+    let forget = |t: String| format!("/api/notes/{id}/items/a/forget?binned={}", t.replace(':', "%3A"));
+    let late = send(&app, &ip, "POST", &forget(seen), &ann, &[], vec![]).await;
+    assert_eq!(late.status, 409, "{:?}", late.json);
+    assert_eq!(late.json["note"], stored, "the page gets the note back");
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await, stored, "nothing written");
+    let now = send(&app, &ip, "POST", &forget(again), &ann, &[], vec![]).await;
+    assert_eq!(now.status, 200, "{:?}", now.json);
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await, Value::Null, "gone for good");
+}
+
 #[tokio::test]
 async fn two_tabs_restore_the_same_note_once() {
     let (app, ip, ann, _bob) = two().await;

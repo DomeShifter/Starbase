@@ -60,6 +60,13 @@ fn shown(note: &Note) -> String {
     book::preview(&note.text, PREVIEW_LINES, PREVIEW_CHARS)
 }
 
+/// What a question calls a note: its title, else the first words in it.
+fn called(note: &Note) -> String {
+    let text = note.text.trim();
+    let first = if text.is_empty() { note.items.iter().map(|i| i.1.trim()).find(|w| !w.is_empty()).unwrap_or("") } else { text };
+    book::preview(if note.title.trim().is_empty() { first } else { note.title.trim() }, 1, 40)
+}
+
 /// A note colour's shade in the look that is showing (light or dark); none for no colour.
 fn tint(colour: Option<&str>) -> Option<Color32> {
     let [r, g, b] = book::shade(colour?, theme::photo_dark())?;
@@ -111,7 +118,18 @@ fn estimate(note: &Note, inner: f32) -> f32 {
     2.0 * house::M + title + body + chips + actions
 }
 
-fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, catalog: &[String]) -> Option<Act> {
+/// What the cards of a wall offer.
+#[derive(Clone, Copy)]
+struct Offer<'a> {
+    can_edit: bool,
+    /// The notebook's owner: only they delete for good.
+    owner: bool,
+    /// The notebook's labels.
+    catalog: &'a [String],
+}
+
+fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, offer: Offer<'_>) -> Option<Act> {
+    let Offer { can_edit, owner, catalog } = offer;
     let mut act = None;
     let fill = tint(note.colour.as_deref());
     // The card itself takes the click; the tick boxes inside it are drawn after, so they come first.
@@ -200,6 +218,9 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
                     if one.clicked() {
                         act = Some(if note.state == State::Binned { Act::Restore } else { Act::Unarchive });
                     }
+                    if note.state == State::Binned && !owner {
+                        return;
+                    }
                     let two = ui.add(house::quiet(second));
                     house::target(ui.ctx(), &format!("notes:card:{index}:{}", if note.state == State::Binned { "forever" } else { "bin" }), two.rect);
                     if two.clicked() {
@@ -282,7 +303,7 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
 
 /// One group of cards (the pinned ones, or the others) laid out in columns. `first` is the number of
 /// the group's first card on the whole wall. Answers the card clicked and what the click asked for.
-fn grid(ui: &mut Ui, notes: &[&Note], first: usize, can_edit: bool, catalog: &[String], one_column: bool) -> Option<(String, Act)> {
+fn grid(ui: &mut Ui, notes: &[&Note], first: usize, offer: Offer<'_>, one_column: bool) -> Option<(String, Act)> {
     let gap = house::L;
     // The cards' soft shadow needs a little room at the right edge.
     let room = (ui.available_width() - house::M).max(CARD);
@@ -300,7 +321,7 @@ fn grid(ui: &mut Ui, notes: &[&Note], first: usize, can_edit: bool, catalog: &[S
             ui.vertical(|ui| {
                 ui.set_width(width);
                 for &i in column {
-                    if let Some(act) = card(ui, first + i, notes[i], inner, can_edit, catalog) {
+                    if let Some(act) = card(ui, first + i, notes[i], inner, offer) {
                         asked = Some((notes[i].id.clone(), act));
                     }
                 }
@@ -450,6 +471,11 @@ impl Notes {
             return self.bin_page(ui);
         }
         let opening = self.todo.iter().any(|t| matches!(t, Todo::Open(_)));
+        if self.opens_another() {
+            // Also while the old notebook is still being saved: words typed there now would be missed (card 700).
+            let _ = house::status_line(ui, house::Status::Loading, "Opening your notebook…");
+            return None;
+        }
         if self.book.is_none()
             && ((self.finding && self.shelf.reach != Reach::Unavailable) || self.pending || opening || self.shelf.reach == Reach::Loading)
         {
@@ -636,6 +662,7 @@ impl Notes {
     }
 
     fn wall(&mut self, ui: &mut Ui, can_edit: bool) {
+        let owner = self.is_owner();
         let Some(book) = &self.book else { return };
         // A filter on a label that is gone (deleted or renamed) is dropped.
         if self.filter.label.as_ref().is_some_and(|l| !book.labels.contains(l)) {
@@ -651,7 +678,7 @@ impl Notes {
         if view == View::Bin && book.count(State::Binned) > 0 {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Notes in the bin are deleted for good after 30 days.").size(house::NOTE).color(theme::text_dim()));
-                if can_edit && book.count(State::Binned) > 0 {
+                if can_edit && owner {
                     let button = ui.add(house::secondary("Empty bin"));
                     house::target(ui.ctx(), "notes:empty-bin", button.rect);
                     empty_bin = button.clicked();
@@ -675,10 +702,11 @@ impl Notes {
         // Pinned notes stay in their own group at the top; the same order as `Notebook::shown`.
         let mut asked = None;
         let catalog = book.labels.clone();
+        let offer = Offer { can_edit, owner, catalog: &catalog };
         if !pinned.is_empty() {
             house::caps(ui, "Pinned");
             ui.add_space(house::S);
-            asked = grid(ui, &pinned, 0, can_edit, &catalog, one_column);
+            asked = grid(ui, &pinned, 0, offer, one_column);
             ui.add_space(house::L);
             if !others.is_empty() {
                 house::caps(ui, "Others");
@@ -686,7 +714,7 @@ impl Notes {
             }
         }
         if !others.is_empty() {
-            asked = grid(ui, &others, pinned.len(), can_edit, &catalog, one_column).or(asked);
+            asked = grid(ui, &others, pinned.len(), offer, one_column).or(asked);
         }
         ui.add_space(house::L);
         self.apply_bin(empty_bin);
@@ -735,17 +763,28 @@ impl Notes {
     }
 
     fn apply_bin(&mut self, empty: bool) {
-        if empty && self.can_edit() && self.book.as_ref().is_some_and(|b| b.count(State::Binned) > 0) {
-            self.confirm = Some(Sure::EmptyBin);
+        if empty
+            && self.can_edit()
+            && let Some(book) = &self.book
+        {
+            let there = book.notes.iter().filter(|n| n.state == State::Binned).map(|n| n.id.clone()).collect();
+            self.confirm = Some(Sure::EmptyBin(there));
         }
     }
 
     /// The "can't be undone" dialog for Delete forever and Empty bin.
     pub(super) fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(sure) = self.confirm.clone() else { return };
+        let named;
         let (title, line, action) = match &sure {
-            Sure::Forever(_) => ("Delete this note forever?", "It can't be restored after this.", "Delete forever"),
-            Sure::EmptyBin => ("Empty the bin?", "Every note in the bin is deleted forever. This can't be undone.", "Empty bin"),
+            Sure::Forever(id) => {
+                named = match self.book.as_ref().and_then(|b| b.get(id)).map(called) {
+                    Some(name) if !name.is_empty() => format!("Delete “{name}” forever?"),
+                    _ => "Delete this note forever?".into(),
+                };
+                (named.as_str(), "It can't be restored after this.", "Delete forever")
+            }
+            Sure::EmptyBin(_) => ("Empty the bin?", "Every note in the bin is deleted forever. This can't be undone.", "Empty bin"),
             Sure::BookForever(_) => ("Delete this notebook forever?", "It can't be restored after this.", "Delete forever"),
             Sure::EmptyBooks(_) => {
                 ("Empty the Notes Bin?", "Every notebook in the Notes Bin is deleted forever. This can't be undone.", "Empty Notes Bin")
@@ -772,26 +811,24 @@ impl Notes {
                 }
                 if !self.is_owner() {
                     // Card 148: only the notebook's owner deletes forever (the server says the same).
-                    self.error = Some("Only the owner of this notebook can delete it forever.".into());
+                    self.said = Some("Only the owner of this notebook can delete it forever.".into());
                     return;
                 }
-                let Some(book) = &mut self.book else { return };
-                let gone: Vec<String> = match &sure {
-                    Sure::Forever(id) => vec![id.clone()],
-                    Sure::EmptyBin => book.notes.iter().filter(|n| n.state == State::Binned).map(|n| n.id.clone()).collect(),
+                let gone = match sure {
+                    Sure::Forever(id) => vec![id],
+                    Sure::EmptyBin(ids) => ids,
                     Sure::BookForever(_) | Sure::EmptyBooks(_) => Vec::new(),
                 };
-                let changed = match sure {
-                    Sure::Forever(id) => book.delete_forever(&id),
-                    Sure::EmptyBin => book.empty_bin() > 0,
-                    Sure::BookForever(_) | Sure::EmptyBooks(_) => false,
-                };
-                if changed {
+                for id in gone {
+                    if self.book.as_ref().and_then(|b| b.get(&id)).is_none_or(|n| n.state != State::Binned) {
+                        continue; // restored or gone since it was asked
+                    }
+                    self.queue_op(&id, "forget");
+                    if let Some(book) = &mut self.book {
+                        book.delete_forever(&id);
+                    }
                     self.dirty = true;
                     self.undo = None;
-                    for id in gone {
-                        self.queue_op(&id, "forget");
-                    }
                 }
             }
         }
@@ -1235,8 +1272,8 @@ impl Notes {
                 acted = true;
             }
         }
-        if can_edit && side_item(ui, "notes:edit-labels", "edit", "Edit labels", None, false).clicked() {
-            self.labels_ui = Some(super::state::LabelsUi { new: String::new(), rows: catalog.iter().map(|l| (l.clone(), l.clone())).collect() });
+        if can_edit && !self.opens_another() && side_item(ui, "notes:edit-labels", "edit", "Edit labels", None, false).clicked() {
+            self.labels_ui = Some(super::state::LabelsUi { rows: catalog.iter().map(|l| (l.clone(), l.clone())).collect(), ..Default::default() });
             acted = true;
         }
         if drawer && acted {
@@ -1253,6 +1290,22 @@ impl Notes {
         let (mut close, mut changed, mut finished) = (false, false, false);
         let now = now();
         let mut rebuild = false;
+        // In place of the list, so that the question is the only window (card 700).
+        if let Some(name) = ui_state.asks.clone() {
+            let line = match book.labelled(&name) {
+                1 => "It comes off 1 note. The note stays.".to_string(),
+                n => format!("It comes off {n} notes. The notes stay."),
+            };
+            let answer = house::confirm(ctx, "notes:label-delete", &format!("Delete the label “{name}”?"), &line, "Delete label");
+            if answer != starbase_design::ui::Confirm::Open {
+                ui_state.asks = None;
+            }
+            if answer == starbase_design::ui::Confirm::Yes && can_edit && book.delete_label(&name, &now) {
+                ui_state.rows = book.labels.iter().map(|l| (l.clone(), l.clone())).collect();
+                self.dirty = true;
+            }
+            return;
+        }
         house::dialog(ctx, "notes_labels", 380.0, "Edit labels", Some(&mut close), |ui| {
             let field = ui.add(
                 house::field(&mut ui_state.new, house::BODY).id_salt("notes_label_new").hint_text("Create a label").desired_width(f32::INFINITY),
@@ -1282,7 +1335,9 @@ impl Notes {
                     }
                     let cut = ui.add_enabled(can_edit, house::quiet_with(Some("delete"), "", false)).on_hover_text("Delete label");
                     house::target(ui.ctx(), &format!("notes:label-row:{i}:delete"), cut.rect);
-                    if cut.clicked() && book.delete_label(name, &now) {
+                    if cut.clicked() && book.labelled(name) > 0 {
+                        ui_state.asks = Some(name.clone());
+                    } else if cut.clicked() && book.delete_label(name, &now) {
                         changed = true;
                         rebuild = true;
                     }
@@ -1564,8 +1619,8 @@ mod tests {
 
     #[test]
     fn empty_bin_asks_first() {
-        assert_eq!(answer(Sure::EmptyBin, "Cancel").book.unwrap().count(State::Binned), 2);
-        assert_eq!(answer(Sure::EmptyBin, "Empty bin").book.unwrap().count(State::Binned), 0);
+        assert_eq!(answer(Sure::EmptyBin(vec!["a".into(), "b".into()]), "Cancel").book.unwrap().count(State::Binned), 2);
+        assert_eq!(answer(Sure::EmptyBin(vec!["a".into(), "b".into()]), "Empty bin").book.unwrap().count(State::Binned), 0);
     }
 
     #[test]
@@ -2260,7 +2315,7 @@ mod tests {
         assert_eq!(n.undo.as_deref(), Some("b"), "Undo is offered");
         let gone = answer(Sure::Forever("a".into()), "Delete forever");
         assert_eq!(gone.ops, vec![ItemOp { note: "a".into(), what: "forget", binned: None, words: Words::Saved }]);
-        let emptied = answer(Sure::EmptyBin, "Empty bin");
+        let emptied = answer(Sure::EmptyBin(vec!["a".into(), "b".into()]), "Empty bin");
         // Every binned note gets its own forget op (the order they go in does not matter).
         let mut forgotten: Vec<_> = emptied.ops.iter().map(|o| (o.note.clone(), o.what)).collect();
         forgotten.sort();
@@ -2274,7 +2329,7 @@ mod tests {
         h.run();
         let n = h.into_state();
         assert!(n.ops.is_empty() && n.book.as_ref().unwrap().get("a").is_some(), "kept");
-        assert_eq!(n.error.as_deref(), Some("Only the owner of this notebook can delete it forever."));
+        assert_eq!((n.said.as_deref(), n.error), (Some("Only the owner of this notebook can delete it forever."), None));
     }
 
     /// Done when: a delete made while the server can't be reached stays queued as the item op and is sent
