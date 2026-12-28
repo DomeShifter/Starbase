@@ -1,7 +1,8 @@
 //! Card 528: the cell being typed in while somebody else changes the sheet. It stays open where it
 //! is as long as that is the same place. When it can't be told that it is, it is parked: typing goes
 //! on, but Enter writes nothing and a message shows what was typed. Native, so that tests reach it.
-//! Card 533: a formula is also parked when what it points to moved, although its own cell did not.
+//! Card 533: a formula is also parked when what it points to moved, although its own cell did not, or when
+//! that can't be told.
 //! Card 706: the message waits in the bar, which takes no keys, and Enter goes on to the next cell.
 //!
 //! Parked is `sheet_uid` 0, which GridCraft never enters anywhere (`dropped_draft` hands it back).
@@ -60,7 +61,15 @@ fn follow(e: &mut EditState, d: &DocState, shown: &Workbook, change: Option<&Cha
     let (before, after) = by_others(heard, was, sheet);
     let (before, after) = (before.as_ref().unwrap_or(was), after.as_ref().unwrap_or(sheet));
     let same_place = sync::cell_still_there(before, after, e.cell, change, heard);
-    if same_place && !points_elsewhere(e, &was.name, &heard.edits) {
+    let elsewhere = || match sync::moves_known(change, heard) {
+        true => points_elsewhere(e, &was.name, &heard.edits),
+        false => {
+            // As in `by_others`: without a value of our own that turned out not to be in the file.
+            let (a, b) = heard.server.as_ref().map_or((shown, &*d.wb), |(a, b)| (&**a, &**b));
+            points_to(e).iter().any(|(on, _)| on.as_ref().map_or(!sync::same_entries(before, after), |name| sheet_changed(a, b, name)))
+        }
+    };
+    if same_place && !elsewhere() {
         if e.sheet_uid != sheet.uid.get() {
             (e.sheet, e.sheet_uid, e.sheet_order) = (i, sheet.uid.get(), sheet_order(&d.wb));
         }
@@ -91,21 +100,33 @@ pub fn by_others(heard: &Heard, was: &Sheet, sheet: &Sheet) -> (Option<Arc<Sheet
 }
 
 /// Whether an entered formula with this text, in a cell of `sheet`, would read otherwise after
-/// `edits`. Without edits it would not: a sort leaves formulas as they are.
+/// `edits`.
 fn points_elsewhere(e: &EditState, sheet: &str, edits: &[(String, Edit)]) -> bool {
+    points_to(e).into_iter().any(|(on, kind)| {
+        let was = Expr::Ref(Reference { sheet: SheetSel::Current, kind });
+        edits.iter().fold(was.clone(), |now, (target, edit)| adjust(now, on.as_deref().unwrap_or(sheet), target, edit)) != was
+    })
+}
+
+/// What a formula being typed points to: the sheet it names, None for its own, and the cells.
+fn points_to(e: &EditState) -> Vec<(Option<String>, RefKind)> {
     if !e.is_formula() {
-        return false;
+        return Vec::new();
     }
     let text = readable(&e.text);
-    formula_refs(text).into_iter().any(|(_, end, r, on, _)| {
-        let on = on.as_deref().unwrap_or(sheet);
+    let mut all = Vec::new();
+    for (_, end, r, on, _) in formula_refs(text) {
         // Of `C2:E`, `formula_refs` gives only C2.
         let down_to = open_column(&text[end..]).map(|c| RefKind::Cols(c.min(r.start.col), false, c.max(r.start.col), false));
-        [Some(as_reference(r)), down_to].into_iter().flatten().any(|kind| {
-            let was = Expr::Ref(Reference { sheet: SheetSel::Current, kind });
-            edits.iter().fold(was.clone(), |now, (target, edit)| adjust(now, on, target, edit)) != was
-        })
-    })
+        all.extend([Some(as_reference(r)), down_to].into_iter().flatten().map(|kind| (on.clone(), kind)));
+    }
+    all
+}
+
+/// Whether anything entered on the sheet called `name` is another now, or the sheet is gone.
+fn sheet_changed(was: &Workbook, now: &Workbook, name: &str) -> bool {
+    let named = was.sheets.iter().position(|s| s.name.to_lowercase() == name.to_lowercase());
+    named.is_some_and(|i| sync::same_sheet(was, i, now).is_none_or(|to| !sync::same_entries(&was.sheets[i], &now.sheets[to])))
 }
 
 /// The column in the `:E` that follows a cell: from there down to the end of the sheet.

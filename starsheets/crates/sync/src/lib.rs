@@ -16,7 +16,7 @@ use gridcraft_engine::{KeptComments, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-pub use still::{Undid, apply_noting, cell_still_there, follow, nothing_moved};
+pub use still::{Undid, apply_noting, cell_still_there, follow, moves_known, nothing_moved, same_entries};
 
 /// Tabs and server must run the same engine. CI sets STARSHEETS_BUILD to the commit for both.
 /// How tabs and the server talk. Bump it when a message changes shape: only then must open tabs

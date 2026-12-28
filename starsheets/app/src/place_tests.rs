@@ -167,6 +167,7 @@ goes_on! {
     fn a_sheet_before_hers, NONE, [("home.insertSheet", json!({"name": "Two"})), ("sheet.move", json!({"sheet": 1, "to": 0}))], Enter, BELOW, HERE, Enters, [Live, Reconnect, Reset];
     fn her_sheet_moved_and_a_row_above, two(), [("sheet.move", json!({"sheet": 0, "to": 1})), ("home.insertRows", rows("2:2"))], Enter, BELOW, HERE, Parks, [Live];
     fn nothing_moved, NONE, [("cell.set", json!({"cell": "D15", "input": "ben"})), ("home.insertRows", rows("12:12"))], Enter, BELOW, HERE, Enters, [Live, Reconnect, Reset];
+    fn ben_types_in_hers, NONE, [("cell.set", json!({"cell": "B5", "input": "ben"}))], Enter, BELOW, HERE, Enters, [Live, Reconnect, Reset];
     // Her row still holds what it held.
     fn a_value_beside_hers, NONE, [("cell.set", json!({"cell": "F5", "input": "ben"}))], Enter, BELOW, HERE, Enters, [Live, Reconnect, Reset];
 }
@@ -493,23 +494,103 @@ fn nothing_moves_without_known_edits() {
         ("a value gone elsewhere", "A5", vec![clear("A1:E10"), set("A5", "10")], vec![set("A5", "11"), set("A9", "10")]),
     ] {
         for hears in if what == "an empty price, sorted" { vec![Live, Reconnect, Reset] } else { vec![Reconnect, Reset] } {
-            for open in [false, true] {
-                let what = format!("{what}, {hears:?}, open {open}");
-                let mut room = Room::new(&setup);
-                room.click(CellRef::parse(at).unwrap());
-                if open {
-                    room.keys("hers");
-                }
-                room.ben(&ops, hears);
-                assert_eq!((room.at().1.as_str(), crate::arrived::texts()), (at, vec![LOOK.to_string()]), "{what}");
-                let before = cells(&wb(&room.server));
-                if open {
-                    room.key(Key::Enter);
-                    room.sends();
-                    assert_eq!(crate::arrived::texts(), [LOOK.to_string(), moved("hers")], "{what}");
-                }
-                room.is(&before, &what);
+            stays_and_looks(what, at, &setup, &ops, hears);
+        }
+    }
+}
+
+/// Ada is at `at`, Ben does `ops`: she stays there, is told to look, and nothing she was typing is entered.
+fn stays_and_looks(what: &str, at: &str, setup: &[(&str, Json)], ops: &[(&str, Json)], hears: Hears) {
+    for open in [false, true] {
+        let what = format!("{what}, {hears:?}, open {open}");
+        let mut room = Room::new(setup);
+        room.click(CellRef::parse(at).unwrap());
+        if open {
+            room.keys("hers");
+        }
+        room.ben(ops, hears);
+        assert_eq!((room.at().1.as_str(), crate::arrived::texts()), (at, vec![LOOK.to_string()]), "{what}");
+        let before = cells(&wb(&room.server));
+        if open {
+            room.key(Key::Enter);
+            room.sends();
+            assert_eq!(crate::arrived::texts(), [LOOK.to_string(), moved("hers")], "{what}");
+        }
+        room.is(&before, &what);
+    }
+}
+
+/// Only the cells of her column moved: the rest of her row and her heading stand.
+#[test]
+fn only_her_column_sorted() {
+    for hears in [Live, Reconnect, Reset] {
+        stays_and_looks("sorted", "B5", &[], &[("data.sort", only_her_column())], hears);
+    }
+}
+
+#[test]
+fn cells_put_in_above_in_her_column() {
+    for hears in [Reconnect, Reset] {
+        stays_and_looks("above", "B5", &[], &[("home.insertCells", json!({"range": "B2", "shift": "down"}))], hears);
+    }
+}
+
+/// Her value went into the cell beside it, which was empty.
+#[test]
+fn cells_put_in_in_her_row() {
+    for hears in [Reconnect, Reset] {
+        let setup = [("edit.clearContents", json!({"range": "C5:E5"}))];
+        stays_and_looks("beside", "B5", &setup, &[("home.insertCells", json!({"range": "B5", "shift": "right"}))], hears);
+    }
+}
+
+/// A list with its rows numbered; a row comes in above and Ben puts the numbers right.
+#[test]
+fn rows_numbered_again() {
+    let numbers = |last: u32| (2..=last).map(|row| ("cell.set", json!({"cell": format!("A{row}"), "input": (row - 1).to_string()})));
+    let setup: Vec<_> = [("edit.clearContents", json!({"range": "C1:E10"}))].into_iter().chain(numbers(10)).collect();
+    let ops: Vec<_> = [("home.insertRows", rows("2:2"))].into_iter().chain(numbers(11)).collect();
+    for hears in [Reconnect, Reset] {
+        stays_and_looks("numbered", "B5", &setup, &ops, hears);
+    }
+}
+
+fn only_her_column() -> Json {
+    json!({"range": "B1:B10", "header": true, "keys": [{"column": "B", "order": "desc"}]})
+}
+
+/// A formula she is typing names cells by their address. Without known edits it can't be told that those are
+/// still the same cells once anything entered on their sheet is another now.
+#[test]
+fn a_formula_after_a_lost_connection() {
+    let on = |sheet: usize| ("sheet.activate", json!({"sheet": sheet}));
+    let setup = || two().into_iter().chain([on(1), set("A5", "five"), on(0)]).collect::<Vec<_>>();
+    let (here, there) = (vec![("home.insertRows", rows("6:6"))], vec![on(1), ("home.insertRows", rows("2:2"))]);
+    let looks = vec![("home.alignCenter", json!({"range": "A5:E9"}))];
+    for (typed, ops, enters) in [
+        ("=B9*2", &here, false),
+        ("=2*SUM(B6:B9)", &here, false),
+        ("=B9*2", &there, true),
+        ("=B9*2", &looks, true),
+        ("=2*3", &here, true),
+        ("=Two!A5", &there, false),
+        ("=two!A5", &there, false),
+        ("=Two!A5", &here, true),
+    ] {
+        for hears in [Reconnect, Reset] {
+            let what = format!("{typed}, {ops:?}, {hears:?}");
+            let mut room = Room::new(&setup());
+            room.click(CellRef { row: 2, col: 1 });
+            room.keys(typed);
+            room.ben(ops, hears);
+            let mut want = cells(&wb(&room.server));
+            room.key(Key::Enter);
+            room.sends();
+            if enters {
+                want.insert(room.key_of("r2", "Price"), typed.into());
             }
+            room.is(&want, &what);
+            assert_eq!(crate::arrived::texts(), if enters { vec![] } else { vec![moved(typed)] }, "{what}");
         }
     }
 }

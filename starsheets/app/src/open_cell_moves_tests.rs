@@ -900,6 +900,8 @@ pointing! {
     fn pointing_before_an_open_quote(), ["=C9&\"no", "=C9&'Tw", "=C9&'Two'"], [], [("home.insertRows", rows("7:7"))], Parks;
     fn pointing_down_to_a_column_that_moved(), ["=SUM(C2:E)", "=SUM($C$2:$E)", "=SUM(E2:C)"], [], [("home.insertColumns", cols("D:D"))], Parks;
     fn pointing_down_to_a_deleted_column(), ["=SUM(C2:E)"], [], [("home.deleteColumns", cols("E:E"))], Parks;
+    // A sort says nothing of what it moved.
+    fn pointing_into_a_sorted_column(), ["=C9"], [], [("data.sort", json!({"range": "C7:C10", "header": false, "keys": [{"column": "C", "order": "desc"}]}))], Parks;
 
     // It is where it was.
     fn pointing_above_an_inserted_row(), ["=C9", "=SUM(C6:C9)", "=C9&\"no\"", "=SUM(9:9)"], [], [("home.insertRows", rows("12:12"))], Enters;
@@ -912,7 +914,6 @@ pointing! {
     fn pointing_here_with_a_new_row_on_another_sheet(), ["=C9"], two(), row_on_two(), Enters;
     fn pointing_at_another_sheet_with_a_new_row_here(), ["=Two!A9"], two(), [("home.insertRows", rows("7:7"))], Enters;
     fn pointing_below_a_row_that_was_moved(), ["=C15"], [], [("sheet.moveRows", json!({"rows": "7:7", "before": 9}))], Enters;
-    fn pointing_into_a_sorted_column(), ["=C9"], [], [("data.sort", json!({"range": "C7:C10", "header": false, "keys": [{"column": "C", "order": "desc"}]}))], Enters;
     // No formula, though it reads like an address.
     fn a_word_that_reads_like_an_address(), ["C9", "-don't use C9"], [], [("home.insertRows", rows("7:7"))], Enters;
 }

@@ -149,8 +149,9 @@ fn not_cut(was: &Sheet, now: &Sheet, at: CellRef) -> bool {
 }
 
 /// Whether it is certain, from what the sheet holds before and after alone, that nothing moved at `at`:
-/// its row still holds what it held (its own cell may be another now), and what tells its column, the
-/// topmost value in it, still stands there. A row or value that the sheet has twice tells nothing, and
+/// its row still holds what it held, and what tells its column, the topmost value in it, still stands there.
+/// Its own cell may be another now, but only when no other cell of its row or column is: else the cells
+/// themselves may have moved, as in a sort of that one column. A row or value that the sheet has twice tells nothing, and
 /// neither does an empty one, unless the whole sheet holds what it held.
 pub fn nothing_moved(was: &Sheet, now: &Sheet, at: CellRef) -> bool {
     if std::ptr::eq(was, now) {
@@ -159,12 +160,15 @@ pub fn nothing_moved(was: &Sheet, now: &Sheet, at: CellRef) -> bool {
     if comments_moved(was, now, at) {
         return false;
     }
-    let differs = |c: &CellRef| !same_content(was.cells.get(*c), now.cells.get(*c));
-    if !now.cells.diff(&was.cells).iter().any(differs) {
+    let others = changed(was, now);
+    if others.is_empty() {
         return true;
     }
-    let own = |c: &CellRef| *c == at && differs(c);
-    let held: Vec<(u32, &Value)> = entered(was).filter(|(c, _)| c.row == at.row && !own(c)).map(|(c, v)| (c.col, v)).collect();
+    let own = others.contains(&at);
+    if own && others.iter().any(|c| *c != at && (c.row == at.row || c.col == at.col)) {
+        return false;
+    }
+    let held: Vec<(u32, &Value)> = entered(was).filter(|(c, _)| c.row == at.row && !(own && *c == at)).map(|(c, v)| (c.col, v)).collect();
     let Some((col, value)) = held.first() else { return false };
     let holds = |sheet: &Sheet, row: u32| held.iter().all(|(col, v)| entered_at(sheet, CellRef { row, col: *col }) == Some(v));
     let only = |sheet: &Sheet| {
@@ -175,6 +179,21 @@ pub fn nothing_moved(was: &Sheet, now: &Sheet, at: CellRef) -> bool {
     let Some((head, name)) = top(was) else { return false };
     let once = |sheet: &Sheet| entered(sheet).filter(|(c, v)| c.row == head.row && **v == name).count() == 1;
     only(was) && only(now) && top(now) == Some((head, name.clone())) && once(was) && once(now)
+}
+
+/// The cells in which something else is entered now, or nothing any more.
+fn changed(was: &Sheet, now: &Sheet) -> Vec<CellRef> {
+    now.cells.diff(&was.cells).into_iter().filter(|c| !same_content(was.cells.get(*c), now.cells.get(*c))).collect()
+}
+
+/// Whether every cell of the sheet holds what it held.
+pub fn same_entries(was: &Sheet, now: &Sheet) -> bool {
+    changed(was, now).is_empty()
+}
+
+/// Whether it is known what moved, or that nothing did (`change`, `heard`: as for `cell_still_there`).
+pub fn moves_known(change: Option<&Change>, heard: &Heard) -> bool {
+    heard.stays || !heard.edits.is_empty() || change.is_some_and(|c| !could_move(c))
 }
 
 /// Both hold the same or nothing. A formula's result may differ: it follows other cells.
