@@ -524,6 +524,13 @@ async fn what_i_put_in_an_album_stays_when_my_own_photos_show_other_folders() {
             assert!(w.note(person, &al).await.is_null(), "{person}, after {who:?} chose");
         }
         assert!(w.note("cy", &id).await.is_null(), "after {who:?} chose");
+        // Everywhere else the album shows to a member: its card on both pages, and all that is shared with them.
+        let cards = get(&w.app, "/api/photos/albums", Some("dan"), &[]).await;
+        let page = get(&w.app, "/api/photos/shared", Some("dan"), &[]).await;
+        assert_eq!((&cards.json["shared"][0]["count"], &page.json["albums"][0]["count"]), (&json!(2), &json!(2)), "after {who:?} chose");
+        let every = get(&w.app, "/api/photos?shared=with_me", Some("dan"), &[]).await;
+        let of_album = every.json["photos"].as_array().unwrap().iter().filter(|p| p["album"] == json!(al)).count();
+        assert_eq!(of_album, 2, "after {who:?} chose");
         let g = get(&w.app, &format!("/api/photos/thumb/{}/256?album={al}", w.ids["own"]), Some("dan"), &[]).await;
         assert!([200, 202].contains(&g.status), "after {who:?} chose: {}", g.status);
     }

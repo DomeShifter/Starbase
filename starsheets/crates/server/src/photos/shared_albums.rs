@@ -33,7 +33,7 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use super::albums::{self, Seen, files_of, rows_of};
+use super::albums::{self, Seen, files_of};
 use super::routes::{mark_stars, photo_json, stars_of};
 use crate::store::failed_reads;
 use crate::{App, Shared, auth, blocking, error, send_json, sharing};
@@ -302,7 +302,7 @@ pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id
     };
     let app = app.clone();
     // Card 364 slice 4c-1: a failed index read is 503, never an empty shared album.
-    let (rows, waiting) = match albums::rows_reply(crate::lockstat::spawn_blocking(move || rows_of(&app, vis)).await) {
+    let (rows, waiting) = match albums::rows_reply(crate::lockstat::spawn_blocking(move || albums::rows_of_album(&app, vis)).await) {
         Ok(got) => got,
         Err(e) => return e,
     };

@@ -202,6 +202,14 @@ pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> Result<Listed, Unreadable>
     Ok((rows_from(&by_path, seen), (q + w) as u64))
 }
 
+/// [`rows_of`] for a shared album ([`index_in_album`]).
+pub(super) fn rows_of_album(a: &Shared, seen: Vec<Seen>) -> Result<Listed, Unreadable> {
+    let Some(svc) = service(&a.store) else { return Ok((Vec::new(), 0)) };
+    let by_path = index_in_album(&svc, seen.iter().map(|s| s.1.as_str()))?;
+    let (q, w) = svc.queued();
+    Ok((rows_from(&by_path, seen), (q + w) as u64))
+}
+
 /// Tests (card 364 slice 4c-1 review): the next first-stage task of this store's Albums, Places,
 /// Moments or Locked pages dies (panics), as a task that crashed would.
 #[cfg(test)]
@@ -244,6 +252,13 @@ pub(super) fn index_for<'a>(svc: &super::Photos, paths: impl IntoIterator<Item =
     let shows = svc.shows();
     let want: Vec<&str> = paths.into_iter().collect::<HashSet<_>>().into_iter().collect();
     Ok(svc.rows_of_paths(&want)?.into_iter().filter(|r| shows(&r.path)).map(|r| (r.path.clone(), r)).collect())
+}
+
+/// [`index_for`] for the pictures of a shared album, which its own rule let through: also those outside the
+/// folders anybody's own Photos shows now (that choice is about their own view). Never where Photos is off.
+pub(super) fn index_in_album<'a>(svc: &super::Photos, paths: impl IntoIterator<Item = &'a str>) -> Result<HashMap<String, Row>, Unreadable> {
+    let want: Vec<&str> = paths.into_iter().collect::<HashSet<_>>().into_iter().collect();
+    Ok(svc.rows_of_paths(&want)?.into_iter().filter(|r| svc.covers(&r.path)).map(|r| (r.path.clone(), r)).collect())
 }
 
 /// `seen` pictures found in `by_path`, newest first, each path at most once.
@@ -362,10 +377,13 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         // Card 341: the index is read ONCE for every album on the page (it was read per album:
         // 30 albums at 100k photos meant 30 whole-index reads per page open). Card 364 slice 4a:
         // and only the rows of the pictures in these albums, never the whole library.
-        let paths = mine.iter().flat_map(|m| &m.2).chain(shared.iter().flat_map(|s| &s.1)).map(|s| s.1.as_str());
         // Card 364 slice 4c-1: a failed read is 503, never albums of 0 pictures. Photos off: no rows.
         let by_path = match service(&app.store) {
-            Some(svc) => index_for(&svc, paths)?,
+            Some(svc) => {
+                let mut rows = index_for(&svc, mine.iter().flat_map(|m| &m.2).map(|s| s.1.as_str()))?;
+                rows.extend(index_in_album(&svc, shared.iter().flat_map(|s| &s.1).map(|s| s.1.as_str()))?);
+                rows
+            }
             None => HashMap::new(),
         };
         let (mut out, mut by_me) = (Vec::new(), Vec::new());

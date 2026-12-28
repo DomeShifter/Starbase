@@ -20,7 +20,7 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use super::albums::{Seen, index_for, seen_in};
+use super::albums::{Seen, index_for, index_in_album, seen_in};
 use super::index::{Row, State};
 use super::library::{Unreadable, unreadable};
 use super::routes::{mark_stars, photo_json, sort_key, stack_raw_pairs, stars_of};
@@ -230,8 +230,14 @@ fn build(app: &crate::App, g: Gathered, sort: &str, desc: bool) -> Option<Result
     let first = g.busy || g.roots.iter().any(|(r, _)| svc.first_look(r));
     let scanning = svc.scan_waits();
     let (queued, working) = svc.queued();
-    let mut rows = match index_for(&svc, g.items.iter().map(|i| i.seen.1.as_str())) {
-        Ok(r) => r,
+    let (in_albums, others): (Vec<&Item>, Vec<&Item>) = g.items.iter().partition(|i| g.from[i.from]["album"].is_string());
+    let paths = |of: Vec<&Item>| of.into_iter().map(|i| i.seen.1.as_str()).collect::<Vec<_>>();
+    let read = index_for(&svc, paths(others)).and_then(|r| Ok((r, index_in_album(&svc, paths(in_albums))?)));
+    let mut rows = match read {
+        Ok((mut r, albums)) => {
+            r.extend(albums);
+            r
+        }
         Err(e) => return Some(Err(e)),
     };
     let mut found: HashSet<usize> = HashSet::new();
