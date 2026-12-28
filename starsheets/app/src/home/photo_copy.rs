@@ -546,7 +546,10 @@ impl Home {
         if self.copies.recount.len() < due && self.photos.counts.is_some() {
             self.photos.recount(ctx, &self.store);
         }
-        if !self.copies.recount.is_empty() || self.copies.jobs.iter().any(|j| j.running() || j.until.is_some()) || self.copies.recheck.is_some_and(f64::is_finite) {
+        if !self.copies.recount.is_empty()
+            || self.copies.jobs.iter().any(|j| j.running() || j.until.is_some())
+            || self.copies.recheck.is_some_and(f64::is_finite)
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
     }
