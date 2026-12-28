@@ -57,6 +57,8 @@ pub const CONDITIONS: &[&str] = &[
 pub fn passes(op: usize, item: &str, value: &str) -> bool {
     let (i, v) = (item.to_lowercase(), value.trim().to_lowercase());
     let cmp = || typed::label_number(item).zip(typed::number(value)).map(|(a, b)| a.partial_cmp(&b));
+    // The text first: an item listed as "1.000" (a thousand) is what "1.000" in the box means.
+    let equal = || i == v || cmp().flatten().is_some_and(|o| o.is_eq());
     match op {
         1 => i.contains(&v),
         2 => !i.contains(&v),
@@ -67,8 +69,8 @@ pub fn passes(op: usize, item: &str, value: &str) -> bool {
         7 => cmp().flatten().is_some_and(|o| o.is_ge()),
         8 => cmp().flatten().is_some_and(|o| o.is_lt()),
         9 => cmp().flatten().is_some_and(|o| o.is_le()),
-        10 => cmp().flatten().map_or(i == v, |o| o.is_eq()),
-        11 => !cmp().flatten().map_or(i == v, |o| o.is_eq()),
+        10 => equal(),
+        11 => !equal(),
         _ => true,
     }
 }

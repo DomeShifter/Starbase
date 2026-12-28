@@ -75,11 +75,14 @@ pub(crate) fn rule_value(text: &str) -> String {
     }
 }
 
+/// Whether a kept value is a number or a percentage, as [`rule_value`] writes them.
+pub(crate) fn is_kept_number(kept: &str) -> bool {
+    kept.strip_suffix('%').unwrap_or(kept).parse::<f64>().is_ok_and(f64::is_finite)
+}
+
 /// The reverse of [`rule_value`]: a kept number with the Locale's decimal mark, the rest as it is.
 pub(crate) fn rule_text(kept: &str) -> String {
-    let digits = kept.strip_suffix('%').unwrap_or(kept);
-    let plain = digits.parse::<f64>().is_ok_and(f64::is_finite);
-    if plain { parse::localize_number_text(kept).into_owned() } else { kept.to_string() }
+    if is_kept_number(kept) { parse::localize_number_text(kept).into_owned() } else { kept.to_string() }
 }
 
 /// The number in an item's label. The engine writes labels with the Locale's marks, without

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Card 691: what is typed in a Sheets panel means the same as in a cell. Real server, real typing.
   (US)      Locale United States: the date 3/4/2026 typed in a cell and in a colour rule "Date is" are both 4 March
-            (46085); the rule opened again shows 3/4/2026.
-  (Germany) decimal comma: 1,5 typed in a pivot filter "Greater than" keeps 2,5 and 3 of 1 / 1,2 / 2,5 / 3.
+            (46085); the rule opened again shows 3/4/2026. A validation rule "Date is" 3/4/2026 takes it, refuses 4/3/2026.
+  (Germany) a validation rule "Date is" 3.4.2026 (46115) takes it and refuses 4.3.2026. Decimal comma: 1,5 typed in a pivot filter "Greater than" keeps 2,5 and 3 of 1 / 1,2 / 2,5 / 3.
 Setup (account formats, cells of the pivot, the pivot itself) goes through the server and the test hook; the typing and
 the clicks under test are real. Screenshots show the coloured cell, the reopened rule and the filtered pivot.
 Run: SBK_BROWSER=chromium|firefox SLOT=<slot> ~/.claude/tools/starbase-browser-kit run JOB testing/card691-typed-region-input.py
@@ -77,6 +77,33 @@ def snap(s, p, name):
     print("shot", f, flush=True)
 
 
+def validation(s, p, where, typed, day, other):
+    """A validation rule "Date is" on C1:C3, typed, opened again and closed: takes `typed` (`day`), refuses `other`."""
+    hook(p, "selection.set", {"range": "C1:C3"})
+    p.keyboard.press("Alt+Slash"); time.sleep(1)
+    p.keyboard.type("Data validation", delay=50); time.sleep(0.8); p.keyboard.press("ArrowDown"); p.keyboard.press("Enter")
+    wait_target(p, "select:dv_crit", 20); time.sleep(0.8)
+    click_target(p, "select:dv_crit"); click_target(p, "select:dv_crit:Date is")
+    click_target(p, "dv:text"); p.keyboard.type(typed, delay=60); time.sleep(0.5)
+    click_target(p, "dv:done"); time.sleep(1.5)
+    x, y = wait_target(p, "dv:bin:0", 10)[:2]
+    p.mouse.click(x - 150, y); time.sleep(1.5)
+    check("dv:text" in targets(p), f"{where}: the validation rule opens again (the picture shows how)")
+    snap(s, p, f"{where}-validation-reopened")
+    click_target(p, "dv:done"); time.sleep(1)
+    p.mouse.click(700, 500); time.sleep(0.5)
+    number = lambda: (state(p).get("cell") or {}).get("number")
+    for cell, text, want in (("C1", typed, day), ("C2", other, None)):
+        hook(p, "selection.set", {"range": cell})
+        p.keyboard.type(text, delay=60); p.keyboard.press("Enter"); time.sleep(1)
+        if want is None:
+            snap(s, p, f"{where}-validation-refused")
+            p.keyboard.press("Escape"); time.sleep(0.5); p.keyboard.press("Escape"); time.sleep(0.5)
+        hook(p, "selection.set", {"range": cell})
+        got = number()
+        check(got == want, f"{where}: a cell with the rule {'takes' if want else 'refuses'} {text}", got)
+
+
 b = os.environ.get("SBK_BROWSER") or "chromium"
 with session(browser=b, verify_theme=False) as s:
     # ---- United States: a colour rule for 3/4/2026
@@ -109,9 +136,13 @@ with session(browser=b, verify_theme=False) as s:
     click_target(p, "Done"); time.sleep(1.5)
     again = json.dumps(hook(p, "home.manageRules", {}))
     check(again == rules, "US: opened and closed, the rule is the same", again)
+    validation(s, p, "US", "3/4/2026", 46085, "4/3/2026")
     c.close()
-    # ---- Germany: a pivot filter greater than 1,5
+    # ---- Germany: a validation rule for 3.4.2026, and a pivot filter greater than 1,5
     c, p = sheet(s, "de", DE)
+    p.mouse.click(700, 500); time.sleep(0.5)
+    validation(s, p, "Germany", "3.4.2026", 46115, "4.3.2026")
+    click_target(p, "dv:close")
     p.mouse.click(700, 500); time.sleep(0.5)
     hook(p, "selection.set", {"range": "A1"})
     for text in ("Amount", "1", "1,2", "2,5", "3"):

@@ -178,19 +178,21 @@ impl Draft {
     }
 
     /// The Locale was changed while the rule is open: its boxes mean the same as before.
-    fn follow_locale(&mut self) {
+    /// True when there was such a change.
+    fn follow_locale(&mut self) -> bool {
         let now = InputLocale::current();
         if now == self.locale {
-            return;
+            return false;
         }
         let was = std::mem::replace(&mut self.locale, now);
         let carry = match self.crit() {
             Crit::Date(_) => typed::carry_date,
             Crit::Number(_) => typed::carry_number,
-            _ => return,
+            _ => return true,
         };
         carry(&was, &mut self.v1);
         carry(&was, &mut self.v2);
+        true
     }
 }
 
@@ -230,6 +232,15 @@ impl DvPanel {
         self.open = false;
     }
 
+    /// Opens a rule that is on the sheet. It counts as applied: it stays exactly as it is until
+    /// something is changed (a kind without words here, a text length, is shown as a number rule).
+    fn edit(&mut self, app: &SheetApp, d: Draft) {
+        self.applied = d.orig.clone();
+        self.preview = Some(plan(app, &d).1);
+        self.draft = Some(d);
+        self.tried = false;
+    }
+
     /// A rule is open in it.
     pub fn writing(&self) -> bool {
         self.draft.is_some()
@@ -257,9 +268,7 @@ impl DvPanel {
             if let Some((dv, cfs, theme_colours)) = found {
                 let h = crate::hostdata::read(app);
                 let d = draft_from(&dv, &cfs, &theme_colours, h.dv_for(&active_sheet_name(app), &crate::hostdata::ranges_text(&dv.ranges)));
-                self.applied = d.orig.clone();
-                self.preview = None;
-                self.draft = Some(d);
+                self.edit(app, d);
                 self.just_opened = true;
             }
         }
@@ -272,7 +281,10 @@ impl DvPanel {
         let closed = crate::panels::framed(ui, "starsheets_dv", "Data validation rules", "dv", |ui| {
             ui.set_width(PANEL_W);
             if let Some(mut d) = self.draft.take() {
-                d.follow_locale();
+                if d.follow_locale() && self.error.is_none() {
+                    // Written differently, meaning the same: nothing to apply.
+                    self.preview = Some(plan(app, &d).1);
+                }
                 match self.editor(ui, &mut d) {
                     // Done: keep what is applied, back to the list.
                     Some(true) => {
@@ -358,10 +370,7 @@ impl DvPanel {
                 continue;
             }
             if resp.clicked() {
-                self.applied = d.orig.clone();
-                self.preview = None;
-                self.draft = Some(d);
-                self.tried = false;
+                self.edit(app, d);
             }
             ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, theme::divider()));
         }
@@ -436,11 +445,7 @@ impl DvPanel {
     /// Applies the draft as it stands (Sheets applies a rule as you build it), replacing what is
     /// on the sheet for it. An incomplete draft changes nothing and says what is missing.
     fn update_preview(&mut self, app: &mut SheetApp, d: &Draft) {
-        let plan = match crate::refs::other_sheet(&d.range, &active_sheet_name(app)) {
-            Some(other) => Err(format!("The range must be on this sheet, not \"{other}\".")),
-            None => commands(d),
-        };
-        let key = format!("{:?}", plan.as_ref().map_err(|_| ()).ok());
+        let (plan, key) = plan(app, d);
         if self.preview.as_ref() == Some(&key) {
             self.error = plan.err();
             return;
@@ -469,6 +474,16 @@ impl DvPanel {
         }
         self.preview = Some(key);
     }
+}
+
+/// What the draft puts on this sheet (or what is missing), and the key that tells one plan from another.
+fn plan(app: &SheetApp, d: &Draft) -> (Result<Vec<(&'static str, Json)>, String>, String) {
+    let plan = match crate::refs::other_sheet(&d.range, &active_sheet_name(app)) {
+        Some(other) => Err(format!("The range must be on this sheet, not \"{other}\".")),
+        None => commands(d),
+    };
+    let key = format!("{:?}", plan.as_ref().map_err(|_| ()).ok());
+    (plan, key)
 }
 
 /// The inputs under the criteria box for the chosen criterion.

@@ -108,6 +108,8 @@ fn opening_a_rule_and_pressing_done_leaves_it_equal() {
         ("=1/2", "1/2"),
         ("=(5)", "(5)"),
         ("abc", "\"abc\""),
+        ("5\" pipe", "\"5\"\" pipe\""),
+        ("\" a\"", "\" a\""),
         ("1.5", "1.5"),
     ] {
         let rule = json!({ "type": "cellIs", "operator": "between", "value": value, "value2": value, "style": { "fill": "#B7E1CD" } });

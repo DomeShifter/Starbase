@@ -38,6 +38,9 @@ const CONDITIONS: &[(&str, &str, &str, u8)] = &[
     ("Custom formula is", "expression", "", 1),
 ];
 
+/// "Text is exactly" in [`CONDITIONS`]: what is typed there is never made a number.
+const TEXT_EXACTLY: usize = 6;
+
 /// Sheets' preset styles (the menu under "Formatting style"): (text colour, fill). Top row:
 /// green, yellow, red fills; bottom row: the same colours as text only.
 const STYLE_PRESETS: &[(Option<u32>, Option<u32>)] =
@@ -124,7 +127,7 @@ impl Draft {
         let was = std::mem::replace(&mut self.locale, now);
         match CONDITIONS[self.condition].1 {
             "date" => typed::carry_date(&was, &mut self.value1),
-            "cellIs" => {
+            "cellIs" if self.condition != TEXT_EXACTLY => {
                 typed::carry_number(&was, &mut self.value1);
                 typed::carry_number(&was, &mut self.value2);
             }
@@ -911,7 +914,10 @@ fn rule_json(d: &Draft) -> Result<Json, String> {
         "cellIs" if boxes == 2 => {
             json!({ "type": "cellIs", "operator": op, "value": typed::rule_value(&v1), "value2": typed::rule_value(&d.value2), "style": style })
         }
-        "cellIs" => json!({ "type": "cellIs", "operator": op, "value": typed::rule_value(&v1), "style": style }),
+        "cellIs" => {
+            let value = if d.condition == TEXT_EXACTLY { v1 } else { typed::rule_value(&v1) };
+            json!({ "type": "cellIs", "operator": op, "value": value, "style": style })
+        }
         "expression" => {
             let row = crate::refs::area(d.range.split(',').next().unwrap_or("")).map_or(1, |(_, r)| r.start.row + 1);
             json!({ "type": "expression", "formula": sheets_rows(&v1, row), "style": style })
@@ -989,14 +995,21 @@ fn paint_swatch(p: &egui::Painter, r: egui::Rect, rule: &CfRule, theme_colours: 
     p.text(r.center(), egui::Align2::CENTER_CENTER, "123", egui::FontId::proportional(crate::house::NOTE), text);
 }
 
-/// A kept value as its box shows it: text without its quotes, unless it would then be read as a
-/// number or a date (the text "1,5"): opening a rule never changes what it means.
+/// A kept value as its box shows it, so that opening a rule never changes what it means: a formula
+/// with its `=` (kept without: `B1`), text without its quotes, unless it would then be read as
+/// something else (the text "1,5").
 fn box_text(kept: &str) -> String {
-    let Some(text) = kept.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else { return typed::rule_text(kept) };
-    let reads_as_number = typed::number(text).is_some() || gridcraft_engine::core::parse::parse_number_text(text).is_some();
+    let engine_reads = |t: &str| gridcraft_engine::core::parse::parse_number_text(t).is_some();
     // Two texts joined ("a"&"b") only look like one.
-    let one_text = !text.replace("\"\"", "").contains('"');
-    if reads_as_number || text.starts_with('=') || !one_text { kept.to_string() } else { text.to_string() }
+    let one_text = kept.strip_prefix('"').and_then(|t| t.strip_suffix('"')).filter(|t| !t.replace("\"\"", "").contains('"'));
+    let Some(text) = one_text else {
+        // A date typed in a number condition was kept as typed, and is again.
+        let as_typed = kept.is_empty() || typed::is_kept_number(kept) || (engine_reads(kept) && typed::number(kept).is_none());
+        return if as_typed { typed::rule_text(kept) } else { format!("={kept}") };
+    };
+    let text = text.replace("\"\"", "\"");
+    let other = typed::number(&text).is_some() || engine_reads(&text) || text.starts_with(['=', '"']) || text.trim() != text;
+    if other { kept.to_string() } else { text }
 }
 
 /// A draft for editing an existing rule; None for kinds the panel can't edit (they can still
@@ -1041,7 +1054,7 @@ fn draft_from(rule: &CfRule, theme_colours: &gridcraft_engine::model::Theme) -> 
             };
             // "Is equal to" (14) rather than "Text is exactly" (6), the first match.
             let i = if o == "equal" { Some(14) } else { find("cellIs", o) };
-            (i?, box_text(a), b.as_deref().map(typed::rule_text).unwrap_or_default())
+            (i?, box_text(a), b.as_deref().map(box_text).unwrap_or_default())
         }
         CfRule::Expression { formula, .. } => (find("expression", "")?, format!("={formula}"), String::new()),
         CfRule::ContainsText { text, .. } => (find("containsText", "")?, text.clone(), String::new()),
