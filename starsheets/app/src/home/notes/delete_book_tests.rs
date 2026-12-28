@@ -126,5 +126,7 @@ fn notes_delete_notebook_then_leaving_still_deletes_it() {
     assert!(n.hold_leave(&mut None).is_none() || asked(n), "not before the delete goes");
     frame(n, &mut s, Line::Fine, 2.0);
     assert!(asked(n));
+    assert!(n.hold_leave(&mut None).is_none(), "asked for, not sent yet");
+    n.todo.clear();
     assert!(n.hold_leave(&mut None).is_some());
 }

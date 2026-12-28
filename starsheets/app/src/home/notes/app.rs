@@ -213,10 +213,10 @@ impl Notes {
         let opening = std::rc::Rc::downgrade(&self.opening);
         let bytes = body.map(|b| b.to_string().into_bytes());
         wasm_bindgen_futures::spawn_local(async move {
-            // "Opening your notebook…" waits for the list: it must end (card 700).
+            // "Opening your notebook…" waits for the list, "Deleting the notebook…" for the delete: they must end (card 700).
             let limit = match what {
                 "item" => Some(time_for(0, 0)),
-                "list" => Some(LIST_MS),
+                "list" | "delete" => Some(LIST_MS),
                 _ => None,
             };
             let response = match fetch_with_timeout(method, &url, bytes, None, limit).await {
@@ -370,6 +370,9 @@ impl Notes {
         }
         if let Some(bytes) = save {
             self.save(&ctx, bytes);
+        }
+        if !self.todo.is_empty() {
+            ctx.request_repaint();
         }
         if let Some(at) = self.again_at {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - ctx.input(|i| i.time)).max(0.05)));
