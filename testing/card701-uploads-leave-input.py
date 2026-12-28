@@ -136,9 +136,10 @@ def main(browser, theme):
         s.click_text("Cancel")
         check(s.wait_text("late3.txt", 10), f"{tag} 3: Cancel names what was dropped", up())
         s.shot(f"701-{tag}-3-cancelled")
+        go_on()
+        s.wait_for(lambda: up().get("busy") is False, 20)
         s.click_text("Clear")
         check(s.wait_for(lambda: not up().get("total") and not up().get("left_out"), 10), f"{tag} 3: Clear puts it away", up())
-        go_on()
         stay[0] = False
 
 
