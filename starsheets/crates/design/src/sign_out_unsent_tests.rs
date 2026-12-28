@@ -7,7 +7,7 @@ use crate::ui::{Look, message_bar};
 use crate::unsent::{Keeping, Kept, Left, Made, Me, Owner, Store, Whose, delete, left, listed};
 use egui::{Key, TextBuffer as _};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
