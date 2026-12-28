@@ -532,7 +532,7 @@ async fn a_one_time_code_keeps_the_link_shows_it_and_ends_one_under_way() {
         assert!(auth::is_linked(&app.store, "boss"), "positive control");
         let through_sso = session(&sign_in(&app, &f, &person("sub-boss", "bossy", &[])).await);
         let g = way_in(&app).await;
-        assert_eq!(g.json["link"], json!({"provider": "Example ID", "who": "bossy"}), "{:?}", g.json);
+        assert_eq!(g.json["link"], json!({"provider": "Example ID", "who": "bossy@example.org"}), "{:?}", g.json);
         assert!(auth::is_linked(&app.store, "boss"), "the link stays");
         assert_eq!(me(&app, &through_sso).await["signed_in"], false, "sign-ins through it end too");
         let boss = g.cookie(crate::COOKIE).unwrap();

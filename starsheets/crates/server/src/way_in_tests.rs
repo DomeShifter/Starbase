@@ -212,8 +212,13 @@ async fn accounts_that_cannot_be_read_change_nothing_and_keep_the_code() {
     let code = printed(&app, None);
     let whole = std::fs::read(users_file(&app)).unwrap();
     std::fs::write(users_file(&app), "{").unwrap();
-    assert_eq!(enter(&app, &ip, &code).await.status, 503);
     assert!(command(&app.store, None).unwrap_err().contains("damaged"));
+    // Can't be read at all: a folder in its place, as root may read any file.
+    std::fs::remove_file(users_file(&app)).unwrap();
+    std::fs::create_dir(users_file(&app)).unwrap();
+    assert!(command(&app.store, None).unwrap_err().contains("Can't read"));
+    assert_eq!(enter(&app, &ip, &code).await.status, 503, "not the code's fault");
+    std::fs::remove_dir(users_file(&app)).unwrap();
     std::fs::write(users_file(&app), whole).unwrap();
     assert_eq!(enter(&app, &ip, &code).await.status, 200, "the same code, once the accounts can be read");
 }
