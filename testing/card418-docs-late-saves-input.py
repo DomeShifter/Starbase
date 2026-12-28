@@ -533,7 +533,7 @@ def send(d):
     s.pg.wait_for_timeout(1500)
     d.res["Send waits"] = "TYPED" in d.text() and len(d.puts) == n
     d.held[0].continue_()
-    d.res["she is told"] = d.notice_has("Someone else changed", "(conflicted copy)")
+    d.res["she is told"] = d.notice_has("The document has changed since, so these changes are in", "(conflicted copy)")
     s.shot("send-told")
     t = d.server()
     d.res["the file keeps the newer words"] = "BOBNEW" in t and "TYPED" in t and "KEPT" not in t
@@ -929,7 +929,7 @@ def loginpage(d):
     said = d.shell()
     print("  told:", said.get("notice"), "/", said.get("saved"), flush=True)
     d.res["not called a copy"] = "kept as" not in (said.get("notice") or "")
-    d.res["said that it isn't saved"] = "a copy couldn't be made" in (said.get("notice") or "") and said.get("saved") != "saved"
+    d.res["said that it isn't saved"] = (said.get("saved") or "").startswith("failed: Not saved") and "a copy couldn't be made" in said["saved"]
     s.shot("loginpage")
     d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 30)) and "ADATWO" in d.server(d.copies()[0])
     d.res["then told and saved"] = d.notice_has("Someone else changed", "(conflicted copy)") and bool(s.wait_for(d.saved, 20))
