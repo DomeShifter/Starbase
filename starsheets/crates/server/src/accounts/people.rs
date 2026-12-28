@@ -11,6 +11,7 @@ use axum::http::{HeaderMap, Response};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+use super::sso;
 use crate::guard::{self, LIMITS};
 use crate::{Shared, auth, blocking, error, field, log, mounts, oidc, please_sign_in, send_json, slow, spaces, too_many, twostep, wrong};
 
@@ -176,15 +177,10 @@ pub(crate) async fn route(
                 return Some(error(403, "Only the owner can do that."));
             }
             let who = q.get("username").cloned().unwrap_or_default();
-            let only = app.oidc.as_ref().is_some_and(|o| o.cfg.only);
             let r = blocking(app, move |app| {
                 let target = auth::users(&app.store).into_iter().find(|u| u.username == who);
-                // With STARBASE_OIDC_ONLY only owners may sign in with a password: anyone else
-                // unlinked couldn't sign in at all.
-                if only && target.as_ref().is_some_and(|u| !u.owner) {
-                    return Err(format!(
-                        "This server signs people in through single sign-on only, so {who}'s account must stay linked: without the link they couldn't sign in at all."
-                    ));
+                if let Some(u) = &target {
+                    sso::may_lose_link(app, u, false)?;
                 }
                 if target.is_some() && !auth::has_password(&app.store, &who) {
                     return Err(format!(
@@ -201,8 +197,12 @@ pub(crate) async fn route(
             }
         }
         (["users"] | ["users", "password"], "POST" | "DELETE") => {
-            let Some(me) = me.filter(|u| u.owner) else { return Some(error(403, "Only the owner can do that.")) };
             let (reset, deleting) = (path.len() == 2, m == "DELETE");
+            // The window for a new password shows this answer: whose sign-in ended is told so.
+            if reset && !signed {
+                return Some(please_sign_in(app, headers));
+            }
+            let Some(me) = me.filter(|u| u.owner) else { return Some(error(403, "Only the owner can do that.")) };
             let who = q.get("username").cloned().unwrap_or_default();
             // A new or reset password is hashed first, outside the store lock.
             let hash = if deleting {
@@ -238,8 +238,16 @@ pub(crate) async fn route(
                     Ok(json!({ "ok": true, "folder": moved }))
                 } else if reset {
                     // A password set by the owner removes the person's single sign-on link: they
-                    // link again themselves if they want it.
-                    let u = auth::update_hashed(&app.store, &field(&json, "username"), None, None, hash)?;
+                    // link again themselves if they want it. Refused before anything is saved
+                    // where the password couldn't be used.
+                    let who = field(&json, "username");
+                    if who == me.username {
+                        return Err("Change your own password under your picture, in Sign-in and security: it asks for the current one.".to_string());
+                    }
+                    if let Some(u) = auth::users(&app.store).iter().find(|u| u.username == who) {
+                        sso::may_lose_link(app, u, false)?;
+                    }
+                    let u = auth::update_hashed(&app.store, &who, None, None, hash)?;
                     auth::sign_out_after_password(&app.store, &u.username, false)?;
                     Ok(u.json())
                 } else {

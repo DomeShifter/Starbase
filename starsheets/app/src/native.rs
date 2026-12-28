@@ -895,6 +895,10 @@ impl eframe::App for NativeShell {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // First, as in web.rs.
+        if self.home.is_none() {
+            self.app.raw_input_hook(ctx, raw);
+        }
         starbase_design::typing::install(ctx);
         crate::emacs_keys::strip(ctx, raw);
         // Files dropped on the window: uploaded into the folder shown on the home screen; on a
@@ -922,7 +926,6 @@ impl eframe::App for NativeShell {
         }
         self.input.raw_input(raw);
         self.autolink.saw_input(raw);
-        self.app.raw_input_hook(ctx, raw);
     }
 
     // Keep in step with WebShell::ui (web.rs): the same frame, without the server's parts

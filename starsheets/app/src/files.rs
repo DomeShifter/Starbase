@@ -433,7 +433,7 @@ impl Files {
             let file_id = v["id"].as_u64().and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
             let at = starsheets_sync::pick_sheet(&d.wb, file_id, v["name"].as_str().unwrap_or(""));
             if at != d.wb.active_sheet() {
-                let _ = app.run("sheet.activate", json!({ "sheet": at }));
+                let _ = app.run_beside("sheet.activate", json!({ "sheet": at }));
                 app.after_engine();
             }
         }

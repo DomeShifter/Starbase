@@ -65,17 +65,14 @@ pub struct ProtectPanel {
     pub open: bool,
     pub just_opened: bool,
     draft: Option<Draft>,
-    /// A warned edit waiting for "Edit anyway", and the time the warning may show again.
-    asking: Option<CellRef>,
+    /// "Edit anyway?" shows. What was typed waits in `SheetApp::held_editor`, with every letter that comes.
+    asking: bool,
     /// The warned cell the current edit was allowed on (asked once per edit).
     allowed: Option<CellRef>,
     quiet_until: f64,
     dont_ask: bool,
     /// OK was pressed: start the edit on the next frame.
     start_edit: bool,
-    /// What the edit held when the warning stopped it (the key that was typed, or the cell's text
-    /// for F2 / double-click), so OK carries on from there and nothing typed is lost.
-    held_text: Option<String>,
 }
 
 fn entries(app: &SheetApp) -> Vec<Entry> {
@@ -172,9 +169,17 @@ impl ProtectPanel {
     /// drawn from `intercept`, which runs twice a frame, so each click on its checkbox toggled it
     /// twice (it never ticked) and OK could be handled before the grid saw the same click.
     pub fn warning_ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
-        // The edit allowed last frame starts now, after that click has gone.
+        if self.asking || self.start_edit {
+            let letters = ctx.input(|i| i.events.clone());
+            // Space on a button reached with Tab presses it.
+            let on_button = ctx.memory(|m| m.focused()).is_some();
+            let letters: Vec<_> = letters.into_iter().filter(|e| !(on_button && matches!(e, egui::Event::Text(t) if t == " "))).collect();
+            app.type_in_held(&letters);
+        }
+        // The edit allowed last frame goes on now, after that click has gone.
         if std::mem::take(&mut self.start_edit) {
-            app.begin_edit(self.held_text.take(), false);
+            self.allowed = app.held_editor.as_ref().map(|e| e.cell);
+            app.resume_editor();
         }
         self.warn(app, ctx);
     }
@@ -348,19 +353,20 @@ impl ProtectPanel {
         if editing.is_none() && !self.start_edit {
             self.allowed = None;
         }
-        if self.asking.is_none()
+        if !self.asking
             && now >= self.quiet_until
             && editing != self.allowed
             && let Some(cell) = app.editor.as_ref().map(|e| e.cell)
             && let Some(sheet) = app.session.active().map(|d| d.wb.active_sheet())
             && entries(app).iter().any(|e| e.meta.warn && e.sheet == sheet && e.range.contains(cell) && !except_contains(&e.meta.except, cell))
         {
-            self.held_text = app.editor.as_ref().map(|e| e.text.clone());
-            app.cancel_edit();
-            self.asking = Some(cell);
+            app.hold_editor();
+            self.asking = true;
             self.dont_ask = false;
         }
-        let Some(asked) = self.asking else { return };
+        if !self.asking {
+            return;
+        }
         let mut answer = None;
         let mut closed = false;
         house::dialog(ctx, "starsheets_protect_warning", 460.0, "Heads up!", Some(&mut closed), |ui| {
@@ -381,12 +387,14 @@ impl ProtectPanel {
                 if self.dont_ask {
                     self.quiet_until = now + 300.0;
                 }
-                self.asking = None;
-                self.allowed = Some(asked);
+                self.asking = false;
                 self.start_edit = true;
                 ctx.request_repaint();
             }
-            Some(false) => self.asking = None,
+            Some(false) => {
+                self.asking = false;
+                app.held_editor = None;
+            }
             None => {}
         }
     }
