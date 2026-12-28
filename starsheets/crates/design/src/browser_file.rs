@@ -6,6 +6,7 @@
 pub use web::{fetch, fetch_with, go_home, header, keep_copy, now, put_kept, query_param, set_title, sign_in_and_return, sign_out, sign_out_from};
 
 use crate::save_rules::{copy_in_own_files, copy_words};
+pub use crate::saved::FOREIGN;
 pub use crate::ui::version_client::enc;
 
 /// The server's address for `path` (`api/…`): each app sits in its own folder beside the home page.
@@ -41,9 +42,6 @@ pub fn reason(code: u16, body: &[u8]) -> String {
     let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
     v.get("error").and_then(|e| e.as_str()).map_or_else(|| format!("error {code}"), str::to_string)
 }
-
-/// What is said (after "Not saved: ") when a sign-in page or a proxy answered instead of the server.
-pub const FOREIGN: &str = "something other than Starbase answered. Sign in on the home screen in another tab";
 
 /// Whether the answer `body` has each of the fields `needs` as text that isn't empty.
 pub fn names(body: &[u8], needs: &[&str]) -> bool {

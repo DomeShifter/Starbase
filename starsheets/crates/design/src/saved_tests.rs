@@ -136,8 +136,8 @@ fn a_failed_save_becomes_one_state() {
     assert_eq!(Kind::trouble(&Ok(404), &again, true), Some(Kind::Problem), "a new file's folder is missing, not the file");
     assert_eq!(Kind::trouble(&offline, &again, false), Some(Kind::Offline), "as Slides words it");
     // A sign-in page answered: not "Offline", so that the words are read.
-    let foreign: Result<u16, String> = Err(crate::browser_file::FOREIGN.into());
-    for step in [Next::Offline(crate::browser_file::FOREIGN.into()), again] {
+    let foreign: Result<u16, String> = Err(crate::saved::FOREIGN.into());
+    for step in [Next::Offline(crate::saved::FOREIGN.into()), again] {
         assert_eq!(Kind::trouble(&foreign, &step, false), Some(Kind::Problem), "{step:?}");
     }
 }

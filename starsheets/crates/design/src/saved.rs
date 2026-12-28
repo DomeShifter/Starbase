@@ -11,6 +11,9 @@ use crate::save::{Reply, classify};
 use crate::save_rules::Next;
 use crate::unsent::Keeping;
 
+/// What is said (after "Not saved: ") when a sign-in page or a proxy answered instead of the server.
+pub const FOREIGN: &str = "something other than Starbase answered. Sign in on the home screen in another tab";
+
 /// The reply header of `GET api/files/<id>`: when the file was last saved and by whom.
 pub const HEADER: &str = "X-Last-Save";
 /// The same in the answer to a save.
@@ -87,7 +90,7 @@ impl Kind {
             Next::SignedOut => Some(Kind::SignedOut),
             Next::NotAllowed => Some(Kind::Refused),
             // Something answered, only not the server: the words say what to do.
-            Next::Offline(_) | Next::TryAgain(_) if matches!(answer, Err(why) if why == crate::browser_file::FOREIGN) => Some(Kind::Problem),
+            Next::Offline(_) | Next::TryAgain(_) if matches!(answer, Err(why) if why == FOREIGN) => Some(Kind::Problem),
             Next::Offline(_) => Some(Kind::Offline),
             Next::TryAgain(_) if *answer == Ok(404) && !first => Some(Kind::Gone),
             // Slides words a lost connection as a failed save.
