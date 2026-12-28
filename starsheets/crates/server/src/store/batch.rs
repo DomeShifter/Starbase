@@ -483,7 +483,10 @@ impl Store {
         let mut back = Vec::new();
         for (name, dir, target) in planned {
             match self.move_back(&dir, &name, &target) {
-                Ok(()) => back.push((name, target)),
+                Ok(()) => {
+                    crate::spaces::away_binned(self, &dir.join(&name), &self.full(&target));
+                    back.push((name, target));
+                }
                 Err(b) => {
                     self.free_reserved(&target);
                     if !free_place::went(fs::symlink_metadata(dir.join(&name)), self.lstat(&target)) {
@@ -558,11 +561,7 @@ impl Store {
         let folders = self.save_whole(&self.folders_path(), || self.save_folders(&before.folders));
         index.and(folders)?;
         let bins = Value::Object(bins);
-        self.save_whole(&self.bin_index_path(), || self.save_json(&self.bin_index_path(), &bins))?;
-        for (name, target) in back {
-            crate::spaces::away_put_back(self, results[name]["original"].as_str().unwrap_or(name), target);
-        }
-        Ok(())
+        self.save_whole(&self.bin_index_path(), || self.save_json(&self.bin_index_path(), &bins))
     }
 
     /// File id -> (bin.json key, original path), for every file's own Bin record.
