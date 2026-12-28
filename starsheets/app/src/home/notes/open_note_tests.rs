@@ -52,6 +52,8 @@ fn notes_open_emptied_or_too_long_keeps_their_line() {
         e(&mut n).text = if long { "x".repeat(LONG) } else { String::new() };
         s.other(|b| b.notes[0].text = "words\ntheirs".into());
         theirs_arrive(&mut n, &mut s, refused);
+        let left = e(&mut n).text.chars().count();
+        assert_eq!((left, n.book.as_ref().unwrap().notes.len()), (if long { LONG } else { 0 }, 2), "case {case}: as typed, and no copy yet");
         e(&mut n).text = "mine".into();
         if twice {
             s.other(|b| b.notes.iter_mut().find(|x| x.id == "b").unwrap().colour = Some("green".into()));
