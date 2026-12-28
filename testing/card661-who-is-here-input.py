@@ -134,7 +134,7 @@ def main():
         # one leaves, one loses access
         lines[0].context.close()
         check("who closes both tabs is gone", bool(wait(lambda: NAMES[0] not in [n for n, _ in others(pa)] and len(others(pa)) == 8, 30)), others(pa))
-        share({"bob": "edit", **{u: c for (u, _), c in list(zip(users, CAN))[2:]}})
+        share({users[1][0]: "remove"})  # the list is merged: left out is not removed
         check("who lost access is gone", bool(wait(lambda: NAMES[1] not in [n for n, _ in others(pa)] and len(others(pa)) == 7, 30)), others(pa))
     print(f"DONE {B}: failed {FAILS}", flush=True)
     sys.exit(1 if FAILS else 0)
