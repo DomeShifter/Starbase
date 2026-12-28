@@ -250,9 +250,9 @@ fn a_data_folder_that_cant_be_looked_into_stops_it() {
     fs::write(p.dir.path().join("others"), "").unwrap();
     // Without root nothing can be given away: closed to its owner is refused in the same way.
     p.rights("", if root() { 0o700 } else { 0o600 });
-    let said = p.stops("on", &["can't write in", if root() { "chown -R" } else { "chmod -R" }]);
+    let said = p.stops("on", &["can't look into", if root() { "chown -R" } else { "chmod -R" }]);
     p.rights("", 0o755);
-    assert!(!said.contains("accounts before") && !said.contains("isn't connected"), "{said}");
+    assert!(!said.contains("accounts before") && !said.contains("isn't connected") && !said.contains("-root"), "{said}");
 }
 
 #[test]

@@ -383,7 +383,7 @@ folder: with `-v ~/starbase/data:/data` it is `sudo chown -R 1000:1000 ~/starbas
 
 | The log says | What to do |
 |---|---|
-| `can't write in …` or `can't read …`, and `Give it to the user Starbase runs as` | After a copy, a restore or a move to another machine the files are often somebody else's. Run the `chown -R` from the log, or start Starbase as the user it names (`--user`); the folders at `/cache` and `/backups` must then belong to that user too |
+| `can't write in …`, `can't read …` or `can't look into …`, and `Give it to the user Starbase runs as` | After a copy, a restore or a move to another machine the files are often somebody else's. Run the `chown -R` from the log, or start Starbase as the user it names (`--user`); the folders at `/cache` and `/backups` must then belong to that user too |
 | `… its rights are closed` | Run the `chmod -R u+rwX` from the log |
 | `It is connected read-only` | Take `:ro` out of the line of that folder and make the container again: `docker rm -f starbase` and the same `docker run`, or `docker compose up -d`. Your files are in the folder, not in the container |
 | `something else forbids it` | A share of a NAS (SMB): `chown` does nothing there. Mount it on the machine with `uid=1000,gid=1000`, or allow the user on the NAS. Fedora, RHEL and the like (SELinux): write `:Z` at the end of the line, as in `-v ~/starbase/data:/data:Z` |

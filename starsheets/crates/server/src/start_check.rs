@@ -36,6 +36,10 @@ fn chosen(base: &Path, auth: bool, said: &mut Vec<String>) -> Result<(PathBuf, O
     let note = base.join(ROOT_NOTE);
     let sub = match read_root(base) {
         Ok(sub) => sub.unwrap_or_default(),
+        // The data folder itself is closed: whether there is a note, or accounts, can't be seen.
+        Err(e) if fs::metadata(&note).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied) => {
+            return Err(format!("it {}", cant("look into", base, base, &e)));
+        }
         Err(e) => {
             let why = format!(
                 "{} says which folder your files are in, and it can't be used ({e}). Its text is the name of that folder inside {}, or nothing when they are in {1} itself.{}",
@@ -104,12 +108,9 @@ fn records(root: &Path, unseen: Option<io::Error>, auth: bool, said: &mut Vec<St
                 root.display()
             ));
         }
-        // There, and only not to be seen: nothing is missing.
-        let hidden = fs::metadata(&meta).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied);
-        let before = if hidden { String::new() } else { format!(" {HAD_ACCOUNTS}: see to that first.") };
         return fs::create_dir_all(&meta).map_err(|e| {
             let near = meta.ancestors().skip(1).find(|a| a.try_exists().unwrap_or(true)).unwrap_or(root);
-            format!("it {}{before}", cant("write in", near, near, &e))
+            format!("it {} {HAD_ACCOUNTS}: see to that first.", cant("write in", near, near, &e))
         });
     }
     match try_out(&meta) {
