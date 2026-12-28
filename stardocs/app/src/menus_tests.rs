@@ -332,6 +332,7 @@ const BEFORE: &[(&str, &str, &str, &str)] = &[
     ("Tools › Citations › Add citation source", "references.citation", "{}", ""),
     ("Tools › Citations › Manage sources", "references.sources", "{}", ""),
     ("Tools › Citations › Insert bibliography", "references.bibliography", "{}", ""),
+    ("Tools › Read aloud", "review.readAloud", "{}", ""), // the desktop window only
     ("Help › Search the menus", "tools.search", "{}", "Alt+/"),
     ("Help › Keyboard shortcuts", "stardocs.shortcuts", "{}", "Ctrl+/"),
     ("Help › About Starbase", "stardocs.about", "{}", ""),
