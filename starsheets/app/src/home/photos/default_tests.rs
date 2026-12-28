@@ -7,7 +7,7 @@ use super::*;
 fn photomode_starting_values_are_unchanged() {
     #[rustfmt::skip]
     let PhotoMode {
-        on, search_tab, drive_viewer, copy_offer, booted, hint_dismissed, hint_shown, folder, below, picks, sub, newest_first, pics,
+        on, search_tab, drive_viewer, copy_offer, bin_asks, view_files, booted, hint_dismissed, hint_shown, folder, below, picks, sub, newest_first, pics,
         open_when_listed, enabled, can_enable, can_disable, can_add, loading, error, people_retry, list_error, waiting, reading, repaired,
         relist_until, listed_at, list_request, list_gen, months, poll_out, inbox, library_inbox, tex, asking, disp, ready,
         drawn_now, drawn_prev, hashtiles, looks, looks_shown, last_wanted, uploads_per_frame, retry_at, ratios, ratios_gen,
@@ -24,6 +24,7 @@ fn photomode_starting_values_are_unchanged() {
         ("on", on, false),
         ("drive_viewer", drive_viewer, false),
         ("copy_offer", copy_offer, false),
+        ("bin_asks", bin_asks, false),
         ("booted", booted, false),
         ("hint_dismissed", hint_dismissed, false),
         ("hint_shown", hint_shown, false),
@@ -70,6 +71,7 @@ fn photomode_starting_values_are_unchanged() {
         ("folder", folder.is_none()),
         ("picks", picks.is_none()),
         ("pics", pics.is_empty()),
+        ("view_files", view_files.is_empty()),
         ("open_when_listed", open_when_listed.is_none()),
         ("enabled", enabled.is_none()),
         ("error", error.is_none()),
