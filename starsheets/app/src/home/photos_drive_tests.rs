@@ -296,10 +296,10 @@ fn changes_offered(role: &str, may: bool) {
     d.key(egui::Key::Delete);
     d.frames(3);
     assert_eq!(d.home().photos.pics.len(), 2, "{role}: Delete alone moves nothing");
-    let yes = crate::house::targets(&d.h.ctx).get("photos-bin:ok").copied();
+    let yes = crate::house::targets(&d.h.ctx).get("photos-bin:ok").cloned();
     assert_eq!(yes.is_some(), may, "{role}: the question");
     if let Some(r) = yes {
-        d.click_at(r.center());
+        d.click_at(egui::pos2(r[0].as_f64().unwrap() as f32, r[1].as_f64().unwrap() as f32));
         d.frames(3);
         assert_eq!(d.home().photos.pics.len(), 0, "{role}: after the yes");
     }
