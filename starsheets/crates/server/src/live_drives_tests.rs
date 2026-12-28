@@ -401,7 +401,7 @@ async fn a_changed_role_reaches_the_others() {
             }
             last == want
         });
-        assert!(ok, "{} was told {last:?}, not {want:?}", t.name);
+        assert!(ok, "told {last:?}, not {want:?}");
     };
     hears(&mut a, &["ann: edit", "bob: edit", "cy: view"]);
     hears(&mut c, &["ann: edit", "bob: edit", "cy: view"]);
