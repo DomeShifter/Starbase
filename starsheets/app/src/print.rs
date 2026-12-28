@@ -152,8 +152,9 @@ struct Own {
     size: Result<Size, String>,
     margins: Result<Margins, String>,
     repeat: Result<Repeat, String>,
-    gridlines: bool,
-    headings: bool,
+    /// `Err`: some of the sheets have it.
+    gridlines: Result<bool, String>,
+    headings: Result<bool, String>,
     /// How many rows are frozen, on every sheet alike.
     frozen: Option<u32>,
     /// The cells the file wants printed, when it names some: of the sheet, or `None` for several sheets.
@@ -165,6 +166,7 @@ impl Own {
         let frozen = |sh: &Sheet| sh.freeze.map(|f| f.0).filter(|r| *r > 0);
         let all_frozen = same(sheets, |(sh, _)| frozen(sh).ok_or_else(String::new)).ok();
         let area = sheets.iter().find_map(|(_, s)| s.print_area);
+        let ticked = |has: fn(&PrintSettings) -> bool| if sheets.is_empty() { Ok(false) } else { same(sheets, |(_, s)| Ok(has(s))) };
         Own {
             paper: same(sheets, |(_, s)| {
                 let size = paper_size(&s.paper);
@@ -194,8 +196,8 @@ impl Own {
             })
             // Each its own frozen rows, and not as many.
             .and_then(|r| if r == Repeat::Frozen && all_frozen.is_none() { Err(EACH_ITS_OWN.into()) } else { Ok(r) }),
-            gridlines: sheets.iter().any(|(_, s)| s.gridlines),
-            headings: sheets.iter().any(|(_, s)| s.headings),
+            gridlines: ticked(|s| s.gridlines),
+            headings: ticked(|s| s.headings),
             frozen: all_frozen,
             area: area.map(|a| (sheets.len() == 1).then_some(a)),
         }
@@ -245,7 +247,11 @@ struct Wait {
 /// also when somebody else changes a cell meanwhile.
 struct Open {
     screen: PrintScreen,
+    /// A copy of its own (the sheets in it are shared): which sheet is active can be changed in a workbook that
+    /// others hold too, and somebody else's change on another sheet does that.
     wb: Arc<Workbook>,
+    /// The open workbook it was copied from, only to see whether that has changed since.
+    copied_from: Arc<Workbook>,
     title: String,
     path: String,
     uid: u64,
@@ -267,7 +273,8 @@ impl Open {
         let d = app.session.active()?;
         Some(Open {
             screen: PrintScreen::default(),
-            wb: d.wb.clone(),
+            wb: Arc::new((*d.wb).clone()),
+            copied_from: d.wb.clone(),
             title: d.display_title(),
             path: d.path.clone().unwrap_or_default(),
             uid: d.uid,
@@ -355,7 +362,7 @@ impl Open {
     }
 
     /// Looks now and then whether the fonts of the spreadsheet have come; the pages are laid out again with each.
-    fn look_for_fonts(&mut self, app: &SheetApp, ctx: &egui::Context, fonts: &WebFonts) {
+    fn look_for_fonts(&mut self, ctx: &egui::Context, fonts: &WebFonts) {
         let now = ctx.input(|i| i.time);
         let first = self.fonts.since.is_none();
         let since = *self.fonts.since.get_or_insert(now);
@@ -366,10 +373,11 @@ impl Open {
             return;
         }
         self.fonts.looked = now;
+        let names = SheetApp::fonts_of(&self.wb);
         if first {
-            fonts.try_failed_again(app, ctx);
+            fonts.try_failed_again(&names, ctx);
         }
-        let coming = fonts.coming(app, ctx);
+        let coming = fonts.coming(&names, ctx);
         if self.fonts.missing.replace(coming) != Some(coming) {
             (self.laid, self.preview) = (None, None);
         }
@@ -393,10 +401,13 @@ fn field<T: Copy + PartialEq>(ui: &mut Ui, look: &Look, name: &str, options: &[(
     }
 }
 
-fn tick(ui: &mut Ui, look: &Look, name: &str, own: bool, set: &mut Option<bool>) {
-    let mut on = set.unwrap_or(own);
-    print_tick(ui, look, name, &mut on);
-    *set = (on != own).then_some(on);
+/// Where only some sheets have it the box is ticked: it can be taken off, and put on for every sheet.
+fn tick(ui: &mut Ui, look: &Look, name: &str, own: &Result<bool, String>, set: &mut Option<bool>) {
+    let own = own.as_ref().ok().copied();
+    let mut on = set.or(own).unwrap_or(true);
+    if print_tick(ui, look, name, &mut on).changed() {
+        *set = Some(on).filter(|_| own != Some(on));
+    }
 }
 
 /// Whole percents, and never 100 for what is made a little smaller.
@@ -508,8 +519,8 @@ impl PrintSource for Source<'_> {
             c.repeat = Some(Repeat::Frozen);
         }
         field(ui, look, "Repeat at the top of every page", &repeats, &own.repeat, &mut c.repeat);
-        tick(ui, look, "Lines between cells", own.gridlines, &mut c.gridlines);
-        tick(ui, look, "Row numbers and column letters", own.headings, &mut c.headings);
+        tick(ui, look, "Lines between cells", &own.gridlines, &mut c.gridlines);
+        tick(ui, look, "Row numbers and column letters", &own.headings, &mut c.headings);
         print_note(
             ui,
             look,
@@ -666,8 +677,8 @@ impl Print {
         let Some(d) = app.session.active().filter(|d| d.uid == open.uid || (file.is_some() && file == open.file)) else {
             return self.close();
         };
-        open.changed = !Arc::ptr_eq(&d.wb, &open.wb);
-        open.look_for_fonts(app, ctx, fonts);
+        open.changed = !Arc::ptr_eq(&d.wb, &open.copied_from);
+        open.look_for_fonts(ctx, fonts);
         let mut screen = std::mem::take(&mut open.screen);
         let act = screen.show(ctx, dark, crate::icons::icon_in, &mut Source { open, choices: &mut self.choices, session: &app.session });
         for (name, rect) in screen.rects() {
@@ -690,7 +701,7 @@ impl Print {
                 let print = act == PrintAct::Print;
                 let said = match hand_over(open, app, &self.choices, print) {
                     Ok(letters) => {
-                        let words = [letters, fonts.printed_without(app, ctx, print)];
+                        let words = [letters, fonts.printed_without(app, &SheetApp::fonts_of(&open.wb), ctx, print)];
                         Some(words.into_iter().flatten().collect::<Vec<_>>().join(" ")).filter(|w| !w.is_empty()).map(|w| (BAR, w))
                     }
                     Err(e) => {

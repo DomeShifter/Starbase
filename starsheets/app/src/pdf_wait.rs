@@ -123,28 +123,29 @@ impl WebFonts {
         missing.filter(|m| m.load != Load::None && !(m.load == Load::Got && drawn(m.face))).collect()
     }
 
-    fn all_missing(&self, app: &SheetApp, ctx: &egui::Context) -> Vec<Missing> {
-        let mut names = app.used_fonts();
+    /// Of the fonts `names`, with a name in it as often as it likes.
+    fn all_missing(&self, names: &[String], ctx: &egui::Context) -> Vec<Missing> {
+        let mut names: Vec<&String> = names.iter().collect();
         names.sort();
         names.dedup();
         names.iter().flat_map(|n| self.missing(n, ctx)).collect()
     }
 
-    /// How many files of the spreadsheet's fonts may still come.
-    pub(crate) fn coming(&self, app: &SheetApp, ctx: &egui::Context) -> usize {
-        self.all_missing(app, ctx).iter().filter(|m| m.load != Load::Failed).count()
+    /// How many files of these fonts may still come.
+    pub(crate) fn coming(&self, names: &[String], ctx: &egui::Context) -> usize {
+        self.all_missing(names, ctx).iter().filter(|m| m.load != Load::Failed).count()
     }
 
-    /// Asks once more for the fonts of the spreadsheet that failed.
-    pub(crate) fn try_failed_again(&self, app: &SheetApp, ctx: &egui::Context) {
-        if self.all_missing(app, ctx).iter().any(|m| m.load == Load::Failed) {
+    /// Asks once more for those of these fonts that failed.
+    pub(crate) fn try_failed_again(&self, names: &[String], ctx: &egui::Context) {
+        if self.all_missing(names, ctx).iter().any(|m| m.load == Load::Failed) {
             self.forget_failed();
         }
     }
 
-    /// The fonts that the print made just now had to do without, in words.
-    pub(crate) fn printed_without(&self, app: &SheetApp, ctx: &egui::Context, print: bool) -> Option<String> {
-        said_without(app, &self.all_missing(app, ctx), print)
+    /// Those of these fonts that the print made just now had to do without, in words.
+    pub(crate) fn printed_without(&self, app: &SheetApp, names: &[String], ctx: &egui::Context, print: bool) -> Option<String> {
+        said_without(app, &self.all_missing(names, ctx), print)
     }
 }
 
@@ -187,7 +188,7 @@ fn shown(app: &SheetApp) -> (u64, usize) {
 impl PdfWait {
     /// For `Services::hold_pdf`: keeps the command while a font of the spreadsheet isn't there.
     pub fn hold(&self, app: &SheetApp, id: &str, params: &Value, fonts: &WebFonts, ctx: &egui::Context) -> bool {
-        let missing = fonts.all_missing(app, ctx);
+        let missing = fonts.all_missing(&app.used_fonts(), ctx);
         if missing.is_empty() {
             // One that waits is made in the next frame.
             return false;
@@ -245,7 +246,7 @@ impl PdfWait {
             };
             since
         };
-        let missing = fonts.all_missing(app, ctx);
+        let missing = fonts.all_missing(&app.used_fonts(), ctx);
         let left = since + LONGEST - now;
         if left > 0.0 && missing.iter().any(|m| m.load != Load::Failed) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.min(0.25)));
