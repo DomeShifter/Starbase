@@ -386,6 +386,7 @@ impl Page {
             protocol: sync::PROTOCOL,
             have: None,
             page: self.page.clone(),
+            last: None,
         };
         self.say(&hello).await;
         loop {

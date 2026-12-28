@@ -16,7 +16,7 @@ use gridcraft_engine::{KeptComments, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-pub use still::{Undid, apply_noting, cell_still_there, follow, moves_known, nothing_moved, same_entries};
+pub use still::{Since, Undid, apply_noting, cell_still_there, follow, moves_known, nothing_moved, same_entries};
 
 /// Tabs and server must run the same engine. CI sets STARSHEETS_BUILD to the commit for both.
 /// How tabs and the server talk. Bump it when a message changes shape: only then must open tabs
@@ -81,6 +81,10 @@ pub enum ToServer {
         /// Card 424: the username this page was loaded for, once it knows (older tabs send none).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         page: Option<String>,
+        /// Card 706: the revision of the server's copy this tab has, when it was connected before and its
+        /// copy is right for sure (`Queue::last`): Welcome then says whether cells moved `since`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last: Option<u64>,
     },
     /// A change made on top of the server's revision `base`. `cseq`: its number, above every one
     /// the server knows of (`Done::upto`), and the same when it is sent again.
@@ -177,6 +181,10 @@ pub enum ToClient {
         /// The file is in the Bin now, as `Moved` says: a tab that was away heard nothing of it (card 640).
         #[serde(default)]
         binned: bool,
+        /// Whether cells moved since the Hello's `last` (card 706). Absent: some may have, it isn't known,
+        /// or a server from before this was sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<Since>,
     },
     /// A change everyone applies (also the sender's acknowledgement).
     Applied {

@@ -661,6 +661,72 @@ fn queue_asks_for_the_file_when_a_change_does_not_apply() {
     assert_eq!(cell(&a.s, "B1"), "one", "hers still waits");
 }
 
+/// Card 706: which copy of the server's a tab has (Hello `last`). Not said before the first.
+#[test]
+fn queue_says_which_copy_it_has() {
+    let mut server = Server::new();
+    assert_eq!(Queue::default().last(), None, "not joined yet");
+    let mut a = Ada::join(&server);
+    let theirs = server.ben("cell.set", typed("B1", "ben"));
+    a.hears(server.seq, &theirs);
+    assert_eq!(a.q.last(), Some(11));
+    a.run("cell.set", typed("C1", "hers"), true);
+    a.q.closed(1006);
+    assert_eq!(a.q.last(), Some(11), "what waits is on top of it");
+}
+
+/// Nor once it may have missed something, however well the changes after that apply: each way in which a tab
+/// misses one, then a good change, then the whole file.
+#[test]
+fn queue_never_says_which_copy_it_has_after_it_missed_something() {
+    let bad = || {
+        let mut bad = make_change(&step(&mut session(), "cell.set", typed("C1", "ben")));
+        let Change::Cmd { id, .. } = &mut bad else { panic!("a command") };
+        *id = "no.such.command".into();
+        bad
+    };
+    type Miss = fn(&mut Ada, &Change);
+    let ways: [(&str, Miss); 4] = [
+        ("a message, a Reset or a Welcome that can't be read", |a, _| a.q.doubt()),
+        ("a change that fails", |a, bad| drop(a.hears(11, bad))),
+        ("a change that fails under one of hers", |a, bad| {
+            a.run("cell.set", typed("D1", "hers"), true);
+            a.hears(11, bad);
+        }),
+        ("a fingerprint that differs", |a, _| assert!(a.q.differs(&a.s, 10, "another"))),
+    ];
+    for (what, miss) in ways {
+        let mut server = Server::new();
+        let mut a = Ada::join(&server);
+        assert_eq!(a.q.last(), Some(10), "control");
+        miss(&mut a, &bad());
+        assert_eq!(a.q.last(), None, "{what}");
+        let theirs = server.ben("cell.set", typed("B1", "ben"));
+        assert!(a.hears(12, &theirs).problem.is_none(), "control: this one applies");
+        assert_eq!(a.q.last(), None, "{what}, then a good change");
+        a.q.reset(&mut a.s, 14, server.copy());
+        assert_eq!(a.q.last(), Some(14), "{what}, then the whole file");
+        a.q.doubt();
+        a.q.welcome(&mut a.s, 15, server.copy(), &Done::default());
+        assert_eq!(a.q.last(), Some(15), "{what}, then a Welcome");
+    }
+}
+
+/// That nothing moved is said of the server's rows: not used while a row change of hers waits.
+#[test]
+fn queue_takes_that_nothing_moved_only_without_a_row_of_its_own() {
+    let server = Server::new();
+    for (id, p, stays) in [("cell.set", typed("B1", "hers"), true), ("home.insertRows", json!({"rows": "1:1"}), false)] {
+        for said in [Some(Since::NothingMoved), None] {
+            let mut a = Ada::join(&server);
+            a.q.closed(1006);
+            a.run(id, p.clone(), false);
+            let heard = a.q.welcome(&mut a.s, server.seq, server.copy(), &Done::default()).since(said);
+            assert_eq!(heard.stays, stays && said.is_some(), "{id} {said:?}");
+        }
+    }
+}
+
 #[test]
 fn queue_keeps_a_change_whose_sheet_went_for_the_server_to_refuse() {
     let mut server = Server::new();

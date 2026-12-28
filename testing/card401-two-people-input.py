@@ -4,7 +4,8 @@ connection for a while. After each part both screens and the file hold the same 
 was undone or refused (and said so). Real network and clipboard; one side's connection can be made slow on purpose.
 Part 6 also pastes WHILE offline over what the other one typed meanwhile: that is refused and said; an undo pressed offline
 takes back only what never went out.
-Part 7 cuts the connection when everything is answered; part 8 cuts it while a change is on its way, before and after the
+Part 7 cuts the connection when everything is answered: nothing typed is missing, and nobody is told to look where they are, as
+Ben only types; 7b does the same with a cell of Ada's open, and with a row put in above her. Part 8 cuts it while a change is on its way, before and after the
 server got it, a Ctrl+Z included.
 Parts 9 and 10 (argument `outside`) need someone beside the test server: the check prints "OUTSIDE <n> <what>", and goes on
 when the file outside-<n> is there in the folder it runs in:
@@ -158,6 +159,20 @@ def outside(what, _n=[0]):
     _n[0] += 1; done = f"outside-{_n[0]}"
     print(f"OUTSIDE {_n[0]} {what}", flush=True)
     return lambda: wait(lambda: os.path.exists(done), 180) or invalid(f"nobody did: {what}")
+
+
+def told(p):
+    """What the bar says, oldest first, as (title, foot, text); each is closed with its Close."""
+    out = []
+    for _ in range(40):
+        st = state(p); m = st.get("arrived")
+        if not m: return out
+        to = (st.get("targets") or {}).get("arrived:close")
+        if not to: invalid(f"a message without a Close on screen: {m}")
+        p.bring_to_front(); p.mouse.click(*to); time.sleep(0.8)
+        if (state(p).get("arrived") or {}).get("count", 0) != m["count"] - 1: invalid(f"Close did not close one message: {m}")
+        out.append((m["title"], m.get("foot"), m["text"]))
+    invalid("the messages don't end")
 
 
 def main():
@@ -513,7 +528,9 @@ def main():
             if not wait(lambda: heard(pa, "welcome") > w + 1, 90): invalid("Ada did not come back")
             same("6b nothing was undone"); check(sent(pa, "undo") == n, f"{b} 6b: and none is asked for later")
 
-            # 7. The connection is cut in the middle of quick typing on both sides, three times.
+            # 7. The connection is cut in the middle of quick typing on both sides, three times. Ben only fills cells, so every value
+            # goes in and nothing is said; a message is closed and named here, so that the parts after this one can go on.
+            told(pa); told(pb)
             for k in range(3):
                 w = heard(pa, "welcome")
                 for i in range(1, 9):
@@ -521,7 +538,29 @@ def main():
                     for p, col, who in ((pa, "P", "a"), (pb, "Q", "b")):
                         c = f"{col}{k * 8 + i}"; type_in(p, c, f"{who}{k}x{i}"); want[c] = f"{who}{k}x{i}"
                 if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
+                said = told(pa) + told(pb)
+                check(not said, f"{b} 7: no message after coming back, time {k + 1}", said)
             same("7 cut while typing")
+            want.clear(); want.update(in_file(own, s.base, fid))  # already judged
+
+            # 7b. Ada is typing below everything in her column while the connection is away. Ben fills a cell one row higher: hers goes in,
+            # nothing is said. Then he puts a row in above: another row may be at her place now, so what she typed is named and entered nowhere.
+            def away_while_typing(cell, text, ben):
+                quiet(pa); w = heard(pa, "welcome"); at(pa, cell); pa.bring_to_front(); pa.keyboard.type(text); drawn(pa)
+                pa.evaluate("window.__down = true; window.__live.close()"); time.sleep(1); ben(); quiet(pb)
+                if heard(pa, "welcome") > w: invalid("Ada was not away")
+                pa.evaluate("window.__down = false")
+                if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
+                time.sleep(1); shot(pa, "7b-back"); key(pa, "Enter"); time.sleep(1)
+                on = state(pa).get("selection"); return on, told(pa)
+            on, said = away_while_typing("P31", "p31", lambda: type_in(pb, "Q30", "q30")); want.update(P31="p31", Q30="q30")
+            check(not said, f"{b} 7b: Ben typed a row higher: no message", said); check(on == "P32", f"{b} 7b: and Enter went on", on)
+            same("7b the cell that was open is in the file")
+            want.clear(); want.update(in_file(own, s.base, fid))  # already judged
+            on, said = away_while_typing("P36", "not in", lambda: run(pb, "home.insertRows", rows="34:34"))
+            check([t for t, *_ in said] == ["Check where you are", "Not entered"] and "P36" in (said[1][1] or "") and said[1][2].endswith("\n\nnot in"),
+                  f"{b} 7b: a row put in above: she is told to look, and what was typed is named", (on, said))
+            same("7b a row put in above")
 
             # 8. Cut while something of Ada's is on its way. `before`: the server never got it; `after`: it did, she did not
             # hear so. A row put in and Ben's own value on top of hers show whether anything ran twice.
