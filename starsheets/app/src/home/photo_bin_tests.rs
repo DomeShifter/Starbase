@@ -235,21 +235,28 @@ fn kittest_card586_a_lost_question_changes_nothing_and_can_be_asked_again() {
 }
 
 /// The answer to the yes is lost: whether the job ran or not, it is never sent a second time, and the page shows what is there.
+fn lost_start(ran: bool) {
+    let mut t = page(&["a", "b"], &["a", "b"]);
+    *t.w.lose.borrow_mut() = Some(("bin".into(), ran));
+    t.bin_all();
+    t.w.ended.set(true);
+    t.hit(YES);
+    t.d.idle("after the lost answer");
+    t.d.frames(8);
+    assert_eq!(t.jobs().len(), usize::from(ran));
+    assert_eq!(t.s.sent(Method::Post, "api/files/batch").len(), 2, "the question and the one start");
+    assert_eq!(t.listed().len(), if ran { 0 } else { 2 });
+    assert!(t.d.home().error.is_some());
+}
+
 #[test]
-fn kittest_card586_a_lost_start_is_never_sent_twice() {
-    for ran in [true, false] {
-        let mut t = page(&["a", "b"], &["a", "b"]);
-        *t.w.lose.borrow_mut() = Some(("bin".into(), ran));
-        t.bin_all();
-        t.hit(YES);
-        t.w.ended.set(true);
-        t.d.idle("after the lost answer");
-        t.d.frames(8);
-        assert_eq!(t.jobs().len(), usize::from(ran));
-        assert_eq!(t.s.sent(Method::Post, "api/files/batch").len(), 2, "the question and the one start");
-        assert_eq!(t.listed().len(), if ran { 0 } else { 2 });
-        assert!(t.d.home().error.is_some());
-    }
+fn kittest_card586_a_lost_start_that_ran_is_never_sent_twice() {
+    lost_start(true);
+}
+
+#[test]
+fn kittest_card586_a_lost_start_that_never_came_is_not_sent_again() {
+    lost_start(false);
 }
 
 /// In the viewer: the picture stays until the yes; the bin is there only for what I may change.
