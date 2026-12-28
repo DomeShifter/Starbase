@@ -2470,6 +2470,10 @@ impl Home {
         if !self.notes_hold_address() {
             self.follow_address(ctx);
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(notes) = self.notes.as_mut().filter(|_| kanban::tab_hidden()) {
+            notes.unseen_step(ctx);
+        }
         self.ask_text_matches(ctx);
         self.lazy_tick(ctx);
         self.folder_watch_tick(ctx);

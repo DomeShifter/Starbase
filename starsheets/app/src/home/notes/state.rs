@@ -247,6 +247,15 @@ pub(super) struct Editor {
     /// The note as it was when opened: what is typed here is measured against it (card 545). It moves on to somebody
     /// else's version only when everything typed here is in the notebook ([`Self::lay_over`], card 700).
     pub was: Content,
+    /// The words Delete or an emptied note takes to the Bin: as the note was opened, or as it was when somebody else's
+    /// words last came in.
+    opened: Content,
+    /// Written into the notebook since it was opened, before Done.
+    written: bool,
+    /// When that is next, for what was typed last (`seen`); in a large notebook not before `not_before` (seconds).
+    timer: starbase_savestate::SaveTimer,
+    seen: Content,
+    not_before: f64,
 }
 
 impl Editor {
@@ -269,11 +278,63 @@ impl Editor {
             created: Vec::new(),
             archived: note.state == State::Archived,
             was: content(note),
+            opened: content(note),
+            written: false,
+            timer: Default::default(),
+            seen: content(note),
+            not_before: 0.0,
         }
     }
 
     fn content(&self) -> Content {
-        (self.title.clone(), self.text.clone(), self.items.clone(), self.colour.clone(), self.labels.clone(), self.pinned)
+        content_of(&self.title, &self.text, &self.items, &self.colour, &self.labels, self.pinned)
+    }
+
+    /// When what was typed goes into the notebook (seconds).
+    pub(super) fn writes_at(&self) -> Option<f64> {
+        self.timer.due_at().map(|at| at.max(self.not_before))
+    }
+
+    /// Most of the words the note was opened with are gone: perhaps a slip (everything selected, one letter typed). Counted
+    /// in threes of letters, so that moved rows and mended words stay.
+    fn slipped(&self) -> bool {
+        let threes = |c: &Content| {
+            let all: Vec<&str> =
+                [c.0.as_str(), c.1.as_str()].into_iter().chain(c.2.iter().map(|i| i.1.as_str())).flat_map(str::split_whitespace).collect();
+            let letters: Vec<char> = all.join(" ").chars().collect();
+            let mut count = std::collections::HashMap::<[char; 3], usize>::new();
+            for w in letters.windows(3) {
+                *count.entry([w[0], w[1], w[2]]).or_default() += 1;
+            }
+            count
+        };
+        let (was, now) = (threes(&self.opened), threes(&self.content()));
+        let still: usize = was.iter().map(|(w, n)| *n.min(now.get(w).unwrap_or(&0))).sum();
+        still * 2 < was.values().sum()
+    }
+
+    /// The words in the "List item" field become a row, if the note has room for them.
+    fn enter_row(&mut self) {
+        if self.list && self.items.len() < book::MAX_ITEMS && self.new_item.trim().chars().count() <= book::MAX_ITEM {
+            super::wall::keep_new_item(self);
+        }
+    }
+
+    /// The note is gone (another tab, another person): what is typed here goes on as a new one. False: no room.
+    pub(super) fn goes_on_new(&mut self, book: &mut Notebook) -> bool {
+        let (id, now, items) = (new_id(), now(), self.rows());
+        let added = if items.is_empty() { book.add(&id, &self.title, &self.text, &now) } else { book.add_list(&id, &self.title, &items, &now) };
+        if added {
+            self.id = id;
+            self.was_added(book);
+        }
+        added
+    }
+
+    /// Emptied, bit by bit perhaps: the note goes to the Bin with the words it was opened with. True if that changed `book`.
+    pub(super) fn put_back(&self, book: &mut Notebook) -> bool {
+        let (title, text, items, ..) = &self.opened;
+        if items.is_empty() { book.edit(&self.id, title, text, &now()) } else { book.edit_list(&self.id, title, items, &now()) }
     }
 
     /// Something typed here that `book` does not hold: compared with how the note was when it was typed.
@@ -281,17 +342,20 @@ impl Editor {
         let words = |s: &str| !s.trim().is_empty();
         let now = self.content();
         let kept = book.and_then(|b| b.get(&self.id)).filter(|n| n.state != State::Binned).map(content);
-        (now != self.was && kept != Some(now)) || words(&self.new_item) || words(&self.new_label)
+        // Written at a pause, and then somebody deleted the note.
+        let lost = self.written && book.is_some() && kept.is_none();
+        lost || (now != self.was && kept != Some(now)) || words(&self.new_item) || words(&self.new_label)
     }
 
     /// The title, the text or the rows are other than they were.
     fn wrote(&self) -> bool {
-        (&self.title, &self.text, &self.items) != (&self.was.0, &self.was.1, &self.was.2)
+        let now = self.content();
+        (&now.0, &now.1, &now.2) != (&self.was.0, &self.was.1, &self.was.2)
     }
 
     /// The words of the note are others in `book` than those that were changed here.
     pub(super) fn moved_on(&self, book: &Notebook) -> bool {
-        book.get(&self.id).is_some_and(|n| words(n) != (self.was.0.as_str(), self.was.1.as_str(), self.was.2.as_slice()))
+        book.get(&self.id).map(content).is_some_and(|n| (&n.0, &n.1, &n.2) != (&self.was.0, &self.was.1, &self.was.2))
     }
 
     /// What stands here is not for the notebook yet: a row not entered, all its words taken out (perhaps to write it
@@ -345,7 +409,19 @@ impl Editor {
             theirs.state = State::Active; // its restore is on its way
         }
         let mut was = theirs.clone();
-        (was.title, was.text, was.items, was.colour, was.labels, was.pinned) = self.was.clone();
+        let as_kept = content(&was);
+        let before = self.was.clone();
+        // A space at the end is no other title or text.
+        if as_kept.0 != before.0 {
+            was.title = before.0;
+        }
+        if as_kept.1 != before.1 {
+            was.text = before.1;
+        }
+        if as_kept.2 != before.2 {
+            was.items = before.2;
+        }
+        (was.colour, was.labels, was.pinned) = (before.3, before.4, before.5);
         let was = alone(was);
         let mut mine = was.clone();
         if self.wrote() {
@@ -399,8 +475,9 @@ impl Editor {
     /// Shows `note`, which has everything typed here: what is the same stays as it is on screen (a space at the end, the
     /// row with the cursor). True if words on screen were replaced.
     fn shows(&mut self, note: &Note, listed: &[String]) -> bool {
-        self.id.clone_from(&note.id);
         let mut replaced = false;
+        let moves = self.id != note.id;
+        self.id.clone_from(&note.id);
         if self.title.trim() != note.title.trim() {
             self.retitle(&note.title);
             self.fields.0 += 1;
@@ -439,6 +516,9 @@ impl Editor {
         self.created.retain(|l| !listed.contains(l));
         self.archived = note.state == State::Archived;
         self.was = content(note);
+        if replaced || moves {
+            self.opened = content(note);
+        }
         replaced
     }
 }
@@ -615,11 +695,17 @@ pub(in crate::home) struct Notes {
     pub(super) address_back: bool,
 }
 
-/// What a note says (title, text, rows, colour, labels, pinned): what typing can change.
+/// What a note says (title, text, rows, colour, labels, pinned): what typing can change. Without the spaces and empty rows
+/// that the notebook doesn't keep.
 pub(super) type Content = (String, String, Vec<Item>, Option<String>, Vec<String>, bool);
 
 fn content(n: &Note) -> Content {
-    (n.title.clone(), n.text.clone(), n.items.clone(), n.colour.clone(), n.labels.clone(), n.pinned)
+    content_of(&n.title, &n.text, &n.items, &n.colour, &n.labels, n.pinned)
+}
+
+fn content_of(title: &str, text: &str, items: &[Item], colour: &Option<String>, labels: &[String], pinned: bool) -> Content {
+    let items = items.iter().filter(|i| !i.1.trim().is_empty()).map(|i| (i.0, i.1.trim().to_string())).collect();
+    (title.trim().into(), text.trim_end().into(), items, colour.clone(), labels.to_vec(), pinned)
 }
 
 /// One note's Bin op for `api/notes/<notebook>/items/<note>/<what>` (card 148 step 2d).
@@ -1057,6 +1143,20 @@ pub(super) fn time_for(bytes: usize, tries: usize) -> i32 {
 /// The most that is remembered in `Notes::known`, in bytes.
 const KNOWN_MAX: usize = 75 << 20;
 
+/// A notebook of more bytes than this isn't sent for each pause in the typing, but after this many seconds.
+const LARGE: usize = 1 << 20;
+const LARGE_SECS: f64 = 30.0;
+
+/// Whether somebody looks at the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Eyes {
+    Here,
+    /// Another window has the keyboard.
+    Away,
+    /// Another tab is shown, or the window is minimised.
+    Hidden,
+}
+
 /// How the open note is closed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Closing {
@@ -1126,10 +1226,24 @@ impl Notes {
         self.sent = Some(bytes.clone());
         // Bounded: a long time offline with a large notebook must not fill the memory.
         let this = (bytes.clone(), self.settled.len());
+        if self.known.last() != Some(&this) {
+            self.slim_last();
+        }
         if self.known.last() != Some(&this) && self.known.iter().map(|k| k.0.len()).sum::<usize>() < KNOWN_MAX {
             self.known.push(this);
         }
         Some(bytes)
+    }
+
+    /// Of a save nobody answered, only the notes it changed are remembered: typing without the server tries many times.
+    fn slim_last(&mut self) {
+        let [first, .., last] = self.known.as_mut_slice() else { return };
+        let (Ok(first), Ok(mut book)) = (Notebook::parse(&first.0), Notebook::parse(&last.0)) else { return };
+        let had: std::collections::HashMap<&str, &Note> = first.notes.iter().map(|n| (n.id.as_str(), n)).collect();
+        book.notes.retain(|n| had.get(n.id.as_str()) != Some(&n));
+        if let Some(bytes) = book.to_bytes() {
+            last.0 = bytes;
+        }
     }
 
     /// The server's notebook is `version` now, and holds `bytes`.
@@ -1195,8 +1309,13 @@ impl Notes {
         } else {
             self.waits_since = None;
         }
-        let asks = self.confirm.is_some() || egui::Popup::is_any_open(ctx) || self.editor.as_ref().is_some_and(|e| e.drag.is_some());
-        down || asks || self.composing || ((moves || types) && now - since < 5.0)
+        down || self.asks(ctx) || self.composing || ((moves || types) && now - since < 5.0)
+    }
+
+    /// A question or a menu is open, or a row is being dragged.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    fn asks(&self, ctx: &egui::Context) -> bool {
+        self.confirm.is_some() || egui::Popup::is_any_open(ctx) || self.editor.as_ref().is_some_and(|e| e.drag.is_some())
     }
 
     /// Puts the server's notebook together with this page's, once nobody is in the middle of something.
@@ -1226,11 +1345,11 @@ impl Notes {
         let mut mine = book.clone();
         // The open note: what is typed there goes along, all of it or nothing. If nothing, its `was` stays, and Done meets
         // their version.
-        let (mut all_in, mut copies) = (true, vec![]);
+        let (mut all_in, mut wrote, mut copies) = (true, false, vec![]);
         if let Some(e) = self.editor.as_ref().filter(|e| self.writable && (e.content() != e.was || e.halfway())) {
             let here = mine.get(&e.id).is_some_and(|n| n.state != State::Binned);
             let laid = if here && !e.halfway() { e.lay_over(&mut mine) } else { None };
-            all_in = laid.is_some();
+            (all_in, wrote) = (laid.is_some(), laid.is_some());
             copies.extend(laid.and_then(|l| l.copy));
         }
         let Ok(merged) = merge(&known, &mine, &theirs, &self.ops, new_id) else { return false };
@@ -1253,6 +1372,7 @@ impl Notes {
         }
         copies.extend(merged.copies);
         if let Some(e) = &mut self.editor {
+            e.written |= wrote;
             let mut id = &e.id;
             for c in copies.iter().filter(|c| c.note != c.copy) {
                 if c.note == *id {
@@ -1617,6 +1737,74 @@ impl Notes {
             self.again_at = Some(now + wait);
         }
         !self.pending && !self.op_out && self.again_at.take_if(|at| *at <= now).is_some()
+    }
+
+    /// Puts what is typed in the open note into the notebook, so that a page that ends loses the last seconds at most: at a
+    /// pause, after ten seconds of typing, and at once when nobody looks. The note stays open as it is; what can't go or
+    /// looks like a slip waits for Done (`now`: seconds).
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(super) fn write_open(&mut self, now: f64, eyes: Eyes) {
+        let can = self.can_edit() && self.arrived.is_none() && !self.opens_another();
+        let Some(e) = &mut self.editor else { return };
+        // While a delete or an Undo of this note is on its way, its answer says where the words go.
+        let can = can && !self.ops.iter().any(|o| o.note == e.id);
+        if can && eyes == Eyes::Hidden {
+            e.enter_row();
+        }
+        let typed = e.content();
+        if typed != e.seen {
+            e.seen = typed;
+            e.timer.touch(now);
+        }
+        let due = eyes != Eyes::Here || (!self.composing && e.writes_at().is_some_and(|at| at <= now));
+        if !can || !due || !e.timer.waiting() {
+            return;
+        }
+        e.timer.clear();
+        if e.seen == e.was || e.emptied() || !e.fits() || e.slipped() {
+            return;
+        }
+        let Some(book) = &mut self.book else { return };
+        let gone = book.get(&e.id).is_none_or(|n| n.state == State::Binned);
+        if gone && !e.goes_on_new(book) {
+            return;
+        }
+        let Some(laid) = e.lay_over(book) else { return };
+        if let Some(copy) = laid.copy.as_ref().and_then(|c| book.get(&c.copy)) {
+            e.shows(copy, &book.labels);
+        } else {
+            // What stands on screen, not what is in the notebook: somebody else's title may be there, not shown here yet.
+            e.was = e.content();
+        }
+        e.seen = e.content();
+        e.created.clear();
+        e.written = true;
+        // The whole notebook is sent each time.
+        let large = self.known.first().is_some_and(|k| k.0.len() > LARGE);
+        e.not_before = if large { now + LARGE_SECS } else { now };
+        self.dirty |= laid.changed || gone;
+        if gone {
+            self.said = Some(TYPED_IS_NEW.into());
+        }
+        if let Some(copied) = laid.copy {
+            self.tell_later(copied);
+        }
+    }
+
+    /// One step of a page nobody sees, where no frame is drawn: takes the answers, and says what to send. The pointer and
+    /// the keys stand still as they were at the last frame, so they don't hold anything back. `now` is a clock that goes on.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(super) fn unseen(
+        &mut self,
+        ctx: &egui::Context,
+        answers: Vec<(String, Response)>,
+        now: f64,
+    ) -> (Option<ItemOp>, Option<Vec<u8>>, Option<String>) {
+        self.busy = self.composing || self.asks(ctx);
+        let opened = self.take_answers(answers);
+        self.write_open(now, Eyes::Hidden);
+        let (op, save) = self.sends_now(now);
+        (op, save, opened)
     }
 
     /// What to send this frame (`now`: seconds): a Bin op, or a save of these bytes (then on its way: `pending`).
