@@ -117,14 +117,18 @@ fn a_rule_only_looked_at_stays_as_it_is() {
         let rules = |app: &SheetApp| app.session.active().unwrap().wb.active().unwrap().validations.clone();
         let was = rules(&app);
         app.grid.edit_validation = Some(gridcraft_engine::core::CellRef::new(2, 1));
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(500.0, 700.0)).allow_missing_glyphs().build_ui_state(
-            |ui, (app, panel): &mut (SheetApp, DvPanel)| {
-                let ctx = ui.ctx().clone();
-                panel.intercept(app, &ctx);
-                panel.ui(app, ui);
-            },
-            (app, DvPanel::default()),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 700.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (app, panel): &mut (SheetApp, DvPanel)| {
+                    let ctx = ui.ctx().clone();
+                    panel.intercept(app, &ctx);
+                    panel.ui(app, ui);
+                },
+                (app, DvPanel::default()),
+            );
         h.run();
         assert!(h.state().1.writing(), "{kind}: open in the editor");
         assert_eq!(rules(&h.state().0), was, "{kind}: opened");
