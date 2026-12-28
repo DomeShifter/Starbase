@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io;
 
 use crate::store::Store;
-use crate::{Shared, auth, blocking, drives, error, kept_by_name, log, mounts, notes, publiclink, send_json, spaces};
+use crate::{App, Shared, auth, blocking, drives, error, kept_by_name, log, mounts, notes, photolink, publiclink, send_json, spaces};
 
 /// What the owner decided about it.
 pub(crate) struct Ask<'a> {
@@ -27,6 +27,8 @@ pub(crate) type Refused = (u16, String);
 pub(crate) const NOT_OWNER: &str = "Only the owner can do that.";
 pub(crate) const SOMEBODY_ELSE: &str = "Somebody else has this username now.";
 pub(crate) const CANT: &str = "That person can't be removed.";
+pub(crate) const BUSY: &str = "Something is being copied or moved from or to their folder. Wait until that is done, then try again.";
+const NO_FOLDER: &str = "There is no such folder without an account.";
 const OWN: &str = "You can't remove your own account.";
 const MOUNTED: &str = "Detach and remove the account mount directory before removing this account.";
 
@@ -37,15 +39,36 @@ fn mounted(store: &Store, username: &str) -> bool {
         && store.full(&mounts::account_mount_dir(username)).symlink_metadata().is_ok()
 }
 
-/// `GET /api/users/removal?username=`: what removing them would do. Changes nothing.
+/// The names of people who have no account any more but still have a folder, or something else that
+/// is kept by name, for an owner to put away.
+fn waiting(app: &App) -> io::Result<Vec<String>> {
+    if !app.store.spaces {
+        return Ok(Vec::new());
+    }
+    let mut names = spaces::without_account(&app.store, &photolink::own_folders(&app.store))?;
+    names.extend(spaces::unfinished_names(&app.store)?);
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// `GET /api/users/removal?username=`: what removing them would do. Without a name: the folders
+/// that wait to be put away. Changes nothing.
 pub(crate) async fn preview(app: &Shared, me: Option<auth::User>, q: &HashMap<String, String>) -> Response<Body> {
     let Some(me) = me.filter(|u| u.owner) else { return error(403, NOT_OWNER) };
-    let who = q.get("username").cloned().unwrap_or_default();
-    match blocking(app, move |app| look(&app.store, &who, &me.username)).await {
+    let who = q.get("username").cloned();
+    let look = move |app: &App| match &who {
+        Some(who) => look(&app.store, who, &me.username),
+        None => waiting(app).map(|names| Some(json!({ "folders": names }))),
+    };
+    match blocking(app, look).await {
         Some(Ok(Some(v))) => send_json(&v, 200),
         Some(Ok(None)) => error(404, "There is no account with that username."),
         Some(Err(e)) => {
             eprintln!("what a removal would do can't be told: {e}");
+            if e.kind() == io::ErrorKind::InvalidData {
+                return error(503, &format!("{e} Nothing was changed."));
+            }
             error(503, "What they have can't be read just now, so nothing can be said about it. Nothing was changed. Try again.")
         }
         None => error(500, "server error"),
@@ -72,13 +95,15 @@ fn look(store: &Store, username: &str, by: &str) -> io::Result<Option<Value>> {
         v["why"] = json!(why);
         return Ok(Some(v));
     }
-    let (ends, left) = drives::without(store, username)?;
+    let (ends, left, unread) = drives::without(store, username)?;
     v["notebooks"] = json!(notes::count(store, username)?);
     // Shared drives aren't theirs: a link they made there stays and isn't counted (nothing says who made it).
     let (links, in_bin) = publiclink::count_of(store, &publiclink::ids_of_person(store, username)?)?;
     v["links"] = json!(links);
     v["links_in_bin"] = json!(in_bin);
     v["drives"] = json!(ends);
+    // Their folders: nothing is known about these, and the removal goes on without them.
+    v["drives_unread"] = json!(unread);
     // Drives with nobody left go to the first owner, whoever removes the account (drives.rs).
     let first = all.iter().map(auth::to_user).find(|u| u.owner);
     v["drives_left"] = json!({ "names": left, "to": first.as_ref().map(|u| &u.username), "to_name": first.as_ref().map(|u| &u.name) });
@@ -111,6 +136,48 @@ pub(crate) async fn remove(app: &Shared, me: &auth::User, q: &HashMap<String, St
         Ok(json!({ "ok": true, "folder": folder }))
     })
     .await;
+    answer(done)
+}
+
+/// `POST /api/users/removal?folder=`: a folder that waits ([`waiting`]) goes to the owner who asks, as
+/// the rest of a removal does it. It never touches an account, and can always be asked again. What
+/// can't leave its Bin goes along in the folder (`stayed`); `bin_to` = whose Bins got the rest.
+pub(crate) async fn put_away(app: &Shared, me: Option<auth::User>, q: &HashMap<String, String>) -> Response<Body> {
+    let Some(me) = me.filter(|u| u.owner) else { return error(403, NOT_OWNER) };
+    let name = q.get("folder").cloned().unwrap_or_default();
+    let done = blocking(app, move |app| {
+        let (store, no) = (&app.store, |e: io::Error| (400, e.to_string()));
+        if !auth::users(store).iter().any(|u| u.owner && u.username == me.username) {
+            return Err((403, NOT_OWNER.to_string()));
+        }
+        if !waiting(app).map_err(no)?.contains(&name) {
+            return Err((404, NO_FOLDER.to_string()));
+        }
+        if mounted(store, &name) {
+            return Err((400, MOUNTED.to_string()));
+        }
+        kept_by_name::whole(store, "transfers.json").map_err(no)?;
+        if store.transfers_touch(&name) {
+            return Err((409, BUSY.to_string()));
+        }
+        let away =
+            spaces::retire_to(store, &name, &me.username, true).map_err(|e| no(io::Error::other(format!("Not everything is put away yet. {e}"))))?;
+        log::note(store, &format!("the folder {name:?} had no account; it is now {:?}, with {:?} still in its Bin", away.folder, away.stayed));
+        let mut told = json!({ "ok": true, "folder": away.folder, "bin_to": away.bins, "stayed": away.stayed });
+        if let Some(folder) = away.folder.filter(|_| !away.stayed.is_empty()) {
+            let names: Vec<&str> = away.stayed.iter().filter_map(|path| path.rsplit('/').next()).collect();
+            told["message"] = json!(format!(
+                "These couldn't be moved out of their Bin and stay deleted: {}. They are in the hidden folder .bin in \u{201c}{folder}\u{201d}.",
+                names.join(", ")
+            ));
+        }
+        Ok(told)
+    })
+    .await;
+    answer(done)
+}
+
+fn answer(done: Option<Result<Value, Refused>>) -> Response<Body> {
     match done {
         Some(Ok(v)) => send_json(&v, 200),
         Some(Err((status, why))) => error(status, &why),

@@ -285,7 +285,7 @@ pub static ROUTES: &[Route] = &[
     row(&["GET", "POST"], &[Lit("me"), Lit("settings")], People, Before, Small),
     row(POST, &[Lit("me"), Lit("appearance")], People, Before, Small),
     row(GET, &[Lit("users")], People, Before, Small),
-    row(GET, &[Lit("users"), Lit("removal")], People, Before, Small),
+    row(&["GET", "POST"], &[Lit("users"), Lit("removal")], People, Before, Small),
     row(&["DELETE"], &[Lit("users"), Lit("sso")], People, Before, Small),
     row(&["POST", "DELETE"], &[Lit("users")], People, Before, Small),
     row(POST, &[Lit("users"), Lit("password")], People, Before, Small),

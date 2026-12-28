@@ -81,6 +81,7 @@ pub(crate) fn retire_name(store: &Store, username: &str, owner: &str) -> io::Res
         return Ok(());
     }
     let mut all = retired(store).ok_or_else(|| io::Error::other("retired.json can't be read"))?;
+    let (.., unread) = without(store, username)?;
     // Never earlier than a time already there (a clock that went back must not shorten it).
     let at = now_ms().max(all.get(username).copied().unwrap_or(0));
     // Q1: the drives this removal leaves with nobody in them fall to the server owner, who is told.
@@ -93,6 +94,13 @@ pub(crate) fn retire_name(store: &Store, username: &str, owner: &str) -> io::Res
         if members(&rec, &before, "").iter().any(|(u, _, _)| u == username) {
             crate::drive_activity::note_at(store, &id, at, json!({ "by": username, "kind": "left", "reason": "account" }));
         }
+    }
+    for folder in unread {
+        crate::log::note(
+            store,
+            &format!("removing account {username:?}: the shared drive in the folder {folder} can't be read, so nothing is known about its members"),
+        );
+        crate::drive_activity::note_at(store, &folder[1..], at, json!({ "by": username, "kind": "left", "reason": "account" }));
     }
     if owner.is_empty() || owner == username {
         return Ok(());
@@ -123,20 +131,23 @@ pub(crate) fn retire_name(store: &Store, username: &str, owner: &str) -> io::Res
 
 /// For the question before an account is removed (card 694): how many drives they are in, and the
 /// names of those that would be left with nobody ([`retire_name`] gives them to the first owner).
-/// Changes nothing; what can't be read is an error, never "none".
-pub(crate) fn without(store: &Store, username: &str) -> io::Result<(usize, Vec<String>)> {
+/// Changes nothing. Last the folders of the drives whose record can't be read: one of those stops
+/// nobody's removal, it is named.
+pub(crate) fn without(store: &Store, username: &str) -> io::Result<(usize, Vec<String>, Vec<String>)> {
     let before = retired(store).ok_or_else(|| io::Error::other("retired.json can't be read"))?;
     let mut after = before.clone();
     after.insert(username.to_string(), i64::MAX);
-    let (mut ends, mut left) = (0, Vec::new());
+    let (mut ends, mut left, mut unread) = (0, Vec::new(), Vec::new());
     for e in fs::read_dir(&store.root)? {
         let name = e?.file_name();
         let Some(id) = name.to_str().and_then(|n| n.strip_prefix('+')) else { continue };
-        let Some(rec) = try_load(store, id)? else {
-            if damaged(store, id) {
-                return Err(io::Error::other("a drive's record is damaged"));
+        let rec = match try_load(store, id) {
+            Ok(Some(rec)) => rec,
+            Ok(None) if !damaged(store, id) => continue,
+            _ => {
+                unread.push(format!("+{id}"));
+                continue;
             }
-            continue;
         };
         if members(&rec, &before, "").iter().any(|(u, _, _)| u == username) {
             ends += 1;
@@ -146,7 +157,8 @@ pub(crate) fn without(store: &Store, username: &str) -> io::Result<(usize, Vec<S
         }
     }
     left.sort();
-    Ok((ends, left))
+    unread.sort();
+    Ok((ends, left, unread))
 }
 
 /// The server owner's notes "this drive is yours now" (Q1) and "you were added" notes (slice 7,

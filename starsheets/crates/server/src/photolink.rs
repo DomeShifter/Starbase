@@ -28,6 +28,13 @@ pub(crate) fn picture_came(store: &Store, path: &str) {
     photos::picture_came(store, path);
 }
 
+/// The folders of the server's own that may be kept in the data folder: nobody's files.
+pub(crate) fn own_folders(store: &Store) -> Vec<PathBuf> {
+    let set = ["STARBASE_PHOTOS_CACHE", "STARBASE_ML_MODELS", "STARBASE_MAP_DIR", "STARBASE_MAP_TILES_CACHE", "STARBASE_LINK_PREVIEW_CACHE"];
+    let set = set.into_iter().filter_map(crate::setting).filter(|v| !v.trim().is_empty()).map(PathBuf::from);
+    set.chain([photos::cache_root(store)]).collect()
+}
+
 /// Pictures are about to go to `folder` in My files: under "all of My files" (card 170) Photos is
 /// switched on for it, as opening it would, so that they show in the Library straight away (card 181 V1).
 pub(crate) fn pictures_go_to(store: &Store, user: &crate::auth::User, folder: &str) {

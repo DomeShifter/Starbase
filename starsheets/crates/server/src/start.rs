@@ -176,13 +176,6 @@ pub(crate) fn photos_decisions() -> ! {
     }
 }
 
-/// The folders of the server's own that may be kept in the data folder: nobody's files.
-fn own_folders(store: &Store) -> Vec<PathBuf> {
-    let set = ["STARBASE_PHOTOS_CACHE", "STARBASE_ML_MODELS", "STARBASE_MAP_DIR", "STARBASE_MAP_TILES_CACHE", "STARBASE_LINK_PREVIEW_CACHE"];
-    let set = set.into_iter().filter_map(setting).filter(|v| !v.trim().is_empty()).map(PathBuf::from);
-    set.chain([photos::cache_root(store)]).collect()
-}
-
 const HELP: &str = "usage: starsheets-server [command]
 
 without a command      starts the server
@@ -232,6 +225,38 @@ pub(crate) fn way_in() -> ! {
     std::process::exit(0)
 }
 
+/// What a stop cut off is finished, before anything walks the folders. Call under the store lock.
+pub(crate) fn finish_stopped(store: &Store) {
+    // Card 702: files hidden by an earlier version that stopped half way come back first.
+    for line in spaces::put_back(store) {
+        println!("{line}");
+    }
+    // Card 276: id-list lines a crash left in a journal go into the file before anything reads it.
+    match store.fold_journals() {
+        Ok(0) => {}
+        Ok(n) => println!("Folded {n} journal(s) into their files."),
+        Err(e) => eprintln!("Could not fold the journals: {e}"),
+    }
+    // Card 694: before anything walks, or the files would get new ids.
+    spaces::finish_removals(store);
+    // Card 277: empty name placeholders a stop left (journaled, still untouched) go first.
+    match store.sweep_claims() {
+        0 => {}
+        n => println!("Removed {n} empty placeholder(s) a stop left behind."),
+    }
+    // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
+    store.recover_transfers();
+    // Card 303 S3: a shared drive delete a stop cut short is finished.
+    drives::finish_deletes(store);
+    // Many-file jobs (card 189) carry on from the chunk a restart cut off.
+    store.recover_batches();
+    // Uploads in pieces nobody carried on for a day (card 193).
+    let n = store.sweep_upload_records();
+    if n > 0 {
+        println!("Removed {n} unfinished upload(s) left for over a day.");
+    }
+}
+
 #[tokio::main]
 pub(crate) async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
@@ -255,34 +280,9 @@ pub(crate) async fn serve() {
         std::process::exit(1)
     });
     let store = Store { root, keep: env("KEEP", "100").parse().unwrap_or(100), spaces: auth };
-    // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
     {
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // Card 702: files hidden by an earlier version that stopped half way come back first.
-        for line in spaces::put_back(&store) {
-            println!("{line}");
-        }
-        // Card 276: id-list lines a crash left in a journal go into the file before anything reads it.
-        match store.fold_journals() {
-            Ok(0) => {}
-            Ok(n) => println!("Folded {n} journal(s) into their files."),
-            Err(e) => eprintln!("Could not fold the journals: {e}"),
-        }
-        // Card 277: empty name placeholders a stop left (journaled, still untouched) go first.
-        match store.sweep_claims() {
-            0 => {}
-            n => println!("Removed {n} empty placeholder(s) a stop left behind."),
-        }
-        store.recover_transfers();
-        // Card 303 S3: a shared drive delete a stop cut short is finished.
-        drives::finish_deletes(&store);
-        // Many-file jobs (card 189) carry on from the chunk a restart cut off.
-        store.recover_batches();
-        // Uploads in pieces nobody carried on for a day (card 193).
-        let n = store.sweep_upload_records();
-        if n > 0 {
-            println!("Removed {n} unfinished upload(s) left for over a day.");
-        }
+        finish_stopped(&store);
     }
     let port: u16 = env("PORT", "8080").parse().unwrap_or(8080);
     if let Some(why) = auth::given_setup_code().and_then(|c| auth::weak_setup_code(&c)) {
@@ -375,7 +375,8 @@ pub(crate) async fn serve() {
         // Card 702: said in the log only; a slow or silent disk holds up nothing.
         let app = app.clone();
         std::thread::spawn(move || {
-            for line in start_check::people(&app.store).into_iter().chain(spaces::left_behind(&app.store, &own_folders(&app.store))) {
+            for line in start_check::people(&app.store).into_iter().chain(spaces::left_behind(&app.store, &crate::photolink::own_folders(&app.store)))
+            {
                 println!("{line}");
             }
         });

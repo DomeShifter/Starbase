@@ -450,6 +450,24 @@ pub(crate) fn left_behind(store: &Store, known: &[PathBuf]) -> Vec<String> {
     said
 }
 
+/// Card 694: the folders at the top that were somebody's (the server's lists know what is in them)
+/// and have no account now, for an owner to put away. Not a disk or folder from outside, nor one of the
+/// server's own (`known`).
+pub(crate) fn without_account(store: &Store, known: &[PathBuf]) -> io::Result<Vec<String>> {
+    let whole = |name: &str| crate::kept_by_name::whole(store, name);
+    let accounts = crate::auth::accounts(&whole("users.json")?);
+    let (index, folders, bins) = (whole("index.json")?, whole("folders.json")?, whole("bin.json")?);
+    let paths = index.values().chain(folders.values()).filter_map(Value::as_str).chain(bins.keys().map(String::as_str));
+    let mut names: BTreeSet<&str> = paths.filter(|p| p.contains('/')).map(crate::store::space_of).collect();
+    let mounts = crate::mounts::below(&store.root);
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    names.retain(|n| {
+        let outside = mounts.iter().any(|m| crate::mounts::within(m, n)) || known.iter().any(|k| real(k).starts_with(real(&store.full(n))));
+        !n.starts_with('+') && !system(n) && !outside && store.plain_space(n) && !accounts.iter().any(|u| u.get("username") == Some(&json!(n)))
+    });
+    Ok(names.into_iter().map(str::to_string).collect())
+}
+
 /// The owner's folder was there already (Docker makes it, as root, for a folder connected inside
 /// it): an owner who can't save anything there is no use.
 fn can_write(dir: &Path) -> io::Result<()> {
