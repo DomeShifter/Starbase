@@ -107,36 +107,39 @@ def run(s, app):
             if len(got) != 2: check(f"{app}: the line is there again", False, here(p)); return None
             return got
 
-        def find(p): return (lambda f: f.get("query") if app == "docs" else f.get("find"))(state(p).get("find") or {})
+        def find(p): return (lambda f: f.get("query") if app == "docs" else f.get("find"))((state(p).get("shell") or {}).get("find") or {})
 
         pb.close(); pb = openp(cb, fid2)
 
         # The x takes nothing from who is typing: in the text, and in the Find box
         b = bar(pb)
         if b:
-            types(pb, "one"); pb.mouse.click(*b["here:bar-close"]); pb.wait_for_timeout(500); pb.keyboard.type("two", delay=30)
+            types(pb, "one"); there = bool(at(pb, "here:bar")); pb.mouse.click(*b["here:bar-close"]); pb.wait_for_timeout(500); pb.keyboard.type("two", delay=30)
             pb.wait_for_timeout(500); gone = not at(pb, "here:bar")
+            if app == "slides": pb.keyboard.press("Escape"); pb.wait_for_timeout(300); pb.keyboard.press("Escape"); pb.wait_for_timeout(300)
             pb.keyboard.press("Control+f"); pb.wait_for_timeout(800); pb.keyboard.type("onetwo", delay=60); pb.wait_for_timeout(1500)
-            found = state(pb).get("find") or {}
+            found = (state(pb).get("shell") or {}).get("find") or {}
             n = found.get("count")
-            check(f"{app}: typing in the text goes on after the x", gone and find(pb) == "onetwo" and (n == 1 or str(n).endswith("of 1")), (gone, find(pb), n))
+            check(f"{app}: typing in the text goes on after the x", there and gone and find(pb) == "onetwo" and (n == 1 or str(n).endswith("of 1")), (there, gone, find(pb), n))
             shot(pb, "typed-on")
         pb.close(); pb = openp(cb, fid2); b = bar(pb)
         if b:
             pb.keyboard.press("Control+f"); pb.wait_for_timeout(800); pb.keyboard.type("ab", delay=60); pb.wait_for_timeout(300)
+            b = dict(at(pb, "here:bar"))  # (the Find strip of Slides moves the line down)
             pb.mouse.click(*b["here:bar-close"]); pb.wait_for_timeout(500); pb.keyboard.type("c", delay=60); pb.wait_for_timeout(500)
-            check(f"{app}: typing in Find goes on after the x", find(pb) == "abc" and not at(pb, "here:bar"), find(pb))
+            check(f"{app}: typing in Find goes on after the x", find(pb) == "abc" and not at(pb, "here:bar"), (find(pb), at(pb, "here:bar")))
 
         # A list of the toolbar opens over the line, and its rows get the clicks
         pb.close(); pb = openp(cb, fid2); b = bar(pb)
         if b:
-            types(pb, "font"); pb.wait_for_timeout(500)
+            # (Nothing typed: with a change of his own his page would go on as a copy, without the line.)
+            pb.mouse.click(420, 315); pb.wait_for_timeout(800)
             x, y = dict(at(pb, "toolbar:font"))["toolbar:font"][:2]; by = b["here:bar"][1]
             box = {"x": x - 40, "y": y - 10, "width": 70, "height": 20}
-            before = pb.screenshot(clip=box); pb.mouse.click(x, y); pb.wait_for_timeout(1000); shot(pb, "list-over-line")
+            before = pb.screenshot(clip=box); pb.mouse.click(x, y); pb.wait_for_timeout(1000); there = bool(at(pb, "here:bar")); shot(pb, "list-over-line")
             pb.mouse.move(x, by); pb.wait_for_timeout(300); pb.mouse.click(x, by); pb.wait_for_timeout(1000); pb.mouse.move(600, 600); pb.wait_for_timeout(800)
             after = pb.screenshot(clip=box); shot(pb, "list-chosen")
-            check(f"{app}: a list of the toolbar opens over the line", abs(x - b["here:bar"][0]) < 230 and before != after and bool(at(pb, "here:bar")), (x, by, before != after))
+            check(f"{app}: a list of the toolbar opens over the line", abs(x - b["here:bar"][0]) < 230 and there and before != after, (x, by, there, before != after))
     if "late" in sys.argv: late(); ca.close(); cb.close(); return
 
     # 0 others
