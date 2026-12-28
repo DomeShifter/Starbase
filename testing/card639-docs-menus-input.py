@@ -3,7 +3,7 @@
 rows stand in the shared order; File > Share opens Share; Rename by the menu search shows hidden menus; each row that
 opens a window opens its own, by the menu and by the search; somebody who may only view gets Share, Rename and Move to
 bin grey, and a click on them does nothing.
-Run:  card639-docs-menus-input.py [--testn N] [--browser chromium|firefox] [--pictures]
+Run:  card639-docs-menus-input.py [--testn N] [--browser chromium|firefox] [--pictures] [--others]
       Shots: shots/card639d-*.png. --pictures takes every menu and sub-menu. Exit 1 on a FAIL, 3 = can't judge."""
 import argparse, json, os, sys, time
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
@@ -179,6 +179,8 @@ def others(o, role):
             shut(s, 3)
         s.key(BARS)
         s.need(s.wait_for(lambda: compact(s), 5), "the menus are hidden")
+        x, y = s.snapshot("shell.pageRects")[0][:2]
+        s.click_xy(x + 200, y + 130)  # Firefox: after the clicks on grey rows Alt+/ opened nothing (main too)
         search(s, "rename")
         check(f"{name}: the search's Rename does nothing", not shell(s, "renaming") and compact(s), [shell(s, "renaming"), compact(s)])
         shut(s, 3)
@@ -203,8 +205,9 @@ def main():
     ap.add_argument("--testn")
     ap.add_argument("--browser")
     ap.add_argument("--pictures", action="store_true")
+    ap.add_argument("--others", action="store_true", help="only the person who may view or comment")
     o = ap.parse_args()
-    for theme in ("light", "dark"):
+    for theme in () if o.others else ("light", "dark"):
         with Session(o.browser, testn=o.testn, outdir="shots", theme=theme) as s:
             with s.setup("sign in"):
                 s.sign_in("ada", "adapassword")
