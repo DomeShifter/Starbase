@@ -423,92 +423,95 @@ fn why_it_stopped_is_read_from_the_servers_words() {
 /// lost: every copy the server knows is on one bar at most, nothing hangs, and none is started twice.
 #[test]
 fn kittest_card586_any_order_ends_with_one_bar_for_each_copy() {
-    std::panic::set_hook(Box::new(|i| { let b = std::backtrace::Backtrace::force_capture().to_string(); for l in b.lines().filter(|l| l.contains("starsheets::") || l.contains("egui::") || l.contains("app/src")).take(45) { eprintln!("panicked TMP {l}"); } eprintln!("panicked {i}") })); // TMP
-    for round in 0..24_u64 {
-        let mut seed = 586 + round;
-        let mut rnd = move |n: u64| {
-            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-            (seed >> 33) % n
-        };
-        let mut t = page(&["a", "b", "c"], World::default());
-        for p in ["api/files/batch", "api/files/batch/*"] {
-            for m in [Method::Get, Method::Post] {
-                t.s.on_fn(m, p, |_| Reply::Hold);
-            }
-        }
-        let mut log = Vec::new();
-        let mut started = 0;
-        for _ in 0..40 {
-            let step = rnd(9);
-            log.push(step);
-            eprintln!("panicked TMP round {round} {log:?}"); // TMP
-            match step {
-                0 if started < 5 && !t.d.home().copies.window_open() => {
-                    t.w.borrow_mut().there = rnd(3) as usize;
-                    started += 1;
-                    t.copy();
-                }
-                1 | 2 => {
-                    let running: Vec<String> = t.w.borrow().jobs.iter().filter(|j| j.state == "running").map(|j| j.id.clone()).collect();
-                    if !running.is_empty() {
-                        t.w.borrow_mut().finish(&running[rnd(running.len() as u64) as usize]);
-                    }
-                }
-                3 => {
-                    if let Some(c) = ["copy-bar:cancel", "copy-bar:cancel0", "copy-bar:cancel1"].iter().find(|c| t.has(c)) {
-                        t.hit(c);
-                    }
-                }
-                4 if t.has("copied-bar:choose") && !t.d.home().copies.window_open() => {
-                    t.hit("copied-bar:choose");
-                    if t.has("copy-there:again") && t.d.home().copies.window_open() {
-                        t.hit(["copy-there:again", "copy-there:skip"][rnd(2) as usize]);
-                    }
-                }
-                5 if t.has("copied-bar:close") => t.hit("copied-bar:close"),
-                // One answer of those that wait, or every other one; now and then the word is lost on its way back.
-                _ => {
-                    let (pick, lose, n) = (rnd(3), rnd(8) == 0, std::cell::Cell::new(0));
-                    let w = t.w.clone();
-                    t.s.answer_held("api/files/batch", |r| {
-                        n.set(n.get() + 1);
-                        if n.get() % 3 != pick {
-                            return Reply::Hold;
-                        }
-                        let a = w.borrow_mut().answer(r);
-                        if lose { Reply::Json(502, json!({"error": "no word"})) } else { a }
-                    });
-                    t.d.frames(1 + rnd(6) as usize);
-                }
-            }
-        }
-        // Everything is answered from now on, and the server ends its work.
-        for p in ["api/files/batch", "api/files/batch/*"] {
-            for m in [Method::Get, Method::Post] {
-                let w = t.w.clone();
-                t.s.on_fn(m, p, move |r| w.borrow_mut().answer(r));
-            }
-        }
-        let w = t.w.clone();
-        for _ in 0..3 {
-            t.s.answer_held("api/files/batch", |r| w.borrow_mut().answer(r));
-            t.d.frames(30);
-            let running: Vec<String> = w.borrow().jobs.iter().filter(|j| j.state == "running").map(|j| j.id.clone()).collect();
-            running.iter().for_each(|id| w.borrow_mut().finish(id));
-        }
-        t.d.frames(30);
-        let why = format!("round {round}, steps {log:?}: {} server {:?}", t.state(), w.borrow().jobs);
-        let mut ids: Vec<&str> = t.d.home().copies.jobs.iter().map(|j| j.id.as_str()).collect();
-        assert!(t.d.home().copies.jobs.iter().all(|j| !j.running()), "a bar hangs: {why}");
-        ids.sort_unstable();
-        let n = ids.len();
-        ids.dedup();
-        assert_eq!(ids.len(), n, "two bars for one copy: {why}");
-        // Who is asked nothing any more has answered or closed it; what is open is on a bar.
-        for j in w.borrow().jobs.iter().filter(|j| j.state == "done" && !j.again && j.there > 0) {
-            assert!(ids.contains(&j.id.as_str()), "the question of {} is lost: {why}", j.id);
-        }
-        let first = w.borrow().jobs.iter().filter(|j| !j.again || j.seen).count();
-        assert!(first <= started, "a copy was begun twice: {why}");
+    // A thread for each: the harness draws a second home screen of the same thread before its fonts are in.
+    for round in 0..24 {
+        std::thread::spawn(move || any_order(round)).join().unwrap_or_else(|_| panic!("round {round}"));
     }
+}
+
+fn any_order(round: u64) {
+    let mut seed = 586 + round;
+    let mut rnd = move |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    let mut t = page(&["a", "b", "c"], World::default());
+    for p in ["api/files/batch", "api/files/batch/*"] {
+        for m in [Method::Get, Method::Post] {
+            t.s.on_fn(m, p, |_| Reply::Hold);
+        }
+    }
+    let mut log = Vec::new();
+    let mut started = 0;
+    for _ in 0..40 {
+        let step = rnd(9);
+        log.push(step);
+        match step {
+            0 if started < 5 && !t.d.home().copies.window_open() => {
+                t.w.borrow_mut().there = rnd(3) as usize;
+                started += 1;
+                t.copy();
+            }
+            1 | 2 => {
+                let running: Vec<String> = t.w.borrow().jobs.iter().filter(|j| j.state == "running").map(|j| j.id.clone()).collect();
+                if !running.is_empty() {
+                    t.w.borrow_mut().finish(&running[rnd(running.len() as u64) as usize]);
+                }
+            }
+            3 => {
+                if let Some(c) = ["copy-bar:cancel", "copy-bar:cancel0", "copy-bar:cancel1"].iter().find(|c| t.has(c)) {
+                    t.hit(c);
+                }
+            }
+            4 if t.has("copied-bar:choose") && !t.d.home().copies.window_open() => {
+                t.hit("copied-bar:choose");
+                if t.has("copy-there:again") && t.d.home().copies.window_open() {
+                    t.hit(["copy-there:again", "copy-there:skip"][rnd(2) as usize]);
+                }
+            }
+            5 if t.has("copied-bar:close") => t.hit("copied-bar:close"),
+            // One answer of those that wait, or every other one; now and then the word is lost on its way back.
+            _ => {
+                let (pick, lose, n) = (rnd(3), rnd(8) == 0, std::cell::Cell::new(0));
+                let w = t.w.clone();
+                t.s.answer_held("api/files/batch", |r| {
+                    n.set(n.get() + 1);
+                    if n.get() % 3 != pick {
+                        return Reply::Hold;
+                    }
+                    let a = w.borrow_mut().answer(r);
+                    if lose { Reply::Json(502, json!({"error": "no word"})) } else { a }
+                });
+                t.d.frames(1 + rnd(6) as usize);
+            }
+        }
+    }
+    // Everything is answered from now on, and the server ends its work.
+    for p in ["api/files/batch", "api/files/batch/*"] {
+        for m in [Method::Get, Method::Post] {
+            let w = t.w.clone();
+            t.s.on_fn(m, p, move |r| w.borrow_mut().answer(r));
+        }
+    }
+    let w = t.w.clone();
+    for _ in 0..3 {
+        t.s.answer_held("api/files/batch", |r| w.borrow_mut().answer(r));
+        t.d.frames(30);
+        let running: Vec<String> = w.borrow().jobs.iter().filter(|j| j.state == "running").map(|j| j.id.clone()).collect();
+        running.iter().for_each(|id| w.borrow_mut().finish(id));
+    }
+    t.d.frames(30);
+    let why = format!("round {round}, steps {log:?}: {} server {:?}", t.state(), w.borrow().jobs);
+    let mut ids: Vec<&str> = t.d.home().copies.jobs.iter().map(|j| j.id.as_str()).collect();
+    assert!(t.d.home().copies.jobs.iter().all(|j| !j.running()), "a bar hangs: {why}");
+    ids.sort_unstable();
+    let n = ids.len();
+    ids.dedup();
+    assert_eq!(ids.len(), n, "two bars for one copy: {why}");
+    // Who is asked nothing any more has answered or closed it; what is open is on a bar.
+    for j in w.borrow().jobs.iter().filter(|j| j.state == "done" && !j.again && j.there > 0) {
+        assert!(ids.contains(&j.id.as_str()), "the question of {} is lost: {why}", j.id);
+    }
+    let first = w.borrow().jobs.iter().filter(|j| !j.again || j.seen).count();
+    assert!(first <= started, "a copy was begun twice: {why}");
 }
