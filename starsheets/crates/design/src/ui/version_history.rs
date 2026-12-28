@@ -458,7 +458,8 @@ fn dots(p: &egui::Painter, look: &Look, r: Rect) {
     }
 }
 
-/// The version history panel. Draw it after the page so it lies on top. `area` is the page.
+/// The version history panel. Draw it after the page so it lies on top. `area` is the page. Under a window
+/// (`ui::is_covered`) it stays as it is and reads no key.
 pub fn version_history(ctx: &egui::Context, look: &Look, area: Rect, rows: &[VersionRow], st: &mut HistoryState) -> HistoryOut {
     let mut out = HistoryOut::default();
     if !st.open {
@@ -469,13 +470,20 @@ pub fn version_history(ctx: &egui::Context, look: &Look, area: Rect, rows: &[Ver
     let mut open = st.open;
     // Fixed width (James 2026-11-30: the document must stay visible while picking).
     super::set_side_fixed(ctx, PANEL_ID, Some(panel_width(area.width())));
-    let side = side_panel_on_top(ctx, look, PANEL_ID, "Version history", area, &mut open, |ui| body(ui, look, rows, st, false, &mut out));
+    let mut covered = false;
+    let side = side_panel_on_top(ctx, look, PANEL_ID, "Version history", area, &mut open, |ui| {
+        covered = super::is_covered(ui);
+        body(ui, look, rows, st, false, &mut out);
+    });
     if let Some(x) = &side.close {
         out.target("history:close", x.rect);
     }
     out.rect = side.rect;
     // Keyboard: arrows move, Enter shows, Esc closes (a menu or naming first).
-    if st.naming.is_none() {
+    if covered {
+        // The menu lies as high as the window.
+        st.menu = None;
+    } else if st.naming.is_none() {
         let (down, up, enter, esc) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
@@ -688,7 +696,8 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
         out.target("history:name-field", f.rect);
         // Its window is the list: a press on the page beside it gives the keyboard to the page.
         super::keep_keys(ui, &f, ui.clip_rect(), false);
-        let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        let own = !super::is_covered(ui);
+        let (enter, esc) = ui.input(|i| (own && i.key_pressed(egui::Key::Enter), own && i.key_pressed(egui::Key::Escape)));
         if f.lost_focus() && enter {
             let n = name.trim().to_string();
             if !n.is_empty() {

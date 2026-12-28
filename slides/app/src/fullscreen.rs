@@ -40,7 +40,9 @@ struct Shared {
     /// The show command that gesture starts, run on the next frame: entering full screen can cost
     /// egui the click or key itself (seen in Firefox), so the page starts the show.
     start: Cell<Option<&'static str>>,
-    /// The comment window: while it is open neither the click nor the keys start a show (card 645).
+    /// A window covers the slides: neither the click nor the keys start a show.
+    over: Cell<bool>,
+    /// The comment window: Ctrl+Enter that has just sent a comment starts none either (card 645).
     comment: Rc<ForPage>,
 }
 
@@ -73,7 +75,7 @@ impl Fullscreen {
         let shared = me.shared.clone();
         let click = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
             let at = egui::pos2(e.client_x() as f32, e.client_y() as f32);
-            if !shared.showing.get() && !shared.comment.open.get() && shared.button.get().is_some_and(|r| r.contains(at)) {
+            if !shared.showing.get() && !shared.over.get() && shared.button.get().is_some_and(|r| r.contains(at)) {
                 request(&shared);
                 shared.start.set(Some("show.fromCurrent"));
             }
@@ -83,7 +85,7 @@ impl Fullscreen {
             if !shared.showing.get()
                 && let Some(show) = show_for_key(&e)
             {
-                if shared.comment.open.get() || (shared.comment.pause.get() && e.key() == "Enter") {
+                if shared.over.get() || (shared.comment.pause.get() && e.key() == "Enter") {
                     // F5 would reload the page and the text with it; Ctrl+Enter is the window's.
                     if e.key() == "F5" {
                         e.prevent_default();
@@ -113,9 +115,16 @@ impl Fullscreen {
         me
     }
 
+    /// Whether a window covers the slides, for the listeners.
+    pub fn cover(&self, over: bool) {
+        self.shared.over.set(over);
+    }
+
     /// Every frame, after the window and DeckCraft have drawn: where the Slideshow button is, and
     /// leaving full screen with the show. `no_file`: the slides are not the file (yet): no show.
-    pub fn tick(&mut self, app: &mut SlideApp, ctx: &egui::Context, no_file: bool) {
+    /// `over`: a window covers them, also one that was asked for in this very frame.
+    pub fn tick(&mut self, app: &mut SlideApp, ctx: &egui::Context, no_file: bool, over: bool) {
+        self.cover(over);
         // Not in the frame that carries the click: a show started there would take the same click
         // as its first "next slide" (and end a one-slide show at once).
         let clicking = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
@@ -123,6 +132,7 @@ impl Fullscreen {
             && let Some(show) = self.shared.start.take()
             && app.show.is_none()
             && !no_file
+            && !over
         {
             let _ = app.run(show, serde_json::json!({}));
         }

@@ -121,17 +121,17 @@ fn notes_unsaved_a_refused_delete_stays_queued() {
 }
 
 /// Card 419: the server's own rules for one notebook (`crates/server/src/notes.rs`); a version is the bytes themselves.
-struct Server {
-    book: String,
+pub(super) struct Server {
+    pub(super) book: String,
     /// Refuses everything with this status (a proxy's 502, "please sign in").
-    says: Option<u16>,
+    pub(super) says: Option<u16>,
     /// Counts the deletes: each has its own `binned` time.
     deletes: usize,
 }
 
 /// What becomes of a call.
 #[derive(Clone, Copy, PartialEq)]
-enum Line {
+pub(super) enum Line {
     Fine,
     /// The server is away.
     Away,
@@ -184,7 +184,7 @@ impl Server {
         n["binned"] = format!("delete {}", self.deletes).into();
     }
 
-    fn op(&mut self, op: &ItemOp) -> Response {
+    pub(super) fn op(&mut self, op: &ItemOp) -> Response {
         let say = |status, v| Response::Reply("item", status, v);
         let was = self.book.clone();
         let mut book: serde_json::Value = serde_json::from_str(&was).unwrap();
@@ -201,7 +201,7 @@ impl Server {
                 out = list[i].clone();
             }
             _ if !binned => return say(409, serde_json::json!({ "error": "That isn't in the Bin any more." })),
-            "restore" if op.binned.as_ref().is_some_and(|b| list[i]["binned"] != b.as_str()) => {
+            "restore" | "forget" if op.binned.as_ref().is_some_and(|b| list[i]["binned"] != b.as_str()) => {
                 return say(409, serde_json::json!({ "error": "That note was deleted again since.", "note": list[i] }));
             }
             "restore" => {
@@ -218,23 +218,23 @@ impl Server {
     }
 
     /// Somebody else saves.
-    fn other(&mut self, change: impl FnOnce(&mut Notebook)) {
+    pub(super) fn other(&mut self, change: impl FnOnce(&mut Notebook)) {
         let mut book = Notebook::parse(self.book.as_bytes()).unwrap();
         change(&mut book);
         self.book = String::from_utf8(book.to_bytes().unwrap()).unwrap();
     }
 
-    fn text(&self, id: &str) -> Option<String> {
+    pub(super) fn text(&self, id: &str) -> Option<String> {
         self.notes().iter().find(|n| n["id"] == id && n["state"] != "binned").map(|n| n["text"].as_str().unwrap().to_string())
     }
 
-    fn binned(&self, id: &str) -> bool {
+    pub(super) fn binned(&self, id: &str) -> bool {
         self.notes().iter().any(|n| n["id"] == id && n["state"] == "binned")
     }
 }
 
 /// Notes "a" and "b" on the server and open in the page.
-fn page() -> (Notes, Server) {
+pub(super) fn page() -> (Notes, Server) {
     let mut book = Notebook::default();
     assert!(book.add("b", "Eggs", "six", "t1") && book.add("a", "Milk", "words", "t1"));
     let mut n = Notes { id: "f1".into(), writable: true, ..Notes::default() };
@@ -243,14 +243,14 @@ fn page() -> (Notes, Server) {
     (n, s)
 }
 
-fn answer(n: &mut Notes, a: Response) {
+pub(super) fn answer(n: &mut Notes, a: Response) {
     n.take_answers(vec![("f1".into(), a)]);
 }
 
 const AWAY: &str = "the file server can't be reached";
 
 /// One frame at `now`: what the page sends (and the browser side does with it), as long as `line` lets it. What went.
-fn frame(n: &mut Notes, s: &mut Server, line: Line, now: f64) -> &'static str {
+pub(super) fn frame(n: &mut Notes, s: &mut Server, line: Line, now: f64) -> &'static str {
     let version = n.version.clone();
     let (op, save) = n.sends_now(now);
     assert!(op.is_none() || save.is_none(), "never both");
@@ -273,7 +273,7 @@ fn frame(n: &mut Notes, s: &mut Server, line: Line, now: f64) -> &'static str {
 }
 
 /// The server is there again: frames until nothing is sent for a minute. What went, in order.
-fn settle(n: &mut Notes, s: &mut Server) -> Vec<&'static str> {
+pub(super) fn settle(n: &mut Notes, s: &mut Server) -> Vec<&'static str> {
     let mut went = vec![];
     for now in 1000..1200 {
         went.extend(Some(frame(n, s, Line::Fine, now.into())).filter(|w| !w.is_empty()));
@@ -282,23 +282,23 @@ fn settle(n: &mut Notes, s: &mut Server) -> Vec<&'static str> {
     went
 }
 
-fn type_in(n: &mut Notes, id: &str, text: &str) {
+pub(super) fn type_in(n: &mut Notes, id: &str, text: &str) {
     n.book.as_mut().unwrap().notes.iter_mut().find(|x| x.id == id).unwrap().text = text.into();
     n.dirty = true;
 }
 
-fn delete(n: &mut Notes, id: &str) {
+pub(super) fn delete(n: &mut Notes, id: &str) {
     assert!(n.book.as_mut().unwrap().bin(id, "t2"));
     n.queue_op(id, "bin");
 }
 
-fn undo(n: &mut Notes, id: &str) {
+pub(super) fn undo(n: &mut Notes, id: &str) {
     assert!(n.book.as_mut().unwrap().restore(id, "t3"));
     n.queue_op(id, "restore");
 }
 
 /// Everything is on the server, nothing is said, and typing goes on being saved by itself.
-fn all_well(n: &mut Notes, s: &mut Server) {
+pub(super) fn all_well(n: &mut Notes, s: &mut Server) {
     assert!(n.problem().is_none() && !n.unsaved_work(), "{:?}", n.problem());
     let id = n.book.as_ref().unwrap().notes.iter().find(|x| x.state == State::Active).unwrap().id.clone();
     type_in(n, &id, "typed after");
@@ -385,8 +385,8 @@ fn notes_without_an_answer_a_bin_op_the_server_did_is_known_as_the_pages_own() {
                 "bin" => delete(&mut n, "b"),
                 "restore" => undo(&mut n, "b"),
                 _ => {
-                    n.book.as_mut().unwrap().notes.retain(|x| x.id != "b");
                     n.queue_op("b", "forget");
+                    n.book.as_mut().unwrap().notes.retain(|x| x.id != "b");
                 }
             }
             assert_eq!(frame(&mut n, &mut s, Line::Lost, 0.0), what);
@@ -832,8 +832,8 @@ fn notes_typed_then_deleted_forever_is_gone() {
 }
 
 fn forget(n: &mut Notes, id: &str) {
-    assert!(n.book.as_mut().unwrap().delete_forever(id));
     n.queue_op(id, "forget");
+    assert!(n.book.as_mut().unwrap().delete_forever(id));
     n.dirty = true;
 }
 
@@ -872,7 +872,9 @@ fn notes_typed_then_deleted_at_random() {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) as usize % n
     };
-    let (mut quiet, mut told) = (0, 0);
+    let (mut quiet, mut told, mut stayed) = (0, 0, 0);
+    // Whether the answer to a delete, or to a save that left the note out, was lost.
+    let lost = |log: &[String]| log.iter().any(|l| l == "bin lost" || l == "save lost");
     for round in 0..600 {
         let (mut n, mut s) = page();
         let others = round % 4 == 3;
@@ -935,6 +937,14 @@ fn notes_typed_then_deleted_at_random() {
                     let line = [Line::Fine, Line::Fine, Line::Away, Line::Lost][dice(4)];
                     let went = frame(&mut n, &mut s, line, now);
                     log.push(format!("{went} {}", ["fine", "away", "lost"][line as usize]));
+                    // A note deleted forever may stay in the Bin after a lost answer: the person sees it there again.
+                    for (id, state, words) in want.iter_mut().filter(|w| w.1.is_none()) {
+                        if let Some(x) = n.book.as_ref().unwrap().get(id) {
+                            assert!(x.state == State::Binned && lost(&log), "round {round}: {id} {log:?}");
+                            (*state, *words) = (Some(State::Binned), x.text.clone());
+                            stayed += 1;
+                        }
+                    }
                 }
             }
         }
@@ -947,16 +957,22 @@ fn notes_typed_then_deleted_at_random() {
         assert_eq!(n.unsaved_work(), said, "round {round}: {log:?}");
         (quiet, told) = (quiet + usize::from(!said), told + usize::from(said));
         for (id, state, words) in want {
-            if said {
-                let here = n.book.as_ref().unwrap().get(&id).map(|x| x.text.clone());
-                assert_eq!(here, state.map(|_| words), "round {round}, on the page: {id} {log:?}");
+            let there = stored(&s, &id).map(|(st, t)| (serde_json::from_value::<State>(st.into()).unwrap(), t));
+            let shown = n.book.as_ref().unwrap().get(&id).map(|x| (x.state, x.text.clone()));
+            // Deleted forever after a delete of which the answer was lost: it stays in the Bin, and is shown there as
+            // the server has it (words typed right before went with "Delete forever").
+            if state.is_none() && shown.as_ref().is_some_and(|(st, _)| *st == State::Binned) && there == shown {
+                assert!(lost(&log), "round {round}: {id} {log:?}");
+                stayed += 1;
+            } else if said {
+                assert_eq!(shown.map(|(_, t)| t), state.map(|_| words), "round {round}, on the page: {id} {log:?}");
             } else {
-                let there = stored(&s, &id).map(|(st, t)| (serde_json::from_value::<State>(st.into()).unwrap(), t));
                 assert_eq!(there, state.map(|st| (st, words)), "round {round}: {id} {log:?}");
             }
         }
     }
     assert!(quiet > 400 && told > 20, "both ends are reached: {quiet} {told}");
+    assert!(stayed > 0, "a lost answer to a delete is reached");
 }
 
 /// A save that never gets an answer is given up; a large notebook gets the time it needs on a slow line.

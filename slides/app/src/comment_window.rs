@@ -85,8 +85,6 @@ impl Draft {
 /// What the page's own listeners must know (`fullscreen.rs`): they hear a key or a click before egui does.
 #[derive(Default)]
 pub(crate) struct ForPage {
-    /// The window is open.
-    pub(crate) open: Cell<bool>,
     /// Ctrl+Enter has just sent a comment.
     pub(crate) pause: Cell<bool>,
 }
@@ -274,7 +272,6 @@ impl CommentWindow {
 
     fn close(&mut self, ctx: &Context) -> Option<Open> {
         let open = self.open.take();
-        self.page.open.set(false);
         if let Some(id) = open.as_ref().and_then(|o| o.field) {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
@@ -324,7 +321,6 @@ impl CommentWindow {
         };
         self.openings += 1;
         self.open = Some(Open { draft, back, error: None, number: self.openings, field: None, view: !may });
-        self.page.open.set(true);
         Ok(())
     }
 

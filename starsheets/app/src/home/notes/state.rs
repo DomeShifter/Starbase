@@ -259,6 +259,8 @@ pub(super) struct LabelsUi {
     pub new: String,
     /// (name in the notebook, the name being typed)
     pub rows: Vec<(String, String)>,
+    /// The label (on notes) that is asked about before it is deleted.
+    pub asks: Option<String>,
 }
 
 #[derive(Default)]
@@ -351,6 +353,8 @@ pub(in crate::home) struct Notes {
     pub(super) want: Option<String>,
     /// It is the address that names `want`; when that one can't be opened, which and why (card 647).
     pub(super) named: bool,
+    /// The list was without the made or restored notebook, perhaps because it was asked for before that: asked once more.
+    pub(super) listed_again: bool,
     pub(super) not_here: Option<(String, Why)>,
     /// The notebook used last in this browser (set by `app.rs`).
     pub(super) last_used: Option<String>,
@@ -402,8 +406,8 @@ pub(super) struct ItemOp {
     pub note: String,
     /// "bin", "restore" or "forget".
     pub what: &'static str,
-    /// A restore names the server's `binned` time of the delete it undoes: if the note was binned
-    /// again since (another tab), the server answers 409 instead of undoing that later delete.
+    /// A restore, or a delete for good, names the server's `binned` time of the delete it is about: if the
+    /// note was binned again since (another tab), the server answers 409 instead of reaching that later delete.
     pub binned: Option<String>,
     /// A delete: whether the server has the note's words. It never changes a note in its Bin by a save, so they go first.
     pub words: Words,
@@ -589,8 +593,8 @@ impl Notes {
 
     /// An `api/notes` answer arrived (the browser side calls this; no network here, so the screens test it).
     pub(super) fn reply(&mut self, what: &str, status: u16, v: &serde_json::Value) {
-        // Without an answer nothing was refused: said, but what is typed is still saved by itself.
-        let not_done = |n: &mut Self, words: String| if no_answer(status) { n.waiting = Some(words) } else { n.error = Some(words) };
+        // Said, and what is typed is still saved by itself: nothing here waits for what was refused (card 700).
+        let not_done = |n: &mut Self, words: String| if no_answer(status) { n.waiting = Some(words) } else { n.said = Some(words) };
         let said = |v: &serde_json::Value, s: u16| {
             v["error"]
                 .as_str()
@@ -600,6 +604,11 @@ impl Notes {
         match what {
             "list" => {
                 self.shelf.take_list(status, v);
+                if self.shelf.reach != Reach::Ready && self.finding && self.book.is_some() {
+                    // The made or restored notebook can't be opened now: the one that was open stays (card 700).
+                    (self.finding, self.want) = (false, None);
+                    self.said = Some(UNREACHABLE.into());
+                }
                 if self.shelf.reach == Reach::Ready && self.finding {
                     // Settle which notebook opens: the one asked for, the one used last, else the first of mine.
                     let ok = |id: &String| self.shelf.row(id).is_some_and(ShelfRow::reachable);
@@ -612,6 +621,16 @@ impl Notes {
                         };
                         self.not_here = Some((id, why));
                         self.finding = false;
+                        return;
+                    }
+                    if self.book.is_some() && self.want.as_ref().is_some_and(|id| !ok(id)) {
+                        // Made or restored just now: never another one in its place (card 700).
+                        if !std::mem::replace(&mut self.listed_again, true) {
+                            self.todo.push(Todo::List);
+                        } else {
+                            (self.finding, self.want) = (false, None);
+                            self.said = Some(NOT_LISTED.into());
+                        }
                         return;
                     }
                     let wanted = self.want.take().filter(ok);
@@ -636,10 +655,16 @@ impl Notes {
                         self.new_book = None;
                     }
                     self.worked();
+                    self.todo.push(Todo::List);
+                    // What was typed belongs to the notebook that is open; nothing more can be typed there now
+                    // ([`Self::opens_another`], card 700). If it can't go there, that notebook stays.
+                    if self.book.is_some() && !self.settle_typed() {
+                        self.said.get_or_insert_with(|| STAYS_OPEN.into());
+                        return;
+                    }
                     // The new row is not in the list yet: ask for the list, which then opens this one.
                     self.want = Some(id.to_string());
-                    self.finding = true;
-                    self.todo.push(Todo::List);
+                    (self.finding, self.listed_again) = (true, false);
                 }
                 _ => match self.new_book.as_mut().filter(|_| what == "create") {
                     // The popup stays open with the reason; Create again sends the same request.
@@ -655,9 +680,7 @@ impl Notes {
                     self.worked();
                     self.todo.push(Todo::List);
                 }
-                _ if no_answer(status) => not_done(self, said(v, status)),
-                // Nothing here waits for it: said once, and it stops no save.
-                _ => self.said = Some(said(v, status)),
+                _ => not_done(self, said(v, status)),
             },
             "delete" => match (status, v["bin"].as_str()) {
                 (200, Some(key)) => {
@@ -768,13 +791,23 @@ pub(super) const FULL: &str = "This notebook is full. Your text is still here: m
 pub(super) const TYPED_IS_NEW: &str =
     "That note was deleted meanwhile. What you typed is in a new note. If saving it fails, copy it before you reload the page.";
 
+/// Card 700: a made or restored notebook doesn't open, because what was typed here has nowhere to go yet.
+pub(super) const STAYS_OPEN: &str = "This notebook stays open: what you typed here can't be saved yet.";
+
+/// Card 700: a made or restored notebook isn't in the list.
+pub(super) const NOT_LISTED: &str = "That notebook can't be opened right now. This one stays open.";
+
+/// Card 700: "Delete forever" was pressed, and the note was in the Bin before this page's delete got there: deleted on
+/// another page, or by a first try of which the answer was lost.
+pub(super) const STILL_IN_BIN: &str = "That note was in the Bin already, perhaps with changes you haven't seen. It is still there.";
+
 /// What the confirm dialog is asking about.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Sure {
     /// Delete this binned note (its id) for good.
     Forever(String),
-    /// Empty the whole bin.
-    EmptyBin,
+    /// Empty the notebook's bin: the notes (their ids) that were in it when the person clicked.
+    EmptyBin(Vec<String>),
     /// Delete this notebook (its Notes Bin ticket) for good.
     BookForever(String),
     /// Empty the Notes Bin: the tickets that were shown when the person clicked.
@@ -904,6 +937,12 @@ impl Notes {
             }
         }
         opened
+    }
+
+    /// Another notebook is about to take this one's place: nothing more can be typed here (card 700).
+    pub(super) fn opens_another(&self) -> bool {
+        self.book.is_some()
+            && ((self.finding && self.want.is_some()) || self.pending_open.is_some() || self.todo.iter().any(|t| matches!(t, Todo::Open(_))))
     }
 
     /// The notebook the list chose, once nothing typed here is unsaved or in flight (the same rule as leaving by the side menu).
@@ -1100,7 +1139,8 @@ impl Notes {
     }
 
     /// Queues one note's Bin op (the screens already changed the note here; the server's answer settles it).
-    /// `dirty` must still be as it was before a delete: it says whether the words have to be saved first.
+    /// `dirty` must still be as it was before a delete: it says whether the words have to be saved first. A delete
+    /// for good is queued while the note is still here: it names the delete it is about.
     pub(super) fn queue_op(&mut self, note: &str, what: &'static str) {
         if let Some(i) = self.ops.iter().position(|o| o.note == note && o.words != Words::Saved) {
             match what {
@@ -1124,7 +1164,7 @@ impl Notes {
             return;
         }
         let words = if what == "bin" && self.dirty { Words::Unsaved } else { Words::Saved };
-        let binned = (what == "restore")
+        let binned = matches!(what, "restore" | "forget")
             .then(|| self.book.as_ref()?.notes.iter().find(|n| n.id == note)?.extra.get("binned")?.as_str().map(str::to_string))
             .flatten();
         if what == "restore"
@@ -1160,6 +1200,25 @@ impl Notes {
         {
             take_bin_fields(n, &v["note"]);
         }
+    }
+
+    /// `note` stands in the Bin as the server has it, words and all: what is deleted for good from there was shown (card 700).
+    fn back_in_bin(&mut self, note: &serde_json::Value) {
+        if let Some(book) = &mut self.book
+            && let Ok(note) = serde_json::from_value::<Note>(note.clone())
+        {
+            match book.notes.iter_mut().find(|n| n.id == note.id) {
+                Some(here) => *here = note,
+                None => book.notes.push(note),
+            }
+        }
+    }
+
+    /// Lets go of a "Delete forever" that waits for `note`: it may only name a delete that this page made or has shown.
+    fn drop_forget(&mut self, note: &str) -> bool {
+        let before = self.ops.len();
+        self.ops.retain(|o| o.note != note || o.what != "forget");
+        self.ops.len() != before
     }
 
     /// Card 148 L7: a restore answered 409 (deleted again in another tab). If this tab typed into the note
@@ -1260,11 +1319,22 @@ impl Notes {
                 if !deleted_again {
                     self.take_note(&op.note, v);
                 }
-                // A restore queued after this delete undoes exactly this delete: name the server's time for it.
+                if op.what == "bin" {
+                    // It was in the Bin already: not this page's delete, as far as anybody can tell.
+                    let not_ours = v["etag"].is_string() && v["etag"] == v["was"];
+                    if not_ours && self.drop_forget(&op.note) {
+                        self.said = Some(STILL_IN_BIN.into());
+                    }
+                    let gone_here = self.book.as_ref().is_some_and(|b| b.get(&op.note).is_none());
+                    if (not_ours || gone_here) && !self.ops.iter().any(|o| o.note == op.note) {
+                        self.back_in_bin(&v["note"]);
+                    }
+                }
+                // A restore or a delete for good queued after this delete is about exactly this one: name the server's time for it.
                 if op.what == "bin"
                     && let Some(t) = v["note"]["binned"].as_str()
-                    && let Some(next) = self.ops.iter_mut().find(|o| o.note == op.note && o.what != "forget")
-                    && next.what == "restore"
+                    && let Some(next) = self.ops.iter_mut().find(|o| o.note == op.note)
+                    && matches!(next.what, "restore" | "forget")
                 {
                     next.binned = Some(t.to_string());
                 }
@@ -1293,7 +1363,14 @@ impl Notes {
                 // Card 148 L7: what was typed into it here since the restore would be dropped by the next
                 // save (a binned note stays as stored), so it is kept as a new note first.
                 let kept = op.what == "restore" && self.keep_typed(&op.note);
-                self.take_note(&op.note, v);
+                if v["note"].is_object() {
+                    // What was clicked after it was about this note as it was here, not about that later delete.
+                    self.ops.retain(|o| o.note != op.note);
+                    self.back_in_bin(&v["note"]);
+                } else {
+                    // Out of the Bin on another page: a delete that waits shows it, and only then can it go for good.
+                    self.drop_forget(&op.note);
+                }
                 // M1: if typed text met the delete, the plain "not saved" message is in the error bar instead.
                 self.said = (!kept).then(|| v["error"].as_str().unwrap_or("That isn't in the Bin any more.").to_string());
             }
@@ -1313,7 +1390,7 @@ impl Sure {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Sure::Forever(_) => "forever",
-            Sure::EmptyBin => "empty-bin",
+            Sure::EmptyBin(_) => "empty-bin",
             Sure::BookForever(_) => "book-forever",
             Sure::EmptyBooks(_) => "empty-books",
         }
