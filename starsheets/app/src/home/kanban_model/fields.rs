@@ -289,7 +289,7 @@ pub(super) fn merge_extra(base: &Card, mine: &Card, theirs: &Card, fields: &[Val
 
 /// Checklist items lined up by their text: a tick and a rename of another item both stay, and so do a tick and a move
 /// of the same one. When both changed the same place: theirs, and any of mine they don't have. In the whole list, an item
-/// that one side took out or rewrote doesn't come back; equal items are counted, ticked or not, so an added one stays.
+/// that is there once and that one side took out or rewrote doesn't come back; of equal items none is taken out.
 pub(in crate::home) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, String)], theirs: &[(bool, String)]) -> (Vec<(bool, String)>, bool) {
     let only = |items: &[(bool, String)], text: &str| {
         let mut same = items.iter().filter(|x| x.1 == text);
@@ -329,19 +329,10 @@ pub(in crate::home) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, S
         }
         items.push((ticked, text));
     }
-    // What each side took away of the equal ones is gone, but never more than both of them still have. Ticking one is not
-    // taking it away: they are counted by their text, and only one that is just as it was goes.
-    let named = |items: &[(bool, String)], text: &str| items.iter().filter(|x| x.1 == text).count();
-    let mut i = 0;
-    while let Some(item) = items.get(i) {
-        let (b, m, t) = (named(base, &item.1), named(mine, &item.1), named(theirs, &item.1));
-        let most = (m + t).saturating_sub(b).max(m.min(t));
-        if base.contains(item) && named(&items, &item.1) > most {
-            items.remove(i);
-        } else {
-            i += 1;
-        }
-    }
+    // One that a side took out or rewrote goes, if it is just as it was. Equal ones can't be told apart, so those all stay.
+    let twice = |text: &str| [base, mine, theirs].iter().any(|side| side.iter().filter(|x| x.1 == text).count() > 1);
+    let taken = |text: &str| at(mine, text).is_none() || at(theirs, text).is_none();
+    items.retain(|item| !base.contains(item) || twice(&item.1) || !taken(&item.1));
     (items, merged.clashes > 0)
 }
 
@@ -410,7 +401,8 @@ pub(in crate::home) fn take_back(after: &Card, before: &Card, now: &Card, fields
 mod checklist_tests {
     use super::merge_checklist;
 
-    /// An item that one side took out or rewrote doesn't come back, whatever the other did beside it or with its place.
+    /// An item that is there once and that one side took out or rewrote doesn't come back, whatever the other did beside it
+    /// or with its place.
     #[test]
     fn checklist_an_item_taken_out_or_rewritten_does_not_come_back() {
         let shown = |items: Vec<(bool, String)>| items.iter().map(|i| format!("{}{}", if i.0 { "+" } else { "" }, i.1)).collect::<Vec<_>>().join(" ");
@@ -419,9 +411,12 @@ mod checklist_tests {
             // Another one beside it.
             ("one mil", "one milk", "one mil bread", "one bread milk", "one milk bread"),
             ("one mil", "one", "one mil bread", "one bread", "one bread"),
-            // An equal one added is another one.
-            ("milk", "oat", "milk milk", "milk oat", "oat milk"),
-            // Both took one of two equal ones out: the other stays.
+            // Equal ones can't be told apart: none is taken out, so one may come back, but none is lost.
+            // (The next row expected one milk. The test was wrong: equal ones are no longer cleared.)
+            ("milk", "oat", "milk milk", "milk milk oat", "oat milk milk"),
+            ("milk eggs +milk", "milk eggs", "milk eggs +milk bread", "milk eggs +milk bread", "milk eggs +milk bread"),
+            ("+milk milk", "+milk", "+milk milk bread", "+milk milk bread", "+milk milk bread"),
+            ("milk", "+milk milk", "", "+milk milk", "+milk milk"),
             ("a a b", "a b", "a b x", "a b x", "a b x"),
             // Ticking one is not taking it out.
             ("milk", "+milk milk", "+milk", "+milk milk", "+milk milk"),
@@ -444,7 +439,7 @@ mod checklist_tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
-    /// The same for any changes, with equal items among them, ticked or not; and as many are there as there should be.
+    /// The same for any changes, also with equal items among them, ticked or not: of those none is lost.
     #[test]
     fn checklist_nothing_comes_back_and_nothing_new_is_lost() {
         let mut seed = 11u64;
@@ -480,12 +475,18 @@ mod checklist_tests {
             let named = |of: &[(bool, String)], text: &str| of.iter().filter(|i| i.1 == text).count();
             for x in base.iter().chain(&mine).chain(&theirs) {
                 let (b, m, t, g) = (named(&base, &x.1), named(&mine, &x.1), named(&theirs, &x.1), named(&got, &x.1));
-                // Both took one of two equal ones out: the other one is still there.
-                let most = (m + t).saturating_sub(b).max(m.min(t));
-                assert!(g <= most || got.iter().all(|i| i.1 != x.1 || !base.contains(i)), "{x:?} came back, {all}");
-                // Moved to where the other side added an equal one, the two can't be told apart; so only without moves.
-                let kept = b == 0 || (!moves && !taken.contains(&x.1));
-                assert!(!kept || g >= m.max(t), "{x:?} is lost, {all}");
+                if b.max(m).max(t) == 1 {
+                    if b == 0 || m == t {
+                        assert_eq!(g, m.max(t), "{x:?} is there as often as on both sides, {all}");
+                    } else {
+                        assert!(!base.contains(x) || !got.contains(x), "{x:?} came back, {all}");
+                    }
+                }
+                let count = |of: &[(bool, String)]| of.iter().filter(|i| *i == x).count();
+                assert!(base.contains(x) || count(&got) >= count(&mine).max(count(&theirs)), "{x:?} is new and lost, {all}");
+                // One moved to where the other side added an equal one: the two are one (`merge_seq`).
+                let least = if moves { m.min(t) } else { m.max(t) };
+                assert!(taken.contains(&x.1) || g >= least, "{x:?} is lost, {all}");
             }
         }
     }
