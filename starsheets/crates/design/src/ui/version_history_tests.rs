@@ -239,7 +239,8 @@ fn a_window_above_the_panel_has_the_keys() {
             show(vec![], false, &mut st);
         }
         show(vec![key(egui::Key::Escape)], false, &mut st);
-        assert!(st.naming.is_none() && st.open == naming.is_some(), "control: now they are its own");
+        // One Escape in the name box closes the panel with it, as before.
+        assert!(st.naming.is_none() && !st.open, "control: now they are its own");
     }
 }
 
