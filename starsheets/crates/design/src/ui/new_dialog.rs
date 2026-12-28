@@ -14,6 +14,7 @@ use super::{
     warning_colour,
 };
 use crate::current::{space, text};
+use crate::half_written::WindowField;
 use egui::{Color32, CornerRadius, FontId, Frame, Key, Margin, Rect, RichText, Sense, Stroke, Ui, vec2};
 
 /// After this many seconds of Creating the popup says it is still trying.
@@ -492,7 +493,7 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
         ui.add_space(space::M);
         ui.label(RichText::new("Name").size(text::LABEL).color(look.text));
         ui.add_space(space::XS);
-        let r = ui.add_enabled_ui(!creating, |ui| text_field(ui, look, "new_name", &mut state.name, "Name")).inner;
+        let r = ui.add_enabled_ui(!creating, |ui| text_field(ui, look, "new_name", &mut WindowField(&mut state.name), "Name")).inner;
         out.name_id = Some(r.id);
         out.targets.push(("new:name".into(), r.rect));
         if r.changed() {

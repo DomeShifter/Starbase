@@ -100,6 +100,7 @@ mod kanban_tags_tests;
 mod kanban_tags_ui;
 mod photo_copy;
 pub(crate) use kanban_tags_ui::TAG_LIST;
+mod leave;
 #[cfg(test)]
 mod legacy_docs_tests;
 mod listing;
@@ -188,6 +189,8 @@ mod undo;
 mod undo_jobs_tests;
 #[cfg(test)]
 mod upload_arrives_tests;
+#[cfg(test)]
+mod upload_leave_tests;
 mod video;
 mod viewer;
 mod viewopts;
@@ -527,6 +530,9 @@ pub struct Home {
     photos: photos::PhotoMode,
     /// Drive's Upload and Upload folder: one overall progress (upload_batch.rs, shared with Photos).
     uploads: upload_batch::UploadBatch,
+    /// The desktop window was asked to close while files were not uploaded yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    closing: leave::Closing,
     /// Folders picked with "Upload folder" whose files are not all sent off yet.
     folder_jobs: folder_upload::Jobs,
     photo_nav: photos::shell::Navigation,
@@ -1772,9 +1778,12 @@ impl Home {
 
     /// Something typed on the home screen is not saved yet (an open Kanban card or board, card 94; a note, card 424):
     /// the browser then asks "Leave page?" before the tab closes.
-    #[cfg(target_arch = "wasm32")]
-    pub fn unsaved_work(&self) -> bool {
-        self.kanban.as_ref().is_some_and(kanban::Kanban::unsaved_work) || self.notes.as_ref().is_some_and(notes::Notes::unsaved_work)
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    fn unsaved_work(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return self.kanban.as_ref().is_some_and(kanban::Kanban::unsaved_work) || self.notes.as_ref().is_some_and(notes::Notes::unsaved_work);
+        #[cfg(not(target_arch = "wasm32"))]
+        false
     }
 
     /// Starbase Notes is showing (the browser tab then shows the Starbase Notes logo).

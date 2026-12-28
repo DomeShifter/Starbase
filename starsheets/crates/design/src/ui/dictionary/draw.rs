@@ -1,6 +1,7 @@
 //! Drawing the window; what is asked for comes back as [`Act`]s.
 
 use super::*;
+use crate::half_written::WindowField;
 use crate::ui::{big_dialog::round_button, one_line, ui_font};
 
 /// A part of the window at a fixed place in it.
@@ -278,7 +279,7 @@ impl DictionaryWindow {
         let field = Rect::from_min_max(inner.min, pos2(cancel.rect.left() - space::S, inner.bottom()));
         let was = line.text.clone();
         let hint = if line.of == LineOf::Add { "A new word" } else { "" };
-        let r = crate::ui::line_field_at(ui, look, field, &mut line.text, line.id, text::BODY, hint);
+        let r = crate::ui::line_field_at(ui, look, field, &mut WindowField(&mut line.text), line.id, text::BODY, hint);
         (parts.target)(&ctx, "dict:line", r.rect);
         if was != line.text {
             line.why = None;

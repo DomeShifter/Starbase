@@ -1,0 +1,183 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
+use super::half_written::{Agreed, Draft, SignOutQuestion, asks_on_leaving, half_written};
+use crate::ui::{Look, text_area};
+use egui::{Event, Key, Modifiers, TextBuffer as _};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+#[test]
+fn half_written_is_not_blank_and_not_what_was_saved() {
+    let mut d = Draft::from_saved("a note", "saved words");
+    assert_eq!((half_written(), d.typed()), (None, false));
+    d.replace_with("other words");
+    assert_eq!((half_written(), d.typed()), (Some("a note"), true));
+    d.replace_with("saved words");
+    assert_eq!(half_written(), None, "back to what was saved");
+    for blank in ["", " \n "] {
+        d.replace_with(blank);
+        assert_eq!(half_written(), None, "{blank:?}");
+    }
+    d.replace_with("again");
+    drop(d);
+    assert_eq!(half_written(), None, "it went with the draft");
+}
+
+#[test]
+fn a_draft_that_moves_stays_half_written_and_the_last_one_changed_is_named() {
+    let (mut note, mut comment) = (Draft::empty("a note"), Draft::empty("a comment"));
+    note.replace_with("n");
+    comment.replace_with("c");
+    assert_eq!(half_written(), Some("a comment"));
+    note.replace_with("nn");
+    assert_eq!(half_written(), Some("a note"));
+    let kept = vec![note];
+    assert_eq!((half_written(), kept[0].text()), (Some("a note"), "nn"), "moved, not made anew");
+    drop(kept);
+    assert_eq!((half_written(), comment.text()), (Some("a comment"), "c"));
+}
+
+/// What the page gives the question, and the answers that came.
+#[derive(Default)]
+struct Asked {
+    q: SignOutQuestion,
+    engine: Option<&'static str>,
+    unsaved: bool,
+    yes: Vec<Agreed>,
+}
+
+fn page(asked: Asked) -> Harness<'static, Asked> {
+    Harness::builder().with_size(egui::vec2(600.0, 400.0)).build_ui_state(
+        |ui, a: &mut Asked| {
+            let answer = a.q.ui(ui.ctx(), &Look::LIGHT, a.engine, a.unsaved, |_, _, _| {});
+            a.yes.extend(answer);
+        },
+        asked,
+    )
+}
+
+fn choose(h: &mut Harness<'_, Asked>) {
+    let ctx = h.ctx.clone();
+    h.state_mut().q.chosen(&ctx);
+    h.run();
+}
+
+/// Sign out, and yes.
+fn agree(engine: Option<&'static str>, unsaved: bool) -> Agreed {
+    let mut h = page(Asked { engine, unsaved, ..Default::default() });
+    choose(&mut h);
+    if h.state().yes.is_empty() {
+        h.get_by_label("Sign out").click();
+        h.run();
+    }
+    h.state_mut().yes.pop().unwrap()
+}
+
+#[test]
+fn the_page_lets_through_once_what_the_person_gave_up() {
+    let mut d = Draft::empty("a comment");
+    assert!(!asks_on_leaving(false) && asks_on_leaving(true));
+    d.replace_with("words");
+    assert!(asks_on_leaving(false) && asks_on_leaving(false), "asking changes nothing");
+    agree(None, false).let_through_once();
+    assert!(!asks_on_leaving(false));
+    assert!(asks_on_leaving(false), "only once");
+    agree(None, false).let_through_once();
+    assert!(asks_on_leaving(true), "the document wasn't asked about");
+    for (engine, unsaved) in [(None, true), (Some("a reply"), false)] {
+        agree(engine, unsaved).let_through_once();
+        assert!(!asks_on_leaving(true), "{engine:?} {unsaved}");
+    }
+}
+
+#[test]
+fn words_typed_after_the_answer_are_still_asked_about() {
+    let (mut d, mut other) = (Draft::empty("a comment"), Draft::empty("a note"));
+    d.replace_with("words");
+    let agreed = agree(None, false);
+    d.replace_with("words and more");
+    agreed.let_through_once();
+    assert!(asks_on_leaving(false), "the same box");
+    let agreed = agree(None, false);
+    other.replace_with("n");
+    agreed.let_through_once();
+    assert!(asks_on_leaving(false), "another box");
+    drop((d, other));
+    let agreed = agree(None, false);
+    let mut late = Draft::empty("a comment");
+    late.replace_with("late");
+    agreed.let_through_once();
+    assert!(asks_on_leaving(false), "nothing was asked at all");
+}
+
+/// The list follows a real box: typing, a paste, Undo, and all of it cut.
+#[test]
+fn the_list_follows_what_a_box_does() {
+    let mut h = Harness::builder().with_size(egui::vec2(400.0, 200.0)).build_ui_state(
+        |ui, d: &mut Draft| {
+            text_area(ui, &Look::LIGHT, "x", d, "Words");
+        },
+        Draft::empty("a comment"),
+    );
+    h.get_by_label("Words").focus();
+    h.run();
+    let one = |h: &mut Harness<'_, Draft>, e: Event| {
+        h.input_mut().time = Some(h.ctx.input(|i| i.time) + 5.0);
+        h.input_mut().events.push(e);
+        h.run();
+    };
+    one(&mut h, Event::Text("ab".into()));
+    assert_eq!((h.state().text(), half_written()), ("ab", Some("a comment")));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    one(&mut h, Event::Cut);
+    assert_eq!((h.state().text(), half_written()), ("", None));
+    one(&mut h, Event::Paste("pasted".into()));
+    assert_eq!((h.state().text(), half_written()), ("pasted", Some("a comment")));
+    for _ in 0..9 {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+    }
+    assert_eq!((h.state().text(), half_written()), ("", None), "undone to the start");
+}
+
+#[test]
+fn sign_out_asks_only_about_words_and_escape_is_no() {
+    let mut h = page(Asked::default());
+    let asks = |h: &Harness<'_, Asked>| h.query_by_label("You are still writing a comment. Sign out and lose it?").is_some();
+    choose(&mut h);
+    assert_eq!((h.query_by_label("Sign out?").is_none(), h.state().yes.len()), (true, 1), "nothing half written: at once");
+    let mut d = Draft::empty("a comment");
+    d.replace_with("words");
+    h.run();
+    assert!(!asks(&h));
+    for no in ["Cancel", "Escape"] {
+        choose(&mut h);
+        assert!(asks(&h) && h.state().q.is_open(), "{no}");
+        if no == "Escape" {
+            h.key_press(Key::Escape)
+        } else {
+            h.get_by_label(no).click()
+        }
+        h.run();
+        assert_eq!((asks(&h), h.state().yes.len()), (false, 1), "{no}");
+    }
+    choose(&mut h);
+    h.get_by_label("Sign out").click();
+    h.run();
+    assert_eq!((asks(&h), h.state().yes.len()), (false, 2), "yes, once");
+}
+
+/// A comment that was sent and isn't saved yet: asked before the request, and the save that arrives is the answer.
+#[test]
+fn sign_out_asks_about_unsaved_changes_until_they_are_saved() {
+    let mut h = page(Asked { unsaved: true, engine: Some("a reply to a comment"), ..Default::default() });
+    let asks = |h: &Harness<'_, Asked>, line: &str| h.query_by_label(line).is_some() && h.state().yes.is_empty();
+    choose(&mut h);
+    assert!(asks(&h, "You are still writing a reply to a comment, and your last changes aren't saved yet. Sign out and lose both?"));
+    h.state_mut().engine = None;
+    h.run();
+    assert!(asks(&h, "Your last changes aren't saved yet. Sign out and lose them?"));
+    h.state_mut().unsaved = false;
+    h.run();
+    assert_eq!((h.query_by_label("Sign out?").is_none(), h.state().yes.len(), h.state().q.is_open()), (true, 1, false));
+}
