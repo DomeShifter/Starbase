@@ -394,10 +394,14 @@ async fn what_stays_in_a_bin_stays_deleted() {
         let stopped = crate::store::stopped_at(step, || {
             crate::lockstat::as_request(|| spaces::retire_to(s, "ann", "boss", true)).expect("put away");
         });
+        let moved = is(&w, "boss/Removed – ann") && w.record("unfinished-removals.json").contains_key("ann");
         if start {
             crate::lockstat::as_request(|| crate::start::finish_stopped(s));
+            let log = std::fs::read_to_string(s.meta().join("log.txt")).unwrap_or_default();
+            assert_eq!(log.contains("couldn't be moved out of their Bin"), moved, "step {step}: the start says it: {log}");
         } else {
-            crate::lockstat::as_request(|| spaces::retire_to(s, "ann", "boss", true)).expect("again");
+            let away = crate::lockstat::as_request(|| spaces::retire_to(s, "ann", "boss", true)).expect("again");
+            assert_eq!(away.stayed.is_empty(), away.folder.is_none(), "step {step}: it says that something stayed");
         }
         crate::lockstat::as_request(|| s.synced_index().and_then(|_| s.synced_folders())).unwrap();
         let closed = |now: (u16, u16)| now.0 >= 400 && now.1 >= 400;
@@ -562,5 +566,32 @@ async fn locked_pictures_that_stay_are_counted() {
     for told in [&r.json["error"], &away.json["message"], &away.json["stayed"], &json!(log)] {
         let told = told.to_string();
         assert!(told.contains("open.jpg") && told.contains("2 locked pictures") && !told.contains("private"), "{told}");
+    }
+}
+
+/// The .xmp can't move, and by then the picture can't go back: it is in the owner's Bin, so its record
+/// is there too. It isn't named as something that stayed, and a locked one is still locked when put back.
+#[tokio::test]
+async fn what_cant_go_back_keeps_its_new_record() {
+    let w = world().await;
+    let ann = sign_in(&w, "ann").await;
+    let ids = locked_and_binned(&w, &ann, ["private1.jpg", "private2.jpg"]).await;
+    let s = &w.app.store;
+    std::fs::create_dir_all(s.full("ann/.bin/.sidecars")).unwrap();
+    std::fs::write(s.full("ann/.bin/.sidecars/private1.jpg.xmp"), "x").unwrap();
+    std::fs::create_dir_all(s.full("boss/.bin")).unwrap();
+    std::fs::write(s.full("boss/.bin/.sidecars"), "in the way").unwrap();
+    let ask = removal::Ask { by: "boss", id: None, end_links: false };
+    crate::store::bin_handover::NO_WAY_BACK.set(true);
+    let done = crate::lockstat::as_request(|| spaces::remove(s, "ann", &ask));
+    crate::store::bin_handover::NO_WAY_BACK.set(false);
+    assert_eq!(done.unwrap().folder.as_deref(), Some("boss/Removed – ann"));
+    std::fs::remove_file(s.full("boss/.bin/.sidecars")).unwrap();
+    for id in ids {
+        let (key, _) = of(&w, &id).expect("its record");
+        let name = key.strip_prefix("boss/").expect("with the owner");
+        assert!(is(&w, &format!("boss/.bin/{name}")), "beside what it is of");
+        ok(&w.call("POST", &format!("/api/bin/restore?name={}", enc(name)), &w.boss).await, "put back");
+        assert!(w.call("GET", &format!("/api/files/{id}"), &w.boss).await.status >= 400, "still locked");
     }
 }

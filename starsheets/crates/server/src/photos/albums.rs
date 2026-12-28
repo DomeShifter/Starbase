@@ -165,8 +165,8 @@ fn opens(acc: &sharing::Access, id: &str, path: &str, safe: impl FnOnce(&str) ->
 
 /// The path of picture `id` while `acc`'s person may open it, also outside the folders they chose for their
 /// own Photos ([`seen`] is what those show): that choice is about their own view, not about their rights.
-pub(super) fn openable(a: &App, acc: &sharing::Access, id: &str) -> Option<String> {
-    acc.file_paths.get(id).filter(|p| opens(acc, id, p, |p| a.store.safe_file(p).is_some())).cloned()
+pub(super) fn openable(store: &crate::store::Store, acc: &sharing::Access, id: &str) -> Option<String> {
+    acc.file_paths.get(id).filter(|p| opens(acc, id, p, |p| store.safe_file(p).is_some())).cloned()
 }
 
 /// Whether `acc`'s person may know where picture `id` was taken.
