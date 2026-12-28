@@ -1260,7 +1260,11 @@ impl Notes {
                 house::side_outline(ui, r.rect);
             }
             if r.clicked() && (!open || self.shelf.bin_open) {
-                leave = Some(Leave::Book(id.clone()));
+                if open && self.deleting.is_some() {
+                    self.shelf.bin_open = false; // not opened anew while its delete is out (card 700)
+                } else {
+                    leave = Some(Leave::Book(id.clone()));
+                }
                 acted = true;
             }
         }

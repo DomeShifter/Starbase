@@ -980,6 +980,11 @@ impl Notes {
                     // The Bin now holds it: ask for the Bin too, so the Bin view and Undo agree.
                     self.todo.push(Todo::BinList);
                 }
+                _ if no_answer(status) => {
+                    // The server may have done it, or do it still.
+                    self.said = Some(PERHAPS_DELETED.into());
+                    self.todo.extend([Todo::List, Todo::BinList]);
+                }
                 _ => not_done(self, said(v, status)),
             },
             "forever" => {
@@ -1035,6 +1040,9 @@ impl Notes {
 pub(super) const UNREACHABLE: &str = "Notes can't be reached right now. Your notebooks are safe.";
 
 pub(super) const NOT_DELETED: &str = "The notebook wasn't deleted: your last changes aren't saved yet.";
+
+/// Card 700: "Delete notebook" got no answer.
+const PERHAPS_DELETED: &str = "Notes can't be reached right now. This notebook may be in the Notebook Bin.";
 
 /// Somebody else saved the notebook since it was opened here.
 pub(super) const CHANGED_ELSEWHERE: &str = "A newer version of this notebook was saved elsewhere. What you typed is still here: copy it first, then reload the page to see the newer version.";
@@ -1463,7 +1471,8 @@ impl Notes {
             self.deleting = Some(Deleting::Waits);
             self.delete_goes();
         } else {
-            self.said.get_or_insert_with(|| NOT_DELETED.into());
+            // Why the words can't go in (a full notebook), and what that means here.
+            self.said = Some(self.said.take().map_or(NOT_DELETED.into(), |why| format!("{why} The notebook wasn't deleted.")));
         }
     }
 
@@ -1476,7 +1485,8 @@ impl Notes {
         if !self.unsaved() && !self.pending {
             self.deleting = Some(Deleting::Asked);
             self.todo.push(Todo::Delete(self.id.clone()));
-        } else if self.problem().is_some() {
+        } else if self.error.is_some() || self.op_held || self.pauses() {
+            // Not for `waiting` alone: that may be about something else, long ago.
             self.deleting = None;
             self.said = Some(NOT_DELETED.into());
         }

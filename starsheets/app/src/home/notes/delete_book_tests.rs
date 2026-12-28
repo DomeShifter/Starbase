@@ -134,3 +134,96 @@ fn notes_delete_notebook_then_leaving_still_deletes_it() {
     n.todo.clear();
     assert!(n.hold_leave(&mut None).is_some());
 }
+
+/// No answer to the delete, though the server may have done it: that is said, and the list and the Bin are asked for again.
+#[test]
+fn notes_delete_notebook_without_an_answer_may_be_in_the_bin() {
+    for status in [0, 504] {
+        let (n, _) = mine();
+        let mut h = press(n);
+        let n = h.state_mut();
+        reply(n, status, serde_json::Value::Null);
+        assert!(n.todo.contains(&Todo::List) && n.todo.contains(&Todo::BinList), "{status}: {:?}", n.todo);
+        assert!(n.said.as_deref().is_some_and(|w| w.contains("may be in the Notebook Bin")), "{status}: {:?}", n.said);
+        // It was done: the list is without it, the Bin has it.
+        n.todo.clear();
+        let bin = serde_json::json!({ "state": "ok", "items": [{ "key": "k9", "name": "Work", "days_left": 30 }] });
+        n.take_answers(vec![
+            ("f1".into(), Response::Reply("list", 200, serde_json::json!({ "state": "ok", "rows": [] }))),
+            ("f1".into(), Response::Reply("bin", 200, bin)),
+        ]);
+        assert_eq!((n.shelf.rows.len(), n.shelf.bin.len()), (0, 1));
+        assert!(n.book.is_some() && !n.unsaved_work(), "its words stay in sight");
+    }
+}
+
+/// The notebook's own row, clicked in the Notebook Bin while the delete is out, doesn't open it anew.
+#[test]
+fn notes_delete_notebook_its_row_only_closes_the_bin_page() {
+    for deletes in [true, false] {
+        let (mut n, _) = mine();
+        if deletes {
+            n.delete_book();
+        }
+        n.shelf.bin_open = true;
+        let mut h = Harness::builder().with_size(egui::vec2(300.0, 700.0)).build_ui_state(
+            |ui, (n, out): &mut (Notes, Option<Leave>)| {
+                let books = n.shelf.mine();
+                if let Some(to) = n.side(ui, &books, true, false) {
+                    *out = Some(to);
+                }
+            },
+            (n, None),
+        );
+        h.run_steps(3);
+        h.get_by_label("Work").click();
+        h.run_steps(3);
+        let (n, out) = h.state();
+        assert_eq!(out.is_some(), !deletes, "deletes: {deletes}");
+        assert!(!deletes || !n.shelf.bin_open);
+    }
+}
+
+/// A full notebook has no room for the words in the box: why, and that it wasn't deleted.
+#[test]
+fn notes_delete_notebook_that_is_full_says_it_was_not_deleted() {
+    let (mut n, _) = mine();
+    let book = n.book.as_mut().unwrap();
+    for i in book.notes.len()..super::book::MAX_NOTES {
+        assert!(book.add(&format!("x{i}"), "x", "", "t1"));
+    }
+    n.draft_text = "typed".into();
+    n.delete_book();
+    let said = n.said.clone().unwrap();
+    assert!(said.contains("full") && said.contains("wasn't deleted"), "{said}");
+    assert!(!asked(&n) && n.draft_text == "typed");
+}
+
+/// A rename got no answer a while ago: the words are still tried first, and then the notebook is deleted.
+#[test]
+fn notes_delete_notebook_is_not_given_up_for_an_old_message() {
+    let (mut n, mut s) = mine();
+    n.take_answers(vec![("f1".into(), Response::Reply("rename", 0, serde_json::Value::Null))]);
+    assert!(n.waiting.is_some());
+    type_in(&mut n, "a", "typed");
+    let mut h = press(n);
+    let n = h.state_mut();
+    settle(n, &mut s);
+    assert!(asked(n), "{:?}", n.said);
+    assert!(s.notes().iter().any(|x| x["text"] == "typed"));
+}
+
+/// Somebody else saved meanwhile: both changes are put together and saved, and only then it is deleted.
+#[test]
+fn notes_delete_notebook_waits_for_the_merge_too() {
+    let (mut n, mut s) = mine();
+    type_in(&mut n, "a", "typed");
+    s.other(|b| b.notes.iter_mut().find(|n| n.id == "b").unwrap().text = "theirs".into());
+    let mut h = press(n);
+    let n = h.state_mut();
+    assert_eq!(frame(n, &mut s, Line::Fine, 1.0), "save");
+    assert!(!asked(n) && s.text("a").as_deref() != Some("typed"), "refused: not deleted yet");
+    settle(n, &mut s);
+    assert!(asked(n));
+    assert_eq!((s.text("a").as_deref(), s.text("b").as_deref()), (Some("typed"), Some("theirs")));
+}
