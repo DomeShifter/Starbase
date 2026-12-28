@@ -21,7 +21,7 @@ fn program(root: &Path, port: u16) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_starsheets-server"));
     c.env("STORE", root.join("data"))
         .env("STARBASE_PHOTOS_CACHE", root.join("cache"))
-        .env("STARBASE_SETUP_CODE", "s695-setup-code")
+        .env("STARBASE_PASSWORD", "s695-setup-code")
         .env("PORT", port.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
