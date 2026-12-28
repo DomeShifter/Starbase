@@ -201,8 +201,8 @@ pub(super) fn merge(
         let their = m.book.notes[at].clone();
         let wrote = typed(&was, my, Some(&their));
         let mut note = their.clone();
-        // A note in the Bin stays as the server has it, unless its restore is on its way.
-        let fixed = their.state == State::Binned && waits(&my.id) != Some("restore");
+        // A note in the Bin stays as the server has it, unless its restore is on its way, also with another delete after it.
+        let fixed = their.state == State::Binned && !ops.iter().any(|o| o.note == my.id && o.what == "restore");
         let title = side(&was.iter().map(|n| &n.title).collect::<Vec<_>>(), &my.title, &their.title);
         let body = merge_body(&was, my, &their);
         let all_there = title == Some(false) && body == Some((their.text.clone(), their.items.clone()));

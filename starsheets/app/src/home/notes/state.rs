@@ -1190,8 +1190,9 @@ impl Notes {
         }
         self.ops.retain(|o| o.what != "forget" || !merged.unseen.contains(&o.note));
         // In the Bin there already: a delete that still waits for a save has nothing left to do, and an Undo must ask the
-        // server.
-        let in_bin = |id: &str| theirs.get(id).is_some_and(|n| n.state == State::Binned);
+        // server. Not if it is there from an earlier delete, whose Undo goes first.
+        let undoing: Vec<String> = self.ops.iter().filter(|o| o.what == "restore").map(|o| o.note.clone()).collect();
+        let in_bin = |id: &String| !undoing.contains(id) && theirs.get(id).is_some_and(|n| n.state == State::Binned);
         self.ops.retain(|o| o.what != "bin" || o.words == Words::Saved || !in_bin(&o.note));
         // What a restore is compared with later: only what is typed here counts.
         for (id, was) in &mut self.restored_as {
