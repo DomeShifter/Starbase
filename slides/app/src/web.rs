@@ -196,15 +196,15 @@ impl eframe::App for WebShell {
         if self.fonts.get() != self.fonts_seen {
             self.fonts_seen = self.fonts.get();
             self.app.textures.invalidate();
+            self.shell.print.fonts_came();
         }
         // Card 458: the keys by which the engine would put another presentation on the page do what
         // our own menu does.
         let mac = ctx.os().is_mac();
         if let Some(link) = &self.link
             && let Some(door) = ctx.input_mut(|i| starbase_design::own_doc::take_doors(&mut i.events, mac))
-            && !starbase_design::about::is_open(ctx)
         {
-            self.shell.door(&mut self.app, link, door);
+            self.shell.door_key(&mut self.app, link, door, ctx);
         }
         self.app.logic(ctx);
         if let Some(link) = &self.link {
@@ -212,7 +212,8 @@ impl eframe::App for WebShell {
         }
         let no_file = self.link.as_ref().is_some_and(|l| l.no_file().is_some());
         self.dirty.set(crate::shell::unsaved_here(&self.app, &self.shell));
-        self.fullscreen.tick(&mut self.app, ctx, no_file);
+        let over = self.shell.window_over(&self.app, ctx);
+        self.fullscreen.tick(&mut self.app, ctx, no_file, over);
         if self.app.show.is_none()
             && let Some(host) = self.app.services.presenter.as_mut()
         {
@@ -243,6 +244,7 @@ impl eframe::App for WebShell {
         self.shell.help_keys(&self.app, ctx, &mut raw.events);
         // Browsers cannot read dropped files synchronously: consume this pass's drops here and
         // deliver them through the inbox once read.
+        self.shell.drops(ctx, &mut raw.dropped_files);
         for f in std::mem::take(&mut raw.dropped_files) {
             // It would go into the empty presentation that stands there for the file.
             if let Some(link) = self.link.as_ref().filter(|l| l.no_file().is_some()) {
@@ -282,6 +284,7 @@ impl eframe::App for WebShell {
         let look = starbase_design::ui::Look::pick(self.shell.mode.is_dark());
         crate::waiting::page(&mut self.app, &mut self.shell, ui, drive, look);
         self.shell.own_windows(&mut self.app, ui.ctx());
+        self.fullscreen.cover(self.shell.window_over(&self.app, ui.ctx()));
         self.dirty.set(crate::shell::unsaved_here(&self.app, &self.shell));
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);

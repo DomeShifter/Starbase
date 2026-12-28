@@ -234,8 +234,8 @@ impl Account {
             self.busy = true;
             self.error = None;
             self.backups.delete_ask = None;
-            call(&self.inbox, ctx, Method::Delete, &format!("api/backup/{id}"), None, |v| {
-                backups::Reply::Done(format!("Backup deleted: {} freed.", v["size"].as_str().unwrap_or(""))).into()
+            call(&self.inbox, ctx, Method::Delete, &format!("api/backup/{id}"), None, |_| {
+                backups::Reply::Done("Backup deleted. Its space becomes free in a later clean-up, usually about a week from now.".into()).into()
             });
         } else if act.fresh_now {
             self.busy = true;

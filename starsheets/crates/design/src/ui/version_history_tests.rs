@@ -210,6 +210,71 @@ fn keyboard_moves_shows_and_closes() {
     assert!(!st.open && st.selected.is_none());
 }
 
+/// Card 648: the panel stays open under a window (the print screen) and leaves it the keys.
+#[test]
+fn a_window_above_the_panel_has_the_keys() {
+    let rows = sample();
+    let key = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+    for naming in [None, Some((8, "Before".to_string()))] {
+        let ctx = egui::Context::default();
+        let mut st = state();
+        (st.selected, st.cursor, st.naming) = (Some(8), Some(7), naming.clone());
+        let show = |events, above: bool, st: &mut HistoryState| {
+            frame(&ctx, events, |c| {
+                let out = version_history(c, &Look::DARK, area(), &rows, st);
+                if above {
+                    egui::Modal::new(egui::Id::unique("above")).show(c, |ui| ui.label("above"));
+                }
+                out
+            })
+        };
+        for _ in 0..3 {
+            show(vec![], true, &mut st);
+        }
+        for k in [egui::Key::ArrowDown, egui::Key::ArrowUp, egui::Key::Enter, egui::Key::Escape] {
+            assert!(show(vec![key(k)], true, &mut st).actions.is_empty(), "{k:?}");
+            assert_eq!((st.open, st.selected, st.cursor, &st.naming), (true, Some(8), Some(7), &naming), "{k:?}");
+        }
+        for _ in 0..2 {
+            show(vec![], false, &mut st);
+        }
+        show(vec![key(egui::Key::Escape)], false, &mut st);
+        assert!(st.naming.is_none() && st.open == naming.is_some(), "control: now they are its own");
+    }
+}
+
+/// Enter used to put the version under the cursor on the page as well, Escape used to close the panel too.
+#[test]
+fn enter_and_escape_in_the_version_name_are_only_its_own() {
+    let rows = sample();
+    let key = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+    for (k, did) in [(egui::Key::Enter, vec![Action::Name(8, "Before".into())]), (egui::Key::Escape, vec![])] {
+        let ctx = egui::Context::default();
+        let mut st = state();
+        (st.selected, st.cursor, st.naming) = (Some(8), Some(7), Some((8, "Before".into())));
+        let show = |events, st: &mut HistoryState| frame(&ctx, events, |c| version_history(c, &Look::DARK, area(), &rows, st));
+        for _ in 0..3 {
+            show(vec![], &mut st);
+        }
+        assert_eq!(show(vec![key(k)], &mut st).actions, did, "{k:?}");
+        assert_eq!((st.open, st.selected, st.cursor, &st.naming), (true, Some(8), Some(7), &None), "{k:?}");
+        assert_eq!(show(vec![key(egui::Key::Escape)], &mut st).actions, [Action::Close], "{k:?}: the next Escape is the panel's");
+    }
+}
+
+/// The box was higher than the room its row has: the next row lay over its lower edge.
+#[test]
+fn the_version_name_box_fits_in_its_row() {
+    let rows = sample();
+    let ctx = egui::Context::default();
+    let mut st = state();
+    st.naming = Some((8, "Before".into()));
+    frame(&ctx, vec![], |c| version_history(c, &Look::DARK, area(), &rows, &mut st));
+    let out = frame(&ctx, vec![], |c| version_history(c, &Look::DARK, area(), &rows, &mut st));
+    let (row, field) = (target(&out, "history:row-8"), target(&out, "history:name-field"));
+    assert!(row.contains_rect(field) && field.height() >= 24.0, "{field:?} in {row:?}");
+}
+
 /// Card 676: the picked version is still on its way, so the page shows another one.
 #[test]
 fn restore_waits_until_the_picked_version_is_shown() {
