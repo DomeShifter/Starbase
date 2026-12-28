@@ -105,7 +105,7 @@ fn s661_typing_goes_on_after_the_x_of_every_bar() {
         }),
         ("Close", |ctx| {
             let page = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(1000.0, 600.0));
-            message_bar::notice_bar(ctx, &Look::LIGHT, ["Hello", "from the timer", "1 of 1"], page, false)
+            message_bar::notice_bar(ctx, &Look::LIGHT, ["Hello", "from the timer", "1 of 1"], None, page, false)
         }),
     ];
     for (n, (x, show)) in bars.into_iter().enumerate() {
