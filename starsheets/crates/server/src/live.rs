@@ -2062,11 +2062,9 @@ impl Room {
         if left || changed {
             self.people();
         }
-        if left {
-            if self.clients.is_empty() {
-                self.empty_since = Some(Instant::now());
-                self.save_if_due(true);
-            }
+        if left && self.clients.is_empty() {
+            self.empty_since = Some(Instant::now());
+            self.save_if_due(true);
         }
         for msg in held.into_iter().flatten() {
             self.handle(msg);
