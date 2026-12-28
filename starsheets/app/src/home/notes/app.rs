@@ -148,25 +148,31 @@ impl Notes {
     /// nothing to tell: the next save would.
     fn look_again(&mut self, ctx: &egui::Context) {
         self.look |= SHOWN.with(|s| s.take());
-        if !self.may_look() {
+        let now = ctx.input(|i| i.time);
+        let goes = self.looks_now(now);
+        if let Some(at) = self.look_at {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - now).max(0.05)));
+        }
+        if !goes {
             return;
         }
-        (self.look, self.looking) = (false, true);
         let (inbox, ctx, from, asked) = (self.inbox.clone(), ctx.clone(), self.id.clone(), self.version.clone());
         let opening = std::rc::Rc::downgrade(&self.opening);
         let limit = Some(time_for(self.known.last().map_or(0, |k| k.0.len()), 0));
         let url = format!("api/notes/{}?since={}", enc(&from), enc(&asked));
         wasm_bindgen_futures::spawn_local(async move {
-            let (bytes, version) = match fetch_with_timeout(Method::Get, &url, None, None, limit).await {
+            let answer = match fetch_with_timeout(Method::Get, &url, None, None, limit).await {
                 Ok((200, headers, bytes)) => {
-                    headers.get("ETag").ok().flatten().map_or_else(Default::default, |v| (bytes, v.trim_matches('"').into()))
+                    let (bytes, version) = headers.get("ETag").ok().flatten().map_or_else(Default::default, |v| (bytes, v.trim_matches('"').into()));
+                    Response::Seen { bytes, version, asked }
                 }
-                _ => Default::default(),
+                Ok((status, _, _)) if !super::state::no_answer(status) => Response::Seen { bytes: vec![], version: String::new(), asked },
+                _ => Response::NotSeen,
             };
             if opening.strong_count() == 0 {
                 return; // left meanwhile
             }
-            inbox.borrow_mut().push_back((from, Response::Seen { bytes, version, asked }));
+            inbox.borrow_mut().push_back((from, answer));
             ctx.request_repaint();
         });
     }

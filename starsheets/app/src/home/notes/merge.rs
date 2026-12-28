@@ -215,12 +215,12 @@ pub(super) fn merge(
                 }
                 (note.text, note.items) = (text, items);
             }
-            // Pinned goes with the state: the Archive has no pinned group.
-            let states: Vec<(State, bool)> = was.iter().map(|n| (n.state, n.pinned)).collect();
-            let (mine_is, theirs_is) = ((my.state, my.pinned), (their.state, their.pinned));
-            let is_mine = waits(&my.id).is_some() || side(&states.iter().collect::<Vec<_>>(), &mine_is, &theirs_is) == Some(true);
+            let states: Vec<&State> = was.iter().map(|n| &n.state).collect();
+            let is_mine = waits(&my.id).is_some() || side(&states, &my.state, &their.state) == Some(true);
             take_state(&mut note, if is_mine { my } else { &their });
-            note.pinned = if is_mine { my.pinned } else { their.pinned };
+            // The Archive has no pinned group.
+            let pinned = pick(&was.iter().map(|n| &n.pinned).collect::<Vec<_>>(), &my.pinned, &their.pinned);
+            note.pinned = pinned && note.state != State::Archived;
             if note != their {
                 note.modified = my.modified.clone().max(their.modified.clone());
             }

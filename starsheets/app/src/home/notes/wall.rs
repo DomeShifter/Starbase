@@ -1491,42 +1491,48 @@ impl Notes {
                 return false;
             }
             editor.id = id;
+            editor.was_added(book);
             if !delete {
                 self.said = Some(TYPED_IS_NEW.into());
             }
         }
         let emptied = editor.title.trim().is_empty() && editor.text.trim().is_empty() && items.is_empty();
+        if emptied && !delete && editor.moved_on(book) {
+            // Not with somebody else's words that this dialog never showed.
+            self.said = book.get(&editor.id).map(|n| format!("“{}” was also changed somewhere else, so it was not deleted.", called(n)));
+            return true;
+        }
+        let mut copy = None;
         if !emptied {
-            // A checklist left with no rows is kept as a text note with its title.
-            let mut changed = if items.is_empty() {
-                book.edit(&editor.id, &editor.title, &editor.text, &now)
-            } else {
-                book.edit_list(&editor.id, &editor.title, &items, &now)
+            let Some(laid) = editor.lay_over(book) else {
+                self.said = Some(FULL.into());
+                self.editor = Some(editor);
+                return false;
             };
-            changed |= book.pin(&editor.id, editor.pinned && !editor.archived, &now);
-            // Labels typed in the dialog that the notebook does not list yet join its list.
-            for name in &editor.created {
-                changed |= book.add_label(name);
-            }
-            let have = book.get(&editor.id).map(|n| n.labels.clone()).unwrap_or_default();
-            for name in have.iter().filter(|name| !editor.labels.contains(name)) {
-                changed |= book.set_label(&editor.id, name, false, &now);
-            }
-            for name in editor.labels.iter().filter(|name| !have.contains(name)) {
-                changed |= book.set_label(&editor.id, name, true, &now);
-            }
+            copy = laid.copy;
+            let mut changed = laid.changed || added;
             if archive {
-                changed |= if editor.archived { book.unarchive(&editor.id, &now) } else { book.archive(&editor.id, &now) };
+                for id in [Some(&editor.id), copy.as_ref().map(|c| &c.copy)].into_iter().flatten() {
+                    changed |= if editor.archived { book.unarchive(id, &now) } else { book.archive(id, &now) };
+                }
             }
-            // A colour name from a newer version is left as it is.
-            changed |= book.colour(&editor.id, editor.colour.as_deref(), &now);
-            self.dirty |= changed || added;
+            self.dirty |= changed;
         }
         // Deleted: with what was typed just now, which `queue_op` lets go first.
-        if (delete || emptied) && book.bin(&editor.id, &now) {
-            self.queue_op(&editor.id, "bin");
-            self.dirty = true;
-            self.undo = Some(editor.id);
+        if delete || emptied {
+            if let Some(c) = &copy
+                && book.bin(&c.copy, &now)
+            {
+                self.queue_op(&c.copy, "bin");
+            }
+            if self.book.as_mut().is_some_and(|b| b.bin(&editor.id, &now)) {
+                self.queue_op(&editor.id, "bin");
+                self.dirty = true;
+                self.undo = Some(editor.id);
+            }
+        }
+        if let Some(copied) = copy {
+            self.tell_later(copied);
         }
         true
     }

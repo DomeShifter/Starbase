@@ -2,8 +2,8 @@
 //! measured against the note as it was when it was typed: Done finds their words, and both are kept.
 
 use super::book::{Item, MAX_TEXT, Notebook, State};
-use super::state::{Closing, Editor, Notes};
-use super::unsaved_tests::{Line, Server, all_well, delete, done, forget, frame, is, look, open_note, page, settle, stored, type_in, undo};
+use super::state::{Closing, Editor, Notes, Response};
+use super::unsaved_tests::{Line, Server, all_well, answer, delete, done, forget, frame, is, look, open_note, page, settle, stored, type_in, undo};
 
 /// Theirs reaches this page: its tab is shown again, or a save of it is refused.
 fn theirs_arrive(n: &mut Notes, s: &mut Server, refused: bool) {
@@ -224,4 +224,22 @@ fn notes_open_several_notes_are_told_as_they_are() {
         let said = n.said.take().unwrap_or_default();
         assert_eq!((said.contains("new notes"), said.contains("the Bin")), (!binned, binned), "{said}");
     }
+}
+
+/// The read after a sleep finds no network yet: it goes again by itself, without a word, until an answer comes.
+#[test]
+fn notes_open_a_read_without_an_answer_goes_again() {
+    let (mut n, mut s) = page();
+    n.look = true;
+    assert!(n.looks_now(0.0) && !n.looks_now(100.0), "one at a time");
+    answer(&mut n, Response::NotSeen);
+    assert!(!n.looks_now(100.0) && !n.looks_now(101.0) && n.looks_now(102.0));
+    answer(&mut n, Response::NotSeen);
+    assert!(!n.looks_now(200.0) && !n.looks_now(203.0) && n.looks_now(204.0), "a longer pause");
+    assert!(n.said.is_none() && n.problem().is_none() && !n.unsaved_work());
+    s.other(|b| b.notes[0].text = "theirs".into());
+    look(&mut n, &s);
+    assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().text, "theirs");
+    assert!(!n.looks_now(999.0), "answered");
+    all_well(&mut n, &mut s);
 }

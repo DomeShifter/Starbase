@@ -9,7 +9,8 @@ use crate::home::header::Workspace;
 use starbase_design::ui::not_open::Why;
 
 use super::book::{self, BIN_FIELDS, Filter, Item, Note, Notebook, State, View};
-use super::merge::{Copied, Merged, merge, words};
+use super::merge::{Copied, merge, words};
+use super::wall::called;
 
 /// The refusals a sign-in ends (card 424): signed out, or somebody else is signed in now.
 pub(super) fn needs_sign_in(status: u16) -> bool {
@@ -24,13 +25,15 @@ pub(super) enum Response {
     Unreached(String),
     /// A save was refused as out of date: the notebook as the server has it, and its version.
     Newer(Vec<u8>, String),
-    /// Read again in case it changed (`asked`: the version this page had then). No `bytes`: it didn't, or no answer came,
-    /// and that is nothing to say anything about.
+    /// Read again in case it changed (`asked`: the version this page had then). No `bytes`: it didn't, or the server says
+    /// no, and that is nothing to say anything about.
     Seen {
         bytes: Vec<u8>,
         version: String,
         asked: String,
     },
+    /// Reading it again got no answer: tried again by itself, without a word.
+    NotSeen,
     /// The server has no such notebook for this person (card 647), in its words.
     NotHere(String),
     /// Refused with [`needs_sign_in`], in the server's words.
@@ -208,6 +211,13 @@ pub(in crate::home) enum Leave {
     Address,
 }
 
+/// What was typed in the open note is in the notebook.
+pub(super) struct Laid {
+    /// Somebody else wrote there too: theirs is in the note, and this in a copy.
+    pub copy: Option<Copied>,
+    pub changed: bool,
+}
+
 /// The note open in the dialog: a copy, written back to the notebook when the dialog closes.
 pub(super) struct Editor {
     pub id: String,
@@ -233,7 +243,8 @@ pub(super) struct Editor {
     pub new_label: String,
     pub created: Vec<String>,
     pub archived: bool,
-    /// The note as it was when opened: what counts as typed once the note itself is gone (card 545).
+    /// The note as it was when opened: what is typed here is measured against it (card 545). It moves on to somebody
+    /// else's version only when everything typed here is in the notebook ([`Self::lay_over`], card 700).
     pub was: Content,
 }
 
@@ -259,13 +270,39 @@ impl Editor {
         }
     }
 
-    /// Something typed here that `book` does not hold: compared with the note, or with how it was when
-    /// opened once the note is gone from the notebook or in its Bin.
+    fn content(&self) -> Content {
+        (self.title.clone(), self.text.clone(), self.items.clone(), self.colour.clone(), self.labels.clone(), self.pinned)
+    }
+
+    /// Something typed here that `book` does not hold: compared with how the note was when it was typed.
     pub(super) fn typed(&self, book: Option<&Notebook>) -> bool {
         let words = |s: &str| !s.trim().is_empty();
-        let now = (self.title.clone(), self.text.clone(), self.items.clone(), self.colour.clone(), self.labels.clone(), self.pinned);
+        let now = self.content();
         let kept = book.and_then(|b| b.get(&self.id)).filter(|n| n.state != State::Binned).map(content);
-        kept.unwrap_or_else(|| self.was.clone()) != now || words(&self.new_item) || words(&self.new_label)
+        (now != self.was && kept != Some(now)) || words(&self.new_item) || words(&self.new_label)
+    }
+
+    /// The title, the text or the rows are other than they were.
+    fn wrote(&self) -> bool {
+        (&self.title, &self.text, &self.items) != (&self.was.0, &self.was.1, &self.was.2)
+    }
+
+    /// The words of the note are others in `book` than those that were changed here.
+    pub(super) fn moved_on(&self, book: &Notebook) -> bool {
+        book.get(&self.id).is_some_and(|n| words(n) != (self.was.0.as_str(), self.was.1.as_str(), self.was.2.as_slice()))
+    }
+
+    /// What stands here is not for the notebook yet: a row not entered, all its words taken out (perhaps to write it
+    /// anew), or more than a note holds.
+    fn halfway(&self) -> bool {
+        !self.new_item.trim().is_empty() || (self.wrote() && (self.emptied() || !self.fits()))
+    }
+
+    /// The note was made just now from what is typed here.
+    pub(super) fn was_added(&mut self, book: &Notebook) {
+        if let Some(note) = book.get(&self.id) {
+            self.was = content(note);
+        }
     }
 
     /// Every row has its id, also those just added.
@@ -293,50 +330,82 @@ impl Editor {
         short(&self.title, book::MAX_TEXT) && short(&self.text, book::MAX_TEXT) && (rows || !self.list)
     }
 
-    /// Puts what was changed here into `book`, as Done would.
-    fn lay_over(&self, book: &mut Notebook) {
-        if book.get(&self.id).is_none_or(|n| n.state == State::Binned) {
-            return;
-        }
-        let (title, text, items, colour, labels, pinned) = &self.was;
+    /// Puts what was changed here into `book`: measured against `was`, so what somebody else changed in the note since
+    /// then stays, and where both wrote the same there is a copy. `None`: nothing was put in, there is no such note or no
+    /// room for a copy. Only then may `was` not move on.
+    pub(super) fn lay_over(&self, book: &mut Notebook) -> Option<Laid> {
+        let at = book.notes.iter().position(|n| n.id == self.id)?;
         let now = now();
-        if (title, text, items) != (&self.title, &self.text, &self.items) && !self.emptied() && self.fits() {
+        // The same note in three notebooks of its own: as it was, as it is here, and as `book` has it.
+        let alone = |note: Note| Notebook { notes: vec![note], labels: book.labels.clone(), ..Notebook::default() };
+        let mut theirs = book.notes[at].clone();
+        if theirs.state == State::Binned {
+            theirs.state = State::Active; // its restore is on its way
+        }
+        let mut was = theirs.clone();
+        (was.title, was.text, was.items, was.colour, was.labels, was.pinned) = self.was.clone();
+        let was = alone(was);
+        let mut mine = was.clone();
+        if self.wrote() {
             let rows = self.rows();
             if rows.is_empty() {
-                book.edit(&self.id, &self.title, &self.text, &now);
+                // A checklist left with no rows is kept as a text note with its title.
+                mine.edit(&self.id, &self.title, &self.text, &now);
             } else {
-                book.edit_list(&self.id, &self.title, &rows, &now);
+                mine.edit_list(&self.id, &self.title, &rows, &now);
             }
         }
-        if *colour != self.colour {
-            book.colour(&self.id, self.colour.as_deref(), &now);
+        // A colour name from a newer version is left as it is.
+        mine.colour(&self.id, self.colour.as_deref(), &now);
+        mine.pin(&self.id, self.pinned && !self.archived, &now);
+        // Labels typed in the dialog that the notebook does not list yet join its list.
+        for name in &self.created {
+            mine.add_label(name);
         }
-        if *pinned != self.pinned {
-            book.pin(&self.id, self.pinned && !self.archived, &now);
+        for name in self.was.4.iter().filter(|name| !self.labels.contains(name)) {
+            mine.set_label(&self.id, name, false, &now);
         }
-        for name in self.created.iter().filter(|name| self.labels.contains(name)) {
-            book.add_label(name);
+        for name in self.labels.iter().filter(|name| !self.was.4.contains(name)) {
+            mine.set_label(&self.id, name, true, &now);
         }
-        for name in labels.iter().filter(|name| !self.labels.contains(name)) {
-            book.set_label(&self.id, name, false, &now);
+        let id = || loop {
+            let id = new_id();
+            if book.get(&id).is_none() {
+                break id;
+            }
+        };
+        let mut merged = merge(&[was], &mine, &alone(theirs), &[], id).ok()?;
+        let copy = merged.copies.pop();
+        if copy.is_some() && book.notes.len() >= book::MAX_NOTES {
+            return None;
         }
-        for name in self.labels.iter().filter(|name| !labels.contains(name)) {
-            book.set_label(&self.id, name, true, &now);
+        let mut changed = copy.is_some() || book.labels != merged.book.labels;
+        for (i, from) in merged.book.notes.into_iter().enumerate() {
+            if from.id != self.id {
+                book.notes.insert(at + i, from);
+                continue;
+            }
+            let (state, extra) = (book.notes[at].state, book.notes[at].extra.clone());
+            let note = Note { state, extra, ..from };
+            changed |= book.notes[at] != note;
+            book.notes[at] = note;
         }
+        book.labels = merged.book.labels;
+        Some(Laid { copy, changed })
     }
 
     /// Shows `note`, which has everything typed here: what is the same stays as it is on screen (a space at the end, the
     /// row with the cursor). True if words on screen were replaced.
     fn shows(&mut self, note: &Note, listed: &[String]) -> bool {
         self.id.clone_from(&note.id);
-        let (mut replaced, keep) = (false, self.emptied() || !self.fits());
-        if !keep && self.title.trim() != note.title {
+        let mut replaced = false;
+        if self.title.trim() != note.title.trim() {
             self.title.clone_from(&note.title);
             self.fields.0 += 1;
             replaced = true;
         }
         let text = if self.list { "" } else { self.text.trim_end() };
-        if !keep && (text, self.rows().as_slice()) != (note.text.as_str(), note.items.as_slice()) {
+        if (text, self.rows()) != (note.text.trim_end(), book::tidy(&note.items)) {
             self.count_rows();
             let mut old: Vec<(u64, Item)> = self.row_ids.drain(..).zip(self.items.drain(..)).collect();
             let mut next = old.iter().map(|o| o.0 + 1).max().unwrap_or(0);
@@ -413,6 +482,13 @@ pub(in crate::home) struct Notes {
     /// The tab was shown again: read the notebook again. That call is out.
     pub(super) look: bool,
     pub(super) looking: bool,
+    /// It got no answer: how often in a row, the pause that asks for, and when that ends.
+    pub(super) look_tries: usize,
+    pub(super) look_in: Option<f64>,
+    pub(super) look_at: Option<f64>,
+    /// Copies that the server doesn't have yet as far as this page knows, and the notes in the Bin to be told with them.
+    pub(super) kept: Vec<Kept>,
+    pub(super) kept_in_bin: Vec<String>,
     /// No answer came: said on the page until one does. Only for display: `error` is what stops saving.
     pub(super) waiting: Option<String>,
     /// Sent again by itself: how often in a row there was no answer, the pause that asks for, and when it ends.
@@ -603,29 +679,52 @@ fn same_book(a: &Notebook, b: &Notebook) -> bool {
         && a.notes.iter().zip(&b.notes).all(|(a, b)| same_note(a, b))
 }
 
-/// What the message bar says of the words that couldn't stay in their note.
-fn told(m: &Merged) -> Option<String> {
-    let name = |id: &str| m.book.get(id).map(super::wall::called).unwrap_or_default();
-    let binned = |c: &Copied| m.book.get(&c.copy).is_some_and(|n| n.state == State::Binned);
-    Some(match (m.copies.as_slice(), m.unseen.first()) {
-        ([], None) => return None,
-        ([], Some(id)) => still_in_bin(&name(id)),
-        ([c], _) => match (c.gone, binned(c)) {
-            (true, true) => format!("“{}” was also deleted somewhere else. What you typed goes to the Bin.", name(&c.copy)),
-            (true, false) => format!("“{}” was deleted somewhere else. What you typed is kept in a new note.", name(&c.copy)),
-            (false, true) => format!("“{}” was also changed somewhere else. Both versions go to the Bin.", name(&c.note)),
-            (false, false) => format!("“{}” was also changed somewhere else. Both are kept: yours is “{}”.", name(&c.note), name(&c.copy)),
+/// Words typed here that went into a copy, told once the server has it.
+pub(super) struct Kept {
+    copied: Copied,
+    /// What the note was called.
+    name: String,
+}
+
+/// “A”, “B” and 2 more.
+fn listed(names: &[String]) -> String {
+    let shown: Vec<String> = names.iter().take(3).map(|n| format!("“{n}”")).collect();
+    match (names.len() - shown.len(), shown.split_last()) {
+        (0, Some((last, rest))) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        (0, _) => shown.concat(),
+        (more, _) => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+/// What the message bar says of the words in `copies` (what their note is called, the copy, whether they deleted it).
+fn told(copies: &[(String, &Note, bool)]) -> Option<String> {
+    let binned = copies.iter().filter(|c| c.1.state == State::Binned).count();
+    Some(match copies {
+        [] => return None,
+        [(name, copy, gone)] => match (gone, binned > 0) {
+            (true, true) => format!("“{}” was also deleted somewhere else. What you typed goes to the Bin.", called(copy)),
+            (true, false) => format!("“{}” was deleted somewhere else. What you typed is kept in a new note.", called(copy)),
+            (false, true) => format!("“{name}” was also changed somewhere else. Both versions go to the Bin."),
+            (false, false) => format!("“{name}” was also changed somewhere else. Both are kept: yours is “{}”.", called(copy)),
         },
-        (many, _) => format!("{} notes you typed in were also changed somewhere else. Your versions are kept as new notes.", many.len()),
+        many => {
+            let kept = match binned {
+                0 => "What you typed is kept in new notes.",
+                n if n == many.len() => "What you typed goes to the Bin.",
+                _ => "What you typed is kept, in new notes or in the Bin.",
+            };
+            format!("{} notes you typed in were also changed or deleted somewhere else. {kept}", many.len())
+        }
     })
 }
 
-fn still_in_bin(name: &str) -> String {
-    format!("“{name}” was also changed somewhere else. It is still in the Bin, with those changes.")
+fn still_in_bin(names: &[String]) -> String {
+    let (were, they, are) = if names.len() == 1 { ("was", "It", "is") } else { ("were", "They", "are") };
+    format!("{} {were} also changed somewhere else. {they} {are} still in the Bin, with those changes.", listed(names))
 }
 
 /// No server there: no answer at all, or a proxy's words for it.
-fn no_answer(status: u16) -> bool {
+pub(super) fn no_answer(status: u16) -> bool {
     matches!(status, 0 | 502..=504)
 }
 
@@ -853,6 +952,8 @@ impl Notes {
                     self.answered();
                     self.known.clear();
                     self.settled.clear();
+                    self.kept.clear();
+                    self.kept_in_bin.clear();
                     self.finding = true;
                     self.todo.push(Todo::List);
                     // The Bin now holds it: ask for the Bin too, so the Bin view and Undo agree.
@@ -1074,8 +1175,14 @@ impl Notes {
             return false;
         }
         let mut mine = book.clone();
-        if let Some(e) = self.editor.as_ref().filter(|_| self.writable) {
-            e.lay_over(&mut mine);
+        // The open note: what is typed there goes along, all of it or nothing. If nothing, its `was` stays, and Done meets
+        // their version.
+        let (mut all_in, mut copies) = (true, vec![]);
+        if let Some(e) = self.editor.as_ref().filter(|e| self.writable && (e.content() != e.was || e.halfway())) {
+            let here = mine.get(&e.id).is_some_and(|n| n.state != State::Binned);
+            let laid = if here && !e.halfway() { e.lay_over(&mut mine) } else { None };
+            all_in = laid.is_some();
+            copies.extend(laid.and_then(|l| l.copy));
         }
         let Ok(merged) = merge(&known, &mine, &theirs, &self.ops, new_id) else { return false };
         for id in &merged.to_bin {
@@ -1090,12 +1197,20 @@ impl Notes {
                 *was = content(new);
             }
         }
+        copies.extend(merged.copies);
         if let Some(e) = &mut self.editor {
-            let id = merged.copies.iter().find(|c| c.note == e.id).map_or(&e.id, |c| &c.copy);
-            if let Some(note) = merged.book.get(id).filter(|n| n.state != State::Binned)
-                && e.shows(note, &merged.book.labels)
-            {
-                self.said = Some(CHANGED_NOW.into());
+            let mut id = &e.id;
+            for c in copies.iter().filter(|c| c.note != c.copy) {
+                if c.note == *id {
+                    id = &c.copy;
+                }
+            }
+            if let Some(note) = merged.book.get(id).filter(|n| n.state != State::Binned) {
+                if !all_in {
+                    e.id.clone_from(&note.id);
+                } else if e.shows(note, &merged.book.labels) {
+                    self.said = Some(CHANGED_NOW.into());
+                }
             }
         }
         if let Some(ui) = &mut self.labels_ui {
@@ -1104,13 +1219,54 @@ impl Notes {
             ui.rows = merged.book.labels.iter().map(|l| (l.clone(), typed(l))).collect();
             ui.asks.take_if(|l| !merged.book.labels.contains(l));
         }
-        if let Some(words) = told(&merged) {
-            self.said = Some(words);
-        }
+        let name = |id: &String| merged.book.get(id).map(called).unwrap_or_default();
+        self.kept_in_bin.extend(merged.unseen.iter().map(name));
+        self.kept.extend(copies.into_iter().map(|c| Kept { name: name(&c.note), copied: c }));
         self.dirty = self.writable && (!same_book(&merged.book, &theirs) || self.ops.iter().any(|o| o.words != Words::Saved));
         self.starts_from(Some(a.bytes), a.version);
         self.book = Some(merged.book);
+        self.tell_kept(&theirs);
         true
+    }
+
+    /// Says where words went that couldn't stay in their note, once `server`, the notebook as the server has it, holds
+    /// them: "kept" is not said before.
+    fn tell_kept(&mut self, server: &Notebook) {
+        let (there, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.kept).into_iter().partition(|k| server.get(&k.copied.copy).is_some());
+        self.kept = wait;
+        if there.is_empty() && !self.kept.is_empty() {
+            return;
+        }
+        let Some(book) = &self.book else { return };
+        let copies: Vec<_> = there
+            .into_iter()
+            .filter_map(|k| Some((book.get(&k.copied.note).map_or(k.name, called), book.get(&k.copied.copy)?, k.copied.gone)))
+            .collect();
+        let in_bin = std::mem::take(&mut self.kept_in_bin);
+        let words: Vec<String> = told(&copies).into_iter().chain((!in_bin.is_empty()).then(|| still_in_bin(&in_bin))).collect();
+        if !words.is_empty() {
+            self.said = Some(words.join(" "));
+        }
+    }
+
+    /// The open note's words went into `copied`: told once that is saved.
+    pub(super) fn tell_later(&mut self, copied: Copied) {
+        let name = self.book.as_ref().and_then(|b| b.get(&copied.note)).map(called).unwrap_or_default();
+        self.kept.push(Kept { copied, name });
+    }
+
+    /// Reading the notebook again goes out now (`now`: seconds): asked for, or tried again after a pause.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(super) fn looks_now(&mut self, now: f64) -> bool {
+        if let Some(wait) = self.look_in.take() {
+            self.look_at = Some(now + wait);
+        }
+        self.look |= self.look_at.take_if(|at| *at <= now).is_some();
+        let goes = self.may_look();
+        if goes {
+            (self.look, self.looking, self.look_at) = (false, true, None);
+        }
+        goes
     }
 
     /// Applies the answers that arrived, in order (the browser side calls this; the screens test it). Answers
@@ -1125,10 +1281,17 @@ impl Notes {
             } else if let Response::Seen { bytes, version, asked } = response {
                 // Not the answer to a save or an op, and it holds none of them back.
                 if from == self.id {
-                    self.looking = false;
+                    (self.looking, self.look_tries, self.look_in) = (false, 0, None);
                     if !bytes.is_empty() && self.arrived.is_none() {
                         self.arrived = Some(Arrived { bytes, version, asked: Some(asked) });
                     }
+                }
+            } else if matches!(response, Response::NotSeen) {
+                if from == self.id {
+                    let waits = starbase_design::save::RETRY_SECS;
+                    self.looking = false;
+                    self.look_in = Some(waits[self.look_tries.min(waits.len() - 1)]);
+                    self.look_tries += 1;
                 }
             } else if self.answer_is_mine(&from, &response) {
                 self.pending = false;
@@ -1148,7 +1311,11 @@ impl Notes {
                         let now = self.book.as_ref().and_then(Notebook::to_bytes);
                         self.dirty = self.dirty && self.sent.is_some() && now.is_some() && now != self.sent;
                         let sent = self.sent.take();
+                        let kept = sent.as_ref().filter(|_| !self.kept.is_empty()).and_then(|b| Notebook::parse(b).ok());
                         self.starts_from(sent, version);
+                        if let Some(server) = kept {
+                            self.tell_kept(&server);
+                        }
                         for op in self.ops.iter_mut().filter(|o| o.words == Words::Sending) {
                             op.words = Words::Saved;
                         }
@@ -1181,7 +1348,7 @@ impl Notes {
                         self.error = Some(error);
                         self.waits_for_sign_in = true;
                     }
-                    Response::Reply(..) | Response::Seen { .. } => {}
+                    Response::Reply(..) | Response::Seen { .. } | Response::NotSeen => {}
                 }
             }
         }
@@ -1474,11 +1641,7 @@ impl Notes {
     fn keep_typed(&mut self, id: &str) -> bool {
         let Some(at) = self.restored_as.iter().position(|(n, _)| n == id) else { return false };
         let (_, was) = self.restored_as.remove(at);
-        let typed_in_editor = self
-            .editor
-            .as_ref()
-            .filter(|e| e.id == id)
-            .is_some_and(|e| (e.title.clone(), e.text.clone(), e.items.clone(), e.colour.clone(), e.labels.clone(), e.pinned) != was);
+        let typed_in_editor = self.editor.as_ref().is_some_and(|e| e.id == id && e.content() != e.was && e.content() != was);
         let Some(book) = &mut self.book else { return false };
         let Some(local) = book.notes.iter().find(|n| n.id == id) else { return false };
         if content(local) == was && !typed_in_editor {
@@ -1494,8 +1657,10 @@ impl Notes {
         copy.modified = copy.created.clone();
         if let Some(e) = self.editor.as_mut().filter(|e| e.id == id) {
             // What is typed in the open editor goes into the copy now, so the save carries it.
-            (copy.title, copy.text, copy.items, copy.colour, copy.labels, copy.pinned) =
-                (e.title.clone(), e.text.clone(), e.items.clone(), e.colour.clone(), e.labels.clone(), e.pinned);
+            if e.content() != e.was && !e.emptied() {
+                e.was = e.content();
+                (copy.title, copy.text, copy.items, copy.colour, copy.labels, copy.pinned) = e.content();
+            }
             e.id = copy.id.clone();
         }
         book.notes.push(copy);
@@ -1537,8 +1702,13 @@ impl Notes {
         }
         let op = self.ops.remove(0);
         let unsure = std::mem::take(&mut self.op_unsure);
-        // Undone already, and the first try got no answer: that one did it (or somebody else, and then the next save is told).
-        let undone = unsure && status == 409 && op.what == "restore" && v["note"].is_null();
+        // Undone already: by the first try, which got no answer, or on another page. It is back, as was asked for; what
+        // was typed in it here goes on with it, and the next save meets theirs.
+        let undone = status == 409 && op.what == "restore" && v["note"].is_null();
+        // But then it was perhaps changed there too: not to be deleted for good unseen.
+        if undone && !unsure && self.drop_forget(&op.note) {
+            self.said = Some(v["error"].as_str().unwrap_or("That isn't in the Bin any more.").to_string());
+        }
         if status == 200 || undone || (status == 404 && op.what == "forget") {
             self.settled.push(Settled { note: op.note.clone(), what: op.what, now: v["note"].clone() });
         }
@@ -1568,8 +1738,8 @@ impl Notes {
                     // It was in the Bin already: not this page's delete, as far as anybody can tell.
                     let not_ours = v["etag"].is_string() && v["etag"] == v["was"];
                     if unseen && self.drop_forget(&op.note) {
-                        let name = serde_json::from_value(v["note"].clone()).map(|n| super::wall::called(&n)).unwrap_or_default();
-                        self.said = Some(still_in_bin(&name));
+                        let name = serde_json::from_value(v["note"].clone()).map(|n| called(&n)).unwrap_or_default();
+                        self.said = Some(still_in_bin(&[name]));
                     } else if not_ours && self.drop_forget(&op.note) {
                         self.said = Some(STILL_IN_BIN.into());
                     }
