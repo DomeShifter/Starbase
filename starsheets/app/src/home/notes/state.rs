@@ -346,7 +346,10 @@ impl Editor {
                         let (id, item) = old.remove(at);
                         (id, item.1)
                     }
-                    None => (std::mem::replace(&mut next, next + 1), words.clone()),
+                    None => {
+                        next += 1;
+                        (next - 1, words.clone())
+                    }
                 };
                 self.row_ids.push(id);
                 self.items.push((*on, words));

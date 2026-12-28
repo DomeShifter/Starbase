@@ -592,7 +592,8 @@ fn notes_two_pages_a_tab_shown_again_shows_what_changed() {
     all_well(&mut n, &mut s);
     // No change, or no answer.
     n.looking = true;
-    answer(&mut n, Response::Seen { bytes: vec![], version: String::new(), asked: n.version.clone() });
+    let asked = n.version.clone();
+    answer(&mut n, Response::Seen { bytes: vec![], version: String::new(), asked });
     assert!(!n.looking && n.problem().is_none());
     // Saved meanwhile: that answer is older than what is here. While a save is out it isn't taken either.
     let (asked, old) = (n.version.clone(), seen(&s, &n.version));
@@ -674,6 +675,24 @@ fn notes_two_pages_rows_of_the_open_checklist_keep_their_fields() {
     done(&mut n, &mut s);
     assert_eq!(s.notes()[0]["items"].as_array().unwrap().len(), 3);
     assert_eq!(s.notes().len(), 3, "no copy");
+}
+
+/// "Edit labels" is open: a name being typed stays, a label somebody else made is there, and one they deleted is not.
+#[test]
+fn notes_two_pages_edit_labels_shows_theirs_and_keeps_a_name_being_typed() {
+    let (mut n, mut s) = page();
+    let b = n.book.as_mut().unwrap();
+    assert!(b.add_label("Home") && b.add_label("Work"));
+    n.dirty = true;
+    settle(&mut n, &mut s);
+    let row = |a: &str, b: &str| (a.to_string(), b.to_string());
+    n.labels_ui =
+        Some(super::state::LabelsUi { rows: vec![row("Home", "Hom"), row("Work", "Work")], asks: Some("Work".into()), ..Default::default() });
+    s.other(|b| assert!(b.delete_label("Work", "t3") && b.add_label("Shop")));
+    type_in(&mut n, "b", "typed");
+    settle(&mut n, &mut s);
+    let ui = n.labels_ui.as_ref().unwrap();
+    assert_eq!((&ui.rows, &ui.asks), (&vec![row("Home", "Hom"), row("Shop", "Shop")], &None));
 }
 
 /// Three pages of one notebook, a line that fails at random. Every word typed is on the server in the end: in a note, in

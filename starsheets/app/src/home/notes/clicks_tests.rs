@@ -284,6 +284,10 @@ fn notes_clicks_a_label_on_notes_asks_before_it_goes() {
 #[test]
 fn notes_clicks_a_label_on_no_note_goes_at_once() {
     let mut h = draw(labelled(1));
+    // Spoken by name: every row has the same two.
+    for name in ["Name of label Home", "Delete label Home", "Name of label Spare", "Delete label Spare"] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
     press(&mut h, "notes:label-row:1:delete");
     assert_eq!(h.state().book.as_ref().unwrap().labels, ["Home"]);
 }
