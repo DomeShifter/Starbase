@@ -284,3 +284,136 @@ fn the_browser_is_not_asked_to_keep_uploads_going() {
         assert!(!outlives_page(url, 100), "{url}");
     }
 }
+
+/// A pretend server with the real one's rules (`store/once.rs`, `store/uploads.rs`).
+#[derive(Default)]
+struct Pretend {
+    /// Every file made: name and bytes.
+    files: Vec<(String, Vec<u8>)>,
+    /// Token -> the file's id.
+    kept: std::collections::HashMap<String, String>,
+    /// Part id -> (key, token, name, size, bytes).
+    parts: std::collections::BTreeMap<String, (String, String, String, usize, Vec<u8>)>,
+    next: usize,
+}
+
+impl Pretend {
+    fn made(&mut self, name: &str, bytes: Vec<u8>, token: &str) -> Answer {
+        self.files.push((name.into(), bytes));
+        let id = format!("f{}", self.files.len());
+        self.kept.insert(token.into(), id.clone());
+        reply(201, json!({"id": id}))
+    }
+
+    fn does(&mut self, s: &Send) -> Answer {
+        let body = s.body.clone().unwrap_or_default();
+        let (name, token) = (query(&s.url, "name").to_string(), query(&s.url, "once").to_string());
+        if s.id == LIST {
+            return none_waiting();
+        }
+        if let Some(id) = self.kept.get(&token).filter(|_| !token.is_empty()) {
+            return reply(200, json!({"id": id}));
+        }
+        if s.url.starts_with("api/files?") {
+            return self.made(&name, body, &token);
+        }
+        if s.url.starts_with("api/files/uploads?") {
+            let (key, size) = (query(&s.url, "key").to_string(), query(&s.url, "size").parse().unwrap());
+            if let Some((up, p)) = self.parts.iter().find(|(_, p)| p.0 == key) {
+                return reply(200, json!({"upload": up, "offset": p.4.len(), "size": p.3}));
+            }
+            self.next += 1;
+            let up = format!("u{}", self.next);
+            self.parts.insert(up.clone(), (key, token, name, size, Vec::new()));
+            return reply(200, json!({"upload": up, "offset": 0, "size": size}));
+        }
+        let up = s.url.trim_start_matches("api/files/uploads/").split('?').next().unwrap().to_string();
+        if s.method == Method::Delete {
+            self.parts.remove(&up);
+            return reply(200, json!({}));
+        }
+        let at: usize = query(&s.url, "offset").parse().unwrap();
+        let Some(p) = self.parts.get_mut(&up) else { return reply(404, json!({"error": "no such upload"})) };
+        if at > p.4.len() {
+            return reply(409, json!({"error": "a piece is missing", "offset": p.4.len()}));
+        }
+        let there = (p.4.len() - at).min(body.len());
+        assert_eq!(p.4[at..at + there], body[..there], "the page sends other bytes for the same place");
+        p.4.extend(&body[there..]);
+        if p.4.len() < p.3 {
+            return reply(200, json!({"upload": up, "offset": p.4.len(), "size": p.3}));
+        }
+        let (_, token, name, _, bytes) = self.parts.remove(&up).unwrap();
+        self.made(&name, bytes, &token)
+    }
+}
+
+/// 300 bad evenings: answers lost before or after the work, late, in another order, from a proxy, a
+/// hotel's page, an ended sign-in. No file is there twice or with other bytes, none is called saved
+/// that isn't there, each other one has a reason, and Retry brings those too.
+#[test]
+fn whatever_the_connection_does_no_file_is_lost_or_doubled() {
+    for seed in 1..=300u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut dice = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) % n
+        };
+        let bad = 1 + dice(60);
+        let mut b = batch(12, true);
+        b.add("ann/Trip", "film.bin".into(), (0..33).rev().collect(), 7, false);
+        let want: Vec<(String, Vec<u8>)> = b.items.iter().map(|u| (u.name.clone(), u.bytes.as_ref().unwrap().to_vec())).collect();
+        let mut server = Pretend::default();
+        let mut on_the_way: Vec<(f64, usize, Answer)> = Vec::new();
+        let (mut t, mut back) = (0.0, 0);
+        for step in 0..6000 {
+            t += 0.5;
+            let good = step >= 1200;
+            for s in b.next_to_send(t) {
+                let a = if good || dice(100) >= bad {
+                    server.does(&s)
+                } else {
+                    match dice(7) {
+                        0 => lost(),
+                        1 | 2 => server.does(&s).and(lost()),
+                        3 => server.does(&s).and(Ok((502, b"<html>Bad gateway</html>".to_vec()))),
+                        4 => Ok((200, b"<html>Welcome to our hotel</html>".to_vec())),
+                        5 => reply(401, json!({"error": "sign in"})),
+                        _ => reply(429, json!({"error": "not so fast"})),
+                    }
+                };
+                on_the_way.push((t + dice(40) as f64 / 10.0, s.id, a));
+            }
+            let (now, later): (Vec<_>, Vec<_>) = on_the_way.drain(..).partition(|w| w.0 <= t);
+            on_the_way = later;
+            for (_, id, a) in now {
+                b.answer(id, a, t);
+            }
+            if b.waits_for_sign_in() && dice(10) == 0 {
+                back += 1;
+                b.signed_in(back);
+            }
+            // What is called saved is there, whole, at every moment.
+            for u in b.items.iter().filter(|u| u.status == Status::Done) {
+                let bytes = &want.iter().find(|w| w.0 == u.name).unwrap().1;
+                assert!(server.files.iter().any(|f| f.0 == u.name && f.1 == *bytes), "seed {seed}: {} is called saved", u.name);
+            }
+            if step == 4000 {
+                for u in &b.items {
+                    let said = matches!(&u.status, Status::Failed(why) if !why.is_empty());
+                    assert!(u.status == Status::Done || said, "seed {seed}: {} is {:?}", u.name, u.status);
+                }
+                let failed: Vec<usize> = b.items.iter().filter(|u| u.status != Status::Done).map(|u| u.id).collect();
+                failed.into_iter().for_each(|id| b.retry(id));
+            }
+        }
+        assert_eq!((b.done(), b.total(), b.busy()), (want.len(), want.len(), false), "seed {seed}");
+        let (mut there, mut want) = (server.files, want);
+        there.sort();
+        want.sort();
+        assert!(there == want, "seed {seed}: {:?}", there.iter().map(|f| &f.0).collect::<Vec<_>>());
+        assert!(server.parts.is_empty(), "seed {seed}: a part is left behind");
+    }
+}
