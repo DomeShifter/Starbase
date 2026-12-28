@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use gridcraft_engine::Session;
 use gridcraft_engine::model::Workbook;
 use starsheets_sync::{self as sync, Change, Moves, ToClient, ToServer};
@@ -164,6 +164,8 @@ pub struct Rooms {
     pub announcements: std::sync::atomic::AtomicUsize,
     /// The server stopping (card 419).
     ending: stop::Ending,
+    /// Who has which file open in the apps without a room (card 661).
+    pub here: crate::here::Files,
 }
 
 impl Rooms {
@@ -285,6 +287,7 @@ impl Rooms {
         for tx in self.map.lock().unwrap_or_else(|e| e.into_inner()).values() {
             let _ = tx.send(RoomMsg::Recheck);
         }
+        self.here.recheck();
     }
 }
 
@@ -305,8 +308,18 @@ pub(crate) fn live_role(app: &crate::App, user: Option<&crate::auth::User>, file
 /// a recheck finds it once for the whole room, not once per person (data review S1).
 /// Call under the store lock.
 fn live_role_at(app: &crate::App, user: Option<&crate::auth::User>, file: &str, now: Option<String>) -> crate::sharing::Role {
-    use crate::sharing::{Access, Role};
-    let a = Access::new(&app.store, app.auth, user);
+    role_in(app, &crate::sharing::Access::new(&app.store, app.auth, user), user, file, now)
+}
+
+/// [`live_role_at`] with `user`'s view already made (here.rs: one view for all their files).
+pub(crate) fn role_in(
+    app: &crate::App,
+    a: &crate::sharing::Access,
+    user: Option<&crate::auth::User>,
+    file: &str,
+    now: Option<String>,
+) -> crate::sharing::Role {
+    use crate::sharing::Role;
     if a.cannot_tell(file) {
         crate::store::failed_reads::count_one();
         return Role::None;
@@ -403,19 +416,10 @@ fn recheck_place(app: &crate::App, file: &str) -> Place {
 // ---------------------------------------------------------------- connections
 
 pub async fn ws(State(app): State<Shared>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    // Listening for removed devices before the sign-in is checked: a device removed in between
-    // is caught either way (refused here, or seen as a change at once).
-    let revoked = crate::devices::REVOKED.subscribe();
-    // The same for the sign-in itself.
-    let line = crate::session_line(&app, &headers);
-    // Card 334 slice 3: who is asking, worked out once (was twice: the check, then the person).
-    let user = crate::current_user(&app, &headers);
-    if app.auth && user.is_none() {
-        return crate::please_sign_in(&app, &headers).into_response();
-    }
-    // A desktop app signed in with a device token (devices.rs): its connection ends as soon as
-    // that device is removed.
-    let device = crate::guard::device_token(&headers).filter(|_| app.auth).map(|t| crate::devices::hash(&t));
+    let lines::Caller { user, device, revoked, line } = match lines::caller(&app, &headers) {
+        Ok(caller) => caller,
+        Err(refused) => return refused,
+    };
     // A tab's biggest message is a change sent whole; packed it stays well under MAX_FRAME (and
     // a frame may unpack to at most sync::MAX_UNPACKED).
     upgrade

@@ -1480,3 +1480,17 @@ fn look_tells_sheet_names_and_the_number_of_every_style() {
     let two = |name: &str| made(&[bold.clone(), ("home.insertSheet", json!({"name": name}))]);
     assert_ne!(two("Two"), two("Three"));
 }
+
+/// Card 661: the page and the server can be of different ages. Who is here still shows when the server doesn't say yet
+/// what they may do, and when it says more than this page knows.
+#[test]
+fn who_is_here_is_read_from_an_older_and_a_newer_server() {
+    let read = |person: &str| match serde_json::from_str(&format!(r#"{{"t":"people","c":{{"people":[{person}],"you":"c1"}}}}"#)) {
+        Ok(crate::ToClient::People { people, .. }) => people,
+        other => panic!("{other:?}"),
+    };
+    let old = read(r##"{"client":"c2","username":"ada","name":"Ada","colour":"#123456"}"##);
+    assert_eq!((old[0].name.as_str(), old[0].can.as_str()), ("Ada", ""));
+    let new = read(r##"{"client":"c2","username":"ada","name":"Ada","colour":"#123456","can":"suggest","since":[1,2]}"##);
+    assert_eq!((new[0].name.as_str(), new[0].can.as_str()), ("Ada", "suggest"));
+}

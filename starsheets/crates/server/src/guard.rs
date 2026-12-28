@@ -218,7 +218,7 @@ pub fn check(method: &Method, uri: &axum::http::Uri, headers: &HeaderMap, peer: 
     // ambient. With cookies too, the usual check applies (and the cookies aren't read:
     // main.rs current_user).
     let token_only = !cfg.no_auth && device_token(headers).is_some() && !headers.contains_key(header::COOKIE);
-    if (changes || matches!(uri.path(), "/api/live" | "/api/folders/live")) && !token_only {
+    if (changes || matches!(uri.path(), "/api/live" | "/api/folders/live" | "/api/here")) && !token_only {
         let Some(origin) = header_str(headers, "origin") else { return Ok(()) };
         let from = origin.split_once("://").map(|(_, rest)| rest.trim_end_matches('/').to_lowercase());
         let forwarded_host = peer

@@ -96,6 +96,9 @@ mod gate;
 mod gate_tests;
 mod grammar;
 mod guard;
+mod here;
+#[cfg(test)]
+mod here_tests;
 mod hidepath;
 #[cfg(test)]
 mod home_start_tests;
@@ -1540,6 +1543,7 @@ fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/live", axum::routing::get(live::ws))
         .route("/api/folders/live", axum::routing::get(folderlive::ws))
+        .route("/api/here", axum::routing::get(here::ws))
         .fallback(handle)
         .with_state(app)
         .layer(axum::extract::DefaultBodyLimit::disable())

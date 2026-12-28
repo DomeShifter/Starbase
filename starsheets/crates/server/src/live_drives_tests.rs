@@ -411,3 +411,21 @@ async fn a_changed_role_reaches_the_others() {
     set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["cy", "editor"]])).await;
     hears(&mut a, &["ann: edit", "cy: edit"]);
 }
+
+// Card 661: who may only comment can change nothing in a workbook, and is told as looking at it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commenter_is_told_as_viewing() {
+    let (app, ip, ann, _, _) = team().await;
+    let file = upload(&app, &ip, &ann, "ann", "Open.csv").await;
+    let share = sharing::Share { people: vec![], link: sharing::Role::Comment, ..Default::default() };
+    sharing::set(&app.store, sharing::Item::File(&file), &share).unwrap();
+    assert_eq!(join_role(&app, "dan", &file), sharing::Role::Comment);
+    let mut a = open(&app, "ann", &file, "a1");
+    let _d = open(&app, "dan", &file, "d1");
+    let mut last = Vec::new();
+    wait_for(|| {
+        last = [last.clone(), told_of(&mut a)].into_iter().rfind(|l| !l.is_empty()).unwrap_or_default();
+        last.len() == 2
+    });
+    assert_eq!(last, ["ann: edit", "dan: view"]);
+}

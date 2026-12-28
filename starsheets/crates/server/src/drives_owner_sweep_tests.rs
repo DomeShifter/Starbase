@@ -28,6 +28,7 @@ const NO_DATA: &[(&str, &str)] = &[
     ("/api/files/{file}/tags", "sound files only: the file's own tags"),
     ("/api/folders/live", "a socket: numbers the tab chose, no names (folderlive.rs)"),
     ("/api/grammar", "a yes or no"),
+    ("/api/here", "a socket: people who have a file open, for those who may open it; no folder (here.rs)"),
     ("/api/link-preview/image", "a picture from the internet"),
     ("/api/link-preview/settings", "a yes or no"),
     ("/api/live", "a socket: a_live_message_names_a_drive_folder_to_members_only and the test above it"),
