@@ -386,6 +386,18 @@ pub fn remove_from(store: &Store, mut all: Map<String, Value>, username: &str) -
     store.save_json(&users_path(store), &Value::Object(all)).map_err(|e| e.to_string())
 }
 
+/// Card 702: the server's first account goes again, because the files folder couldn't be made ready
+/// for it. Only while it is the only one.
+pub(crate) fn forget_first(store: &Store, username: &str) -> std::io::Result<()> {
+    let mut all = store.try_load_json(&users_path(store))?;
+    let users = accounts(&all);
+    if users.len() != 1 || users[0].get("username").and_then(Value::as_str) != Some(username) {
+        return Err(std::io::Error::other("it isn't the only account"));
+    }
+    all.insert("users".into(), json!([]));
+    store.save_json(&users_path(store), &Value::Object(all))
+}
+
 #[cfg(test)]
 pub fn remove(store: &Store, username: &str) -> Result<(), String> {
     remove_from(store, store.load_json(&users_path(store)), username)?;
