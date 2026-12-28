@@ -7,8 +7,10 @@ Real keyboard, in SBK_BROWSER (chromium or firefox), each case with new people o
  slip    everything selected and one letter typed: that waits for Done.
  hidden  the tab is hidden right after a key, while somebody else changed another note: both are saved without a frame being
          drawn. (Every page of a scripted browser counts as visible, so the script says it is hidden.)
+ tab     the same in a browser nobody steers, with real clicks and keys: Ctrl+T right after a key hides the tab.
+ killed  words are typed and left, the browser is killed, and a new one on the same profile shows them.
 Args: [CASES comma].  Run by starbase-browser-kit."""
-import json, os, re, secrets, sys
+import base64, json, os, re, secrets, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
@@ -16,7 +18,7 @@ from starbase_ui import Session, dig
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
-ALL = ("pause", "slip", "hidden")
+ALL = ("pause", "slip", "hidden", "tab", "killed")
 CASES = next((a.split(",") for a in sys.argv[1:] if set(a.split(",")) <= set(ALL)), ALL)
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 T = "2026-12-24T06:00:00.000Z"
@@ -30,6 +32,109 @@ def js(r):
 
 def note(nid, title, text, **more):
     return {"id": nid, "title": title, "text": text, "state": "active", "created": T, "modified": T, **more}
+
+
+class Plain:
+    """A browser started as a person starts it: Playwright keeps every page "visible". Only read through its debug port
+    (Chromium: CDP, Firefox: WebDriver BiDi); clicks and keys come from the X display."""
+
+    def __init__(self, exe, profile, url):
+        with socket.socket() as f:
+            f.bind(("127.0.0.1", 0))
+            self.port = f.getsockname()[1]
+        own = (["--no-remote", "--profile", profile, "--width", "1300", "--height", "900"] if BR == "firefox" else
+               [f"--user-data-dir={profile}", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--window-size=1300,900", "--window-position=0,0"])
+        self.p = subprocess.Popen([exe, *own, f"--remote-debugging-port={self.port}", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.n, self.ws = 0, None
+        end = time.time() + 60
+        while not self.ws:
+            try:
+                self.attach(url)
+            except (OSError, StopIteration):
+                assert time.time() < end, "the browser never answered"
+                time.sleep(0.5)
+
+    def attach(self, url):
+        if BR == "firefox":
+            self.connect("/session")
+            self.ask("session.new", capabilities={})
+            self.at = self.ask("browsingContext.getTree")["contexts"][0]["context"]
+        else:
+            pages = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json", timeout=5).read())
+            path = next(p for p in pages if p["type"] == "page" and p["url"].startswith(url[:20]))["webSocketDebuggerUrl"]
+            self.connect("/" + path.split("/", 3)[3])
+
+    def connect(self, path):
+        ws = socket.create_connection(("127.0.0.1", self.port), timeout=30)
+        key = base64.b64encode(os.urandom(16)).decode()
+        ws.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+        self.f = ws.makefile("rb")
+        if b" 101 " not in self.f.readline():
+            raise OSError("no websocket")
+        while self.f.readline() not in (b"\r\n", b""):
+            pass
+        self.ws = ws
+
+    def ask(self, method, **params):
+        self.n += 1
+        d, mask = json.dumps({"id": self.n, "method": method, "params": params}).encode(), os.urandom(4)
+        size = bytes([0x80 | len(d)]) if len(d) < 126 else bytes([0x80 | 126]) + struct.pack(">H", len(d))
+        self.ws.sendall(b"\x81" + size + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(d)))
+        while True:
+            got, last = b"", False
+            while not last:
+                a, b = self.f.read(2)
+                last, n = a & 0x80, b & 0x7F
+                n = struct.unpack(">H", self.f.read(2))[0] if n == 126 else struct.unpack(">Q", self.f.read(8))[0] if n == 127 else n
+                part = self.f.read(n)
+                got += part if a & 0x0F in (0, 1) else b""
+            m = json.loads(got) if got else {}
+            if m.get("id") == self.n:
+                assert "result" in m, m
+                return m["result"]
+
+    def js(self, code):
+        """The value of `code` in the page, sent as text."""
+        code = f"(async () => JSON.stringify(await ({code})))()"
+        if BR == "firefox":
+            r = self.ask("script.evaluate", expression=code, target={"context": self.at}, awaitPromise=True)
+        else:
+            r = self.ask("Runtime.evaluate", expression=code, awaitPromise=True, returnByValue=True)
+        v = r.get("result", {}).get("value")
+        return json.loads(v) if v else None
+
+    def state(self):
+        return json.loads(self.js("window.starsheets ? starsheets.wait(starsheets.state()) : '{}'")).get("ok") or {}
+
+    def click(self, name):
+        assert until(lambda: name in (self.state().get("targets") or {}), 20), f"{name} never showed"
+        time.sleep(1)
+        x, y = self.state()["targets"][name][:2]
+        ox, oy = self.js("[mozInnerScreenX, mozInnerScreenY]" if BR == "firefox" else "[screenX + (outerWidth - innerWidth) / 2, screenY + outerHeight - innerHeight]")
+        subprocess.run(["xdotool", "mousemove", str(round(ox + x)), str(round(oy + y))], check=True)
+        time.sleep(0.3)
+        subprocess.run(["xdotool", "click", "1"], check=True)
+        time.sleep(0.8)
+
+    def kill(self):
+        os.killpg(self.p.pid, signal.SIGKILL)
+        self.p.wait()
+
+
+def until(fn, secs):
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            if v := fn():
+                return v
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        time.sleep(0.2)
+    return False
+
+
+def keys(*what):
+    subprocess.run(["xdotool", *what], check=True)
 
 
 def run(case):
@@ -141,6 +246,63 @@ def run(case):
             s.pg.keyboard.type(" ones", delay=30)
             rec("and typing goes on there", s.wait_for(lambda: texts() == ["oat barista", "six brown ones"], 12), stored(nb))
             return
+
+        # A browser nobody steers. Playwright's own one goes first, so that the clicks and keys have one window to go to.
+        rq = s.pw.request.new_context()
+        js(rq.post(s.base + "/api/login", data=json.dumps({"username": me[0], "password": me[1]}), headers=H))
+        exe = shutil.which("firefox-esr") if BR == "firefox" else s.pw.chromium.executable_path
+        s.b.close()
+        nb = notebook("Plain", [note("n1", "Eggs", "six"), note("n2", "Milk", "oat")])
+        profile = tempfile.mkdtemp(prefix="card700-")
+        b = None
+
+        def start():
+            b = Plain(exe, profile, f"{s.base}/?test=&notes={nb}")
+            assert until(lambda: b.js("document.readyState") == "complete", 60), "no page"
+            login = json.dumps({"username": me[0], "password": me[1]})
+            assert b.js(f"fetch('/api/login', {{method: 'POST', headers: {{'content-type': 'application/json'}}, body: {json.dumps(login)}}}).then(r => r.status)") == 200
+            b.js("setTimeout(() => location.reload(), 50) && 0")
+            time.sleep(2)
+            assert until(lambda: (dig(b.state(), "home", "notes") or {}).get("id") == nb, 60), "the notebook never showed"
+            return b
+
+        try:
+            b = start()
+            where = lambda: dig(b.state(), "home", "notes")
+            b.click("notes:card:0")
+            assert until(lambda: where().get("noteDialog") == "n1", 10), where()
+            b.click("notes:note-text")
+            keys("key", "ctrl+End")
+            if case == "tab":
+                r = rq.get(f"{s.base}/api/notes/{nb}")
+                body = r.json()
+                next(n for n in body["notes"] if n["id"] == "n2")["text"] = "oat barista"
+                js(rq.put(f"{s.base}/api/notes/{nb}", data=json.dumps(body), headers={**H, "If-Match": r.headers["etag"].strip('"')}))
+                seen = b.js("document.visibilityState")
+                keys("type", "--delay", "30", " brown")
+                keys("key", "ctrl+t")
+                before = texts()
+                hidden = until(lambda: b.js("document.visibilityState") == "hidden", 5)
+                rec("Ctrl+T really hides the tab", hidden and seen == "visible", (seen, hidden))
+                rec("saved there, with what somebody else changed", until(lambda: texts() == ["oat barista", "six brown"], 10) and "six brown" not in before, (before, stored(nb)))
+                rec("still hidden", b.js("document.visibilityState") == "hidden")
+                keys("key", "ctrl+w")
+                rec("back: the note is open, nothing unsaved", until(lambda: b.js("document.visibilityState") == "visible" and where()["noteDialog"] == "n1" and not where()["dirty"], 10), where())
+                b.click("notes:note-text")
+                keys("key", "ctrl+End")
+                keys("type", "--delay", "30", " ones")
+                rec("and typing goes on there", until(lambda: texts() == ["oat barista", "six brown ones"], 12), stored(nb))
+            else:
+                keys("type", "--delay", "30", " brown ones")
+                time.sleep(4)
+                b = b.kill()
+                b = start()
+                got = [n["text"] for n in where()["notes"]]
+                rec("killed four seconds after the last key: the words are there", got == ["six brown ones", "oat"] and texts() == ["oat", "six brown ones"], (got, stored(nb)))
+        finally:
+            if b:
+                b.kill()
+            shutil.rmtree(profile, ignore_errors=True)
 
 
 broken = None

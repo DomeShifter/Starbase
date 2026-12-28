@@ -180,6 +180,30 @@ fn notes_typing_a_note_that_lost_most_of_its_words_waits_for_done() {
     assert_eq!(all(&s)[0], "Milk: four five six|one two three");
 }
 
+/// M3: neither is one in a note that had few words when it was opened and has many saved ones now. Less and less is.
+#[test]
+fn notes_typing_a_note_that_lost_most_of_what_was_saved_waits_for_done() {
+    let (mut n, mut s) = opened();
+    write(&mut n, "words and a long list of things for the week");
+    assert_eq!(run(&mut n, &mut s, 0.0, 5), ["save"]);
+    write(&mut n, "words");
+    for eyes in [Eyes::Here, Eyes::Away, Eyes::Hidden] {
+        for t in 10..30 {
+            n.write_open(t.into(), eyes);
+            assert_eq!(frame(&mut n, &mut s, Line::Fine, t.into()), "", "{eyes:?}");
+        }
+    }
+    assert!(n.unsaved_work(), "closing the page asks");
+    for (i, less) in ["words and a long list of things", "words and a long list", "words and a lo", "words and"].into_iter().enumerate() {
+        write(&mut n, less);
+        run(&mut n, &mut s, 100.0 * (i + 1) as f64, 5);
+        assert_eq!(s.text("a").as_deref(), Some(less));
+    }
+    write(&mut n, "w");
+    done(&mut n, &mut s);
+    assert_eq!(s.text("a").as_deref(), Some("w"));
+}
+
 /// M4: a note emptied bit by bit, with pauses, goes to the Bin with the words it was opened with.
 #[test]
 fn notes_typing_an_emptied_note_is_in_the_bin_as_it_was_opened() {

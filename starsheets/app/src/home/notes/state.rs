@@ -295,8 +295,8 @@ impl Editor {
         self.timer.due_at().map(|at| at.max(self.not_before))
     }
 
-    /// Most of the words the note was opened with are gone: perhaps a slip (everything selected, one letter typed). Counted
-    /// in threes of letters, so that moved rows and mended words stay.
+    /// Most of the words the note was opened with, or of those last written, are gone: perhaps a slip (everything selected,
+    /// one letter typed). Counted in threes of letters, so that moved rows and mended words stay.
     fn slipped(&self) -> bool {
         let threes = |c: &Content| {
             let all: Vec<&str> =
@@ -308,9 +308,11 @@ impl Editor {
             }
             count
         };
-        let (was, now) = (threes(&self.opened), threes(&self.content()));
-        let still: usize = was.iter().map(|(w, n)| *n.min(now.get(w).unwrap_or(&0))).sum();
-        still * 2 < was.values().sum()
+        let now = threes(&self.content());
+        [&self.opened, &self.was].into_iter().map(threes).any(|was| {
+            let still: usize = was.iter().map(|(w, n)| *n.min(now.get(w).unwrap_or(&0))).sum();
+            still * 2 < was.values().sum()
+        })
     }
 
     /// The words in the "List item" field become a row, if the note has room for them.
