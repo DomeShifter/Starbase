@@ -33,6 +33,11 @@ pub(super) struct Keyboard {
 }
 
 impl Keyboard {
+    /// The title, the text, a row or "List item" had the keyboard when the note was last drawn.
+    pub(super) fn is_here(&self) -> bool {
+        self.at.is_some()
+    }
+
     /// The note is about to be drawn: whichever field has the keyboard tells.
     pub(super) fn draws(&mut self) {
         self.at = None;
@@ -69,21 +74,26 @@ fn place(old: &str, new: &str, at: usize) -> (usize, usize) {
 }
 
 /// `theirs` in the place of `old`, which has the cursor. A space or a line just begun after the words stays, so that what
-/// is typed next doesn't join theirs.
+/// is typed next doesn't join theirs. In an empty field it goes behind theirs. What is selected stays so if it is the same
+/// words now: else only the cursor stays, and the next letter replaces nothing nobody chose.
 fn follow(old: &str, theirs: &str, ends: [usize; 2]) -> (String, [usize; 2]) {
     let (kept, new) = (old.trim_end(), theirs.trim_end());
     let (len, all) = (kept.chars().count(), new.chars().count());
     let tail = &old[kept.len()..];
-    let (end, _) = place(kept, new, len);
+    let end = if len == 0 { all } else { place(kept, new, len).0 };
     let after = new.chars().skip(end).take_while(|c| *c == ' ').count();
     let to_end = tail.contains('\n') || end == all;
+    let chosen = |words: &str, [a, b]: [usize; 2]| words.chars().skip(a.min(b)).take(a.abs_diff(b)).collect::<String>();
+    let was = chosen(old, ends);
     let ends = ends.map(|at| match at.checked_sub(len) {
-        None | Some(0) => place(kept, new, at).0,
+        None => place(kept, new, at).0,
+        Some(0) => end,
         Some(past) if to_end => all + past,
         Some(past) => end + past.min(after),
     });
     let words = if to_end && ends.iter().any(|e| *e > all) { format!("{new}{tail}") } else { theirs.to_string() };
-    (words, ends)
+    let same = chosen(&words, ends) == was;
+    (words, if same { ends } else { [ends[1]; 2] })
 }
 
 /// The note's words and fields before others came in.

@@ -719,13 +719,10 @@ fn notes_two_pages_at_random_every_word_stays() {
 }
 
 /// Page `who` deleted note `id`, or brought it back.
-fn clicked_last(bins: &mut Vec<(String, Vec<usize>, bool)>, id: &str, who: usize, binned: bool) {
+fn clicked_last(bins: &mut Vec<(String, Vec<(usize, bool)>)>, id: &str, who: usize, binned: bool) {
     match bins.iter_mut().find(|b| b.0 == id) {
-        Some(b) => {
-            b.1.push(who);
-            b.2 = binned;
-        }
-        None => bins.push((id.into(), vec![who], binned)),
+        Some(b) => b.1.push((who, binned)),
+        None => bins.push((id.into(), vec![(who, binned)])),
     }
 }
 
@@ -751,15 +748,16 @@ fn random_pages(first_seed: u64) {
         }
         let (mut now, mut log) = (0.0, vec![]);
         let mut words: Vec<String> = ["words", "six", "milk", "eggs", "ham"].map(String::from).into();
-        // Who deleted a note or brought it back, and what was done last.
-        let mut bins: Vec<(String, Vec<usize>, bool)> = vec![];
+        // Who deleted a note (true) or brought it back, in that order.
+        let mut bins: Vec<(String, Vec<(usize, bool)>)> = vec![];
         let mut forgotten = vec![];
         for step in 0..45 {
             // A copy of a note deleted here goes to the Bin by itself: that delete is this page's too.
             for (page, n) in pages.iter().enumerate() {
                 for op in n.ops.iter().filter(|o| o.what == "bin") {
-                    if let Some(b) = bins.iter_mut().find(|b| b.0 == op.note && !b.1.contains(&page)) {
-                        b.1.push(page);
+                    if let Some(b) = bins.iter_mut().find(|b| b.0 == op.note && b.1.iter().all(|c| c.0 != page)) {
+                        // Before what is there: only who did it counts, not when.
+                        b.1.insert(0, (page, true));
                     }
                 }
             }
@@ -908,11 +906,15 @@ fn random_pages(first_seed: u64) {
         for w in &words {
             assert!(there(w), "seed {first_seed}, round {round}: {w} is lost {log:?} {notes:?}");
         }
-        // Only one of them deleted it or brought it back: it is where that page's last click put it. (Deleted for good, it
-        // comes back with what somebody else typed in it.)
-        for (id, who, binned) in bins.iter().filter(|b| b.1.iter().all(|w| *w == b.1[0]) && !forgotten.contains(&b.0)) {
+        // Where the last click put it, unless one page brought it back and another deleted it: either may be the last to
+        // arrive. (Deleted for good, it comes back with what somebody else typed in it.)
+        for (id, clicks) in bins.iter().filter(|b| !forgotten.contains(&b.0)) {
+            let (who, binned) = clicks[clicks.len() - 1];
+            if clicks.iter().any(|c| c.0 != who) && clicks.iter().any(|c| !c.1) {
+                continue;
+            }
             if let Some(x) = notes.iter().find(|x| x["id"] == id.as_str()) {
-                assert_eq!(x["state"] == "binned", *binned, "seed {first_seed}, round {round}: {id} of page {} {log:?} {notes:?}", who[0]);
+                assert_eq!(x["state"] == "binned", binned, "seed {first_seed}, round {round}: {id} of {clicks:?} {log:?} {notes:?}");
                 held += 1;
             }
         }

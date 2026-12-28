@@ -362,9 +362,9 @@ fn list_rows(ui: &mut Ui, editor: &mut Editor) {
             let tick = house::checkbox(ui, &mut editor.items[i].0, "");
             house::target(ui.ctx(), &format!("notes:item:{row}:tick"), tick.rect);
             let width = (ui.available_width() - 44.0).max(60.0);
-            let (row, id) = (editor.row_ids[i], ui.make_persistent_id(("notes_item", editor.row_ids[i])));
+            let (row_id, id) = (editor.row_ids[i], ui.make_persistent_id(("notes_item", editor.row_ids[i])));
             let field = house::field(&mut editor.items[i].1, house::BODY).desired_width(width);
-            let words = editor.keyboard.field(ui, Field::Row(row), id, field);
+            let words = editor.keyboard.field(ui, Field::Row(row_id), id, field);
             house::target(ui.ctx(), &format!("notes:item:{row}:text"), words.rect);
             let cut = ui.add(house::quiet_with(Some("close"), "", false)).on_hover_text("Remove item");
             house::target(ui.ctx(), &format!("notes:item:{row}:remove"), cut.rect);

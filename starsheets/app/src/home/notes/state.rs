@@ -495,6 +495,8 @@ pub(in crate::home) struct Notes {
     pub(super) typed_at: Option<f64>,
     /// "Delete notebook" was clicked: nothing more can be typed here until the answer (card 700).
     pub(super) deleting: Option<Deleting>,
+    /// A word is being composed in the open note.
+    pub(super) composing: bool,
     /// The tab was shown again: read the notebook again. That call is out.
     pub(super) look: bool,
     pub(super) looking: bool,
@@ -1157,13 +1159,24 @@ impl Notes {
     }
 
     /// Somebody is in the middle of something: what is under the pointer mustn't change now. A pointer that only moves,
-    /// or typing, holds it back for a few seconds at most.
+    /// or typing, holds it back for a few seconds at most; a word being composed (an accent, Japanese, a phone's keyboard)
+    /// until it is there: the whole of it is the cursor's range, and a new field would take that for a selection.
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(super) fn hands_on(&mut self, ctx: &egui::Context) -> bool {
         let (now, down, moves) = ctx.input(|i| (i.time, i.pointer.any_down(), i.pointer.time_since_last_movement() < 1.0));
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Ime(_)))) {
             self.typed_at = Some(now);
         }
+        let composes = ctx.input(|i| {
+            i.events.iter().rev().find_map(|e| match e {
+                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => Some(!text.is_empty()),
+                #[allow(deprecated, reason = "an older integration may still send it")]
+                egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => Some(false),
+                _ => None,
+            })
+        });
+        // Never longer than a field of the open note has the keyboard.
+        self.composing = composes.unwrap_or(self.composing && self.editor.as_ref().is_some_and(|e| e.keyboard.is_here()));
         let types = self.typed_at.is_some_and(|at| now - at < 1.0);
         let since = if self.arrived.is_some() { *self.waits_since.get_or_insert(now) } else { now };
         if self.arrived.is_some() {
@@ -1172,7 +1185,7 @@ impl Notes {
             self.waits_since = None;
         }
         let asks = self.confirm.is_some() || egui::Popup::is_any_open(ctx) || self.editor.as_ref().is_some_and(|e| e.drag.is_some());
-        down || asks || ((moves || types) && now - since < 5.0)
+        down || asks || self.composing || ((moves || types) && now - since < 5.0)
     }
 
     /// Puts the server's notebook together with this page's, once nobody is in the middle of something.

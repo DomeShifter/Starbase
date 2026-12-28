@@ -1,7 +1,7 @@
 //! Card 700: somebody types in the open note while other people's words come in. The field keeps the keyboard, and the
 //! cursor stays at its place in the words: real key events, nothing is clicked again.
 
-use egui::{Event, Key, Modifiers, accesskit::Role, vec2};
+use egui::{Event, ImeEvent, Key, Modifiers, accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::book::{Item, Notebook, State};
@@ -77,6 +77,8 @@ fn notes_cursor_stays_in_its_words_when_theirs_come_in() {
         (&["milk", "eggs"], 2, &[], &["milk\neggs and ham"], &["milk\neggsXY and ham"]),
         (&["milk", "eggs"], 3, &[], &["milk and eggs"], &["milk and eggsXY"]),
         (&["milk\neggs"], 1, &[], &["bread", "milk", "eggs"], &["bread", "milk", "eggsXY"]),
+        // Nothing was in it yet: after their words.
+        (&[""], 1, &[], &["eggs"], &["eggsXY"]),
     ];
     for case in cases {
         let (words, field, keys, theirs, after) = case;
@@ -111,6 +113,56 @@ fn notes_cursor_stays_in_the_title_and_keeps_what_was_selected() {
     look(h.state_mut(), &s);
     write(&mut h, "XY");
     assert_eq!(h.state().editor.as_ref().unwrap().title, "Oat MiXYk", "the l was selected");
+}
+
+/// What was selected is other words now: only the cursor stays, so the next letter replaces nobody's words.
+#[test]
+fn notes_cursor_selects_no_words_that_nobody_chose() {
+    for title in [true, false] {
+        let (n, mut s) = starts(&["one two"]);
+        let mut h = dialog(n);
+        focus(&mut h, usize::from(!title));
+        for _ in 0..3 {
+            h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
+            h.run_steps(1);
+        }
+        let theirs = if title { "Mild cheese, silk" } else { "one t, x, y o" };
+        s.other(|b| if title { b.notes[0].title = theirs.into() } else { put(b, &[theirs]) });
+        look(h.state_mut(), &s);
+        write(&mut h, "XY");
+        let e = h.state().editor.as_ref().unwrap();
+        let now = if title { &e.title } else { &e.text };
+        assert_eq!(now.replacen("XY", "", 1), theirs, "all their words are there: {now}");
+    }
+}
+
+#[test]
+fn notes_cursor_in_an_empty_title_goes_behind_theirs() {
+    let (mut n, mut s) = page();
+    n.book.as_mut().unwrap().notes[0].title.clear();
+    n.dirty = true;
+    settle(&mut n, &mut s);
+    open_note(&mut n, "a");
+    let mut h = dialog(n);
+    focus(&mut h, 0);
+    s.other(|b| b.notes[0].title = "eggs".into());
+    look(h.state_mut(), &s);
+    write(&mut h, "milk");
+    assert_eq!(h.state().editor.as_ref().unwrap().title, "eggsmilk");
+}
+
+/// A row's grip, tick, words and "Remove item" have the same number: its place as shown.
+#[test]
+fn notes_cursor_a_rows_targets_have_one_number() {
+    let (mut n, _) = starts(&["milk", "eggs", "ham"]);
+    n.editor.as_mut().unwrap().items[0].0 = true;
+    let h = dialog(n);
+    let y = |name: String| crate::house::target_drawn(&h.ctx, &name).unwrap_or_else(|| panic!("{name} wasn't drawn")).center().y;
+    for row in 0..3 {
+        for part in ["text", "remove"] {
+            assert!((y(format!("notes:item:{row}:{part}")) - y(format!("notes:item:{row}:tick"))).abs() < 4.0, "{row} {part}");
+        }
+    }
 }
 
 /// They deleted the row it was in: what is typed next is a new row, not part of somebody else's.
@@ -181,20 +233,89 @@ fn notes_cursor_no_field_takes_the_keyboard_by_itself() {
     assert!(h.state().book.as_ref().unwrap().notes.iter().all(|x| x.state == State::Active));
 }
 
+/// The page as it runs: 0.1 s a frame.
+fn running(n: Notes) -> Harness<'static, Notes> {
+    let mut h = Harness::builder().with_size(vec2(700.0, 900.0)).with_accessibility_check(false).with_step_dt(0.1).build_ui_state(
+        |ui, n: &mut Notes| {
+            n.busy = n.hands_on(ui.ctx());
+            n.take_answers(vec![]);
+            n.edit_ui(ui.ctx());
+        },
+        n,
+    );
+    h.run_steps(2);
+    h
+}
+
+fn composes(h: &mut Harness<'static, Notes>, text: &str) {
+    h.event(Event::Ime(ImeEvent::Preedit { text: text.into(), active_range_chars: None }));
+    h.run_steps(1);
+}
+
+/// A word is being composed (an accent, Japanese, a phone's keyboard): nothing comes in until it is there, however long it
+/// takes, and none of it is typed over.
+#[test]
+fn notes_cursor_nothing_comes_in_while_a_word_is_composed() {
+    for pauses in [true, false] {
+        let (n, mut s) = starts(&["eggs"]);
+        let mut h = running(n);
+        focus(&mut h, 1);
+        composes(&mut h, "´");
+        s.other(|b| put(b, &["Shop\neggs"]));
+        look(h.state_mut(), &s);
+        for i in 0..70 {
+            if pauses {
+                h.run_steps(1);
+            } else {
+                composes(&mut h, ["ét", "éte"][i % 2]);
+            }
+        }
+        assert!(h.state().arrived.is_some(), "pauses: {pauses}");
+        composes(&mut h, "été");
+        h.event(Event::Ime(ImeEvent::Commit("été".into())));
+        h.run_steps(15);
+        assert!(h.state().arrived.is_none(), "pauses: {pauses}: then they do");
+        write(&mut h, "XY");
+        // Both wrote in the text: it goes on in "Milk (copy)", with the whole word.
+        assert_eq!(as_put(h.state()), ["eggsétéXY"], "pauses: {pauses}");
+    }
+}
+
+/// However the composing ends, theirs come in after it.
+#[test]
+fn notes_cursor_composing_never_stays_for_ever() {
+    for case in ["emptied", "disabled", "another field", "no field", "done", "label"] {
+        let (n, mut s) = starts(&["eggs"]);
+        let mut h = running(n);
+        // Behind the title and the text: "New label", which nobody else's words replace.
+        focus(&mut h, if case == "label" { 2 } else { 1 });
+        composes(&mut h, "´");
+        s.other(|b| b.notes[1].text = "theirs".into());
+        look(h.state_mut(), &s);
+        h.run_steps(20);
+        assert_eq!(h.state().arrived.is_some(), case != "label", "{case}");
+        match case {
+            "emptied" => composes(&mut h, ""),
+            #[expect(deprecated)]
+            "disabled" => h.event(Event::Ime(ImeEvent::Disabled)),
+            "another field" => focus(&mut h, 2),
+            "no field" => h.ctx.memory_mut(|m| m.stop_text_input()),
+            "done" => assert!(h.state_mut().close_note(super::state::Closing::Done)),
+            _ => {}
+        }
+        h.run_steps(20);
+        let n = h.state();
+        assert!(n.arrived.is_none(), "{case}");
+        assert_eq!(n.book.as_ref().unwrap().get("b").unwrap().text, "theirs", "{case}");
+    }
+}
+
 /// Somebody is typing: what others wrote waits until that stops for a moment, but not for ever.
 #[test]
 fn notes_cursor_nothing_comes_in_between_two_letters() {
     for stops in [true, false] {
         let (n, mut s) = starts(&["eggs"]);
-        let mut h = Harness::builder().with_size(vec2(700.0, 900.0)).with_accessibility_check(false).with_step_dt(0.1).build_ui_state(
-            |ui, n: &mut Notes| {
-                n.busy = n.hands_on(ui.ctx());
-                n.take_answers(vec![]);
-                n.edit_ui(ui.ctx());
-            },
-            n,
-        );
-        h.run_steps(2);
+        let mut h = running(n);
         focus(&mut h, 1);
         write(&mut h, "!");
         s.other(|b| b.notes[0].colour = Some("sage".into()));
