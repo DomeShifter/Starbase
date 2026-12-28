@@ -110,8 +110,8 @@ def run(case):
             with s.setup():
                 nb = notebook("Gone", [note("n1", "Eggs", "six")])
                 show(nb)
-            held = []
-            s.pg.route(f"**/api/notes/{nb}", lambda x: held.append(x) if x.request.method == "PUT" else x.continue_())
+            held, slow = [], [True]
+            s.pg.route(f"**/api/notes/{nb}", lambda x: held.append(x) if slow and x.request.method == "PUT" else x.continue_())
             s.click_text("notes:new-text")
             s.pg.keyboard.type("buy milk", delay=30)
             s.click_text("notes:notebook-menu")
@@ -121,7 +121,7 @@ def run(case):
             rec("not deleted before the words are saved", rq.get(f"{s.base}/api/notes/{nb}").status == 200 and nt().get("open"), nt())
             rec("nothing can be typed meanwhile", not {"notes:new-text", "notes:card:0"} & set(targets()), sorted(targets()))
             s.shot(f"{BR}-book")
-            s.pg.unroute(f"**/api/notes/{nb}")
+            slow.clear()
             for x in held:
                 x.continue_()
             rec("then it goes", s.wait_for(lambda: nt().get("bookUndo") and rq.get(f"{s.base}/api/notes/{nb}").status == 404, 20), nt())
