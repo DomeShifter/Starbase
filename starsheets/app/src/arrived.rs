@@ -215,7 +215,8 @@ impl Bar {
         let top = cells.and_then(low).unwrap_or(false);
         let inside = cells.or(inside).unwrap_or(ctx.content_rect());
         let typed = typed(&title, &text);
-        let out = starbase_design::ui::message_bar::notice_bar(ctx, crate::theme::look(), [&title, &text, &foot], typed.map(|_| "Copy text"), inside, top);
+        let out =
+            starbase_design::ui::message_bar::notice_bar(ctx, crate::theme::look(), [&title, &text, &foot], typed.map(|_| "Copy text"), inside, top);
         for (name, rect) in [("arrived", out.bar), ("arrived:close", out.close), ("arrived:copy", out.action)] {
             if let Some(rect) = rect {
                 house::target(ctx, name, rect);

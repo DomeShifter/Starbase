@@ -596,7 +596,9 @@ fn the_message_keeps_her_words() {
 #[test]
 fn typing_goes_on_after_a_cell_that_may_have_moved() {
     use egui::{Key, Modifiers};
-    for (key, shift, next) in [(Key::Enter, false, "B6"), (Key::Enter, true, "B4"), (Key::Tab, false, "C5"), (Key::Tab, true, "A5"), (Key::ArrowDown, false, "B6")] {
+    for (key, shift, next) in
+        [(Key::Enter, false, "B6"), (Key::Enter, true, "B4"), (Key::Tab, false, "C5"), (Key::Tab, true, "A5"), (Key::ArrowDown, false, "B6")]
+    {
         for one_frame in [false, true] {
             for ben_first in [false, true] {
                 let what = format!("{key:?}, shift {shift}, one frame {one_frame}, Ben first {ben_first}");
