@@ -789,6 +789,7 @@ static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std
 mod batch;
 #[cfg(test)]
 mod bin_crash_tests;
+pub(crate) mod bin_handover;
 mod binroles;
 mod caller;
 pub(crate) mod claims;
@@ -970,9 +971,19 @@ pub(crate) mod job_test {
     };
 }
 
+/// Runs `f` and stops it (a panic, as if the server stopped) at its `step`-th [`crash_point`];
+/// true if it stopped.
+#[cfg(test)]
+pub(crate) fn stopped_at(step: usize, f: impl FnOnce()) -> bool {
+    CRASH_AT.with(|c| c.set(step));
+    let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err();
+    CRASH_AT.with(|c| c.set(0));
+    hit
+}
+
 /// Card 381 B tests: one step of a Delete forever / clean-up; panics at the step [`CRASH_AT`] names.
 #[cfg(test)]
-fn crash_point() {
+pub(crate) fn crash_point() {
     CRASH_AT.with(|c| match c.get() {
         0 => {}
         1 => {

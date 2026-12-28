@@ -153,8 +153,16 @@ pub(crate) fn gone(path: &Path) -> io::Result<()> {
 /// The settings file `name` read whole: missing is empty; empty, damaged or unreadable is an error
 /// that names it.
 pub(crate) fn whole(store: &Store, name: &str) -> io::Result<Map<String, Value>> {
-    spaces::try_json_strict(store, &store.meta().join(name))
-        .map_err(|e| io::Error::new(e.kind(), format!("{name} in the server's settings folder can't be read ({e})")))
+    let path = store.meta().join(name);
+    spaces::try_json_strict(store, &path).map_err(|e| {
+        // One with journals beside it is refused as if it couldn't be read: it reads, it is damaged.
+        let damaged = || std::fs::read(&path).is_ok_and(|b| serde_json::from_slice::<Map<String, Value>>(&b).is_err());
+        if e.kind() != io::ErrorKind::InvalidData && !damaged() {
+            return io::Error::new(e.kind(), format!("{name} in the server's settings folder can't be read ({e})"));
+        }
+        let help = "Put a good copy of this file back, for example from a backup.";
+        io::Error::new(io::ErrorKind::InvalidData, format!("{name} in the server's settings folder is empty or damaged. {help}"))
+    })
 }
 
 fn entries(store: &Store, name: &str, username: &str, any: impl Fn(&Map<String, Value>) -> bool) -> io::Result<Option<String>> {

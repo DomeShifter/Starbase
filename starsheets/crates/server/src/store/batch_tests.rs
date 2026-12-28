@@ -16,6 +16,8 @@ fn library(n: usize) -> (PathBuf, Store, Vec<String>) {
     }
     fs::create_dir_all(root.join("ann")).unwrap();
     let store = Store { root, keep: 3, spaces: true };
+    // A job works for an account that is there.
+    crate::auth::add(&store, "ann", "Ann", "annpassword1").unwrap();
     let index = store.synced_index().unwrap();
     let mut pics: Vec<(String, String)> = index.into_iter().filter(|(_, p)| p.starts_with("ann/Pics/")).map(|(id, p)| (p, id)).collect();
     pics.sort();

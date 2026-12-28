@@ -439,6 +439,9 @@ fn every_body_id_read_is_counted() {
         // 1: card 701, the `["id"]` of an answer the SERVER kept for this same person and request, never a
         // request body. It only decides whether that answer is still true (the file is there); if not, the
         // request runs as a new one, with all its checks. Nothing is opened or given out by the id.
+        // 1: card 694 reads `["files"]` of the server's own Bin record, never a body; it opens nothing, and
+        // only decides under which name a locked picture is listed.
+        ("store/bin_handover.rs", 1),
         ("store/once.rs", 1),
         ("store/transfer.rs", 2),
     ];
