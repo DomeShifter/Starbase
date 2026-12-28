@@ -10,6 +10,7 @@ use serde_json::Value as Json;
 use starbase_design::current::{radius, space, text};
 
 use crate::dialog_kit::{self as kit, look};
+use crate::newest::Newest;
 use crate::server::{api, fetch};
 
 fn note(ui: &mut Ui, text: &str) {
@@ -47,10 +48,10 @@ struct Img {
     folder: String,
 }
 
+/// An answer, with the number of the request it belongs to.
 enum PickReply {
-    Listed(Vec<Img>),
-    Got(Vec<u8>),
-    Error(String),
+    Listed(u64, Result<Vec<Img>, String>),
+    Got(u64, Result<Vec<u8>, String>),
 }
 
 /// Insert › Image › From Drive: the person's own Drive pictures, searchable; a click takes the
@@ -65,12 +66,18 @@ pub struct Pick {
     error: Option<String>,
     /// The file being fetched (name), so a second click waits.
     fetching: Option<String>,
+    listing: Newest,
+    picture: Newest,
     chosen: Rc<RefCell<Option<(String, Vec<u8>)>>>,
 }
 
 impl Pick {
     pub fn start(&mut self, ctx: &egui::Context) {
-        *self = Pick { inbox: self.inbox.clone(), chosen: self.chosen.clone(), open: true, ..Pick::default() };
+        // The numbers go on: an answer to a window closed before must not fit this one.
+        let (listing, picture) = (std::mem::take(&mut self.listing), std::mem::take(&mut self.picture));
+        *self = Pick { inbox: self.inbox.clone(), chosen: self.chosen.clone(), open: true, listing, picture, ..Pick::default() };
+        self.picture.cancel();
+        let number = self.listing.ask();
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let r = match fetch("GET", &api("api/files"), None, None).await {
@@ -88,12 +95,12 @@ impl Pick {
                         })
                         .collect();
                     files.sort_by_key(|f| f.name.to_lowercase());
-                    PickReply::Listed(files)
+                    Ok(files)
                 }
-                Ok((code, ..)) => PickReply::Error(format!("Couldn't list your Drive ({code}).")),
-                Err(e) => PickReply::Error(format!("Couldn't reach the server: {e}")),
+                Ok((code, ..)) => Err(format!("Couldn't list your Drive ({code}).")),
+                Err(e) => Err(format!("Couldn't reach the server: {e}")),
             };
-            inbox.borrow_mut().push(r);
+            inbox.borrow_mut().push(PickReply::Listed(number, r));
             ctx.request_repaint();
         });
     }
@@ -110,20 +117,23 @@ impl Pick {
     pub fn ui(&mut self, ctx: &egui::Context) {
         for r in std::mem::take(&mut *self.inbox.borrow_mut()) {
             match r {
-                PickReply::Listed(f) => {
-                    self.files = f;
-                    self.loaded = true;
-                }
-                PickReply::Got(bytes) => {
-                    if let Some(name) = self.fetching.take() {
+                PickReply::Listed(number, files) if self.listing.answered(number) => match files {
+                    Ok(f) => {
+                        self.files = f;
+                        self.loaded = true;
+                    }
+                    Err(e) => self.error = Some(e),
+                },
+                PickReply::Got(number, picture) if self.picture.answered(number) => match (self.fetching.take(), picture) {
+                    (Some(name), Ok(bytes)) => {
                         *self.chosen.borrow_mut() = Some((name, bytes));
                         self.open = false;
                     }
-                }
-                PickReply::Error(e) => {
-                    self.fetching = None;
-                    self.error = Some(e);
-                }
+                    (None, Ok(_)) => {}
+                    (_, Err(e)) => self.error = Some(e),
+                },
+                // Cancelled, or another was picked since.
+                PickReply::Listed(..) | PickReply::Got(..) => {}
             }
         }
         if !self.open {
@@ -170,18 +180,21 @@ impl Pick {
         });
         if close || shown.should_close() {
             self.open = false;
-        }
-        if let Some(f) = pick {
+            self.fetching = None;
+            self.listing.cancel();
+            self.picture.cancel();
+        } else if let Some(f) = pick {
+            let number = self.picture.ask();
             self.error = None;
             self.fetching = Some(f.name.clone());
             let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 let r = match fetch("GET", &api(&format!("api/files/{}", f.id)), None, None).await {
-                    Ok((200, _, bytes)) => PickReply::Got(bytes),
-                    Ok((code, ..)) => PickReply::Error(format!("Couldn't get that picture ({code}).")),
-                    Err(e) => PickReply::Error(format!("Couldn't reach the server: {e}")),
+                    Ok((200, _, bytes)) => Ok(bytes),
+                    Ok((code, ..)) => Err(format!("Couldn't get that picture ({code}).")),
+                    Err(e) => Err(format!("Couldn't reach the server: {e}")),
                 };
-                inbox.borrow_mut().push(r);
+                inbox.borrow_mut().push(PickReply::Got(number, r));
                 ctx.request_repaint();
             });
         }
