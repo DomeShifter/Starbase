@@ -299,6 +299,22 @@ async fn folders_of_the_nas_stay_and_never_refuse() {
     }
 }
 
+/// Files in them showed in Drive before there were accounts: said once, when that ends.
+#[test]
+fn folders_of_the_nas_with_files_in_them_are_named() {
+    let s = store();
+    write(&s, "#recycle/deep/Old.txt");
+    write(&s, "Budget.txt");
+    fs::create_dir_all(s.full("@eaDir")).unwrap();
+    let (_, left) = what_moves(&s, "boss").unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    for said in [s.root.to_str().unwrap(), "\"#recycle\"", "no longer shows"] {
+        assert!(left[0].contains(said) && !left[0].contains("eaDir"), "{left:?}");
+    }
+    write(&s, "@eaDir/x");
+    assert!(what_moves(&s, "boss").unwrap().1[0].contains("\"#recycle\", \"@eaDir\""));
+}
+
 /// A disk at the place the files have to go to: said before anything is done.
 #[tokio::test]
 async fn a_disk_where_the_owners_folder_goes_is_named_first() {
@@ -320,10 +336,24 @@ async fn a_disk_where_the_owners_folder_goes_is_named_first() {
         for said in [s.full(at).to_str().unwrap(), "Nothing was changed", "-v or volumes"] {
             assert!(e.contains(said), "{at}, {said}: {e}");
         }
+        assert_eq!(e.contains("choose another username"), at == "boss", "{at}: {e}");
         let (status, body) = setup(&app).await;
         assert_eq!((status, auth::any_users(s)), (400, false), "{body}");
         assert_eq!(files(s), before);
     }
+    // The easy way out that is offered works; one who has an account already can't take it.
+    let app = crate::tests::app(true);
+    let s = &app.store;
+    write(s, "Budget.txt");
+    mount(s, "boss");
+    first_owner(s, "ann", || auth::add(s, "ann", "Ann", "annpassword"), |e| e).unwrap();
+    assert!(s.full("ann/Budget.txt").is_file());
+    let s = store();
+    auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
+    write(&s, "Budget.txt");
+    mount(&s, "boss");
+    let e = migrate(&s).unwrap_err().to_string();
+    assert!(e.contains("-v or volumes") && !e.contains("another username"), "{e}");
     // Healthy: nothing has to go there.
     for at in ["boss", ".bin", "boss/.bin"] {
         let app = crate::tests::app(true);
@@ -378,6 +408,31 @@ async fn a_refused_layout_takes_everything_back() {
     let (status, body) = setup(&app).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(paths(s), ["boss/.bin/Old.txt", "boss/Budget.txt", "boss/Work/Plan.txt"]);
+}
+
+/// The last list can't be saved: the ones saved before it say again what they said.
+#[test]
+fn lists_saved_before_the_refused_one_are_put_back() {
+    let s = store();
+    auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    write(&s, "Work/Plan.txt");
+    write(&s, ".bin/Old.txt");
+    let id = s.synced_index().unwrap().keys().next().unwrap().clone();
+    s.synced_folders().unwrap();
+    s.save_json(&s.meta().join("sharing.json"), &json!({"files": {&id: {"owner": "ann"}}})).unwrap();
+    s.save_json(&s.meta().join("bin.json"), &json!({"Old.txt": {"original": "Old.txt", "deleted": now() as i64}})).unwrap();
+    let lists = || ["index.json", "folders.json", "bin.json", "sharing.json"].map(|n| (n, s.load_json(&s.meta().join(n))));
+    let (before, all) = (lists(), files(&s));
+    block(&s, "layout.json");
+    let e = migrate(&s).unwrap_err().to_string();
+    assert!(e.contains("Nothing was changed"), "{e}");
+    assert_eq!((lists(), files(&s)), (before.clone(), all));
+    unblock(&s, "layout.json");
+    migrate(&s).unwrap();
+    for ((name, was), (_, is)) in before.iter().zip(lists()) {
+        assert_ne!(*was, is, "control: {name} is changed by a move that goes through");
+    }
 }
 
 /// Ann made a file inside the owner's folder: that she keeps editing it can't be saved.
@@ -476,10 +531,11 @@ fn the_moves_are_on_the_disk_before_layout_says_so() {
     crate::store::take_events();
     migrate(&s).unwrap();
     let ev = crate::store::take_events();
-    let last = ev.iter().rposition(|e| *e == "rename").unwrap();
-    let flushed = ev[..last].iter().rev().skip(1).take_while(|e| **e == "sync dir").count();
-    // The top, the waiting folder, the owner's, both bins (and the save before).
-    assert!(flushed >= 5, "{flushed}: {ev:?}");
+    let renames: Vec<usize> = ev.iter().enumerate().filter(|(_, e)| **e == "rename").map(|(i, _)| i).collect();
+    let [.., earlier, last] = renames[..] else { panic!("{ev:?}") };
+    let flushed = ev[earlier..last].iter().filter(|e| **e == "sync dir").count();
+    // The top, the waiting folder, the owner's and both bins, and one of the save before.
+    assert_eq!(flushed, 5 + 1, "{ev:?}");
 }
 
 fn store() -> Store {
