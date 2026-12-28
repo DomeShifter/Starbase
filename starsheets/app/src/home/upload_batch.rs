@@ -1061,7 +1061,7 @@ impl UploadBatch {
             Status::Failed(e) => format!("failed: {e}"),
         };
         serde_json::json!({
-            "total": self.total(), "busy": self.busy(), "paused": self.paused(), "waits_for": self.pause_words().trim_start_matches(" · "), "done": self.done(), "skipped": self.skipped(), "failed": self.failed(),
+            "total": self.total(), "busy": self.busy(), "waits_for": self.pause_words().trim_start_matches(" · "), "done": self.done(), "skipped": self.skipped(), "failed": self.failed(),
             "bytes_done": self.bytes_done(), "bytes_total": self.bytes_total(),
             "left_out": self.refused.iter().map(|l| serde_json::json!({"name": l.name, "why": l.why})).collect::<Vec<_>>(),
             "files": self.items.iter().map(|u| serde_json::json!({"name": u.name, "state": name(&u.status), "tries": u.tries})).collect::<Vec<_>>(),
@@ -1859,7 +1859,8 @@ mod tests {
         b.cancel_waiting_to_resume();
         let mut now = 0.0;
         for _ in 0..DROP_TRIES {
-            let s = b.next_to_send(now);
+            // The list of unfinished uploads is asked for once more on the way.
+            let s: Vec<Send> = b.next_to_send(now).into_iter().filter(|s| s.method == Method::Delete).collect();
             assert_eq!(s.len(), 1);
             b.answer(s[0].id, busy(), now);
             now += DROP_WAIT;

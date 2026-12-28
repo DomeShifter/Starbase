@@ -857,6 +857,7 @@ home photos.upload.files
 home photos.upload.left_out
 home photos.upload.skipped
 home photos.upload.total
+home photos.upload.waits_for
 home photos.viewer
 home photos.viewer.cant_play
 home photos.viewer.every
@@ -1035,6 +1036,7 @@ home uploads.files
 home uploads.left_out
 home uploads.skipped
 home uploads.total
+home uploads.waits_for
 home version_panel
 home version_panel.can_compare
 home version_panel.can_copy
@@ -1436,6 +1438,7 @@ photomode upload.files
 photomode upload.left_out
 photomode upload.skipped
 photomode upload.total
+photomode upload.waits_for
 photomode viewer
 photomode viewer.cant_play
 photomode viewer.every

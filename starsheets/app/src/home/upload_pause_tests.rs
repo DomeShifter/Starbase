@@ -81,8 +81,9 @@ fn a_hundred_files_wait_out_an_outage() {
     assert!(d.home().holds_work());
     assert!(s.writes().len() < 5, "nothing is sent into the void: {}", s.writes().len());
     s.set_up();
-    d.at_time(400.0);
+    d.clock_to(400.0);
     d.frames(300);
+    d.idle("everything is up");
     all_there_once(&files, &folders);
     d.expect_text("Uploaded 100 of 100");
 }
