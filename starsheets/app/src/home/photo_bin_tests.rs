@@ -24,6 +24,8 @@ struct World {
     ended: Cell<bool>,
     /// The next request of this operation gets no answer; it did run (true) or didn't.
     lose: RefCell<Option<(String, bool)>>,
+    /// In this job (its number) Sam's Bin couldn't be looked into for "b".
+    away: Cell<usize>,
 }
 
 impl World {
@@ -35,8 +37,15 @@ impl World {
         if !self.ended.get() {
             return json!({"job": id, "op": op, "state": "running", "total": total, "done": 0, "results": [], "failed": []});
         }
+        let away = |i: &&Json| self.away.get() == n && i["id"] == "b";
+        let failed: Vec<Json> = items
+            .iter()
+            .filter(away)
+            .map(|i| json!({"bin": i["bin"], "space": i["space"], "why": "Starbase couldn't look into that Bin. Try again.", "again": true}))
+            .collect();
         let results: Vec<Json> = items
             .iter()
+            .filter(|i| !away(i))
             .map(|i| match i.as_str() {
                 Some(f) => json!({"id": f, "bin": format!("{f}.jpg"), "original": format!("sam/Trip/{f}.jpg"), "space": self.may.borrow()[f]}),
                 // The second of them got another name.
@@ -44,7 +53,8 @@ impl World {
                 None => json!({"id": i["id"], "bin": i["bin"], "space": i["space"], "path": i["original"], "ok": true}),
             })
             .collect();
-        json!({"job": id, "op": op, "state": "done", "total": total, "done": total, "moved": total, "results": results, "failed": []})
+        json!({"job": id, "op": op, "state": "done", "total": total, "done": total, "moved": results.len(), "results": results, "failed": failed,
+            "mark": b["mark"]})
     }
     fn answer(&self, r: &Req) -> Reply {
         if r.method == Method::Get {
@@ -183,7 +193,7 @@ fn kittest_card586_the_question_then_one_job_then_undo() {
     assert_eq!((ids, &job["op"], &job["bins"]), (vec!["a", "b", "raw", "raw2"], &json!("bin"), &json!(["sam"])));
     assert_eq!(t.listed(), ["v1", "c"]);
     t.ends();
-    assert_eq!(t.bar(), ("4 pictures moved to Sam\u{2019}s Bin".into(), "2 were left out.".into()));
+    assert_eq!(t.bar(), ("3 pictures moved to Sam\u{2019}s Bin".into(), "2 were left out.".into()));
     t.w.ended.set(false);
     t.d.click_last("Undo");
     t.d.frames(4);
@@ -191,7 +201,7 @@ fn kittest_card586_the_question_then_one_job_then_undo() {
     assert_eq!((t.jobs().len(), &back["op"], back["items"].as_array().unwrap().len()), (2, &json!("restore"), 4), "one Undo for all");
     assert!(back["items"].as_array().unwrap().contains(&json!({"bin": "a.jpg", "original": "sam/Trip/a.jpg", "space": "sam", "id": "a"})), "{back}");
     t.ends();
-    assert_eq!(t.bar(), ("4 pictures are back".into(), "\u{201c}b.jpg\u{201d} is now called \u{201c}b (2).jpg\u{201d}.".into()));
+    assert_eq!(t.bar(), ("3 pictures are back".into(), "\u{201c}b.jpg\u{201d} is now called \u{201c}b (2).jpg\u{201d}.".into()));
     assert_eq!(t.listed().len(), 5, "and the page lists them again");
 }
 
@@ -284,6 +294,71 @@ fn kittest_card586_a_lost_start_that_ran_is_never_sent_twice() {
 #[test]
 fn kittest_card586_a_lost_start_that_never_came_is_not_sent_again() {
     lost_start(false);
+}
+
+/// Another tab moved as many of the same pictures: its bar and its Undo aren't for the start that was lost here.
+#[test]
+fn kittest_card586_a_lost_start_is_not_taken_for_another_tabs() {
+    let mut t = page(&["a", "b"], &["a", "b"]);
+    *t.w.lose.borrow_mut() = Some(("bin".into(), false));
+    t.bin_all();
+    t.w.jobs.borrow_mut().push(json!({"op": "bin", "ids": ["a", "b"], "bins": ["sam"], "mark": "another tab"}));
+    t.w.ended.set(true);
+    t.hit(YES);
+    t.d.idle("after the lost answer");
+    t.d.frames(8);
+    assert_eq!((t.jobs().len(), t.has("job-bar:undo")), (1, false));
+    assert!(t.d.home().error.as_deref().is_some_and(|e| e.starts_with("The connection was lost")));
+}
+
+/// Sam's Bin couldn't be looked into for one of them: the Undo has ended, and that one can still be asked for again,
+/// with the keys or on the bar, until it is back.
+#[test]
+fn kittest_card586_what_failed_for_the_moment_can_be_undone_again() {
+    for keys in [true, false] {
+        let mut t = page(&["a", "b", "c"], &["a", "b", "c"]);
+        t.bin_all();
+        t.hit(YES);
+        t.ends();
+        t.w.away.set(2);
+        t.hit("job-bar:undo");
+        t.ends();
+        assert_eq!(t.bar(), ("2 pictures are back".into(), "1 couldn't be put back".into()));
+        let again = |t: &mut T| {
+            if keys {
+                t.d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+                t.d.frames(4);
+            } else {
+                t.hit("job-bar:undo");
+            }
+        };
+        again(&mut t);
+        let jobs = t.jobs();
+        assert_eq!((jobs.len(), &jobs[jobs.len() - 1]["items"]), (3, &json!([{"bin": "b.jpg", "original": "sam/Trip/b.jpg", "space": "sam", "id": "b"}])));
+        t.ends();
+        assert_eq!(t.bar().0, "1 picture is back");
+        assert!(!t.has("job-bar:undo"), "nothing left");
+        t.d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        t.d.frames(4);
+        assert_eq!(t.jobs().len(), 3, "nothing is left to undo");
+    }
+}
+
+/// The answer comes when the person has gone to another page: no question opens there, and nothing goes.
+#[test]
+fn kittest_card586_no_question_on_another_page() {
+    let mut t = page(&["a"], &["a"]);
+    let want = Wanted { pictures: vec![vec!["a".into()]], ..Default::default() };
+    let ctx = t.d.h.ctx.clone();
+    t.d.home_mut().ask_bin(&ctx, want.clone());
+    t.d.home_mut().photos.on = false;
+    t.d.home_mut().ask_bin_reply(&ctx, Ok(json!({"may": {"a": "sam"}})));
+    assert!(matches!(t.d.home().bin_asking, Asking::No));
+    t.d.home_mut().photos.on = true;
+    t.d.home_mut().ask_bin(&ctx, want);
+    t.d.home_mut().ask_bin_reply(&ctx, Ok(json!({"may": {"a": "sam"}})));
+    assert!(matches!(t.d.home().bin_asking, Asking::Person(..)), "control: on the same page it does");
+    assert!(t.jobs().is_empty());
 }
 
 /// In the viewer: the picture stays until the yes; the bin is there only for what I may change.
