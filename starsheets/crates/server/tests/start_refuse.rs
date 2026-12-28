@@ -91,8 +91,15 @@ impl Place {
             give(top);
             c.uid(SOMEBODY).gid(SOMEBODY);
         }
-        let mut server = Server(c.spawn().unwrap());
         let end = Instant::now() + Duration::from_secs(60);
+        let mut server = loop {
+            match c.spawn() {
+                Ok(s) => break Server(s),
+                // Another test's child still holds the copy open for a moment.
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+                Err(e) => panic!("{e}"),
+            }
+        };
         let said = || fs::read_to_string(top.join("log")).unwrap();
         while Instant::now() < end {
             if let Some(ended) = server.0.try_wait().unwrap() {

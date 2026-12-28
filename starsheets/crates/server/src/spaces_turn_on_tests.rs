@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::turn_on::{Steps, chown_line, what_moves};
+use super::turn_on::{Steps, what_moves};
 use super::*;
 use crate::auth;
 use crate::mounts::{fake_mount, fake_unmount};
@@ -15,12 +15,22 @@ static REFUSED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// Folders that may not be read (the tests can run as root, who may read all).
 static CLOSED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-pub(super) fn closed(dir: &Path) -> bool {
-    CLOSED.lock().unwrap().iter().any(|p| p == dir)
+/// Places on another disk without a mount to see (a btrfs subvolume), and ones that don't answer.
+static ELSEWHERE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static SILENT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn has(list: &Mutex<Vec<PathBuf>>, path: &Path) -> bool {
+    list.lock().unwrap().iter().any(|p| p == path)
 }
 
-pub(super) fn refuses(from: &Path) -> bool {
-    REFUSED.lock().unwrap().iter().any(|p| p == from)
+pub(super) fn closed(dir: &Path) -> Option<io::Error> {
+    has(&CLOSED, dir).then(|| io::ErrorKind::PermissionDenied.into()).or_else(|| has(&SILENT, dir).then(|| io::ErrorKind::HostUnreachable.into()))
+}
+
+pub(super) fn refuses(from: &Path) -> Option<io::Error> {
+    has(&REFUSED, from)
+        .then(|| io::ErrorKind::PermissionDenied.into())
+        .or_else(|| has(&ELSEWHERE, from).then(|| io::ErrorKind::CrossesDevices.into()))
 }
 
 fn refuse(path: &Path) {
@@ -251,16 +261,16 @@ async fn a_folder_that_cant_be_read_is_named_again_later() {
     for said in ["can't look into", shut[0].to_str().unwrap(), "chown -R"] {
         assert!(left[0].contains(said) && !left[0].contains("finds no files"), "{left:?}");
     }
-    assert!(left_behind(s, None).is_empty(), "not before people have folders");
+    assert!(left_behind(s, &[]).is_empty(), "not before people have folders");
     let (status, body) = setup(&app).await;
     assert_eq!(status, 200, "{body}");
-    let said = left_behind(s, None);
+    let said = left_behind(s, &[]);
     assert_eq!(said.len(), 2, "{said:?}");
     for (line, at) in said.iter().zip([&shut[1], &shut[0]]) {
         assert!(line.contains("can't look into") && line.contains(at.to_str().unwrap()) && line.contains("chown -R"), "{line}");
     }
     CLOSED.lock().unwrap().retain(|p| !shut.contains(p));
-    let said = left_behind(s, None);
+    let said = left_behind(s, &[]);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("Nobody sees") && said[0].contains("\"Old\", \"films\"."), "{said:?}");
     // What is in its right place, or nobody's, is not named.
@@ -270,11 +280,15 @@ async fn a_folder_that_cant_be_read_is_named_again_later() {
     for p in ["boss/A.txt", "+0a1b/B.txt", ".hidden/C.txt", "#recycle/D.txt", "cache/photos/E.txt", "ann/starbase-mounts/L/F.txt", "empty/.x"] {
         write(s, p);
     }
-    assert_eq!(left_behind(s, Some(&s.full("cache/photos"))), Vec::<String>::new());
+    write(s, "models/face.onnx");
+    // The photo index, and models in a folder reached through a link.
+    std::os::unix::fs::symlink(s.full("models"), s.full(".link")).unwrap();
+    let own = [s.full("cache/photos"), s.full(".link")];
+    assert_eq!(left_behind(s, &own), Vec::<String>::new());
     for n in 0..7 {
         write(s, &format!("n{n}.txt"));
     }
-    let said = left_behind(s, Some(&s.full("cache/photos")));
+    let said = left_behind(s, &own);
     assert!(said.len() == 1 && said[0].contains("\"n4.txt\" and 2 more."), "{said:?}");
 }
 
@@ -313,6 +327,40 @@ fn folders_of_the_nas_with_files_in_them_are_named() {
     }
     write(&s, "@eaDir/x");
     assert!(what_moves(&s, "boss").unwrap().1[0].contains("\"#recycle\", \"@eaDir\""));
+}
+
+/// A share that doesn't answer isn't empty, and one on another disk can't be renamed: both are
+/// named, with what to do, and nothing changes.
+#[tokio::test]
+async fn what_cant_be_looked_at_or_is_elsewhere_is_named() {
+    let app = crate::tests::app(true);
+    let s = &app.store;
+    write(s, "Budget.txt");
+    write(s, "films/Film.txt");
+    let (films, before) = (s.full("films"), files(s));
+    fake_mount(s, "films");
+    SILENT.lock().unwrap().push(films.clone());
+    let (status, body) = setup(&app).await;
+    assert_eq!((status, auth::any_users(s)), (400, false), "{body}");
+    for said in [films.to_str().unwrap(), "can't be looked at", "Nothing was changed", "Check that disk or connection"] {
+        assert!(body.contains(said), "{said}: {body}");
+    }
+    SILENT.lock().unwrap().retain(|p| *p != films);
+    fake_unmount(s, "films");
+    ELSEWHERE.lock().unwrap().push(films.clone());
+    let (status, body) = setup(&app).await;
+    assert_eq!((status, auth::any_users(s)), (400, false), "{body}");
+    for said in [films.to_str().unwrap(), "can't be moved", "Nothing was changed", "on another disk", "copy it into the owner's folder"] {
+        assert!(body.contains(said), "{said}: {body}");
+    }
+    assert_eq!((files(s), waiting(s)), (before, 0));
+    // As it says.
+    let out = crate::testapp::temp_folder("turn-on-out");
+    fs::rename(&films, &out).unwrap();
+    let (status, body) = setup(&app).await;
+    assert_eq!(status, 200, "{body}");
+    fs::rename(&out, s.full("boss/films")).unwrap();
+    assert_eq!(paths(s), ["boss/Budget.txt", "boss/films/Film.txt"]);
 }
 
 /// A disk at the place the files have to go to: said before anything is done.
@@ -369,23 +417,6 @@ fn the_folder_that_cant_be_written_is_named() {
     let gone = store().root.join("data");
     let e = Steps::default().make(&gone.join("no/.moving-00000000")).unwrap_err().to_string();
     assert!(e.contains(&format!("can't write in {} ", gone.join("no").display())), "{e}");
-}
-
-/// Docker without root and Proxmox containers: the same user has another number outside.
-#[test]
-fn the_number_for_chown_is_the_one_outside() {
-    let same = "         0          0 4294967295\n";
-    let plain = chown_line(1000, 100, same, same);
-    assert!(plain.contains("chown -R 1000:100 ") && !plain.contains("Proxmox"), "{plain}");
-    assert_eq!(chown_line(1000, 100, "", "what"), plain, "a map that can't be read");
-    let lxc = "0 100000 65536\n";
-    let said = chown_line(1000, 100, lxc, lxc);
-    let (host, inside) = (said.find("chown -R 101000:100100 ").unwrap(), said.find("chown -R 1000:100 ").unwrap());
-    assert!(said.find("On the machine itself").unwrap() < host && host < said.find("Inside a Proxmox container").unwrap(), "{said}");
-    assert!(said.find("Inside a Proxmox container").unwrap() < inside, "{said}");
-    let rootless = "0 1000 1\n1 100000 65536\n";
-    assert!(chown_line(0, 0, rootless, rootless).contains("chown -R 1000:1000 "));
-    assert!(chown_line(1000, 100, rootless, rootless).contains("chown -R 100999:100099 "));
 }
 
 /// The file that says it is done can't be written: it isn't done.

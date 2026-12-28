@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::store::Store;
-use crate::{App, Shared, chosen_root, env, router, setting};
+use crate::{App, Shared, env, router, setting};
 use crate::{
-    auth, backup, changesource, drives, folderlive, imports, kanbanbin, listcache, live, log, mounts, notes, oidc, photos, spaces, store, storemove,
+    auth, backup, changesource, drives, folderlive, imports, kanbanbin, listcache, live, log, mounts, notes, oidc, photos, spaces, start_check,
+    store, storemove,
 };
 
 /// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
@@ -175,6 +176,13 @@ pub(crate) fn photos_decisions() -> ! {
     }
 }
 
+/// The folders of the server's own that may be kept in the data folder: nobody's files.
+fn own_folders(store: &Store) -> Vec<PathBuf> {
+    let set = ["STARBASE_PHOTOS_CACHE", "STARBASE_ML_MODELS", "STARBASE_MAP_DIR", "STARBASE_MAP_TILES_CACHE", "STARBASE_LINK_PREVIEW_CACHE"];
+    let set = set.into_iter().filter_map(setting).filter(|v| !v.trim().is_empty()).map(PathBuf::from);
+    set.chain([photos::cache_root(store)]).collect()
+}
+
 #[tokio::main]
 pub(crate) async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
@@ -186,16 +194,18 @@ pub(crate) async fn serve() {
     if let Some(said) = storemove::recover(&base) {
         println!("{said}");
     }
-    let root = match chosen_root(&base) {
-        Some(sub) if !sub.is_empty() => base.join(sub),
-        _ => base.clone(),
-    };
-    let _ = std::fs::create_dir_all(&root);
-    let store = Store {
-        root,
-        keep: env("KEEP", "100").parse().unwrap_or(100),
-        spaces: !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no"),
-    };
+    let auth = !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no");
+    // Card 702: before anything is read or written there.
+    let mut said = Vec::new();
+    let checked = start_check::check(&base, auth, &mut said);
+    for line in said {
+        println!("{line}");
+    }
+    let root = checked.unwrap_or_else(|why| {
+        eprintln!("{why}");
+        std::process::exit(1)
+    });
+    let store = Store { root, keep: env("KEEP", "100").parse().unwrap_or(100), spaces: auth };
     // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
     {
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -226,7 +236,6 @@ pub(crate) async fn serve() {
         }
     }
     let port: u16 = env("PORT", "8080").parse().unwrap_or(8080);
-    let auth = !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no");
     if let Some(why) = auth::given_setup_code().and_then(|c| auth::weak_setup_code(&c)) {
         eprintln!("{why}");
         std::process::exit(1);
@@ -270,10 +279,6 @@ pub(crate) async fn serve() {
         #[cfg(test)]
         tmp: None,
     });
-    if let Err(e) = std::fs::create_dir_all(app.store.meta()) {
-        eprintln!("Can't use the folder {}: {e}", app.store.root.display());
-        std::process::exit(1);
-    }
     rewalk_in_background(app.clone());
     println!("Starbase server {}: {} on :{port}, keeping {} versions", env!("CARGO_PKG_VERSION"), app.store.root.display(), app.store.keep);
     if !auth {
@@ -320,8 +325,7 @@ pub(crate) async fn serve() {
         // Card 702: said in the log only; a slow or silent disk holds up nothing.
         let app = app.clone();
         std::thread::spawn(move || {
-            let known = photos::service(&app.store).map(|p| p.cache_dir().to_path_buf());
-            for line in spaces::left_behind(&app.store, known.as_deref()) {
+            for line in start_check::people(&app.store).into_iter().chain(spaces::left_behind(&app.store, &own_folders(&app.store))) {
                 println!("{line}");
             }
         });
