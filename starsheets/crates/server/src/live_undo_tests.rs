@@ -274,7 +274,7 @@ fn does(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_json::Value) -
     loop {
         match next(t) {
             ToClient::Rejected { cseq, why } if cseq == t.cseq => return Some(why),
-            ToClient::Applied { seq, client, cseq, change } => {
+            ToClient::Applied { seq, client, cseq, change, .. } => {
                 t.seq = seq;
                 if client != t.name {
                     // This tab puts its own change on first and has no queue to take it back: a reply
@@ -395,4 +395,76 @@ fn note_and_comment_a_late_reply_never_reaches_the_next_thread() {
     let why = does(&app, &file, &mut late, "review.replyComment", json!({"cell": "A1", "text": "late", "author": "A", "of": one}));
     assert!(why.is_some(), "said");
     assert_eq!(entries(&app, &file, "A1"), before);
+}
+
+/// The next change that reaches the tab, in the server's own words; it is on the tab's screen then.
+fn change_as_sent(t: &mut Tab) -> String {
+    let end = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < end {
+        let Ok(raw) = t.rx.try_recv() else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        if let ToClient::Applied { seq, client, change, .. } = serde_json::from_str(&raw).unwrap() {
+            if client != t.name {
+                sync::apply(&mut t.session, &change).unwrap();
+            }
+            t.seq = seq;
+            return raw;
+        }
+    }
+    panic!("{}: no change came", t.name);
+}
+
+/// Card 706: what a page hears of an undo, hers and somebody else's. The page's own tests play these
+/// answers (`undo_answers.json`, place_tests.rs of the app), so the file must hold what this server really
+/// says; only the sheets and numbers in it may be older.
+#[test]
+fn undo_answers_are_the_ones_the_page_is_tested_with() {
+    let (app, file, _) = app();
+    let mut ben = join(&app, &file, "ben");
+    for row in 3..=6 {
+        typed(&app, &file, &mut ben, &format!("A{row}"), &format!("n{row}"));
+        change_as_sent(&mut ben);
+    }
+    let mut ada = join(&app, &file, "ada");
+    let start: serde_json::Value = serde_json::from_str(sync::workbook_json(&ada.session.active().unwrap().wb).get()).unwrap();
+    let mut said = serde_json::Map::new();
+    let sort = json!({"range": "A1:B6", "header": true, "keys": [{"column": "A", "order": "desc"}]});
+    for (what, hers, id, p) in [
+        ("her own value", true, "cell.set", json!({"cell": "A7", "input": "x"})),
+        ("a value of somebody else", false, "cell.set", json!({"cell": "A7", "input": "x"})),
+        ("a row put in", false, "home.insertRows", json!({"rows": "2:2"})),
+        ("a row taken out", false, "home.deleteRows", json!({"rows": "3:3"})),
+        ("a sort", false, "data.sort", sort),
+    ] {
+        let mut heard = Vec::new();
+        for step in ["do", "undo", "redo", "undo"] {
+            let t = if hers { &mut ada } else { &mut ben };
+            match step {
+                "do" => edit(&app, &file, t, id, p.clone()),
+                _ => drop(press(&app, &file, t, step == "redo")),
+            }
+            change_as_sent(&mut ben);
+            heard.push(change_as_sent(&mut ada));
+        }
+        said.insert(what.into(), heard.into());
+    }
+    let now = json!({"start": start, "said": said});
+    let recorded: serde_json::Value = serde_json::from_str(include_str!("../../sync/src/undo_answers.json")).unwrap();
+    let without_sheets = |all: &serde_json::Value| {
+        let mut said = all["said"].clone();
+        for m in said.as_object_mut().into_iter().flat_map(|o| o.values_mut()).flat_map(|v| v.as_array_mut().unwrap()) {
+            *m = serde_json::from_str(m.as_str().unwrap()).unwrap();
+            // Differ from run to run, and with the engine.
+            for part in ["/c/seq", "/c/change/c/fp"] {
+                m.pointer_mut(part).map(serde_json::Value::take);
+            }
+            if let Some(patch) = m.pointer_mut("/c/change/c/patch") {
+                *patch = json!({"by": patch["by"]});
+            }
+        }
+        said
+    };
+    assert!(without_sheets(&now) == without_sheets(&recorded), "undo_answers.json should be:\n{now}\n");
 }
