@@ -873,6 +873,8 @@ fn notes_typed_then_deleted_at_random() {
         (seed >> 33) as usize % n
     };
     let (mut quiet, mut told, mut stayed) = (0, 0, 0);
+    // Whether the answer to a delete, or to a save that left the note out, was lost.
+    let lost = |log: &[String]| log.iter().any(|l| l == "bin lost" || l == "save lost");
     for round in 0..600 {
         let (mut n, mut s) = page();
         let others = round % 4 == 3;
@@ -938,7 +940,7 @@ fn notes_typed_then_deleted_at_random() {
                     // A note deleted forever may stay in the Bin after a lost answer: the person sees it there again.
                     for (id, state, words) in want.iter_mut().filter(|w| w.1.is_none()) {
                         if let Some(x) = n.book.as_ref().unwrap().get(id) {
-                            assert_eq!(x.state, State::Binned, "round {round}: {id} {log:?}");
+                            assert!(x.state == State::Binned && lost(&log), "round {round}: {id} {log:?}");
                             (*state, *words) = (Some(State::Binned), x.text.clone());
                             stayed += 1;
                         }
@@ -960,6 +962,7 @@ fn notes_typed_then_deleted_at_random() {
             // Deleted forever after a delete of which the answer was lost: it stays in the Bin, and is shown there as
             // the server has it (words typed right before went with "Delete forever").
             if state.is_none() && shown.as_ref().is_some_and(|(st, _)| *st == State::Binned) && there == shown {
+                assert!(lost(&log), "round {round}: {id} {log:?}");
                 stayed += 1;
             } else if said {
                 assert_eq!(shown.map(|(_, t)| t), state.map(|_| words), "round {round}, on the page: {id} {log:?}");
@@ -969,7 +972,7 @@ fn notes_typed_then_deleted_at_random() {
         }
     }
     assert!(quiet > 400 && told > 20, "both ends are reached: {quiet} {told}");
-    assert!((1..60).contains(&stayed), "only after a lost answer: {stayed}");
+    assert!(stayed > 0, "a lost answer to a delete is reached");
 }
 
 /// A save that never gets an answer is given up; a large notebook gets the time it needs on a slow line.
