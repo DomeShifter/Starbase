@@ -222,9 +222,10 @@ fn a_late_list_brings_back_nothing_that_ended_here() {
 
     // Cancelled before the server had named its part: the part goes, it does not wait to resume.
     let mut b = batch(0, true);
-    b.listed = false;
-    b.next_to_send(0.0);
+    let s = b.next_to_send(0.0);
     let key = b.items[0].server_key.clone();
+    b.answer(s[0].id, lost(), 0.5);
+    b.next_to_send(0.5);
     b.cancel();
     b.answer(LIST, listed(&[("u2", &key)]), 1.0);
     assert_eq!(b.resumable(), 0);
