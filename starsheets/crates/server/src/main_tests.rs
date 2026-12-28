@@ -82,7 +82,7 @@ pub(crate) fn app(auth: bool) -> Shared {
 }
 
 /// A made-up address per call site, so the try limits of one test don't touch another's.
-fn address() -> String {
+pub(crate) fn address() -> String {
     let r = store::random_hex(3);
     let b = |i: usize| u8::from_str_radix(&r[i..i + 2], 16).unwrap();
     format!("10.{}.{}.{}", b(0), b(2), b(4))

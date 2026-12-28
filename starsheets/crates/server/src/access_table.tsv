@@ -2,6 +2,7 @@ GET	/healthz	none	none	n	census	liveness text
 GET	/api/connect	none	none	n	census	desktop-app page
 GET	/api/info	none	none	n	census	before sign-in
 POST	/api/setup	none	none	n	census	setup code
+POST	/api/way-in	none	none	n	census	one-time code from the machine
 POST	/api/signup	none	none	n	census	only when sign-up is on
 GET|POST	/api/signup/settings	admin	admin	n	run	owner only
 POST	/api/login	none	none	n	census	rate limited

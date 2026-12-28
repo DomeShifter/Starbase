@@ -348,6 +348,8 @@ pub const PUBLIC_LINK_PASSWORD: Bucket = Bucket { burst: 10.0, every: Duration::
 pub const SIGNUP_IP: Bucket = Bucket { burst: 5.0, every: Duration::from_secs(120) };
 /// Setup-code tries from one address.
 pub const SETUP_IP: Bucket = Bucket { burst: 10.0, every: Duration::from_secs(10) };
+/// Tries of an owner's one-time code (way_in.rs) from one address.
+pub const WAY_IN_IP: Bucket = Bucket { burst: 10.0, every: Duration::from_secs(10) };
 /// Single sign-ons started from one address: at most 50 in ten minutes (10 + 600 s / 15 s), no
 /// more than oidc.rs keeps waiting for one address.
 pub const OIDC_IP: Bucket = Bucket { burst: 10.0, every: Duration::from_secs(15) };

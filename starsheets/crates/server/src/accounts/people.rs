@@ -157,8 +157,7 @@ pub(crate) async fn route(
                         let mut v = u.json();
                         if owner && let Some(l) = auth::link_of(&app.store, &u.username) {
                             let name = if l.iss == issuer { provider.clone() } else { oidc::host_of(&l.iss) };
-                            let known = if l.email.is_empty() { l.username.clone() } else { l.email.clone() };
-                            v["sso"] = json!({ "issuer": l.iss, "subject": l.sub, "provider": name, "who": known });
+                            v["sso"] = json!({ "issuer": l.iss, "subject": l.sub, "provider": name, "who": l.known() });
                         }
                         if owner {
                             v["password"] = json!(auth::has_password(&app.store, &u.username));

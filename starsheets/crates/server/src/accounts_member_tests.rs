@@ -134,6 +134,8 @@ const MEMBER: &str = r#"info                   bare   member 200 404 404 404 404
 info                   longer member 404 404 404 404 404 404
 setup                  bare   member 404 400 404 404 404 404
 setup                  longer member 404 404 404 404 404 404
+way-in                 bare   member 404 400 404 404 404 404
+way-in                 longer member 404 404 404 404 404 404
 signup                 bare   member 404 403 404 404 404 404
 signup                 longer member 404 404 404 404 404 404
 login                  bare   member 404 401 404 404 404 404
@@ -207,6 +209,8 @@ const HEAD_OPTIONS: &str = r#"info                   bare   off 404 404 | out 40
 info                   longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
 setup                  bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
 setup                  longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+way-in                 bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+way-in                 longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
 signup                 bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
 signup                 longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
 login                  bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
@@ -278,6 +282,7 @@ bin-purge              longer off 404 404 | out 401 401 | boss 404 404 | ann 404
 "#;
 const BODIES_PINNED: &str = r#"info                   out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
 setup                  out 400 401 401 401, 400 401 401 401, 400 401 401 401, | in 400 404 404 404, 400 404 404 404, 400 404 404 404,
+way-in                 out 400 401 401 401, 400 401 401 401, 400 401 401 401, | in 400 404 404 404, 400 404 404 404, 400 404 404 404,
 signup                 out 403 401 401 401, 403 401 401 401, 403 401 401 401, | in 403 404 404 404, 403 404 404 404, 403 404 404 404,
 login                  out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 401 404 404 404, 401 404 404 404, 401 404 404 404,
 logout                 out 200 401 401 401, 200 401 401 401, 200 401 401 401, | in 200 404 404 404, 200 404 404 404, 200 404 404 404,
