@@ -726,7 +726,9 @@ async fn thumb(app: &Shared, me: Option<auth::User>, id: String, size: &str, q: 
         if acc.file_role(&id2) < sharing::Role::View {
             return if has_album { None } else { Some(Err(error(403, "You don't have access to that."))) };
         }
-        Some(viewable(&a.store, &acc, &id2))
+        let got = viewable(&a.store, &acc, &id2);
+        // Theirs to open, but not one of the folders they chose for Photos: the album shows it all the same.
+        if has_album && got.is_err() { None } else { Some(got) }
     })
     .await;
     let path = match quick {

@@ -131,15 +131,22 @@ impl AlbumShare {
         d.load(with, everyone, link, you);
     }
 
-    /// The server took the changes: say so and close.
-    pub fn saved(&mut self, ctx: &egui::Context, opening: u64) {
+    /// The server took the changes: say so and close. What the server adds in `note` (pictures that not
+    /// everyone sees) is given back with the words, for Photos' own note (`PhotoMode::say_long`): the next
+    /// message of Photos then takes its place.
+    pub fn saved(&mut self, ctx: &egui::Context, opening: u64, answer: &Json) -> Option<String> {
         if opening != self.opening {
-            return;
+            return None;
         }
         if let Some(mut d) = self.dialog.take() {
             let (words, _) = d.saved();
-            house::toast(ctx, if words.is_empty() { "Sharing saved" } else { &words });
+            let words = if words.is_empty() { "Sharing saved" } else { &words };
+            match answer["note"].as_str() {
+                Some(note) => return Some(with_note(words, note)),
+                None => house::toast(ctx, words),
+            }
         }
+        None
     }
 
     /// A request of this window failed (its reads, or its save): said in it. False when that
@@ -187,7 +194,7 @@ impl AlbumShare {
             Some(ShareEvent::Save { people, link }) => {
                 let n = self.opening;
                 let url = format!("api/photos/albums/{}/members", album_path(&self.key));
-                post_get_or(ctx, store, inbox, &url, to_send(&people, link), move |_| Got::AlbumShared(n), move |e| Got::AlbumShareFailed(n, e));
+                post_get_or(ctx, store, inbox, &url, to_send(&people, link), move |v| Got::AlbumShared(n, v), move |e| Got::AlbumShareFailed(n, e));
             }
             Some(ShareEvent::Retry) => {
                 *self = AlbumShare {
@@ -206,6 +213,11 @@ impl AlbumShare {
             None => {}
         }
     }
+}
+
+/// What was done, and then the server's note about it.
+pub(super) fn with_note(words: &str, note: &str) -> String {
+    format!("{}. {note}", words.trim_end_matches('.'))
 }
 
 fn d_name(d: &Option<ShareDialog>) -> String {

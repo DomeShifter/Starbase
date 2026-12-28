@@ -173,3 +173,50 @@ fn kittest_an_album_share_windows_late_members_stay_out_of_the_next_window() {
 fn kittest_an_album_share_windows_late_accounts_stay_out_of_the_next_window() {
     late_load("api/users", json!([{"username": "ann", "name": "Ann", "colour": ""}]));
 }
+
+const NOTE: &str = "In this album, 2 pictures you added show only to some people.";
+
+/// What the server says about the album's pictures comes with "saved", in Photos' own
+/// note: no message without an end may lie over the next one.
+#[test]
+fn kittest_sharing_an_album_shows_what_the_server_says_about_its_pictures() {
+    let (s, mut d) = world();
+    s.on(Method::Post, "api/photos/albums/ann/t1/members", json!({"note": NOTE}));
+    d.home_mut().photos.alb.share.dialog.as_mut().unwrap().add("cat");
+    d.frames(2);
+    d.click("Save");
+    d.frames(6);
+    assert_eq!(state(&d)["open"], json!(false));
+    let ctx = d.h.ctx.clone();
+    assert!(starbase_design::ui::message_bar::current(&ctx).is_none(), "nothing lies over Photos' note");
+    let note = d.home().photos.pick.note.clone().expect("a note");
+    let left = note.left(&ctx);
+    assert!(note.text.ends_with(&format!(". {NOTE}")) && left > 8.0 && left < 20.0, "{left} {note:?}");
+    d.home_mut().photos.say(&ctx, "Added 1 to Summer".into(), None);
+    d.frames(2);
+    d.expect_text("Added 1 to Summer");
+    d.expect_no_text(NOTE);
+}
+
+/// The album's page has that line too, and none for whoever the server tells nothing.
+#[test]
+fn kittest_an_albums_page_shows_what_the_server_says_about_its_pictures() {
+    let (s, mut d) = world();
+    d.home_mut().photos.alb.share.close();
+    let album =
+        |note: Value| json!({"id": "t1", "owner": "ann", "name": "Trip", "role": "editor", "photos": [], "waiting": 0, "members": [], "note": note});
+    let open = |d: &mut Driver| {
+        let (ctx, store) = (d.h.ctx.clone(), d.home().store.clone());
+        let c = Card { id: "t1".into(), name: "Trip".into(), owner: "ann".into(), owner_name: "Ann".into(), ..Card::default() };
+        d.home_mut().photos.alb.tab = super::super::albums::Tab::Albums;
+        d.home_mut().photos.open_card(&ctx, &store, c);
+        d.frames(6);
+    };
+    s.on(Method::Get, "api/photos/albums/ann/t1", album(json!(NOTE)));
+    open(&mut d);
+    d.expect_text(NOTE);
+    s.on(Method::Get, "api/photos/albums/ann/t1", album(Value::Null));
+    open(&mut d);
+    d.expect_text("Shared by Ann");
+    d.expect_no_text(NOTE);
+}

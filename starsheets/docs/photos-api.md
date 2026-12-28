@@ -301,14 +301,21 @@ always a Manager and can't be removed or changed.
   `show_names` and its `photos` (the `folder` of each is blank for guests).
 - `POST /api/photos/albums/OWNER/ID/ACT`: `star` (anyone in it, my own star), `add` and
   `remove` (Editor; only my own pictures or ones I can edit, never view-only ones from a third person or locked ones;
-  removing keeps the file), `rename` and `members` `{"people": {username: role or "remove"}, "link": bool}` (Manager; both saved together or neither, `link` only by the owner; the older whole list `{"members": [[username, role]]}` still works), `delete` and
+  removing keeps the file; `add` with `"undo": true` puts back what you took out yourself within the last day, as put in by whoever had put it in, all of it or nothing: 409 when the album has changed since), `rename` and `members` `{"people": {username: role or "remove"}, "link": bool}` (Manager; both saved together or neither, `link` only by the owner; the older whole list `{"members": [[username, role]]}` still works), `delete` and
   `settings` `{"show_places", "show_names"}` (the owner only).
 - The **album pass**: `thumb/ID/SIZE?album=OWNER/ID`, `info/ID?album=OWNER/ID` and
   `faces/ID?album=OWNER/ID` open a picture to a member only while it is in that album. The pass is
   used nowhere else: Drive lists, search, zip downloads and a guest's own Timeline, Places,
   People and Events never show these pictures.
-- A picture stays in a shared album while its owner or the person who added it can still see
-  it, so a picture moved to the Locked folder or the Bin drops out for everyone. Unknown
+- A picture stays in a shared album while its owner or the person who added it may still open
+  it (whichever folders they chose for their own Photos), so a picture moved to the Locked folder or the Bin drops out for everyone. Everyone in the
+  album sees it when one of those two can edit it. For a picture in another account's files that means: shared
+  with them as "Can edit", by name or link, for the server's owner too. One they can only view shows to the people who
+  can open it with their own account, with its place only if they may know that anyway. The album
+  itself, `members` with somebody new, `members` and `settings` that switch the link on, and `add`
+  to a shared album answer with `"note"`: a sentence saying how many of the pictures you put
+  in yourself that is about, or null. Someone who can edit such a picture and adds it again passes
+  it on to everyone; `note` says so. `count` in the answers is the pictures you see in it yourself. Unknown
   album, not a member, picture not in the album: always the same 404.
 - Places and face names are shown to guests unless the owner turns them off for the album;
   folders are never shown. Removing an account takes it off every member list.
