@@ -98,9 +98,8 @@ fn unpacked(pdf: &[u8]) -> Vec<(String, String)> {
 /// The file's own number, twice in the trailer and again in its properties: a checksum in base64 over the whole file,
 /// the time included, so its letters differ from second to second. Only what has exactly that form counts as one.
 fn file_numbers(all: &[(String, String)]) -> Vec<&str> {
-    let form = |n: &&str| {
-        n.len() == 24 && n.strip_suffix("==").is_some_and(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/')))
-    };
+    let form =
+        |n: &&str| n.len() == 24 && n.strip_suffix("==").is_some_and(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/')));
     let trailers = all.iter().filter_map(|(_, text)| text.rsplit_once("/ID")?.1.split_once(']'));
     trailers.flat_map(|(ids, _)| ids.split(['(', ')'])).filter(form).collect()
 }
