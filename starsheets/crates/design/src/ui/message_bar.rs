@@ -237,6 +237,7 @@ pub fn is_bar_layer(id: egui::Id) -> bool {
         "starbase_reconnecting_bar",
         "starbase_updated_bar",
         "starbase_moving_bar",
+        "starbase_editing_bar",
         "starbase_notice_bar",
     ]
     .into_iter()
@@ -400,18 +401,23 @@ pub const MOVING_BAR: &str = "This file is being moved. Changes are paused until
 /// B4): centred, `top` px from the window's top (the toolbar's bottom edge), as wide as its words,
 /// no × and no timer: it goes when the move ends (`moving` false). The editor is read-only meanwhile.
 pub fn moving_bar(ctx: &egui::Context, look: &Look, moving: bool, top: f32) -> MessageBarOut {
-    if !moving {
-        return MessageBarOut::default();
-    }
+    if moving { band(ctx, look, "starbase_moving_bar", MOVING_BAR, top, false) } else { MessageBarOut::default() }
+}
+
+/// The band at the same place while somebody else is editing the open file too (card 661): with a × and no timer.
+pub fn editing_bar(ctx: &egui::Context, look: &Look, words: &str, top: f32) -> MessageBarOut {
+    band(ctx, look, "starbase_editing_bar", words, top, true)
+}
+
+fn band(ctx: &egui::Context, look: &Look, id: &str, words: &str, top: f32, close: bool) -> MessageBarOut {
     let font = egui::FontId::proportional(text::BODY);
-    let text_w = ctx.fonts_mut(|f| f.layout_no_wrap(MOVING_BAR.to_string(), font, Color32::WHITE).size().x);
-    let width = (text_w + 2.0 * space::L + space::S).min(message_bar_width(ctx.content_rect().width()));
+    let wide = |s: &str| ctx.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x);
+    let close_w = if close { wide("\u{00D7}") + 2.0 * ACTION_PAD + ACTION_GAP + space::XS } else { 0.0 };
+    let width = (wide(words) + close_w + 2.0 * space::L + space::S).min(message_bar_width(ctx.content_rect().width()));
     let mut out = MessageBarOut::default();
-    let area = egui::Area::new(egui::Id::unique("starbase_moving_bar"))
-        .order(egui::Order::Tooltip)
-        .anchor(Align2::CENTER_TOP, vec2(0.0, top + space::S))
-        .show(ctx, |ui| {
-            out = bar_body(ui, look, width, MOVING_BAR, None, None, false);
+    let area =
+        egui::Area::new(egui::Id::unique(id)).order(egui::Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, top + space::S)).show(ctx, |ui| {
+            out = bar_body(ui, look, width, words, None, None, close);
         });
     out.bar = Some(area.response.rect);
     out

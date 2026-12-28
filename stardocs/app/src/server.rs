@@ -1272,6 +1272,12 @@ impl Link {
     /// been left alone for a moment.
     pub fn tick(&self, app: &mut WordApp, ctx: &egui::Context) {
         self.keep_own(app);
+        // Card 661: who else has it open, and to them whether somebody is typing here.
+        let unsaved = {
+            let s = self.state.borrow();
+            !s.view_only && s.page == Page::Live && (app.session.dirty || s.saves.unsaved())
+        };
+        starbase_design::here_line::tick(ctx, self.id().as_deref(), unsaved);
         // Card 366: a pasted table cut to 63 columns says so in the title row, like other news.
         if let Some(note) = crate::shell::take_paste_note(app) {
             self.news(note);

@@ -3121,7 +3121,13 @@ impl Shell {
                     None
                 }
                 starbase_design::header::Part::BeforeShare => None,
-                starbase_design::header::Part::Extras => None,
+                starbase_design::header::Part::Extras => {
+                    // The other people with this file open (card 661).
+                    for (name, rect) in starbase_design::here_line::circles(ui, look) {
+                        target(ui.ctx(), &name, rect);
+                    }
+                    None
+                }
             })
         });
         // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
@@ -3353,9 +3359,15 @@ pub(crate) fn save_bars(ctx: &egui::Context, link: &Link, typing: bool) {
         target(ctx, "save:offline-bar", r);
     }
     // Card 177 B4: under the toolbar while the document's folder is being moved.
-    let out = message_bar::moving_bar(ctx, look, link.moving(), ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("sd_head_bottom")).unwrap_or(96.0)));
+    let top = ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("sd_head_bottom")).unwrap_or(96.0));
+    let out = message_bar::moving_bar(ctx, look, link.moving(), top);
     if let Some(r) = out.bar {
         target(ctx, "save:moving-bar", r);
+    }
+    // Card 661: at the same place, while somebody else is editing it too.
+    let may_edit = !link.moving() && !link.view_only() && !link.comment_only() && !link.previewing();
+    for (name, rect) in starbase_design::here_line::bar(ctx, look, may_edit, top) {
+        target(ctx, &name, rect);
     }
 }
 

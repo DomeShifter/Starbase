@@ -768,6 +768,12 @@ impl Link {
     /// left alone for a moment, and failed saves tried again.
     pub fn tick(&self, app: &mut SlideApp, ctx: &egui::Context) {
         self.keep_own(app);
+        // Card 661: who else has it open, and to them whether somebody is typing here.
+        let unsaved = {
+            let s = self.state.borrow();
+            !s.view_only && s.page == Page::Live && (s.saves.unsaved() || app.session.documents().iter().any(|d| d.is_dirty()))
+        };
+        starbase_design::here_line::tick(ctx, self.id().as_deref(), unsaved);
         let t = now();
         // Card 177 B4 (a folder move) and card 303 (a role change): the role is asked again every
         // 10 s while the tab is shown, and at once after a refused save.
