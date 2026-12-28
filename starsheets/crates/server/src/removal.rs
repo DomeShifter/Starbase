@@ -30,7 +30,20 @@ pub(crate) const CANT: &str = "That person can't be removed.";
 pub(crate) const BUSY: &str = "Something is being copied or moved from or to their folder. Wait until that is done, then try again.";
 const NO_FOLDER: &str = "There is no such folder without an account.";
 const OWN: &str = "You can't remove your own account.";
-const MOUNTED: &str = "Detach and remove the account mount directory before removing this account.";
+
+/// What to do about a folder of the server that is still under `name`. Docker leaves an empty folder behind for each.
+fn still_mounted(name: &str) -> String {
+    format!(
+        "A server folder is still connected inside {name}'s folder. Take it out of the server's Docker settings, then delete the \
+         folder \u{201c}{}\u{201d} in {name}'s folder on the server (only empty folders may be left in it) and try again.",
+        mounts::DIRECTORY
+    )
+}
+
+/// How somebody is called in a sentence.
+fn called(user: &auth::User) -> &str {
+    if user.name.trim().is_empty() { &user.username } else { user.name.trim() }
+}
 
 /// Whether a server folder is still attached under this name.
 fn mounted(store: &Store, username: &str) -> bool {
@@ -83,13 +96,13 @@ fn look(store: &Store, username: &str, by: &str) -> io::Result<Option<Value>> {
     let (id, them) = (auth::id_of(them), auth::to_user(them));
     let mut v = json!({ "username": username, "name": them.name, "id": id });
     let why = if username == by {
-        OWN
+        OWN.to_string()
     } else if them.owner {
-        CANT
+        CANT.to_string()
     } else if mounted(store, username) {
-        MOUNTED
+        still_mounted(called(&them))
     } else {
-        ""
+        String::new()
     };
     if !why.is_empty() {
         v["why"] = json!(why);
@@ -99,7 +112,7 @@ fn look(store: &Store, username: &str, by: &str) -> io::Result<Option<Value>> {
     v["notebooks"] = json!(notes::count(store, username)?);
     let albums = photolink::albums_preview(store, username, by)?;
     v["albums"] = json!(albums.albums);
-    // Those that show in them now and that the owner can't pass on.
+    // Somebody else's, that the owner can't pass on.
     v["album_pictures_left"] = json!(albums.left_out);
     // Their list is damaged: it will be put aside, and no album comes along.
     v["albums_damaged"] = json!(albums.aside.is_some());
@@ -129,7 +142,8 @@ pub(crate) async fn remove(app: &Shared, me: &auth::User, q: &HashMap<String, St
             return Err((400, OWN.to_string()));
         }
         if mounted(&app.store, &who) {
-            return Err((400, MOUNTED.to_string()));
+            let them = auth::users(&app.store).into_iter().find(|u| u.username == who);
+            return Err((400, still_mounted(them.as_ref().map_or(&who, called))));
         }
         let gone = spaces::remove(&app.store, &who, &Ask { by: &by, id: id.as_deref(), end_links });
         // Also after an error: the account or some of its access may be gone already.
@@ -139,7 +153,11 @@ pub(crate) async fn remove(app: &Shared, me: &auth::User, q: &HashMap<String, St
         if let Some(to) = &away.folder {
             log::note(&app.store, &format!("account {who:?} removed; their folder is now {to:?}"));
         }
-        let mut told = json!({ "ok": true, "folder": away.folder });
+        // Only what was done: the counts of the question before are from an earlier moment.
+        let mut told = json!({ "ok": true, "folder": away.folder, "bin_to": away.bins, "notebooks": away.notebooks,
+            "albums": away.albums.albums, "album_pictures_left": away.albums.left_out, "albums_names_off": away.albums.names_off,
+            "drives_left": away.drives_left,
+            "drives_to": away.drives_to.map(|u| json!({ "username": u.username, "name": u.name })) });
         if let Some(message) = away.albums.message() {
             told["message"] = json!(message);
         }
@@ -164,7 +182,7 @@ pub(crate) async fn put_away(app: &Shared, me: Option<auth::User>, q: &HashMap<S
             return Err((404, NO_FOLDER.to_string()));
         }
         if mounted(store, &name) {
-            return Err((400, MOUNTED.to_string()));
+            return Err((400, still_mounted(&name)));
         }
         kept_by_name::whole(store, "transfers.json").map_err(no)?;
         if store.transfers_touch(&name) {
@@ -174,7 +192,11 @@ pub(crate) async fn put_away(app: &Shared, me: Option<auth::User>, q: &HashMap<S
             spaces::retire_to(store, &name, &me.username, true).map_err(|e| no(io::Error::other(format!("Not everything is put away yet. {e}"))))?;
         log::note(store, &format!("the folder {name:?} had no account; it is now {:?}, with {:?} still in its Bin", away.folder, away.stayed));
         let mut told = json!({ "ok": true, "folder": away.folder, "bin_to": away.bins, "stayed": away.stayed,
-            "albums": away.albums.albums, "album_pictures_left": away.albums.left_out });
+            "albums": away.albums.albums, "album_pictures_left": away.albums.left_out, "albums_names_off": away.albums.names_off });
+        // On its own too: the page lists by itself what stayed. `message` has both, for a page from before that.
+        if let Some(about) = away.albums.message() {
+            told["albums_message"] = json!(about);
+        }
         let mut messages: Vec<String> = away.albums.message().into_iter().collect();
         if let Some(folder) = away.folder.filter(|_| !away.stayed.is_empty()) {
             let names: Vec<&str> = away.stayed.iter().filter_map(|path| path.rsplit('/').next()).collect();
