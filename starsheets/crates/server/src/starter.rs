@@ -75,21 +75,35 @@ pub(crate) struct Starter<'a> {
     account: Option<String>,
     view: OnceCell<Result<Arc<Access>, No>>,
     drives: OnceCell<bool>,
+    /// The account that started it is there, by its id.
+    here: OnceCell<bool>,
 }
 
 impl<'a> Starter<'a> {
     /// From the job's record: "who", and "account" if it has one.
     pub(crate) fn of(store: &'a Store, rec: &Value) -> Starter<'a> {
         let text = |k: &str| rec.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        Starter { store, who: text("who"), account: Some(text("account")).filter(|a| !a.is_empty()), view: OnceCell::new(), drives: OnceCell::new() }
+        Starter {
+            store,
+            who: text("who"),
+            account: Some(text("account")).filter(|a| !a.is_empty()),
+            view: OnceCell::new(),
+            drives: OnceCell::new(),
+            here: OnceCell::new(),
+        }
     }
 
     fn everything_is_theirs(&self) -> bool {
         !self.store.spaces || self.who.is_empty()
     }
 
+    /// In the starter's own files, while their account is there: otherwise [`Self::rights`] says why not.
     fn own(&self, path: &str) -> bool {
-        space_of(path) == self.who && !crate::mounts::private_path(path)
+        let here = || {
+            let id = crate::auth::account_id(self.store, &self.who);
+            !id.is_empty() && self.account.as_ref().is_none_or(|a| *a == id)
+        };
+        space_of(path) == self.who && !crate::mounts::private_path(path) && *self.here.get_or_init(here)
     }
 
     /// The starter's rights now.

@@ -24,6 +24,8 @@ pub struct User {
     pub name: String,
     pub colour: String,
     pub owner: bool,
+    /// [`id_of`]: a later account of the same name has another.
+    pub id: String,
 }
 
 impl User {
@@ -142,7 +144,13 @@ pub fn sign_up(store: &Store, username: &str, name: &str, password: &str, code: 
 
 pub(crate) fn to_user(u: &Map<String, Value>) -> User {
     let s = |k: &str| u.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    User { username: s("username"), name: s("name"), colour: s("colour"), owner: u.get("owner").and_then(Value::as_bool).unwrap_or(false) }
+    User {
+        username: s("username"),
+        name: s("name"),
+        colour: s("colour"),
+        owner: u.get("owner").and_then(Value::as_bool).unwrap_or(false),
+        id: id_of(u),
+    }
 }
 
 /// An account's saved colour (`#RRGGBB`), "" when there is no such account: version history

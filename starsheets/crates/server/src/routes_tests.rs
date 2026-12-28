@@ -569,7 +569,7 @@ fn people_rows() {
         (&["me", "settings"], &["GET", "POST"]),
         (&["me", "appearance"], &["POST"]),
         (&["users"], &["GET", "POST", "DELETE"]),
-        (&["users", "removal"], &["GET"]),
+        (&["users", "removal"], &["GET", "POST"]),
         (&["users", "sso"], &["DELETE"]),
         (&["users", "password"], &["POST"]),
     ];

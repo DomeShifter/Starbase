@@ -527,7 +527,7 @@ fn an_own_top_folder_that_dropped_out_takes_no_copy() {
 /// Only the person whose own files they are hears the name.
 #[test]
 fn where_a_copy_is_only_its_owner_hears() {
-    let u = |name: &str| crate::auth::User { username: name.into(), name: name.into(), colour: String::new(), owner: false };
+    let u = |name: &str| crate::auth::User { username: name.into(), name: name.into(), colour: String::new(), owner: false, id: String::new() };
     let kept = Kept { name: "Plan copy.xlsx".into(), folder: "ann".into(), place: Where::Own("ann".into()), version: None, own: None };
     assert_eq!(kept.said_to(Some(&u("ann"))), "kept in \u{201c}Plan copy.xlsx\u{201d} at the top of your own files");
     for other in [Some(&u("bob")), None] {
