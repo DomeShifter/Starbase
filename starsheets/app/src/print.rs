@@ -31,7 +31,7 @@ const CUT: &str = "A print can have 2,000 pages at most, so the pages after thos
 const SMALL: f64 = 50.0;
 /// Seconds between two looks whether the fonts have come.
 const LOOK_AGAIN: f64 = 0.25;
-const REQUEST: &str = "starsheets_print_asked";
+pub(crate) const REQUEST: &str = "starsheets_print_asked";
 
 const PAPERS: [(&str, &str); 4] = [("A4", "A4"), ("Letter", "Letter"), ("A3", "A3"), ("Legal", "Legal")];
 
