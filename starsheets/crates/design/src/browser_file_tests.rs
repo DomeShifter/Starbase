@@ -110,12 +110,22 @@ fn s349g_answer_without_an_id_is_no_copy() {
 
 /// What the server answers to each request that stores something (0.1 to now), and what the apps ask of it.
 const REAL: [(&str, u16, &str, &[&str]); 14] = [
-    ("a save", 200, r#"{"folder":"ada","last_save":{"at":1766900000,"by":"Ada","you":true},"name":"Plan.docx","version":"18c5a1f2b3d4e5f6-1f40"}"#, &["version"]),
+    (
+        "a save",
+        200,
+        r#"{"folder":"ada","last_save":{"at":1766900000,"by":"Ada","you":true},"name":"Plan.docx","version":"18c5a1f2b3d4e5f6-1f40"}"#,
+        &["version"],
+    ),
     ("a save on an old server", 200, r#"{"folder":"","name":"Plan.docx","version":"18c5a1f2b3d4e5f6-1f40"}"#, &["version"]),
     ("a commenter's save", 200, r#"{"folder":"ada","ids":{"3":7},"left_out":0,"name":"Plan.docx","version":"18c5a1f2b3d4e5f6-1f41"}"#, &["version"]),
     ("a board's save", 200, r#"{"folder":"","name":"Plan.board","stamps":{},"version":"18c5a1f2b3d4e5f6-2a"}"#, &["version"]),
     ("a new file", 201, r#"{"folder":"ada","id":"0123456789abcdef","name":"Plan.docx","version":"18c5a1f2b3d4e5f6-1f40"}"#, &["id", "version"]),
-    ("the first save of a .doc", 201, r#"{"beside":true,"folder":"ada","id":"0123456789abcdef","name":"Plan.docx","version":"18c5a1f2b3d4e5f6-1f40"}"#, &["id", "version"]),
+    (
+        "the first save of a .doc",
+        201,
+        r#"{"beside":true,"folder":"ada","id":"0123456789abcdef","name":"Plan.docx","version":"18c5a1f2b3d4e5f6-1f40"}"#,
+        &["id", "version"],
+    ),
     ("a copy", 200, r#"{"id":"0123456789abcdef","name":"Copy of Plan.docx"}"#, &["id"]),
     ("a large file's copy", 200, r#"{"job":"0123456789ab","moving":true,"path":"ada/Copy of Plan.docx"}"#, &["job"]),
     ("a picture's edits", 200, r#"{"etag":"0123456789abcdef","thumb_v":"18c5a1f2"}"#, &["etag"]),
@@ -133,7 +143,8 @@ fn s349h_the_servers_own_answers_are_kept_as_they_came() {
         assert_eq!(ours(answer.clone(), needs), answer, "{what}");
     }
     // A refusal and a lost connection are nobody's to change, whatever is in them.
-    for answer in [Ok((409, br#"{"error":"changed elsewhere"}"#.to_vec())), Ok((401, vec![])), Ok((500, b"<html>".to_vec())), Err("cut".to_string())] {
+    for answer in [Ok((409, br#"{"error":"changed elsewhere"}"#.to_vec())), Ok((401, vec![])), Ok((500, b"<html>".to_vec())), Err("cut".to_string())]
+    {
         assert_eq!(ours(answer.clone(), &["version"]), answer);
     }
 }
