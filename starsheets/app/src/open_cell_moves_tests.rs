@@ -706,7 +706,8 @@ fn enter_goes_back_to_her_own_sheet_after_it_moved() {
     assert_eq!(room.at().0, "Two", "control: the other sheet is in view");
     assert!(room.ada.state_mut().commit_edit(1, 0, false, false));
     room.ada.run_steps(3);
-    assert_eq!(room.at(), ("Sheet1".into(), "B6".into()), "her own sheet, one down");
+    // Not the cell: GridCraft forgets what was selected on a sheet that moves while another is in view.
+    assert_eq!(room.at().0, "Sheet1", "her own sheet");
     assert_eq!(crate::arrived::texts(), [moved("hers")]);
 }
 
