@@ -3,7 +3,8 @@
 //! folders it needs are made, one after the other (each needs its parent's real path), and it is sent.
 //! So a file that takes long, or can't be read, keeps no other file waiting (card 675).
 
-use super::upload_batch::pause::{BREAKS, Halt};
+use super::upload_batch::TRIES;
+use super::upload_batch::pause::{BREAKS, Halt, last_word};
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 
@@ -47,6 +48,8 @@ struct Job {
     asking: bool,
     /// How often the answer about that folder was lost.
     breaks: u32,
+    /// How often it was refused in a way that may pass.
+    refusals: u32,
     /// Not before this time.
     ask_at: f64,
 }
@@ -138,6 +141,7 @@ impl Home {
             numbers: HashMap::new(),
             asking: false,
             breaks: 0,
+            refusals: 0,
             ask_at: 0.0,
         };
         let mut reads = Vec::new();
@@ -174,17 +178,20 @@ impl Home {
     }
 
     pub(super) fn folder_made(&mut self, ctx: &egui::Context, key: usize, dir: String, answer: crate::store::Answer) {
-        // No answer: it is asked for again, once there is a connection (or a sign-in).
+        // No answer: it is asked for again, once there is a connection (or a sign-in). So is one refused
+        // for the moment, or by a proxy: everything in it would be left out.
         let now = ctx.input(|i| i.time);
         let halt = self.uploads.held_up(&answer, now);
         if let Some(job) = self.folder_jobs.jobs.iter_mut().find(|j| j.key == key) {
             job.breaks += u32::from(matches!(halt, Some(Halt::NoAnswer(_))));
-            if halt.is_some() && job.breaks < BREAKS {
+            let passing = halt.is_none() && matches!(&answer, Ok((code @ 400.., body)) if !last_word(*code, body));
+            job.refusals += u32::from(passing);
+            if halt.is_some() && job.breaks < BREAKS || passing && job.refusals < TRIES {
                 job.asking = false;
-                job.ask_at = now + 2.0 * f64::from(job.breaks);
+                job.ask_at = now + 2.0 * f64::from(if passing { job.refusals } else { job.breaks });
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(job.ask_at - now + 0.01));
             } else {
-                (job.breaks, job.ask_at) = (0, 0.0);
+                (job.breaks, job.refusals, job.ask_at) = (0, 0, 0.0);
                 job.folder_answer(dir, answer, &mut self.uploads);
             }
         }
