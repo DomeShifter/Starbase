@@ -792,6 +792,10 @@ mod tests {
         assert_eq!(axis_value(""), Some(serde_json::Value::Null));
         assert_eq!(axis_value(" 2.5 "), Some(json!(2.5)));
         assert_eq!(axis_value("-"), None, "half-typed: nothing set yet");
+        {
+            let _l = crate::testregion::region(crate::testregion::GERMANY).enter();
+            assert_eq!(axis_value("2,5"), Some(json!(2.5)), "card 691: a decimal comma");
+        }
         let mut s = gridcraft_engine::Session::new();
         s.execute("file.new", json!({})).unwrap();
         for (c, v) in [("A1", "x"), ("B1", "y"), ("A2", "a"), ("B2", "1"), ("A3", "b"), ("B3", "50")] {

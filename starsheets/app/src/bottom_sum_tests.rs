@@ -230,3 +230,10 @@ fn quick_sum_does_not_make_a_change_copy_the_workbook() {
     assert_eq!(changed.sheets.as_ptr(), sheets_at, "moved, not copied");
     assert!(!changed.active().unwrap().value(cell).is_empty(), "with everything in it");
 }
+
+/// Card 691: written with the Locale's marks, as the cells are.
+#[test]
+fn quick_sum_is_written_in_the_locale() {
+    let _l = crate::testregion::region(crate::testregion::GERMANY).enter();
+    assert_eq!((fmt(1234.0).as_str(), fmt(-0.5).as_str()), ("1.234", "-0,50"));
+}

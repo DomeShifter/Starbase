@@ -183,6 +183,8 @@ mod own_sheet_tests;
 mod ownsheet;
 #[cfg(test)]
 mod page_format_tests;
+#[cfg(test)]
+mod panel_number_tests;
 mod panels;
 mod pasteprompt;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -225,6 +227,8 @@ mod store_kinds_tests;
 mod tabicon;
 #[cfg(target_arch = "wasm32")]
 mod testhook;
+#[cfg(test)]
+mod testregion;
 #[cfg(target_arch = "wasm32")]
 mod textmenu;
 mod theme;

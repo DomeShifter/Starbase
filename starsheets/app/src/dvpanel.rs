@@ -1012,6 +1012,10 @@ fn date_text(n: i64) -> String {
 }
 
 #[cfg(test)]
+#[path = "dvpanel_region_tests.rs"]
+mod region_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gridcraft_engine::Session;

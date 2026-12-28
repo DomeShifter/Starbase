@@ -1008,6 +1008,10 @@ fn draft_from(rule: &CfRule, theme_colours: &gridcraft_engine::model::Theme) -> 
 }
 
 #[cfg(test)]
+#[path = "cfpanel_region_tests.rs"]
+mod region_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
