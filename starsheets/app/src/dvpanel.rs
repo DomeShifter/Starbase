@@ -15,6 +15,7 @@ use egui::{Color32, RichText, Sense, Stroke, Ui, vec2};
 use gridcraft_engine::model::{CfOperator, CfRule, DropdownDisplay, ErrorStyle, Validation, ValidationKind};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
+use starbase_design::half_written::WindowField;
 
 use crate::cfpanel::{c32, date_number, hex, rgb_of};
 use crate::theme;
@@ -363,7 +364,7 @@ impl DvPanel {
     /// The rule editor. Returns Some(true) for Done, Some(false) for Remove rule.
     fn editor(&mut self, ui: &mut Ui, d: &mut Draft) -> Option<bool> {
         ui.label(RichText::new("Apply to range").size(crate::house::BODY).strong());
-        crate::house::text_box(ui, "dv:range", &mut d.range, "");
+        crate::house::text_box(ui, "dv:range", &mut WindowField(&mut d.range), "");
         ui.add_space(12.0);
         ui.label(RichText::new("Criteria").size(crate::house::BODY).strong());
         ui.add_space(4.0);
@@ -379,7 +380,7 @@ impl DvPanel {
             ui.checkbox(&mut d.help_on, "Show help text for a selected cell");
             if d.help_on {
                 let hint = default_help(d);
-                crate::house::text_box(ui, "dv:help", &mut d.help, &hint);
+                crate::house::text_box(ui, "dv:help", &mut WindowField(&mut d.help), &hint);
             }
             ui.add_space(6.0);
             ui.label(RichText::new("If the data is invalid:").color(theme::text_dim()));
@@ -453,7 +454,7 @@ impl DvPanel {
 /// The inputs under the criteria box for the chosen criterion.
 fn criterion_inputs(ui: &mut Ui, d: &mut Draft) {
     let boxed = |ui: &mut Ui, s: &mut String, hint: &str| {
-        crate::house::text_box(ui, "dv:text", s, hint);
+        crate::house::text_box(ui, "dv:text", &mut WindowField(s), hint);
     };
     match d.crit() {
         Crit::Dropdown => {

@@ -5,6 +5,7 @@
 //! - [`Draft`]: words somebody would miss. It is on this tab's list as long as they are half written, so leaving
 //!   the page and signing out ask first ([`half_written`]).
 //! - [`Search`]: nothing to lose.
+//! - [`SavedAsTyped`]: each letter goes into the document or the page's own save at once, and that one asks.
 //! - [`WindowField`]: a short value (a name, a range, a number, a password) in a window with its own button. Those
 //!   words go with the page, without a question. Not for a sentence somebody thought about.
 //!
@@ -13,23 +14,25 @@
 //! What this does not do:
 //! - A draft knows no document and no person: the words are this tab's, whoever is signed in and whatever is open.
 //! - They are kept in memory only. Leaving asks; it doesn't bring them back.
-//! - The editors' own boxes (a reply, a section's name) and [`crate::ui::comment_composer`] take a plain text and
-//!   aren't on the list. A page names those itself (`engine` in [`SignOutQuestion::ui`]).
+//! - The editors' own boxes (a cell, a text box, a section's name) take a plain text and aren't on the list. A
+//!   page names those itself (`engine` in [`SignOutQuestion::ui`]).
 
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::ops::Range;
 use std::rc::Rc;
 
-use egui::TextBuffer;
 use egui::text::CharIndex;
+use egui::{Event, TextBuffer};
 
 use crate::ui::{Confirm, Look, confirm_dialog_at};
 
 thread_local! {
     /// The half-written ones, the last one changed at the end.
     static LIST: RefCell<Vec<Words>> = const { RefCell::new(Vec::new()) };
-    static NEXT: Cell<u64> = const { Cell::new(0) };
+    static NEXT: Cell<u64> = const { Cell::new(1) };
+    /// When the person last typed or pressed something anywhere in the page, as [`SignOutQuestion::ui`] sees it.
+    static TOUCHED: Cell<u64> = const { Cell::new(0) };
     static GIVEN_UP: Cell<Option<Agreed>> = const { Cell::new(None) };
 }
 
@@ -70,6 +73,11 @@ impl Draft {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The words it began with.
+    pub fn saved(&self) -> &str {
+        &self.was
     }
 
     /// Something would be lost with it: not blank, and not what was saved.
@@ -123,9 +131,9 @@ pub fn half_written() -> Option<&'static str> {
 }
 
 /// For the page's own question before it is left. `unsaved`: anything else the page would lose. What the person
-/// just gave up in [`SignOutQuestion`] doesn't count, once.
+/// just gave up in [`SignOutQuestion`] doesn't count, once; what they did after that does.
 pub fn asks_on_leaving(unsaved: bool) -> bool {
-    let (before, rest) = GIVEN_UP.take().map_or((0, false), |a| (a.before, a.rest));
+    let (before, rest) = GIVEN_UP.take().map_or((0, false), |a| (a.before, a.rest && TOUCHED.get() < a.before));
     LIST.with(|l| l.borrow().iter().any(|w| w.changed >= before)) || (unsaved && !rest)
 }
 
@@ -140,6 +148,8 @@ pub trait Kept: sealed::Sealed {}
 
 /// See the top of this file.
 pub struct Search<'a>(pub &'a mut dyn TextBuffer);
+/// See the top of this file.
+pub struct SavedAsTyped<'a>(pub &'a mut dyn TextBuffer);
 /// See the top of this file.
 pub struct WindowField<'a>(pub &'a mut dyn TextBuffer);
 
@@ -156,11 +166,9 @@ macro_rules! kept {
 kept! {
     Draft, self => self;
     Search<'_>, self => &mut *self.0;
+    SavedAsTyped<'_>, self => &mut *self.0;
     WindowField<'_>, self => &mut *self.0;
 }
-// Sheets' fields haven't all chosen yet.
-#[cfg(feature = "unsorted-fields")]
-kept! { String, self => self; }
 
 /// Signing out was agreed to: only [`SignOutQuestion`] makes one, so no page can sign out without asking.
 #[must_use]
@@ -206,6 +214,16 @@ impl SignOutQuestion {
         unsaved: bool,
         target: impl Fn(&egui::Context, &str, egui::Rect),
     ) -> Option<Agreed> {
+        // Before the answer is made: the press that says yes is no change after it.
+        let touches = |e: &Event| match e {
+            Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_) => true,
+            Event::Key { pressed, repeat, .. } => *pressed && !repeat,
+            Event::PointerButton { pressed, .. } => *pressed,
+            _ => false,
+        };
+        if ctx.input(|i| i.events.iter().any(touches)) {
+            TOUCHED.set(next());
+        }
         if !self.open {
             return None;
         }

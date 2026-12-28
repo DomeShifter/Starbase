@@ -17,6 +17,7 @@ use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_ui_egui::SheetApp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use starbase_design::half_written::{self, WindowField};
 
 use crate::house;
 
@@ -51,7 +52,7 @@ struct Entry {
 
 struct Draft {
     old: Option<String>,
-    desc: String,
+    desc: half_written::Draft,
     sheet_mode: bool,
     range: String,
     sheet: usize,
@@ -190,7 +191,7 @@ impl ProtectPanel {
         let active = d.wb.active_sheet();
         self.draft = Some(Draft {
             old: None,
-            desc: String::new(),
+            desc: half_written::Draft::empty("a description"),
             sheet_mode: sheet.is_some(),
             range: format!("{}!{}", quoted(&sheet_name(app, active)), r.a1()),
             sheet: sheet.unwrap_or(active),
@@ -241,7 +242,7 @@ impl ProtectPanel {
             if r.clicked() {
                 self.draft = Some(Draft {
                     old: Some(e.name.clone()),
-                    desc: e.meta.d.clone(),
+                    desc: half_written::Draft::from_saved("a description", &e.meta.d),
                     sheet_mode: e.meta.sheet,
                     range: format!("{}!{}", quoted(&sheet_name(app, e.sheet)), e.range.a1()),
                     sheet: e.sheet,
@@ -270,10 +271,10 @@ impl ProtectPanel {
             }
             ui.checkbox(&mut d.except_on, "Except certain cells");
             if d.except_on {
-                house::text_box(ui, "protect:except", &mut d.except, "e.g. A1:B10, D2:D20");
+                house::text_box(ui, "protect:except", &mut WindowField(&mut d.except), "e.g. A1:B10, D2:D20");
             }
         } else {
-            house::text_box(ui, "protect:range", &mut d.range, "e.g. Sheet1!A1:D10");
+            house::text_box(ui, "protect:range", &mut WindowField(&mut d.range), "e.g. Sheet1!A1:D10");
         }
         house::gap(ui);
         house::label(ui, "When someone edits it", "");
@@ -311,7 +312,7 @@ impl ProtectPanel {
                     (si, format!("={}!{}", quoted(sheets.get(si).map_or("", String::as_str)), crate::namespanel::absolute(body.trim())))
                 };
                 let meta = Meta {
-                    d: d.desc.trim().to_string(),
+                    d: d.desc.text().trim().to_string(),
                     sheet: d.sheet_mode,
                     warn: d.warn,
                     except: if d.except_on { d.except.trim().to_string() } else { String::new() },

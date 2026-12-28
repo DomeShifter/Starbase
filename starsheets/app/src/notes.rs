@@ -10,6 +10,7 @@ use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::{NoteBox, NoteCorner};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+use starbase_design::half_written::Draft;
 #[cfg(any(test, target_arch = "wasm32"))]
 use {gridcraft_engine::model::Workbook, starsheets_sync::Change, starsheets_sync::queue::Heard};
 
@@ -33,19 +34,11 @@ const MIN: (f32, f32) = (120.0, 48.0);
 const TEXT: Color32 = Color32::from_rgb(0x3C, 0x40, 0x43);
 
 /// A note being written.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 struct Writing {
     at: At,
-    text: String,
-    /// The note as the box opened with it.
-    was: String,
-}
-
-impl Writing {
-    /// Whether closing it would lose something.
-    fn typed(&self) -> bool {
-        !self.text.trim().is_empty() && self.text != self.was
-    }
+    /// It began with the note as it was.
+    text: Draft,
 }
 
 #[derive(Default)]
@@ -104,7 +97,7 @@ impl Notes {
             // Only a note's text is edited here (a thread's cell went to its reply box above).
             let text =
                 d.wb.active().and_then(|sh| sh.comments.get(&at)).filter(|c| !comments::is_comment(c)).map(|c| c.text.clone()).unwrap_or_default();
-            self.editing = At::in_front(app, at).map(|at| Writing { at, was: text.clone(), text });
+            self.editing = At::in_front(app, at).map(|at| Writing { at, text: Draft::from_saved("a note", text) });
             self.focus = true;
         }
     }
@@ -144,7 +137,7 @@ impl Notes {
             Where::InFront => {}
             Where::Behind => self.save(app, ctx),
             why => {
-                if !w.typed() || say_lost(app, ctx, &[Lost { at: &w.at, why, what: "note", text: &w.text }]) {
+                if !w.text.typed() || say_lost(app, ctx, &[Lost { at: &w.at, why, what: "note", text: w.text.text() }]) {
                     self.editing = None;
                 }
             }
@@ -172,12 +165,6 @@ impl Notes {
         }
     }
 
-    /// Whether closing the page would lose a note or a comment.
-    #[cfg(any(test, target_arch = "wasm32"))]
-    pub fn typed(&self) -> bool {
-        self.editing.as_ref().is_some_and(Writing::typed) || self.comments.typed()
-    }
-
     /// Saves the note being written, if any, to its own sheet and cell; an emptied one is deleted.
     /// The command says what the note was (`was`), so a change by somebody else is kept, here and
     /// on the server.
@@ -186,7 +173,8 @@ impl Notes {
         if w.at.sheet.look(app).gone() {
             return; // `settle` shows it
         }
-        let Some(Writing { mut at, text, was }) = self.editing.take() else { return };
+        let Some(Writing { mut at, text: draft }) = self.editing.take() else { return };
+        let (text, was) = (draft.text(), draft.saved());
         if text == was {
             return; // only looked at
         }
@@ -207,7 +195,7 @@ impl Notes {
             self.tell_kept(app, ctx);
             return;
         }
-        p["text"] = json!(&text);
+        p["text"] = json!(text);
         match app.run("review.newNote", p) {
             Ok(_) if theirs => crate::house::toast(ctx, BOTH_TEXTS),
             Ok(_) => {}
@@ -350,7 +338,7 @@ impl Notes {
             commit = true;
         }
         if start_edit {
-            self.editing = Some(Writing { at: At { sheet: own, cell }, was: text.clone(), text });
+            self.editing = Some(Writing { at: At { sheet: own, cell }, text: Draft::from_saved("a note", text) });
             self.focus = true;
         }
         if commit {
