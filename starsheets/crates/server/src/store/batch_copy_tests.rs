@@ -37,11 +37,6 @@ fn folder_id(store: &Store, path: &str) -> String {
     store.synced_folders().unwrap().into_iter().find(|(_, p)| p == path).unwrap_or_else(|| panic!("no {path}")).0
 }
 
-thread_local! {
-    /// The folder that is a disk of its own, for [`Store::disk_of`].
-    pub(super) static OTHER_DISK: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
 /// A copy job of bob's on record, its thread not started.
 pub(crate) fn planted(store: &Store, ids: &[String]) -> String {
     let extra = json!({
@@ -361,11 +356,11 @@ fn the_space_check_counts_only_what_will_be_copied() {
     assert!(told_of(&e).is_some_and(|t| t.space.is_some_and(|(needed, _)| needed > 8 << 20)), "{e}");
 }
 
-/// A folder in one's own files may be a disk of its own: the hidden files go there too, as high as that
-/// disk reaches, or no copy could get its name.
+/// A folder in one's own files may be a mount of its own, also of the same disk: the hidden files go there too,
+/// as high as a rename from there works, or no copy could get its name (which really fails here).
 #[test]
-fn hidden_files_lie_on_the_disk_of_the_folder() {
-    for (disk, at) in [(None, "bob"), (Some("bob/Disk"), "bob/Disk"), (Some("bob/Disk/Copies"), "bob/Disk/Copies")] {
+fn hidden_files_lie_on_the_mount_of_the_folder() {
+    for (mount, at) in [(None, "bob"), (Some("bob/Disk"), "bob/Disk"), (Some("bob/Disk/Copies"), "bob/Disk/Copies")] {
         let (store, ids) = world(2);
         fs::create_dir_all(store.full("bob/Disk/Copies")).unwrap();
         let id = planted(&store, &ids);
@@ -373,15 +368,18 @@ fn hidden_files_lie_on_the_disk_of_the_folder() {
         r["folder"] = json!("bob/Disk/Copies");
         r["folder_id"] = json!(folder_id(&store, "bob/Disk/Copies"));
         store.save_batch(&id, &r).unwrap();
-        OTHER_DISK.with(|d| *d.borrow_mut() = disk.map(str::to_string));
+        OWN_MOUNT.with(|m| *m.borrow_mut() = mount.map(|m| store.full(m)));
         let Plan::Copy(chunk, place) = store.copy_plan(&id).unwrap() else { panic!("nothing to copy") };
         drop(place);
         for i in &chunk.items {
-            assert_eq!(i.stage.rsplit_once('/').unwrap().0, at, "{disk:?}");
+            assert_eq!(i.stage.rsplit_once('/').unwrap().0, at, "{mount:?}");
         }
-        assert_eq!(count(&run(&store, &id), "results"), 2, "{disk:?}");
-        OTHER_DISK.with(|d| *d.borrow_mut() = None);
+        assert_eq!(count(&run(&store, &id), "results"), 2, "{mount:?}");
+        OWN_MOUNT.with(|m| *m.borrow_mut() = None);
         assert_eq!(names(&store, "bob/Disk/Copies"), ["p000.jpg", "p001.jpg"]);
+        for d in ["bob", "bob/Disk"] {
+            assert!(names(&store, d).iter().all(|n| !n.starts_with(".starbase-")), "{mount:?}: {:?}", names(&store, d));
+        }
     }
 }
 

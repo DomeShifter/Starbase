@@ -354,7 +354,24 @@ async fn what_is_there_already_is_asked_and_nothing_is_overwritten() {
     let v = w.status("bob", &job).await;
     assert_eq!([&v["there"], &v["there_n"], &v["to_show"]], [&json!([]), &json!(1), &json!(false)], "{v}");
     assert_eq!(w.ask("bob", "POST", &answer, json!({"again": true})).await.status, 409);
+    // Nor is a no after it (another tab) told that something was skipped.
+    assert_eq!(w.ask("bob", "POST", &answer, json!({"again": false})).await.status, 409);
     assert_eq!(w.on_disk("bob/Copies").len(), 5);
+}
+
+/// A no says how many were skipped, once; after it nothing can be copied anyway.
+#[tokio::test]
+async fn a_no_is_said_once_and_tells_how_many() {
+    let w = world("no").await;
+    w.put("bob/Copies/mine.jpg", &w.bytes("ann/Trip/a.jpg"));
+    let job = w.started("bob", "bob/Copies", &w.ids(&["ann/Trip/a.jpg", "ann/Trip/b.jpg"])).await;
+    w.ended("bob", &job).await;
+    let answer = format!("/api/files/batch/{job}/there");
+    assert_eq!(w.ok("bob", "POST", &answer, json!({"again": false})).await["skipped"], 1);
+    for again in [false, true] {
+        assert_eq!(w.ask("bob", "POST", &answer, json!({"again": again})).await.status, 409, "{again}");
+    }
+    assert_eq!(w.on_disk("bob/Copies"), ["b.jpg", "keep.txt", "mine.jpg"]);
 }
 
 /// Bob's own locked picture in the folder is the same as one he copies: nobody says so, and it is
@@ -550,8 +567,10 @@ async fn a_dead_job_holds_up_no_other() {
     assert_eq!((&v["state"], &v["copied"]), (&json!("done"), &json!(1)), "{v}");
     let v = w.status("bob", &dead).await;
     assert!(v["state"] == "failed" && v["message"].as_str().unwrap().contains("It stopped"), "{v}");
+    assert_eq!([&v["to_show"], &v["can_cancel"]], [&json!(true), &json!(true)], "{v}");
     w.ok("bob", "POST", &format!("/api/files/batch/{dead}/cancel"), json!({})).await;
-    assert_eq!(w.status("bob", &dead).await["state"], "cancelled");
+    let v = w.status("bob", &dead).await;
+    assert_eq!([&v["state"], &v["to_show"], &v["can_cancel"]], [&json!("cancelled"), &json!(false), &Value::Null], "{v}");
     assert_eq!(w.on_disk("bob/Copies"), ["a.jpg", "keep.txt"]);
 }
 

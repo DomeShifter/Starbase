@@ -829,6 +829,9 @@ impl Store {
             if dead {
                 v["state"] = json!("failed");
                 v["message"] = json!(copies::DEAD);
+                // Cancel still works, and until then a restart goes on with it: a page shows it, also after a reload.
+                v["can_cancel"] = json!(true);
+                v["to_show"] = json!(true);
             }
         }
         v
