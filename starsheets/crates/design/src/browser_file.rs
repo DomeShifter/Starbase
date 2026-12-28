@@ -71,10 +71,11 @@ pub async fn kept(folder: &str, name: &str, post: impl AsyncFn(&str) -> Result<(
         return Ok(Err(reason(code, &body)));
     }
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-    let id = v["id"].as_str().unwrap_or_default().to_string();
+    // A sign-in page before the server may answer 200 too: only a copy with an id was made.
+    let Some(id) = v["id"].as_str().filter(|id| !id.is_empty()) else { return Ok(Err("the answer names no file".into())) };
     let name = v["name"].as_str().unwrap_or(name).to_string();
     let words = copy_words(&name, refused, folder, v["folder"].as_str());
-    Ok(Ok(MadeCopy { id, name, words, body }))
+    Ok(Ok(MadeCopy { id: id.to_string(), name, words, body }))
 }
 
 #[cfg(target_arch = "wasm32")]
