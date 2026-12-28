@@ -2065,7 +2065,9 @@ impl Home {
             let folders = folders.into_iter().filter(|f| !fl.any() || fl.folder_ok(f, &self.space, newest(&f.path), now)).cloned().collect();
             let text = self.finder.found_for.to_lowercase() == q;
             let files = drive_files()
-                .filter(|f| (f.name.to_lowercase().contains(&q) || (text && self.finder.found.contains_key(&f.id))) && fl.file_ok(f, &self.space, now))
+                .filter(|f| {
+                    (f.name.to_lowercase().contains(&q) || (text && self.finder.found.contains_key(&f.id))) && fl.file_ok(f, &self.space, now)
+                })
                 .cloned()
                 .collect();
             let (mut folders, mut files) = self.sorted(folders, files);
