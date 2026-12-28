@@ -81,12 +81,12 @@ fn notes_typing_without_a_pause_is_saved_every_ten_seconds() {
     assert!((3..=4).contains(&saves), "{saves} saves in 40 seconds");
 }
 
-/// Another window or tab: at once.
+/// Another tab: at once.
 #[test]
-fn notes_typing_is_saved_when_somebody_looks_away() {
+fn notes_typing_is_saved_when_the_tab_is_hidden() {
     let (mut n, mut s) = opened();
     write(&mut n, "words!");
-    n.write_open(0.0, Eyes::Away);
+    n.write_open(0.0, Eyes::Hidden);
     assert_eq!(frame(&mut n, &mut s, Line::Fine, 0.0), "save");
     assert_eq!(s.text("a").as_deref(), Some("words!"));
 }
@@ -113,15 +113,55 @@ fn notes_typing_a_hidden_tab_saves_and_takes_answers() {
     assert!(!n.unsaved_work());
 }
 
+/// Words in "List item" when the tab is hidden: they are saved, and still in the field afterwards, to be typed on.
+#[test]
+fn notes_typing_a_hidden_tab_does_not_cut_a_row_in_two() {
+    let ctx = egui::Context::default();
+    for theirs in [false, true] {
+        let (mut n, mut s) = opened_list(&["one", "two"]);
+        n.editor.as_mut().unwrap().new_item = "mil".into();
+        for t in 0..5 {
+            if theirs && t == 2 {
+                s.other(|b| assert!(b.edit_list("a", "Milk", &[row("zero"), row("one"), row("two"), row("mil")], "t9")));
+                look(&mut n, &s);
+            }
+            let version = n.version.clone();
+            let (_, save, _) = n.unseen(&ctx, vec![], f64::from(t));
+            if let Some(save) = save {
+                let answer = s.put(&version, save);
+                n.unseen(&ctx, vec![("f1".into(), answer)], f64::from(t) + 0.5);
+            }
+        }
+        let zero = if theirs { "zero|" } else { "" };
+        assert_eq!(all(&s)[0], format!("Milk: {zero}one|two|mil"));
+        // Shown again: nothing happens by itself, and the word goes on.
+        assert_eq!(run(&mut n, &mut s, 10.0, 5), [""; 0]);
+        let e = n.editor.as_mut().unwrap();
+        assert_eq!((e.new_item.as_str(), e.items.iter().filter(|i| i.1 == "mil").count()), ("mil", 0));
+        e.new_item.push('k');
+        done(&mut n, &mut s);
+        assert_eq!(all(&s)[0], format!("Milk: {zero}one|two|milk"));
+    }
+    // A word being composed is saved too, and its field is left alone.
+    let (mut n, _) = opened_list(&["one"]);
+    n.editor.as_mut().unwrap().new_item = "mil".into();
+    n.composing = true;
+    assert!(n.unseen(&ctx, vec![], 0.0).1.is_some());
+    let e = n.editor.as_ref().unwrap();
+    assert_eq!((e.new_item.as_str(), e.items.len()), ("mil", 1));
+}
+
 /// M1: their title came in while a row was half typed, so the open note doesn't show it yet. My next words don't undo it.
 #[test]
 fn notes_typing_never_puts_an_old_title_over_theirs() {
     let (mut n, mut s) = opened_list(&["one", "two"]);
     let e = n.editor.as_mut().unwrap();
     e.items[0].1 = "one!".into();
-    e.new_item = "thr".into();
+    // More than a row holds: nothing of the note goes along yet.
+    e.new_item = "thr ".repeat(super::book::MAX_ITEM);
     s.other(|b| b.notes[0].title = "Oat milk".into());
     look(&mut n, &s);
+    n.editor.as_mut().unwrap().new_item.clear();
     run(&mut n, &mut s, 0.0, 5);
     assert_eq!(all(&s)[0], "Oat milk: one!|two");
     for (i, words) in ["one!!", "one!!!"].into_iter().enumerate() {
@@ -151,7 +191,7 @@ fn notes_typing_in_a_note_deleted_after_a_pause_is_a_new_note() {
 #[test]
 fn notes_typing_a_note_that_lost_most_of_its_words_waits_for_done() {
     for (words, after) in [("", None), ("x", Some("x")), ("wo", Some("wo"))] {
-        for eyes in [Eyes::Here, Eyes::Away, Eyes::Hidden] {
+        for eyes in [Eyes::Here, Eyes::Hidden] {
             let (mut n, mut s) = page();
             super::unsaved_tests::type_in(&mut n, "a", "one two three four five");
             settle(&mut n, &mut s);
@@ -180,31 +220,95 @@ fn notes_typing_a_note_that_lost_most_of_its_words_waits_for_done() {
     assert_eq!(all(&s)[0], "Milk: four five six|one two three");
 }
 
-/// M3: neither is one in a note that had few words when it was opened and has many saved ones now. Less and less is.
+/// M3: a slip is still one when the save before it is refused: it is not laid into the merged notebook.
 #[test]
-fn notes_typing_a_note_that_lost_most_of_what_was_saved_waits_for_done() {
+fn notes_typing_a_slip_does_not_go_along_with_a_refused_save() {
     let (mut n, mut s) = opened();
     write(&mut n, "words and a long list of things for the week");
-    assert_eq!(run(&mut n, &mut s, 0.0, 5), ["save"]);
-    write(&mut n, "words");
-    for eyes in [Eyes::Here, Eyes::Away, Eyes::Hidden] {
-        for t in 10..30 {
-            n.write_open(t.into(), eyes);
-            assert_eq!(frame(&mut n, &mut s, Line::Fine, t.into()), "", "{eyes:?}");
-        }
-    }
+    s.other(|b| b.notes[1].text = "theirs".into());
+    n.write_open(0.0, Eyes::Here);
+    n.write_open(2.0, Eyes::Here);
+    let version = n.version.clone();
+    let save = n.unseen(&egui::Context::default(), vec![], 2.0).1.expect("the words before the slip");
+    write(&mut n, "x");
+    let refused = s.put(&version, save);
+    assert!(matches!(refused, Response::Newer(..)));
+    answer(&mut n, refused);
+    run(&mut n, &mut s, 3.0, 20);
+    assert_eq!(all(&s), ["Milk: words and a long list of things for the week", "Eggs: theirs"]);
     assert!(n.unsaved_work(), "closing the page asks");
-    for (i, less) in ["words and a long list of things", "words and a long list", "words and a lo", "words and"].into_iter().enumerate() {
-        write(&mut n, less);
-        run(&mut n, &mut s, 100.0 * (i + 1) as f64, 5);
-        assert_eq!(s.text("a").as_deref(), Some(less));
-    }
-    write(&mut n, "w");
     done(&mut n, &mut s);
-    assert_eq!(s.text("a").as_deref(), Some("w"));
+    assert_eq!(all(&s), ["Milk: x", "Eggs: theirs"]);
 }
 
-/// M4: a note emptied bit by bit, with pauses, goes to the Bin with the words it was opened with.
+/// M3: these are no slips, and are saved by themselves: taking words out step by step, and writing anew at length.
+#[test]
+fn notes_typing_what_is_no_slip_is_saved() {
+    let long = "one two three four five six seven eight nine ten";
+    let steps: [&[&str]; 2] = [
+        &["one two three four five six seven", "one two three four", "one two three"],
+        &["Bread, butter, a kilo of flour, yeast, salt and jam for Sunday"],
+    ];
+    for steps in steps {
+        let (mut n, mut s) = page();
+        super::unsaved_tests::type_in(&mut n, "a", long);
+        settle(&mut n, &mut s);
+        open_note(&mut n, "a");
+        for (i, text) in steps.iter().enumerate() {
+            write(&mut n, text);
+            run(&mut n, &mut s, 100.0 * i as f64, 5);
+            assert_eq!(s.text("a").as_deref(), Some(text.trim()), "{text}");
+        }
+    }
+    // A shorter title is no slip, and doesn't hold back the rest of the note.
+    let (mut n, mut s) = opened();
+    n.editor.as_mut().unwrap().title = "Oat".into();
+    write(&mut n, "words and more");
+    run(&mut n, &mut s, 0.0, 5);
+    assert_eq!(all(&s)[0], "Oat: words and more");
+}
+
+/// M3: a long paste was saved and then undone: what is typed after that is saved too.
+#[test]
+fn notes_typing_goes_on_being_saved_after_an_undone_paste() {
+    let (mut n, mut s) = opened();
+    let pasted = format!("words {}", "pasted lines ".repeat(20));
+    write(&mut n, &pasted);
+    run(&mut n, &mut s, 0.0, 5);
+    assert_eq!(s.text("a").as_deref(), Some(pasted.trim()));
+    write(&mut n, "words");
+    run(&mut n, &mut s, 100.0, 5);
+    write(&mut n, "words and a good sentence after it");
+    run(&mut n, &mut s, 200.0, 20);
+    assert_eq!(s.text("a").as_deref(), Some("words and a good sentence after it"));
+}
+
+/// An emptied note goes to the Bin with the most that was in the notebook since it was opened.
+#[test]
+fn notes_typing_an_emptied_note_is_in_the_bin_with_its_fullest_text() {
+    let three = "Milk and bread for the week\n\nFlour, yeast and salt\n\nJam for Sunday";
+    let two = "Milk and bread for the week\n\nFlour, yeast and salt";
+    for theirs in [false, true] {
+        let (mut n, mut s) = opened();
+        for (i, text) in [three, two, "Milk and bread for the week", "Milk and bread"].into_iter().enumerate() {
+            write(&mut n, text);
+            run(&mut n, &mut s, 100.0 * i as f64, 5);
+            assert_eq!(s.text("a").as_deref(), Some(text));
+        }
+        if theirs {
+            s.other(|b| b.notes[0].text = "Milk!".into());
+            look(&mut n, &s);
+            assert_eq!(n.editor.as_ref().unwrap().text, "Milk!");
+        }
+        let e = n.editor.as_mut().unwrap();
+        (e.title, e.text) = Default::default();
+        done(&mut n, &mut s);
+        let note = s.notes().into_iter().find(|x| x["id"] == "a").unwrap();
+        assert_eq!((&note["state"], &note["title"], &note["text"]), (&"binned".into(), &"Milk".into(), &three.into()), "theirs {theirs}");
+    }
+}
+
+/// M4: a note emptied bit by bit, with pauses: the Bin has the words it was opened with, or theirs if those were more.
 #[test]
 fn notes_typing_an_emptied_note_is_in_the_bin_as_it_was_opened() {
     for delete in [false, true] {
@@ -236,7 +340,7 @@ fn notes_typing_an_emptied_note_is_in_the_bin_as_it_was_opened() {
     }
 }
 
-/// A row or a label not entered yet doesn't hold back the rest of the note.
+/// A label not entered yet doesn't hold back the rest of the note, and a row not entered yet is saved with it.
 #[test]
 fn notes_typing_goes_on_beside_a_row_that_is_half_typed() {
     let (mut n, mut s) = opened_list(&["one"]);
@@ -244,10 +348,10 @@ fn notes_typing_goes_on_beside_a_row_that_is_half_typed() {
     e.items[0].1 = "one!".into();
     (e.new_item, e.new_label) = ("tw".into(), "ho".into());
     run(&mut n, &mut s, 0.0, 5);
-    assert_eq!(all(&s)[0], "Milk: one!");
+    assert_eq!(all(&s)[0], "Milk: one!|tw");
     let e = n.editor.as_ref().unwrap();
     assert_eq!((e.new_item.as_str(), e.new_label.as_str()), ("tw", "ho"));
-    assert!(n.unsaved_work(), "those are only here");
+    assert!(n.unsaved_work(), "the label is only here");
 }
 
 /// A space at the end or an empty row is no change, and no reason for a copy.

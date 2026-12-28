@@ -382,8 +382,8 @@ impl Notes {
         self.edit_ui(&ctx);
         self.labels_ui(&ctx);
         self.new_book_ui(&ctx);
-        let (now, away) = ctx.input(|i| (i.time, i.viewport().focused == Some(false)));
-        self.write_open(now, if away { Eyes::Away } else { Eyes::Here });
+        let now = ctx.input(|i| i.time);
+        self.write_open(now, Eyes::Here);
         if let Some(at) = self.editor.as_ref().and_then(|e| e.writes_at()).filter(|at| *at > now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
         }
