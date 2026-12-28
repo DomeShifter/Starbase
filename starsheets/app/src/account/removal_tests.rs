@@ -370,4 +370,19 @@ fn another_account_under_the_name_is_not_the_one_that_was_shown() {
     other["id"] = json!("a2");
     r.answered(q.number, Some((200, other)));
     assert_eq!(said(&r).0, "Ann has no account any more");
+
+    // The same after a removal without an answer: the username is there again, the account isn't.
+    let q = r.open(ann());
+    let mut same = preview();
+    same["id"] = json!("a1");
+    r.answered(q.number, Some((200, same)));
+    r.window.as_mut().unwrap().step = Step::Removing(None);
+    let q = r.ask(Ask::Remove { username: "ann".into(), id: "a1".into(), end: false });
+    let people = r.answered(q.number, None).remove(0);
+    assert_eq!(people.ask, Ask::People);
+    let list = json!([{"username": "ada", "id": "o1"}, {"username": "ann", "id": "a2"}]);
+    let waiting = r.answered(people.number, Some((200, list))).remove(0);
+    assert_eq!(waiting.ask, Ask::Waiting);
+    r.answered(waiting.number, Some((200, json!({"folders": []}))));
+    assert_eq!(said(&r).0, "Ann has no account any more");
 }
