@@ -1228,7 +1228,7 @@ impl Notes {
         if !self.unsent() {
             // What failed had arrived after all, or somebody else wrote the same: nothing waits any more.
             self.answered();
-            self.error = None;
+            (self.error, self.op_held) = (None, false);
         }
         self.tell_kept(&theirs);
         true
