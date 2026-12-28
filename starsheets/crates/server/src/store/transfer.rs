@@ -723,7 +723,7 @@ pub(super) fn inside(p: &str, top: &str) -> bool {
 }
 
 impl Store {
-    fn transfers_path(&self) -> PathBuf {
+    pub(super) fn transfers_path(&self) -> PathBuf {
         self.meta().join("transfers.json")
     }
     pub(crate) fn load_transfers(&self) -> Map<String, Value> {
