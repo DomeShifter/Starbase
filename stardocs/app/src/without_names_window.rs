@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use starbase_design::current::{space, text};
 use starbase_design::ui::{FormButtons, FormEnd, FormOptions, Look, MessageTone, PickForm, copyable, inline_message, sentence};
 use wordcraft_doc::{Document, StoryRef};
+use wordcraft_engine::Session;
 use wordcraft_engine::cmd::review;
 use wordcraft_engine::layout::emoji::document_has_emoji;
 use wordcraft_ui_egui::{PdfAsk, WordApp};
@@ -25,7 +26,7 @@ const UNSEEN: &str = "Names you can't see at once: in hidden text and unused hea
 /// In both formats: a box is tied to a property, but what it shows is text on the page.
 const BOXES: &str =
     "What boxes on a cover page show, also the author's and the company's, and what other fields show, such as those of the file's own properties";
-/// The first two for a PDF, which holds less: comments only when they are printed, and nothing that isn't on a page.
+/// The first two for a PDF, which holds less: no comments, and nothing that isn't on a page.
 const SEEN_PDF: &str = "Names you can see: in the text, in pictures and in the file name";
 const UNSEEN_PDF: &str = "Names you can't see at once: in links and the bookmarks they lead to, in the descriptions of pictures and shapes, and in what pictures carry inside";
 const FILES: &str = "Names in the files inside it, such as a chart's table";
@@ -134,14 +135,12 @@ impl WithoutNames {
             enter: true,
             fill: None,
         };
-        // As the ordinary PDF: with comments and suggestions when Print shows them.
-        let on_page = o.format == Format::Word || app.session.prefs.print_markup;
         let out = self.form.show(
             ctx,
             look,
             &options,
             o,
-            |ui, o| o.body(ui, look, &name, on_page),
+            |ui, o| o.body(ui, look, &name),
             |_| FormButtons { main: Some(("Download", true)), others: vec![("Cancel", true)], left: None },
         );
         target(ctx, "nameless:window", out.rect);
@@ -173,8 +172,9 @@ impl WithoutNames {
 }
 
 impl Open {
-    /// `on_page`: comments and suggestions are in the file.
-    fn body(&self, ui: &mut Ui, look: &Look, name: &str, on_page: bool) {
+    fn body(&self, ui: &mut Ui, look: &Look, name: &str) {
+        // Only the Word file has the comments and the suggestions.
+        let word = self.format == Format::Word;
         let heading = |ui: &mut Ui, words: &str| {
             let font = starbase_design::header::bold(ui.ctx(), text::BODY);
             ui.add(copyable(RichText::new(words).font(font).color(look.text)));
@@ -190,7 +190,7 @@ impl Open {
         };
         ui.spacing_mut().item_spacing.y = space::XS;
         heading(ui, OUT);
-        let names = if on_page { self.counted.words() } else { self.counted.not_shown() };
+        let names = if word { self.counted.words() } else { self.counted.not_shown() };
         let mut out = vec!["Author and Last saved by"];
         out.extend(names.as_deref());
         out.push(PROPERTIES);
@@ -198,8 +198,7 @@ impl Open {
         points(ui, &out);
         ui.add_space(space::S);
         heading(ui, STILL);
-        let word = self.format == Format::Word;
-        let mut still = vec![if on_page { SEEN } else { SEEN_PDF }, BOXES, if word { UNSEEN } else { UNSEEN_PDF }];
+        let mut still = vec![if word { SEEN } else { SEEN_PDF }, BOXES, if word { UNSEEN } else { UNSEEN_PDF }];
         still.extend((word && self.counted.files).then_some(FILES));
         still.extend([TITLES, DATES]);
         points(ui, &still);
@@ -209,19 +208,17 @@ impl Open {
     }
 
     /// Download: whether the window closes. It stays to say why there is no file.
-    fn download(&mut self, app: &WordApp, name: &str) -> bool {
+    fn download(&mut self, app: &mut WordApp, name: &str) -> bool {
         let done = match self.format {
             Format::Word => {
                 let opts = wordcraft_engine::cmd::file::export_options(&app.session, &json!({}));
                 crate::without_names::without_names(&app.session.doc, &opts).and_then(|bytes| crate::download::hand_over(app, name, &bytes))
             }
-            Format::Pdf => {
-                let markup = app.session.prefs.print_markup;
-                let params = json!({ "name": name, "markup": markup });
-                let emoji = document_has_emoji(&app.session.doc, markup);
-                let ask = PdfAsk { id: HELD, params: &params, document: app.session.document_id(), emoji };
-                if app.services.hold_pdf.as_ref().is_some_and(|hold| hold(ask)) { Ok(()) } else { make_pdf(app, &params) }
-            }
+            Format::Pdf => app.output(HELD).and_then(|copy| {
+                let params = json!({ "name": name, "markup": false });
+                let ask = PdfAsk { id: HELD, params: &params, document: app.session.document_id(), copy: &copy, emoji: document_has_emoji(&copy.doc, false) };
+                if app.services.hold_pdf.as_ref().is_some_and(|hold| hold(ask)) { Ok(()) } else { make_pdf(app, &copy, &params) }
+            }),
         };
         self.problem = done.err().unwrap_or_default();
         self.problem.is_empty()
@@ -234,10 +231,11 @@ fn name_of_copy(name: &str) -> String {
     format!("{stem} without names.{ext}")
 }
 
-/// Makes the PDF that was asked for with `params` (the file's name, and whether comments and suggestions are on the page).
-pub fn make_pdf(app: &WordApp, params: &Value) -> Result<(), String> {
-    let opts = wordcraft_engine::cmd::file::export_options(&app.session, params);
-    let bytes = crate::without_names::pdf_without_names(&app.session.doc, &opts)?;
+/// Makes the PDF that was asked for with `params` (the file's name, and no comments) from `copy`, the document without
+/// its suggestions.
+pub fn make_pdf(app: &WordApp, copy: &Session, params: &Value) -> Result<(), String> {
+    let opts = wordcraft_engine::cmd::file::export_options(copy, params);
+    let bytes = crate::without_names::pdf_without_names(&copy.doc, &opts)?;
     crate::download::hand_over(app, params.get("name").and_then(Value::as_str).unwrap_or("document.pdf"), &bytes)
 }
 
@@ -278,8 +276,8 @@ impl Counted {
 
     /// A PDF without them, as the ordinary one.
     fn not_shown(&self) -> Option<String> {
-        let accepted = if self.suggestions > 0 || self.others { ". The text is as if the suggestions were accepted" } else { "" };
-        self.some().map(|what| format!("{what}, as in the ordinary PDF{accepted}"))
+        let before = if self.suggestions > 0 || self.others { ". The text is as it was before the suggestions" } else { "" };
+        self.some().map(|what| format!("{what}, as in the ordinary PDF{before}"))
     }
 }
 

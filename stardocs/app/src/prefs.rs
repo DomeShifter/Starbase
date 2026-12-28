@@ -54,6 +54,8 @@ fn without_a_switch(app: &mut WordApp) {
     kept.insert_key_overtype = usual.insert_key_overtype;
     kept.typing_replaces_selection = usual.typing_replaces_selection;
     kept.paper_color = usual.paper_color;
+    // Card 648: its tick is for the Print page it stands on, not for every PDF from then on.
+    kept.print_markup = usual.print_markup;
     // Card 627: the unit is on the account; one kept here would win over it without a word.
     kept.units = usual.units;
     // So is what is corrected while typing; only the own abbreviations are still kept here.
@@ -185,18 +187,18 @@ mod tests {
             "language": "de",
             "theme": "dark",
             "printBackgrounds": true,
-            "editing": {"overtype": true, "insertKeyOvertype": true, "typingReplacesSelection": false, "checkSpelling": false, "ignoreNumbers": false},
+            "editing": {"printMarkup": true, "overtype": true, "insertKeyOvertype": true, "typingReplacesSelection": false, "checkSpelling": false, "ignoreNumbers": false},
         });
         let mut before = app();
         before.apply_prefs(UiState::from_json(kept.to_string().as_bytes()).unwrap());
         let p = &before.session.prefs;
-        assert!(p.overtype && p.insert_key_overtype && !p.typing_replaces_selection, "the names are the engine's");
+        assert!(p.print_markup && p.overtype && p.insert_key_overtype && !p.typing_replaces_selection, "the names are the engine's");
         assert_eq!((before.ui.interface_size.percent(), before.ui.language.as_str()), (Some(200), "de"));
 
         let mut a = app();
         restore(&mut a, Some(&kept.to_string()));
         let p = &a.session.prefs;
-        assert_eq!((p.overtype, p.insert_key_overtype, p.typing_replaces_selection), (false, false, true));
+        assert_eq!((p.print_markup, p.overtype, p.insert_key_overtype, p.typing_replaces_selection), (false, false, false, true));
         assert_eq!((a.ui.interface_size, a.ui.language.as_str()), (InterfaceSize::AUTO, "auto"));
         assert_eq!(a.ui.theme, wordcraft_ui_egui::theme::Appearance::Dark);
         assert!(a.ui.print_backgrounds && !p.ignore_numbers, "a choice that isn't on the list stays");

@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use serde_json::Value;
+use wordcraft_engine::Session;
 use wordcraft_ui_egui::{PdfAsk, WordApp};
 
 use crate::bundled_fonts::EmojiFont;
@@ -19,6 +20,8 @@ struct Held {
     document: u64,
     id: String,
     params: Value,
+    /// What it is made from: the document as it was then, without its suggestions.
+    copy: Rc<Session>,
     /// When it was first seen waiting (egui's seconds).
     since: Option<f64>,
 }
@@ -37,7 +40,7 @@ impl PdfWait {
             let mut held = self.0.borrow_mut();
             let since = held.iter().find_map(|h| h.since);
             held.retain(|h| h.document == ask.document && (h.id == HELD) != (ask.id == HELD));
-            held.push(Held { document: ask.document, id: ask.id.to_string(), params: ask.params.clone(), since });
+            held.push(Held { document: ask.document, id: ask.id.to_string(), params: ask.params.clone(), copy: ask.copy.clone(), since });
         }
         hold
     }
@@ -95,7 +98,7 @@ impl PdfWait {
         }
         let print = is_print(&h.id);
         let nameless = h.id == HELD;
-        let made = if nameless { make_pdf(app, &h.params) } else { app.run_held_pdf(&h.id, h.params).map(drop) };
+        let made = if nameless { make_pdf(app, &h.copy, &h.params) } else { app.run_held_pdf(&h.id, h.params, h.copy).map(drop) };
         if let Err(e) = made {
             log::warn!("{}: {e}", h.id);
             app.status(e.clone());

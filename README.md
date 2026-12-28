@@ -341,7 +341,10 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   page was reloaded, can still land in the wrong row or column, so check those afterwards. Check a formula you were
   in the middle of typing too if somebody moved cells (cut and paste, or dragging), inserted copied rows or undid
   something meanwhile, or if your connection dropped: it may still point at the old cells.
-- **Docs, suggestions:** a PDF or print treats open suggestions as accepted. Accept or reject them before you hand
-  something in. New table rows and columns, pictures and footnotes are not marked as suggestions yet.
+- **Docs, suggestions:** a PDF or print has the text as it was before the open suggestions; every other format, and
+  the small picture in Drive, has it as if they were accepted. Some things done while suggesting are not marked as
+  suggestions and are in the PDF as well: page setup, merged cells, a contents list, and a table row, column, table or
+  footnote that was put in and left empty. The other way round, a table, row or footnote that was empty before and
+  only holds suggested words is left out. A new paragraph before a table can leave an empty line.
 - **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
   "(conflicted copy)" beside it, also when the other person only added a comment.
