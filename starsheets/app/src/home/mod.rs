@@ -1340,7 +1340,7 @@ impl Home {
         self.shared_roles =
             v["shared"]["roles"].as_object().into_iter().flatten().filter_map(|(k, r)| Some((k.clone(), r.as_str()?.to_string()))).collect();
         self.shared_files = list("files");
-        self.photos.view_files = self.files.iter().filter(|f| f.role == "view").map(|f| f.id.clone()).collect();
+        self.photos.view_files = self.files.iter().filter(|f| starbase_design::Role::parse(&f.role).is_some_and(|r| !r.can_edit())).map(|f| f.id.clone()).collect();
         self.people = v["people"].as_array().into_iter().flatten().map(|p| (s(p, "username"), Person { name: s(p, "name") })).collect();
         self.first_view();
         // Without an address of its own: the folder the file just binned was in, when it is one of mine.
