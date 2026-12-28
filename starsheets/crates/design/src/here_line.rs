@@ -55,6 +55,8 @@ pub struct Line {
     fails: u32,
     /// No new try before this.
     next: f64,
+    /// The server turned this page away: the network coming back changes nothing about that.
+    refused: bool,
     /// Who was editing when the words about it were closed (usernames).
     closed_for: Vec<String>,
 }
@@ -78,7 +80,7 @@ impl Line {
         let (Some(file), Some(me)) = (file, me) else { return Step::Nothing };
         match sock {
             Sock::None if now >= self.next => {
-                (self.greeted, self.said_at, self.heard_at) = (false, None, now);
+                (self.greeted, self.refused, self.said_at, self.heard_at) = (false, false, None, now);
                 Step::Connect
             }
             Sock::None => Step::Nothing,
@@ -110,6 +112,13 @@ impl Line {
         self.next = self.next.max(now + wait);
     }
 
+    /// The browser says the network is back: the next try is now, as with a kept save.
+    pub fn online(&mut self) {
+        if !self.refused {
+            (self.next, self.fails) = (0.0, 0);
+        }
+    }
+
     /// The server said `text`. True: what shows is different now.
     pub fn heard(&mut self, now: f64, text: &str) -> bool {
         self.heard_at = now;
@@ -127,7 +136,7 @@ impl Line {
         // No access, somebody else signed in, or a page too old for this server: the line closes, and quick tries
         // would only be told the same.
         if ["no_access", "other_person", "old"].iter().any(|k| v[k] == true) {
-            self.next = now + SLOW;
+            (self.next, self.refused) = (now + SLOW, true);
             return !std::mem::take(&mut self.people).is_empty();
         }
         false
@@ -255,6 +264,8 @@ mod web {
 
     thread_local! {
         static SOCKET: RefCell<Option<Socket>> = const { RefCell::new(None) };
+        /// How often the network had come back when that was last looked at.
+        static BACK: Cell<u32> = const { Cell::new(0) };
         /// This page's own id, until it is loaded again: how the server knows a page that comes back.
         static PAGE: String = format!("{:x}{:x}", js_sys::Math::random().to_bits(), js_sys::Math::random().to_bits());
     }
@@ -295,6 +306,11 @@ mod web {
     /// `no_accounts`: it said that nobody signs in there; `unsaved`: the page holds a change the server doesn't have.
     pub fn tick(ctx: &egui::Context, file: Option<&str>, no_accounts: bool, unsaved: bool) {
         let me = crate::page_person::current().or_else(|| no_accounts.then(String::new));
+        let woken = ctx.clone();
+        let back = crate::saved::times_back_online(move || woken.request_repaint());
+        if BACK.replace(back) != back {
+            with(super::Line::online);
+        }
         SOCKET.with(|socket| {
             let mut socket = socket.borrow_mut();
             let mut how = socket.as_ref().map_or(Sock::None, |s| s.how.get());

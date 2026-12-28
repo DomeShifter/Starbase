@@ -141,6 +141,31 @@ def run(s, app):
             pb.mouse.move(x, by); pb.wait_for_timeout(300); pb.mouse.click(x, by); pb.wait_for_timeout(1000); pb.mouse.move(600, 600); pb.wait_for_timeout(800)
             after = pb.screenshot(clip=box); shot(pb, "list-chosen")
             check(f"{app}: a list of the toolbar opens over the line", abs(x - b["here:bar"][0]) < 230 and there and before != after, (x, by, there, before != after))
+        pb.close()
+
+        # The server doesn't answer at first: who this page belongs to is asked again until it does
+        asked = []
+        def info(r): asked.append(1); r.abort() if time.time() < up else r.continue_()
+        cb.route("**/api/info", info); up = time.time() + 12
+        pb = openp(cb, fid2)
+        who = lambda: "Bob" in str((state(pb).get("me") or {}).get("name") if app == "docs" else state(pb).get("author"))
+        early = who(); told = time.time() < up
+        check(f"{app}: no answer at first: asked again until there is one", told and not early and bool(wait(who, 40)), (told, early, who(), len(asked)))
+        cb.unroute("**/api/info"); pb.close()
+        if app == "slides": return
+
+        # Back at a document with unsent changes while she types: the question at the bottom, and the line at the top
+        fid3 = new(); share({"bob": "edit"}, fid3)
+        pa.close(); pa = openp(ca, fid3); pb = openp(cb, fid3)
+        pb.route("**/api/files/**", lambda r: r.abort() if r.request.method in ("PUT", "POST") else r.continue_())
+        types(pb, "KEPT")
+        if not wait(lambda: (state(pb).get("shell") or {}).get("saved") == "offline", 40): invalid(f"no offline save: {(state(pb).get('shell') or {}).get('saved')}")
+        pb.close(run_before_unload=False); pb = openp(cb, fid3)
+        if not wait(lambda: at(pb, "save:unsent"), 30): invalid("no question about unsent changes")
+        types(pa, "x"); pb.bring_to_front(); PAGE[:] = [pb]
+        both = wait(lambda: at(pb, "here:bar") and at(pb, "save:unsent"), 30)
+        check(f"{app}: the line is there beside the question about unsent changes", bool(both), (at(pb, "here:bar"), at(pb, "save:unsent")))
+        shot(pb, "unsent-and-line")
     if "late" in sys.argv: late(); ca.close(); cb.close(); return
 
     # 0 others

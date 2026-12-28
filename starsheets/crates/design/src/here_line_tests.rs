@@ -91,6 +91,27 @@ fn who_is_refused_sees_nobody_and_asks_again_later() {
 }
 
 #[test]
+fn the_network_coming_back_ends_the_wait_but_not_that_of_a_refusal() {
+    let mut l = Line::default();
+    let mut now = 0.0;
+    while l.wait(now, Sock::None, false).is_none_or(|w| w < 100.0) {
+        now += l.wait(now, Sock::None, false).unwrap_or(0.0);
+        assert_eq!(l.step(now, Sock::None, Some("f1"), PAGE, ME, false), Step::Connect);
+        assert_eq!(l.step(now, Sock::Closed, Some("f1"), PAGE, ME, false), Step::Close);
+    }
+    assert_eq!(l.step(now + 1.0, Sock::None, Some("f1"), PAGE, ME, false), Step::Nothing);
+    l.online();
+    assert_eq!(l.step(now + 1.0, Sock::None, Some("f1"), PAGE, ME, false), Step::Connect);
+    for why in ["no_access", "other_person", "old"] {
+        let mut l = open();
+        l.heard(2.0, &format!(r#"{{"{why}":true}}"#));
+        assert_eq!(l.step(2.1, Sock::Closed, Some("f1"), PAGE, ME, false), Step::Close);
+        l.online();
+        assert_eq!(l.step(100.0, Sock::None, Some("f1"), PAGE, ME, false), Step::Nothing, "{why}");
+    }
+}
+
+#[test]
 fn another_file_on_the_page_starts_afresh() {
     let mut l = open();
     l.heard(1.0, &people(&[("Ada", "edit", true)]));

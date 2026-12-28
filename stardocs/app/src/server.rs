@@ -332,16 +332,15 @@ impl Link {
     fn ask_who(&self) {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
-                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                link.state.borrow_mut().no_accounts = v["auth"] == false;
-                if let Some(me) = crate::who::from_info(&v) {
-                    let mut s = link.state.borrow_mut();
-                    s.author = Some(me.author);
-                    s.me = Some((me.name, me.username, me.colour));
-                }
-                link.ctx.request_repaint();
+            let ask = || async { fetch("GET", &api("api/info"), None, None).await.ok().filter(|r| r.0 == 200).map(|r| r.2) };
+            let v: serde_json::Value = serde_json::from_slice(&starbase_design::reconnect::until_answered(ask).await).unwrap_or_default();
+            link.state.borrow_mut().no_accounts = v["auth"] == false;
+            if let Some(me) = crate::who::from_info(&v) {
+                let mut s = link.state.borrow_mut();
+                s.author = Some(me.author);
+                s.me = Some((me.name, me.username, me.colour));
             }
+            link.ctx.request_repaint();
         });
     }
 

@@ -191,10 +191,7 @@ fn action_button(ui: &mut Ui, label: &str, act: Color32) -> egui::Response {
 /// The × (or Close) of every bar here: whoever is writing goes on writing after it.
 fn closing_button(ui: &mut Ui, button: egui::Button<'_>) -> egui::Response {
     let r = ui.add(button);
-    // Not while a window lies over it: a click there is the window's.
-    if ui.ctx().layer_id_at(r.rect.center()).is_none_or(|top| top == ui.layer_id()) {
-        super::beside_text::leaves_the_keyboard(ui.ctx(), r.rect);
-    }
+    super::beside_text::leaves_the_keyboard_where_free(ui.ctx(), ui.layer_id(), r.rect);
     r
 }
 
@@ -439,9 +436,12 @@ fn band(ctx: &egui::Context, look: &Look, id: &str, words: &str, top: f32, close
     let mut out = MessageBarOut::default();
     let area =
         egui::Area::new(egui::Id::unique(id)).order(egui::Order::Middle).anchor(Align2::CENTER_TOP, vec2(0.0, top + space::S)).show(ctx, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
             out = bar_body(ui, look, width, words, None, None, close);
         });
     under_windows(ctx, area.response.layer_id);
+    // A press on its words doesn't take the keyboard from whoever is writing either.
+    super::beside_text::leaves_the_keyboard_where_free(ctx, area.response.layer_id, area.response.rect);
     out.bar = Some(area.response.rect);
     out
 }

@@ -3353,12 +3353,13 @@ pub(crate) fn save_bars(ctx: &egui::Context, link: &Link, typing: bool) {
         } else if out.second_clicked {
             link.send_unsent();
         }
-        return;
+    } else {
+        let out = message_bar::offline_bar(ctx, look, link.offline_words(typing).as_deref());
+        if let Some(r) = out.bar {
+            target(ctx, "save:offline-bar", r);
+        }
     }
-    let out = message_bar::offline_bar(ctx, look, link.offline_words(typing).as_deref());
-    if let Some(r) = out.bar {
-        target(ctx, "save:offline-bar", r);
-    }
+    // The two below have their place at the top: also shown beside the question.
     // Card 177 B4: under the toolbar while the document's folder is being moved.
     let top = ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("sd_head_bottom")).unwrap_or(96.0));
     let out = message_bar::moving_bar(ctx, look, link.moving(), top);
