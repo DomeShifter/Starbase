@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 use super::*;
+use crate::live::replaced as replaced_by;
 use crate::tests::{Got, cookie_of, owned, post, send};
 
 const RESTORED: &str = "An earlier version of this file was restored";
@@ -210,6 +211,22 @@ async fn nothing_unsaved_makes_no_copy_and_says_what_happened() {
     std::thread::sleep(DISK_CHECK * 4);
     assert_eq!(messages(&mut ed), Vec::<String>::new());
     assert_eq!(d.copies(), []);
+}
+
+/// The room may look at the file by itself before the route tells it: what it says is true then too, and only of that version.
+#[tokio::test]
+async fn a_room_that_finds_the_version_by_itself_says_how_it_came() {
+    let d = Desk::csv().await;
+    let mut ed = d.open("ed");
+    {
+        let _g = d.app.lock.lock().unwrap();
+        std::fs::write(&d.full, FIRST).unwrap();
+        d.app.rooms.replacements.note(&d.file, &d.app.store.version_of(&d.full).unwrap(), replaced_by::How::Restored);
+    }
+    assert_eq!(told(&mut ed), (true, format!("{RESTORED}, so it was opened again.")));
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&d.full, b"from Excel,1\n").unwrap();
+    assert_eq!(told(&mut ed).1, "This file was changed outside Starbase (for example in Excel), so it was opened again.");
 }
 
 /// A page without a live line saves the file as a whole: that is no upload and no restore.

@@ -61,7 +61,7 @@ def main():
         api = ca.request
 
         def files(): return api.get(s.base + "/api/files").json()["files"]
-        def versions(fid): return api.get(f"{s.base}/api/files/{fid}/versions").json()
+        def versions(fid): return api.get(f"{s.base}/api/files/{fid}/history").json()["versions"]
         def data(fid): return api.get(f"{s.base}/api/files/{fid}").body()
         def old(fid, v): return api.get(f"{s.base}/api/files/{fid}/versions/{v}").body()
 
