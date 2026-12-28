@@ -15,7 +15,7 @@
 //! - Kept and looked up under the store lock (inside [`Store::route`]), so a repeat that comes
 //!   while the first is still at work waits for it, and a lost connection can't come between.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
@@ -82,7 +82,9 @@ impl Store {
     fn is_gone(&self, asked: &Asked, answer: &Value) -> bool {
         if asked.route == "folders" {
             let Some(path) = answer["path"].as_str() else { return false };
-            return self.lstat(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            // In a folder that shows nothing it can't be told: that may be the network folder's empty place.
+            let absent = self.lstat(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+            return absent && matches!(self.under_empty_folder(path, &mut BTreeMap::new()), Ok(false));
         }
         let Some(id) = answer["id"].as_str().or(answer["existing"].as_str()) else { return false };
         !self.held('f', id) && matches!(self.path_of(id), Ok(None)) && !self.held('f', id)

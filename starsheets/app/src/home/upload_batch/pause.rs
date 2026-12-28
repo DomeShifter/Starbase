@@ -40,6 +40,17 @@ pub(super) fn said(code: u16, body: &[u8]) -> String {
     v["error"].as_str().map_or_else(|| format!("the server said {code}"), str::to_string)
 }
 
+/// The answer has the server's own reason (a proxy's error page has none).
+pub(super) fn own_words(body: &[u8]) -> bool {
+    serde_json::from_slice::<Json>(body).is_ok_and(|v| v["error"].is_string())
+}
+
+/// A no to a file or a folder that no later try changes: the server's own, and not for the moment only (409,
+/// 422; 423: another tab sends it; 425, 429; and what [`UploadBatch::halt`] takes).
+pub(in crate::home) fn last_word(code: u16, body: &[u8]) -> bool {
+    (code == 507 || (400..500).contains(&code) && !matches!(code, 401 | 408 | 409 | 422 | 423 | 425 | 429)) && own_words(body)
+}
+
 /// The desktop: this computer was taken off the server. No later try changes that.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn cut_off(e: &str) -> bool {
@@ -135,12 +146,14 @@ impl UploadBatch {
         let Some(u) = self.items.iter_mut().find(|u| u.id == id && u.status == Status::Sending) else { return };
         u.tries = u.tries.saturating_sub(1);
         // What went out last can have made the file, and only its answer got lost.
-        u.maybe_there |= matches!(why, Halt::NoAnswer(_))
-            && match &u.step {
-                Step::Whole => true,
-                Step::Piece(_, at) => at + piece >= u.size,
-                _ => false,
-            };
+        let finishes = match &u.step {
+            Step::Whole => Some(String::new()),
+            Step::Piece(up, at) if at + piece >= u.size => Some(up.clone()),
+            _ => None,
+        };
+        if matches!(why, Halt::NoAnswer(_)) && u.maybe_there.is_none() {
+            u.maybe_there = finishes;
+        }
         // The answer may be lost and not the bytes: the server is asked how far it got.
         if matches!(u.step, Step::Piece(..) | Step::Check(..)) {
             u.step = Step::Start;
