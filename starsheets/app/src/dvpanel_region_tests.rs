@@ -103,7 +103,8 @@ fn a_changed_locale_keeps_the_open_rule() {
 }
 
 /// Excel's kinds the panel has no words for ("whole number", "text length") are shown as a number
-/// rule. Looking at one, with Done or a changed Locale, must not turn it into that.
+/// rule. Looking at one, with Done or a changed Locale, must not turn it into that, and leaving the
+/// page asks nothing; after a change it asks.
 #[test]
 fn a_rule_only_looked_at_stays_as_it_is() {
     use egui_kittest::kittest::Queryable;
@@ -116,6 +117,11 @@ fn a_rule_only_looked_at_stays_as_it_is() {
         app.session.execute("data.validation", rule).unwrap();
         let rules = |app: &SheetApp| app.session.active().unwrap().wb.active().unwrap().validations.clone();
         let was = rules(&app);
+        // What the page's own question goes by: words on the tab's list, or a step not saved yet.
+        app.session.sync_log = Some(Vec::new());
+        let asks = |app: &SheetApp| {
+            starbase_design::half_written::half_written().is_some() || app.session.sync_log.as_ref().is_some_and(|steps| !steps.is_empty())
+        };
         app.grid.edit_validation = Some(gridcraft_engine::core::CellRef::new(2, 1));
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(500.0, 700.0))
@@ -132,6 +138,7 @@ fn a_rule_only_looked_at_stays_as_it_is() {
         h.run();
         assert!(h.state().1.writing(), "{kind}: open in the editor");
         assert_eq!(rules(&h.state().0), was, "{kind}: opened");
+        assert!(!asks(&h.state().0), "{kind}: nothing to lose, only opened");
         drop(uk);
         let _l = region(GERMANY).enter();
         h.run();
@@ -140,6 +147,7 @@ fn a_rule_only_looked_at_stays_as_it_is() {
         h.run();
         assert!(!h.state().1.writing(), "{kind}: Done closed it");
         assert_eq!(rules(&h.state().0), was, "{kind}: Done");
+        assert!(!asks(&h.state().0), "{kind}: nothing to lose after Done");
         // A change is still applied.
         let (app, panel) = h.state_mut();
         app.grid.edit_validation = Some(gridcraft_engine::core::CellRef::new(2, 1));
@@ -147,5 +155,6 @@ fn a_rule_only_looked_at_stays_as_it_is() {
         panel.draft.as_mut().unwrap().v2 = "20".into();
         h.run();
         assert_eq!(rules(&h.state().0)[0].f2.as_deref(), Some("20"), "{kind}: changed");
+        assert!(asks(&h.state().0), "{kind}: a change can be lost");
     }
 }
