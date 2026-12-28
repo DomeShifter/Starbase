@@ -755,6 +755,14 @@ fn random_pages(first_seed: u64) {
         let mut bins: Vec<(String, Vec<usize>, bool)> = vec![];
         let mut forgotten = vec![];
         for step in 0..45 {
+            // A copy of a note deleted here goes to the Bin by itself: that delete is this page's too.
+            for (page, n) in pages.iter().enumerate() {
+                for op in n.ops.iter().filter(|o| o.what == "bin") {
+                    if let Some(b) = bins.iter_mut().find(|b| b.0 == op.note && !b.1.contains(&page)) {
+                        b.1.push(page);
+                    }
+                }
+            }
             let who = dice(3);
             let n = &mut pages[who];
             let what = dice(18);
