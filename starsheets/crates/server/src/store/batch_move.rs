@@ -18,6 +18,15 @@ use crate::store::transfer::MAX_RUNNING;
 /// How long the job waits for one of its transfers to finish before it tries again.
 pub(super) const WAIT_FOR_TRANSFER: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// Why a file of a move that a later start ended was not moved.
+const NOT_FINISHED: &str = "The server stopped during this move and could not finish it. This file was left where it is.";
+
+/// The files of the chunk in hand: (id, from, to).
+fn pending_of(rec: &Value) -> Vec<(String, String, String)> {
+    let all = rec["pending"].as_object().into_iter().flatten();
+    all.filter_map(|(id, p)| Some((id.clone(), p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect()
+}
+
 fn result(fid: &str, from: &str, to: &str) -> Value {
     json!({"from": from, "path": to, "name": base_of(to),
         "undo": {"id": fid, "folder": parent_of(from), "from": to, "as": base_of(from)}})
@@ -267,31 +276,73 @@ impl Store {
 
     /// At start: a move chunk cut off by a restart. Moved before the stop: its id follows it now, and
     /// so does all that follows a move (Photos isn't running yet; its scan sees the move). Not moved:
-    /// the claimed name is freed and the next step tries it again. An error: `rec` is as it was, and
-    /// all of this can be done again.
+    /// the claimed name is freed and the next step tries it again. An error: `rec` says what to finish at a
+    /// later start ([`Self::wait_for_start`]). People have used the files by then, so that start only finishes
+    /// what surely landed; it moves nothing more, and the job ends.
     pub(super) fn recover_move_chunk(&self, rec: &mut Value) -> io::Result<()> {
         let mut index = self.load_index();
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
+        let pending = pending_of(rec);
+        // An id at a third place: somebody moved it since, so this is a later start, also when `waited` could not be saved.
+        let gone_on = pending.iter().any(|(id, from, to)| index.get(id).is_some_and(|p| p != from && p != to));
+        let waited = rec["waited"].is_object() || gone_on;
         let mut landed: Vec<(String, String, String)> = Vec::new();
-        for (fid, p) in rec["pending"].as_object().cloned().unwrap_or_default() {
-            let (Some(from), Some(to)) = (p[0].as_str(), p[1].as_str()) else { continue };
-            if self.full(from).symlink_metadata().is_ok() {
-                self.free_reserved(to);
-            } else if self.full(to).symlink_metadata().is_ok() {
-                index.insert(fid.clone(), to.to_string());
-                results.insert(fid.clone(), result(&fid, from, to));
-                landed.push((fid, from.to_string(), to.to_string()));
+        for (fid, from, to) in pending {
+            let left = self.full(&from).symlink_metadata().is_err();
+            // The file at `to` is the one that was moved there, not another one put there since.
+            let same = if waited { !rec["waited"][&fid].is_null() && rec["waited"][&fid] == self.stamp(&to) } else { left };
+            let here = match index.get(&fid) {
+                Some(p) if *p == to => true,
+                Some(p) => *p == from && left && same,
+                None => same,
+            };
+            if here && self.full(&to).symlink_metadata().is_ok() {
+                results.insert(fid.clone(), result(&fid, &from, &to));
+                landed.push((fid, from, to));
+            } else if !waited && !left {
+                self.free_reserved(&to);
             }
         }
         if !landed.is_empty() {
+            // Whatever id the file was given there meanwhile goes, as after "Put back".
+            let places: HashSet<&str> = landed.iter().map(|(_, _, to)| to.as_str()).collect();
+            index.retain(|_, p| !places.contains(p.as_str()));
+            index.extend(landed.iter().map(|(id, _, to)| (id.clone(), to.clone())));
             self.save_index(&index)?; // refused when the list could not be read
             crate::sharing::after_files_landed(self, &landed)?;
             self.note_landed(s(rec, "who"), &landed);
         }
+        if waited {
+            let ids = ids_of(rec, "ids");
+            let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
+            for id in ids.iter().filter(|id| !results.contains_key(*id)) {
+                failed.entry(id.clone()).or_insert_with(|| json!(NOT_FINISHED));
+            }
+            rec["failed"] = Value::Object(failed);
+            rec["next"] = json!(ids.len());
+        }
         rec["results"] = Value::Object(results);
-        rec.as_object_mut().map(|o| o.remove("pending"));
+        for k in ["pending", "waited"] {
+            rec.as_object_mut().map(|o| o.remove(k));
+        }
         rec["chunk"] = json!(false);
         Ok(())
+    }
+
+    /// The cut-off chunk of `rec` could not be finished at this start: which files lie where they were going,
+    /// for a later one. What the first such start saw counts.
+    pub(super) fn wait_for_start(&self, rec: &mut Value) {
+        if !rec["waited"].is_object() {
+            let there = pending_of(rec).into_iter().filter(|(_, from, _)| self.full(from).symlink_metadata().is_err());
+            rec["waited"] = Value::Object(there.map(|(id, _, to)| (id, self.stamp(&to))).collect());
+        }
+    }
+
+    /// The size and time of the file at `path`, which a move leaves as they are. Null: none there.
+    fn stamp(&self, path: &str) -> Value {
+        let m = self.full(path).symlink_metadata().ok().filter(|m| m.is_file());
+        let ns = |m: &fs::Metadata| m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_nanos().to_string());
+        m.map_or(Value::Null, |m| json!([m.len(), ns(&m)]))
     }
 
     /// POST files/batch with `{"op": "move", "folder": f, "ids": […]}` and/or
