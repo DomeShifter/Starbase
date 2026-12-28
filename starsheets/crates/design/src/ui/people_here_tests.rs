@@ -107,15 +107,15 @@ fn a_person_with_several_tabs_is_one_entry() {
 /// it, and the circles cover nothing.
 #[test]
 fn the_header_holds_nobody_one_and_nine_people() {
-    use crate::header::{Bar, HEIGHT, Part, Share, check_app, last_targets, two_line};
+    use crate::header::{Bar, Part, Share, check_app, frame, last_targets, name_box, place, two_line};
     use crate::saved::{Info, Kind};
     for n in [0, 1, 9] {
         let ctx = egui::Context::default();
         let mut at = Vec::new();
         let people = some(n);
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))), ..Default::default() };
-        let mut frame = ctx.run_ui(input, |ui| {
-            egui::Panel::top("h").exact_size(HEIGHT).show(ui, |ui| {
+        let mut drawn = ctx.run_ui(input, |ui| {
+            egui::Panel::top("h").show_separator_line(false).frame(frame(egui::Color32::WHITE, 0)).show(ui, |ui| place(ui, |ui| {
                 let info = Info::new(Kind::Saved);
                 let bar = Bar {
                     save: &info,
@@ -130,16 +130,16 @@ fn the_header_holds_nobody_one_and_nine_people() {
                 };
                 two_line(ui, &Look::LIGHT, &bar, &["File", "Edit"], &mut |ui, part| {
                     match part {
-                        Part::Name(_) => drop(ui.label("Budget")),
+                        Part::Name(room) => drop(name_box(ui, "Budget", &mut None, room, true, egui::Color32::BLACK)),
                         Part::Menu(_) => drop(ui.label("File")),
                         Part::Extras => at = people_here(ui, &Look::LIGHT, &people, |_, _| None),
                         _ => {}
                     }
                     None
                 });
-            });
+            }));
         });
-        frame.textures_delta.clear();
+        drawn.textures_delta.clear();
         assert_eq!(check_app(&ctx, 1200.0), Vec::<String>::new(), "{n} people");
         assert_eq!(at.len(), n.min(CIRCLES + 1), "{n} people");
         for (key, r) in &at {
