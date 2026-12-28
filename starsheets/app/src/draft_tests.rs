@@ -446,7 +446,7 @@ fn move_to_bin_waits_for_a_cell_that_may_have_moved() {
     let mut app = book();
     types(&mut app, 0, "B2", "mine");
     app.editor.as_mut().unwrap().sheet_uid = 0;
-    assert!(!crate::shell::settle_for_bin(&mut app, false));
+    assert!(!crate::shell::settle_for_bin(&mut app));
     assert_eq!(being_typed(&app), Some((0, "B2".into(), "mine".into())));
     assert!(app.message.take().is_some_and(|m| m.1.ends_with("The file was not moved to the bin.")), "it says why");
 }

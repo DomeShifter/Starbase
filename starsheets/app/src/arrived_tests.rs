@@ -751,7 +751,7 @@ fn a_text_that_could_not_be_entered_waits_in_the_bar() {
     assert!(h.query_by_label("Not entered").is_some() && h.query_by_label(text).is_some(), "the bar has the whole text");
     assert!(foot(&h).starts_with("B1 "), "and where it was: {}", foot(&h));
     assert!(arrived::unread_changes(), "leaving the page asks first");
-    assert!(!crate::shell::settle_for_bin(&mut h.state_mut().app, false), "nor does the file go to the bin");
+    assert!(!crate::shell::settle_for_bin(&mut h.state_mut().app), "nor does the file go to the bin");
     h.state_mut().app.message = None;
     type_text(&mut h, "open");
     let at = spot(&h, "arrived:copy").expect("a button that copies the words").center();
