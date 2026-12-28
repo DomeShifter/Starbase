@@ -169,7 +169,7 @@ fn notes_merge_rows_and_labels_are_put_together() {
     assert!(m.copies.is_empty());
     // A label deleted by one and put on a note by the other stays.
     let (mut mine, mut theirs) = (base.clone(), base.clone());
-    assert!(mine.delete_label("Work"));
+    assert!(mine.delete_label("Work", "t2"));
     theirs.notes[0].labels.push("Work".into());
     let m = both(&[base], &mine, &theirs, &[]);
     assert_eq!(m.book.labels, ["Home", "Work"]);
