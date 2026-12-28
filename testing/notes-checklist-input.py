@@ -17,7 +17,7 @@ COLOURS = ["blue", "teal", "sage", "amber", "red", "pink", "purple", "grey"]
 
 def check(browser):
     with open_session(browser) as s:
-        s.open("drive")
+        s.open("drive", path="/?test&app=notes")
         nt = lambda: s.snapshot("home.notes") or {}
         notes = lambda: nt().get("notes") or []
         saved = lambda: nt().get("open") and not nt().get("dirty") and not nt().get("pending") and not nt().get("error")
@@ -29,12 +29,13 @@ def check(browser):
         typed = lambda lines: [s.pg.keyboard.type(line) or (i < len(lines) - 1 and s.pg.keyboard.press("Enter")) for i, line in enumerate(lines)]
 
         # 0. A notebook of its own, so nothing left by other runs is counted.
-        s.click_text("New")
-        s.click_text("New notebook")
-        s.click_text("notes:notebook-name")
+        assert s.wait_for(lambda: "notes:new-notebook" in (s.snapshot("targets") or {}), 20), nt()
+        s.click_text("notes:new-notebook")
+        s.click_text("new:name")
+        s.pg.keyboard.press("Control+a")
         s.pg.keyboard.type(f"Lists {tag}")
-        s.click_text("notes:create")
-        assert s.wait_for(lambda: saved() and nt().get("name") == f"Lists {tag}.notes"), f"new notebook: {nt()}"
+        s.click_text("new:create")
+        assert s.wait_for(lambda: saved() and nt().get("name") == f"Lists {tag}"), f"new notebook: {nt()}"
         book = nt()["id"]
         assert notes() == []
 
@@ -143,7 +144,7 @@ def check(browser):
         s.shot(f"notes-pinned-colour-{browser}")
 
         # 8. On disk and after a reload.
-        on_disk = {n["title"]: n for n in s.pg.request.get(f"{s.base}/api/files/{book}").json()["notes"]}
+        on_disk = {n["title"]: n for n in s.pg.request.get(f"{s.base}/api/notes/{book}").json()["notes"]}
         assert on_disk[shop]["items"] == want and on_disk[shop]["pinned"] is True and on_disk[shop]["colour"] == "sage", on_disk[shop]
         assert on_disk[plain]["text"] == "a\nb" and "items" not in on_disk[plain] and "colour" not in on_disk[plain], on_disk[plain]
         s.pg.reload()
