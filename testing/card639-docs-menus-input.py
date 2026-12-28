@@ -127,6 +127,8 @@ def things(s, name):
         check(f"{name}: Rename takes the new name", s.wait_for(lambda: "Letter 639" in str(shell(s, "title")), 8), shell(s, "title"))
     s.key(BARS)
     s.need(s.wait_for(lambda: compact(s), 5), "the menus are hidden")
+    s.click_xy(640, 500)  # Firefox: after a rename Alt+/ opens nothing until the page is clicked (so it was before this change too)
+    time.sleep(0.5)
     search(s, "rename")
     s.shot(f"card639d-{name}-rename-hidden")
     s.pg.keyboard.type("Hidden 639")
