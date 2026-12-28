@@ -52,6 +52,7 @@ mod line_spacing;
 mod link_window;
 mod looks;
 mod mystyles;
+mod own_windows;
 mod page_setup;
 mod paper_marks;
 mod pasting;

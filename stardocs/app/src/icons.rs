@@ -88,6 +88,10 @@ static ICONS: &[(&str, &[u8])] = icons!(
     "view_column",
     "zoom_in",
     "zoom_out",
+    "note_add",
+    "share",
+    "history",
+    "insert_chart",
     // The toolbar's picture tools, while a picture is selected.
     "tune",
     "swap_horiz",
@@ -103,10 +107,11 @@ static ICONS: &[(&str, &[u8])] = icons!(
     "text_rotation_angleup",
 );
 
-/// Each menu entry's icon, as Docs shows them (Material Symbols names), by its wording.
+/// Docs' own icons by a menu entry's wording (Material Symbols names): in the menu bar the shared list goes first
+/// (`shell::row_icon`).
 static MENU_ICONS: &[(&str, &str)] = &[
     // File
-    ("New document", "description"),
+    ("New document", "note_add"),
     ("Open", "folder_open"),
     ("Download", "download"),
     ("Rename", "drive_file_rename_outline"),

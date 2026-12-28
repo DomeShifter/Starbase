@@ -99,8 +99,7 @@ fn every_icon_of_a_menu_has_a_file() {
 /// The menu bar alone takes its icons by menu: a row of the same name in a right-click menu keeps its look.
 #[test]
 fn the_other_menus_keep_their_icons() {
-    for (name, icon) in [("Share", None), ("Version history", None), ("Chart", None), ("Left", Some("format_align_left")), ("Table", Some("table"))]
-    {
+    for (name, icon) in [("Share", None), ("Version history", None), ("Chart", None), ("Left", Some("format_align_left")), ("Table", Some("table"))] {
         assert_eq!(crate::icons::menu_icon_name(name), icon, "{name}");
         assert_eq!(shell::row_icon("", name), icon, "{name}");
     }
@@ -343,7 +342,8 @@ const NEW: [(&str, &str, &str, &str); 1] = [("File › Share", "stardocs.share",
 
 #[test]
 fn each_row_still_runs_its_own_command() {
-    let mut want: Vec<[String; 4]> = BEFORE.iter().chain(&NEW).map(|(row, id, params, keys)| [row, id, params, keys].map(|s| s.to_string())).collect();
+    let mut want: Vec<[String; 4]> =
+        BEFORE.iter().chain(&NEW).map(|(row, id, params, keys)| [row, id, params, keys].map(|s| s.to_string())).collect();
     want.sort();
     let h = window(1400.0);
     let mut now: Vec<[String; 4]> =
@@ -425,5 +425,16 @@ fn the_search_finds_the_rows_that_moved() {
         steps(&mut h, 2);
         let found = h.state_mut().state()["cmdsearch"]["results"].to_string();
         assert!(found.contains(name), "{words}: {found}");
+    }
+}
+
+/// A window's entry in `own_windows` is what opens it, so each has a row, and no two have the same command.
+#[test]
+fn every_window_of_docs_has_its_row() {
+    let h = window(1400.0);
+    let rows = shell::menu_rows(&h.state().app);
+    for (i, w) in crate::own_windows::WINDOWS.iter().enumerate() {
+        assert!(rows.iter().any(|(_, id, _)| *id == w.command), "{} has no row", w.command);
+        assert!(crate::own_windows::WINDOWS[..i].iter().all(|other| other.command != w.command), "{} twice", w.command);
     }
 }

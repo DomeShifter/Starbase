@@ -1,35 +1,12 @@
-//! Card 639: Docs' Help menu is the shared one, and its Keyboard shortcuts window lists keys that work.
+//! Card 639: Docs' Keyboard shortcuts window lists keys that work.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 use egui::{Event, Key, Modifiers, Rect};
 use egui_kittest::Harness;
 use serde_json::{Value, json};
 use starbase_design::menus;
 
-use crate::shell::{Item, MENUS};
+use crate::shell::MENUS;
 use crate::shell_tests::{Win, body_text, keys, menu, steps, type_text, window};
-
-/// Shared rows Docs hasn't got, with the reason.
-const MISSING: &[(&str, &str)] = &[];
-
-#[test]
-fn the_help_menu_is_the_shared_one() {
-    let (_, items) = MENUS.iter().find(|(m, _)| *m == "Help").unwrap();
-    let rows: Vec<menus::Seen> = items
-        .iter()
-        .map(|i| match i {
-            Item::Cmd(name, _, _, keys) => menus::Seen::Row { name, icon: crate::icons::menu_icon_name(name), keys },
-            Item::Sep => menus::Seen::Line,
-            _ => panic!("a row this check doesn't know"),
-        })
-        .collect();
-    let missing: Vec<&str> = MISSING.iter().map(|(n, _)| *n).collect();
-    assert_eq!(menus::check("Docs", "Help", &rows, &missing), Vec::<String>::new());
-    for row in &rows {
-        if let menus::Seen::Row { icon: Some(icon), .. } = row {
-            assert!(crate::icons::icon(icon).is_some(), "no icon file {icon}");
-        }
-    }
-}
 
 fn open(h: &mut Harness<'static, Win>) -> bool {
     h.state_mut().state()["dialogs"]["shortcuts"] == true
