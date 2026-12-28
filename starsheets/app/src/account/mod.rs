@@ -18,6 +18,7 @@ use crate::account_pure::{
     FolderRow, PathAnswer, SettingsDraft, ago, list_key, overlay_tags, settings_labels, settings_scroll, storage_children, storage_folders,
     storage_has_files, stored_line,
 };
+use crate::account_removal::{self as removal, Removal, Somebody, Waiting};
 use crate::account_set_password::{self as set_password, NewPassword, Who};
 use crate::files::{Method, fetch};
 use crate::house;
@@ -505,6 +506,10 @@ enum Reply {
     /// connected (None: couldn't be read), and the answer to a new password.
     PersonApps(u64, Option<usize>),
     PersonPassword(set_password::Asked, Result<(), String>),
+    /// For the window that removes somebody: the answer to its question of that number.
+    Removal(u64, removal::Answer),
+    /// The names without an account that wait to be put away.
+    Waiting(removal::Answer),
 }
 
 impl Reply {
@@ -548,6 +553,8 @@ impl Reply {
             Reply::TwoStepCodes(..) => A::TwoStepCodes,
             Reply::PersonApps(..) => A::PersonApps,
             Reply::PersonPassword(..) => A::PersonPassword,
+            Reply::Removal(..) => A::Removal,
+            Reply::Waiting(..) => A::Waiting,
         }
     }
 }
@@ -578,12 +585,18 @@ struct Sso {
 #[derive(Clone, Debug)]
 struct Person {
     me: Me,
+    /// The account's own id: its username can be given to somebody else.
+    id: String,
     link: Option<(String, String)>,
     password: bool,
     two_step: bool,
 }
 
 impl Person {
+    fn somebody(&self) -> Somebody {
+        Somebody { username: self.me.username.clone(), name: self.me.name.clone(), id: self.id.clone() }
+    }
+
     fn who(&self) -> Who {
         Who {
             username: self.me.username.clone(),
@@ -686,7 +699,8 @@ fn people_from(v: Json) -> Reply {
                 });
                 let password = p["password"].as_bool().unwrap_or(true);
                 let two_step = p["two_step"].as_bool().unwrap_or(false);
-                me_from(p).map(|me| Person { me, link, password, two_step })
+                let id = p["id"].as_str().unwrap_or_default().to_string();
+                me_from(p).map(|me| Person { me, id, link, password, two_step })
             })
             .collect(),
     )
@@ -804,8 +818,12 @@ pub struct Account {
     current: String,
     colour: String,
     people: Vec<Person>,
-    /// People: who is about to be removed (username, name), while the question is open.
-    remove_ask: Option<(String, String)>,
+    /// People: the window that removes somebody, or puts away what is left of somebody.
+    removal: Removal,
+    /// People: the names without an account that something is still kept under, or why they can't be told.
+    waiting: Option<Waiting>,
+    /// People: all of them show, not only the first.
+    waiting_all: bool,
     /// People: the "Set a new password" window.
     new_password: NewPassword,
     /// Renewing a single sign-on session while the page stays open: when to renew before it
@@ -1209,7 +1227,16 @@ impl Account {
                 }
                 Reply::People(p) => {
                     self.new_password.people(p.iter().map(Person::who));
+                    self.removal.people(&me().unwrap_or_default().username, p.iter().map(Person::somebody).collect());
                     self.people = p;
+                }
+                Reply::Removal(number, answer) => {
+                    for request in self.removal.answered(number, answer) {
+                        self.ask_removal(ctx, request);
+                    }
+                }
+                Reply::Waiting(answer) => {
+                    self.waiting = Some(removal::waiting_of(&answer).ok_or(()));
                 }
                 Reply::PersonApps(opening, apps) => self.new_password.apps(opening, apps),
                 Reply::PersonPassword(asked, answer) => {
@@ -1367,6 +1394,7 @@ impl Account {
                     self.username.clear();
                     self.password.clear();
                     call(&self.inbox, ctx, Method::Get, "api/users", None, people_from);
+                    self.load_waiting(ctx);
                 }
             }
         }
@@ -1454,6 +1482,7 @@ impl Account {
                 "people" => {
                     self.open(ctx, Dialog::People);
                     call(&self.inbox, ctx, Method::Get, "api/users", None, people_from);
+                    self.load_waiting(ctx);
                 }
                 "signout" => self.sign_out.chosen(ctx),
                 "sso-unlink" => call(&self.inbox, ctx, Method::Post, "api/oidc/unlink", None, |_| Reply::Reload),
@@ -1646,7 +1675,7 @@ impl Account {
         self.password.clear();
         self.password2.clear();
         self.current.clear();
-        self.remove_ask = None;
+        self.removal.close();
         self.device_armed = None;
         // Also when the sign-in box comes: somebody else may sign in there.
         self.new_password.close(ctx);
@@ -1719,6 +1748,9 @@ impl Account {
             Dialog::Security => self.security_ui(ctx),
         }
         self.new_password_ui(ctx);
+        for request in self.removal.ui(ctx) {
+            self.ask_removal(ctx, request);
+        }
         self.restarting_ui(ctx);
         house::show_toast(ctx);
         crate::avatar::editor_ui(ctx);
@@ -2183,6 +2215,7 @@ impl Account {
             call(&self.inbox, ctx, Method::Get, "api/server-folders", None, |v| Reply::ServerFolders(v, None, false));
             // The people list feeds "Add to <person>" (card 116 step 3).
             call(&self.inbox, ctx, Method::Get, "api/users", None, people_from);
+            self.load_waiting(ctx);
         }
         if me().is_some() {
             call(&self.inbox, ctx, Method::Get, "api/server-folders/notice", None, |v| Reply::ServerFolders(v, None, true));
@@ -2932,7 +2965,7 @@ impl Account {
                 "settings:photos:delete-tags-confirm",
             )
         };
-        let answer = house::confirm_with(ctx, name, title, &line, action, |ui| {
+        let answer = house::confirm_with(ctx, name, &starbase_design::ui::Question::new(title, &line, action), |ui| {
             if owner {
                 ui.add_space(house::M);
                 let r = house::checkbox(ui, &mut everyone, "For everyone on this server");
@@ -3652,6 +3685,7 @@ impl Account {
         let mut unlink: Option<String> = None;
         let mut two_off: Option<String> = None;
         let mut devices_of = None;
+        let mut put_away = None;
         let me = me().unwrap_or_default();
         let sso_only = self.sso.as_ref().is_some_and(|s| s.only);
         house::dialog(ctx, "starsheets_people", 460.0, "People", Some(&mut close), |ui| {
@@ -3661,8 +3695,8 @@ impl Account {
             let room = (ctx.content_rect().height() - 460.0).max(120.0);
             egui::ScrollArea::vertical().id_salt("people").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
             for person in self.people.clone() {
-                let who_now = person.who();
-                let Person { me: p, link: linked, password, two_step } = person;
+                let (who_now, somebody) = (person.who(), person.somebody());
+                let Person { me: p, link: linked, password, two_step, .. } = person;
                 let may_set = set_password::may_set(sso_only, &me.username, &p.username, p.owner);
                 let who = starbase_design::ui::PersonName::listed(&p.name, &p.username);
                 let picture = |ui: &mut Ui| {
@@ -3672,7 +3706,7 @@ impl Account {
                 starbase_design::ui::person_line(ui, crate::theme::look(), who, picture, |ui| {
                     let may_remove = !p.owner && p.username != me.username;
                     if let Some(what) = set_password::more(ui, &p.username, &p.name, may_set, may_remove) {
-                        pick = Some((what, who_now));
+                        pick = Some((what, who_now, somebody));
                     }
                     if ui.add(house::link("Devices")).on_hover_text("The desktop apps connected to this account").clicked() {
                         devices_of = Some(p.username.clone());
@@ -3720,6 +3754,9 @@ impl Account {
                 }
                 ui.add_space(house::XS);
             }
+            if let Some(waiting) = &self.waiting {
+                put_away = removal::waiting_ui(ui, waiting, &mut self.waiting_all);
+            }
             });
             house::gap(ui);
             if ui.add(house::link("Server settings…")).clicked() {
@@ -3756,9 +3793,16 @@ impl Account {
                 Some(json!({ "name": self.name, "username": self.username, "password": self.password })),
                 move |_| Reply::Done(format!("Added {who}.")),
             );
-        } else if let Some((what, who)) = pick {
+        } else if let Some(name) = put_away {
+            (self.done, self.error) = (None, None);
+            self.removal.open_put_away(&name);
+        } else if let Some((what, who, somebody)) = pick {
             match what {
-                set_password::Pick::Remove => self.remove_ask = Some((who.username, who.name)),
+                set_password::Pick::Remove => {
+                    (self.done, self.error) = (None, None);
+                    let request = self.removal.open(somebody);
+                    self.ask_removal(ctx, request);
+                }
                 set_password::Pick::NewPassword => {
                     (self.done, self.error) = (None, None);
                     let url = format!("api/devices?username={}", crate::files::enc(&who.username));
@@ -3774,27 +3818,49 @@ impl Account {
             let url = format!("api/users/sso?username={}", crate::files::enc(&who));
             call(&self.inbox, ctx, Method::Delete, &url, None, move |_| Reply::Done(format!("Removed {who}'s single sign-on link.")));
         }
-        self.remove_ask_ui(ctx);
     }
 
-    /// "Remove Ben?": the question before somebody's account goes.
-    fn remove_ask_ui(&mut self, ctx: &egui::Context) {
-        use starbase_design::ui::Confirm;
-        let Some((who, name)) = &self.remove_ask else { return };
-        match set_password::ask_remove(ctx, who, name) {
-            Confirm::Open => {}
-            Confirm::Cancel => self.remove_ask = None,
-            Confirm::Yes => {
-                let url = format!("api/users?username={}", crate::files::enc(who));
-                let who = who.clone();
-                self.remove_ask = None;
-                call(&self.inbox, ctx, Method::Delete, &url, None, move |v| {
-                    // Something the owner has to know about it.
-                    let more = v["message"].as_str().map(|m| format!(" {m}")).unwrap_or_default();
-                    Reply::Done(format!("Removed {who}.{more}"))
-                });
+    /// The names without an account that wait to be put away.
+    fn load_waiting(&self, ctx: &egui::Context) {
+        self.ask(ctx, Method::Get, "api/users/removal", removal::LOOK_MS, Reply::Waiting);
+    }
+
+    /// Asks the server; `then` gets its answer, also a refusal, or None when none came: that is no refusal.
+    fn ask(&self, ctx: &egui::Context, method: Method, url: &str, wait_ms: i32, then: impl FnOnce(removal::Answer) -> Reply + 'static) {
+        let (inbox, ctx, url) = (self.inbox.clone(), ctx.clone(), url.to_string());
+        wasm_bindgen_futures::spawn_local(async move {
+            let answer = crate::files::fetch_with_timeout(method, &url, None, None, Some(wait_ms)).await;
+            let answer = answer.ok().map(|(s, _, bytes)| (s, serde_json::from_slice::<Json>(&bytes).unwrap_or_default()));
+            // As for a new password: the sign-in box takes the window's place, unless single sign-on renews it.
+            if answer.as_ref().is_some_and(|(s, v)| *s == 401 && v["renew"].as_bool() != Some(true)) {
+                ask_sign_in();
             }
-        }
+            inbox.borrow_mut().push(then(answer));
+            ctx.request_repaint();
+        });
+    }
+
+    /// What the window that removes somebody wants to know or have done.
+    fn ask_removal(&mut self, ctx: &egui::Context, request: removal::Request) {
+        use removal::{Ask, LOOK_MS, REMOVE_MS};
+        let enc = crate::files::enc;
+        let (method, url, wait) = match request.ask {
+            Ask::Look(username) => (Method::Get, format!("api/users/removal?username={}", enc(&username)), LOOK_MS),
+            Ask::Remove { username, id, end } => {
+                let links = if end { "end" } else { "keep" };
+                (Method::Delete, format!("api/users?username={}&id={}&links={links}", enc(&username), enc(&id)), REMOVE_MS)
+            }
+            Ask::People => (Method::Get, "api/users".to_string(), LOOK_MS),
+            Ask::Waiting => (Method::Get, "api/users/removal".to_string(), LOOK_MS),
+            Ask::PutAway(name) => (Method::Post, format!("api/users/removal?folder={}", enc(&name)), REMOVE_MS),
+            Ask::Refresh => {
+                call_with(&self.inbox, ctx, Method::Get, "api/users", None, None, people_from, |_| Reply::PersonApps(0, None));
+                return self.load_waiting(ctx);
+            }
+            Ask::Open(folder) => return self.inbox.borrow_mut().push(Reply::Go(format!("{}?dir={}", crate::files::page_url(""), enc(&folder)))),
+        };
+        let number = request.number;
+        self.ask(ctx, method, &url, wait, move |answer| Reply::Removal(number, answer));
     }
 
     /// The window for somebody's new password.

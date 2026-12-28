@@ -157,6 +157,8 @@ mod publiclink;
 mod put_away_tests;
 mod removal;
 #[cfg(test)]
+mod removal_answers_tests;
+#[cfg(test)]
 mod removal_tests;
 mod respond;
 #[cfg(test)]

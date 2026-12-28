@@ -1428,7 +1428,7 @@ fn set_query_file(id: &str) {
     }
 }
 
-fn page_url(id: &str) -> String {
+pub(crate) fn page_url(id: &str) -> String {
     let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_else(|| "/".into());
     if id.is_empty() { path } else { format!("{path}?file={id}") }
 }

@@ -25,6 +25,14 @@ mod account_paths;
 mod account_pure;
 #[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[path = "account/removal.rs"]
+mod account_removal;
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[path = "account/removal_words.rs"]
+mod account_removal_words;
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[path = "account/set_password.rs"]
 mod account_set_password;
 #[cfg(any(target_arch = "wasm32", test))]
