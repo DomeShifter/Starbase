@@ -73,7 +73,7 @@ impl W {
         (of("folders.json", &self.folder), of("index.json", &self.file))
     }
     /// The item is at `to` with its own ids and shares.
-    fn landed(&self, to: &str) {
+    pub(crate) fn landed(&self, to: &str) {
         let file = if to.ends_with(".csv") { to.to_string() } else { format!("{to}/a.csv") };
         assert_eq!(std::fs::read(self.app.store.full(&file)).unwrap_or_default(), b"a\n", "{file} is there");
         let (folder, at) = self.at();

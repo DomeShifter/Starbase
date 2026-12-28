@@ -60,6 +60,12 @@ pub(crate) async fn gate(
     let r = blocking(app, move |app| -> Result<(HashMap<String, String>, store::Caller), Response<Body>> {
         use sharing::{Item, Role};
         let store = &app.store;
+        // Card 694: the account is looked up under the lock, by its id.
+        let unread = store::failed_reads::count_here();
+        if auth::account_id(store, &me.username) != me.id {
+            let known = store::failed_reads::count_here() == unread;
+            return Err(if known { error(401, "please sign in") } else { error(503, "busy") });
+        }
         let _ = spaces::ensure_space(store, &me.username);
         // Card 312 S2: the kept view, not a new build per request (a walk of every id, 100-200 ms
         // on a big library). It is keyed on the access count and the mount table, so a share,
