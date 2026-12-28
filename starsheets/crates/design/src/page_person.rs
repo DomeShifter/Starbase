@@ -55,10 +55,13 @@ pub(crate) fn learn(page: &mut Option<Person>, said: Person) {
     page.get_or_insert(said);
 }
 
-/// Whether a request to `url` gets the header: one that writes, to this site (`origin`) only.
+/// Whether a request to `url` gets the header: to this site (`origin`) only, one that writes or one for the
+/// person's unfinished uploads (the page asks for them again long after it was opened: card 701).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn marks(method: &str, url: &str, origin: &str) -> bool {
-    !matches!(method, "GET" | "HEAD" | "OPTIONS") && !origin.is_empty() && url.strip_prefix(origin).is_some_and(|rest| rest.starts_with('/'))
+    let Some(path) = url.strip_prefix(origin).filter(|rest| !origin.is_empty() && rest.starts_with('/')) else { return false };
+    let uploads = path.split('?').next() == Some("/api/files/uploads");
+    !matches!(method, "GET" | "HEAD" | "OPTIONS") || (method == "GET" && uploads)
 }
 
 #[cfg(target_arch = "wasm32")]

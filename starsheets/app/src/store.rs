@@ -373,10 +373,12 @@ pub(crate) fn page_bytes(wb: &Workbook, file: Option<&str>) -> Result<Vec<u8>, S
     xlsx(wb, file.unwrap_or("book.xlsx"))
 }
 
-/// Whether a request with a body of `len` bytes is sent on when the tab closes (`keepalive`).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn outlives_page(_url: &str, len: usize) -> bool {
-    len < 60_000
+/// Whether a request with a body of `len` bytes is sent on when the tab closes (`keepalive`). The
+/// browser allows 64 KB of those at once and refuses the next one as if there were no connection, so
+/// an upload, which sends two at a time and asks before the page is left, is not one (card 701).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
+pub(crate) fn outlives_page(url: &str, len: usize) -> bool {
+    len < 60_000 && !url.starts_with("api/files/uploads") && !url.contains("&once=") && url != "api/photos/have"
 }
 
 /// The server, on the same site as the web app.

@@ -25,6 +25,7 @@ use serde_json::Value as Json;
 use crate::house;
 use crate::store::{Answer, Backend, Method, enc};
 use crate::theme;
+use pause::said;
 
 const AT_ONCE: usize = 2;
 const TRIES: u32 = 3;
@@ -35,6 +36,8 @@ pub(in crate::home) const CHUNK: usize = 8 * 1024 * 1024;
 pub(in crate::home) const MAX_FILE: u64 = 20 * 1000 * 1000 * 1000;
 /// Why a file over [`MAX_FILE`] is left out.
 const TOO_BIG: &str = "over 20 GB, the largest file that can be uploaded";
+/// Why a file failed that was refused as too large without words of the server's own.
+const TOO_LARGE: &str = "too large for the server, or for a proxy in front of it";
 /// Why a file is left out that the browser could not read (a dropped folder is one too).
 pub(in crate::home) const UNREAD: &str = "couldn't be read by your browser: in use by another program, moved, too big, or a folder";
 /// Why a file is left out whose read was still going on when Cancel was clicked.
@@ -139,6 +142,10 @@ pub(in crate::home) struct Item {
     /// Why its last try didn't work, in plain words (gone once it gets further).
     error: Option<String>,
     pub tries: u32,
+    /// How often its answer was lost since it last got further (pause.rs).
+    breaks: u32,
+    /// How often the server refused it since it last got further.
+    refusals: u32,
     retry_at: f64,
     key: String,
     /// The key sent to the server: `key` + this item's mark ([`server_key_of`]).
@@ -197,6 +204,8 @@ impl Item {
             status: Status::Waiting,
             error: None,
             tries: 0,
+            breaks: 0,
+            refusals: 0,
             retry_at: 0.0,
             key: String::new(),
             server_key: String::new(),
@@ -243,6 +252,17 @@ pub(in crate::home) struct UploadBatch {
     dirty: bool,
     /// The server's list of unfinished uploads was asked for (once, after the page opened).
     listed: bool,
+    /// The list was asked for, and its answer is not here yet.
+    list_out: bool,
+    /// When it is to be asked for once more.
+    list_at: Option<f64>,
+    link: pause::Link,
+    /// The sign-ins (`account::came_back`) already acted on.
+    came_back: u32,
+    /// Uploads (their ids and keys) that ended here: a list made before that may still have them.
+    through: Vec<String>,
+    /// Keys cancelled here before the server had named the upload.
+    cancelled: Vec<String>,
     /// Server parts a Cancel gave up, still to be deleted.
     drops: Vec<PartDrop>,
     /// Deletes sent and not answered yet, by request id.
@@ -299,7 +319,7 @@ impl UploadBatch {
             u.bytes = bytes;
             u.status = Status::Waiting;
             u.step = Step::Start;
-            (u.tries, u.retry_at, u.restarts) = (0, 0.0, 0);
+            u.fresh();
             return;
         }
         // The same name and size in that folder with another date: the file changed, so it quietly
@@ -411,7 +431,7 @@ impl UploadBatch {
             // so its key can't be made again from that name (card 701).
             u.bytes = Some(Rc::new(bytes));
             (u.status, u.step, u.error) = (Status::Waiting, Step::Start, None);
-            (u.tries, u.retry_at, u.restarts) = (0, 0.0, 0);
+            u.fresh();
             return;
         }
         if resumed {
@@ -526,11 +546,13 @@ impl UploadBatch {
         let tab = if self.tab.is_empty() { String::new() } else { format!("&tab={}", enc(&self.tab)) };
         self.hash_some(dups::HASH_BUDGET);
         self.free_twins();
-        out.extend(self.questions());
-        if !self.listed {
-            self.listed = true;
+        if self.ask_list(now) {
             out.push(Send { id: LIST, method: Method::Get, url: format!("api/files/uploads{}", tab.replacen('&', "?", 1)), body: None });
         }
+        if self.paused() {
+            return out;
+        }
+        out.extend(self.questions());
         let (due, later): (Vec<PartDrop>, Vec<PartDrop>) = std::mem::take(&mut self.drops).into_iter().partition(|d| d.at <= now);
         self.drops = later;
         for d in due {
@@ -539,6 +561,8 @@ impl UploadBatch {
             out.push(Send { id, method: Method::Delete, url: format!("api/files/uploads/{}{}", enc(&d.up), tab.replacen('&', "?", 1)), body: None });
             self.dropping.push((id, d));
         }
+        // Sent again after a lost answer it is one file, not two ("f": never a folder's token).
+        let once = |id: usize| if self.tab.is_empty() { String::new() } else { format!("&once=f{id}.{}", self.tab) };
         let piece = self.piece();
         let mut sending = self.count(|s| *s == Status::Sending);
         for u in &mut self.items {
@@ -567,16 +591,18 @@ impl UploadBatch {
                     if u.skip_dup {
                         url.push_str("&skip_dup=1");
                     }
+                    url.push_str(&once(u.id));
                     (Method::Post, url, Some((*bytes).clone()))
                 }
                 Step::Start => (
                     Method::Post,
                     format!(
-                        "api/files/uploads?folder={}&name={}&size={}&key={}&as_is=1{tab}",
+                        "api/files/uploads?folder={}&name={}&size={}&key={}{}&as_is=1{tab}",
                         enc(&u.folder),
                         enc(&u.name),
                         u.size,
-                        enc(&u.server_key)
+                        enc(&u.server_key),
+                        once(u.id)
                     ),
                     Some(Vec::new()),
                 ),
@@ -601,23 +627,27 @@ impl UploadBatch {
     /// A file waits for its next try (so the caller keeps asking).
     pub fn retry_pending(&self, now: f64) -> bool {
         self.items.iter().any(|u| matches!(u.status, Status::Waiting | Status::WaitingToResume) && u.retry_at > now)
-            || self.drops.iter().any(|d| d.at > now)
+            || (!self.paused() && self.drops.iter().any(|d| d.at > now))
     }
 
     /// The server's answer to request `id` (see [`UploadBatch::next_to_send`]).
     pub fn answer(&mut self, id: usize, a: Answer, now: f64) {
         if id == LIST {
-            self.listed_answer(a);
+            self.listed_answer(a, now);
             return;
         }
-        if self.asked_answer(id, &a) {
+        // "Photos is not set up" is an answer to the question about copies, in the server's own words.
+        let own = |b: &[u8]| serde_json::from_slice::<Json>(b).is_ok_and(|v| v["error"].is_string());
+        let no_photos = matches!(&a, Ok((503, b)) if own(b)) && self.asking.iter().any(|(q, _)| *q == id);
+        let halt = if no_photos { None } else { self.held_up(&a, now) };
+        if self.asked_answer(id, &a, halt.as_ref()) {
             return;
         }
         if let Some(i) = self.dropping.iter().position(|(d, _)| *d == id) {
             let (_, mut d) = self.dropping.remove(i);
             // 423: another page still holds the part (its lease runs out by itself); no answer or
             // a server error: try again later. Anything else (deleted, or already gone) is done.
-            if matches!(a, Err(_) | Ok((423 | 500.., _))) {
+            if halt.is_some() || matches!(a, Err(_) | Ok((423 | 500.., _))) {
                 d.tries += 1;
                 if d.tries < DROP_TRIES {
                     d.at = now + DROP_WAIT;
@@ -628,6 +658,9 @@ impl UploadBatch {
             }
             return;
         }
+        if let Some(why) = halt {
+            return self.broke(id, why, now);
+        }
         let Some(u) = self.items.iter_mut().find(|u| u.id == id) else { return };
         if u.status != Status::Sending {
             return;
@@ -637,14 +670,19 @@ impl UploadBatch {
             Go(Step),
             Restart,
             Error(String),
+            /// The server says no; the third time it stays no.
+            Refused(String),
             Fail(String),
         }
         let json = |b: &[u8]| serde_json::from_slice::<Json>(b).unwrap_or(Json::Null);
-        let said = |c: u16, b: &[u8]| json(b)["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("the server said {c}"));
         let size = u.size;
         let next = match (&u.step, a) {
             (Step::Whole, Ok((200, b))) if json(&b)["duplicate"] == true => Next::Finished(true),
-            (Step::Whole, Ok((200 | 201, _))) => Next::Finished(false),
+            // Only an answer that names the file: a hotel's sign-in page answers 200 too.
+            (Step::Whole, Ok((200 | 201, b))) if json(&b)["id"].is_string() => Next::Finished(false),
+            (Step::Whole, Ok((200 | 201, _))) => Next::Error("the server's answer was not understood".into()),
+            // Its last piece had arrived and only the answer was lost.
+            (Step::Start, Ok((200 | 201, b))) if json(&b)["id"].is_string() => Next::Finished(false),
             (Step::Start, Ok((200, b))) => {
                 let v = json(&b);
                 match (v["upload"].as_str(), v["offset"].as_u64(), v["size"].as_u64()) {
@@ -689,7 +727,7 @@ impl UploadBatch {
                     Some(off) if off < *sent => Next::Go(Step::Piece(up.clone(), off)),
                     // The bytes there differ from this file: start this file again.
                     Some(_) => Next::Restart,
-                    None => Next::Error(said(409, &b)),
+                    None => Next::Refused(said(409, &b)),
                 }
             }
             // The server's upload is gone (cleared after 24 h): a fresh one from 0.
@@ -697,7 +735,7 @@ impl UploadBatch {
                 u.upload = None;
                 Next::Go(Step::Start)
             }
-            (_, Ok((413, _))) => Next::Fail("over 20 GB".into()),
+            (_, Ok((413, b))) => Next::Fail(json(&b)["error"].as_str().unwrap_or(TOO_LARGE).to_string()),
             (Step::Drop(_), Ok((200 | 404, _))) => {
                 u.upload = None;
                 Next::Go(Step::Start)
@@ -708,11 +746,18 @@ impl UploadBatch {
             (Step::Whole | Step::Start, Ok((404, b))) => Next::Fail(said(404, &b)),
             // No room there: waiting doesn't make any (a big file used to wait to resume).
             (_, Ok((507, b))) => Next::Fail(said(507, &b)),
+            // 423: another tab sends it; 425 and 429: not now.
+            (_, Ok((c @ 400..=499, b))) if !matches!(c, 423 | 425 | 429) => Next::Refused(said(c, &b)),
             (_, Ok((c, b))) => Next::Error(said(c, &b)),
+            (_, Err(e)) if pause::cut_off(&e) => Next::Fail(e),
             (_, Err(e)) => Next::Error(e),
         };
         match next {
             Next::Finished(dup) => {
+                if u.step != Step::Whole {
+                    self.through.push(u.server_key.clone());
+                    self.through.extend(u.upload.clone());
+                }
                 u.status = if dup { Status::Skipped } else { Status::Done };
                 u.sent = u.size;
                 u.bytes = None;
@@ -730,7 +775,7 @@ impl UploadBatch {
                 };
                 if off > u.sent {
                     // It got further: the tries count again from here.
-                    u.tries = 0;
+                    (u.tries, u.breaks, u.refusals) = (0, 0, 0);
                     u.error = None;
                 }
                 u.sent = off;
@@ -769,31 +814,15 @@ impl UploadBatch {
                     u.status = Status::Failed(e);
                 }
             }
-            Next::Fail(e) => u.status = Status::Failed(e),
-        }
-    }
-
-    /// The server's unfinished uploads (after a reload): each waits to resume, unless it is here.
-    fn listed_answer(&mut self, a: Answer) {
-        let Ok((200, b)) = a else { return };
-        let Ok(v) = serde_json::from_slice::<Json>(&b) else { return };
-        for x in v["uploads"].as_array().into_iter().flatten() {
-            let (Some(up), Some(size)) = (x["upload"].as_str(), x["size"].as_u64()) else { continue };
-            let server_key = x["key"].as_str().unwrap_or("").to_string();
-            if self.items.iter().any(|u| u.upload.as_deref() == Some(up) || (!server_key.is_empty() && u.server_key == server_key)) {
-                continue;
+            Next::Refused(e) => {
+                if matches!(u.step, Step::Piece(..) | Step::Check(..)) {
+                    u.step = Step::Start;
+                }
+                u.refusals += 1;
+                u.status = if u.refusals < TRIES { Status::Waiting } else { Status::Failed(e) };
+                u.retry_at = now + 2.0 * f64::from(u.refusals);
             }
-            let id = self.next_id;
-            self.next_id += 1;
-            self.items.push(Item {
-                sent: x["offset"].as_u64().unwrap_or(0).min(size),
-                status: Status::WaitingToResume,
-                key: base_key(&server_key).to_string(),
-                server_key,
-                upload: Some(up.to_string()),
-                step: Step::Start,
-                ..Item::new(id, x["folder"].as_str().unwrap_or(""), x["name"].as_str().unwrap_or("").to_string(), size)
-            });
+            Next::Fail(e) => u.status = Status::Failed(e),
         }
     }
 
@@ -823,7 +852,7 @@ impl UploadBatch {
             if u.status == Status::WaitingToResume {
                 if u.bytes.is_some() {
                     u.status = Status::Waiting;
-                    (u.tries, u.retry_at) = (0, 0.0);
+                    u.fresh();
                 } else {
                     self.want_pick = true;
                 }
@@ -840,23 +869,25 @@ impl UploadBatch {
     pub fn retry(&mut self, id: usize) {
         if let Some(u) = self.items.iter_mut().find(|u| u.id == id && matches!(u.status, Status::Failed(_))) {
             u.status = Status::Waiting;
-            u.tries = 0;
-            u.retry_at = 0.0;
-            u.restarts = 0;
+            u.fresh();
         }
     }
 
     /// Drops the files `gone` picks; their parts on the server are deleted.
     fn drop_where(&mut self, gone: impl Fn(&Item) -> bool) {
-        let mut drops = Vec::new();
+        let (mut drops, mut unnamed) = (Vec::new(), Vec::new());
         self.items.retain(|u| {
             let go = gone(u);
             if go && let Some(up) = &u.upload {
                 drops.push(PartDrop { up: up.clone(), at: 0.0, tries: 0 });
+            } else if go && u.bytes.is_some() && u.step != Step::Whole {
+                unnamed.push(u.server_key.clone());
             }
             !go
         });
+        self.through.extend(drops.iter().map(|d| d.up.clone()));
         self.drops.extend(drops);
+        self.cancelled.extend(unnamed);
     }
 
     /// True once after files were saved and nothing is left to send: the caller lists the folder
@@ -877,9 +908,19 @@ impl UploadBatch {
         }
         self.check = true;
         self.whole_only = !store.takes_pieces();
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.waits_for_sign_in() {
+                crate::account::wait_for_sign_in();
+            }
+            self.signed_in(crate::account::came_back());
+        }
         for s in self.next_to_send(now) {
             let (answer, id) = (answer.clone(), s.id);
             store.call(ctx, s.method, &s.url, s.body, Box::new(move |a| answer(id, a)));
+        }
+        if let Some(wait) = self.list_wait(now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
         if self.retry_pending(now) {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -911,7 +952,9 @@ impl UploadBatch {
                 format!("Uploaded {} of {}", commas(done), commas(total))
             };
             let reading = self.reading();
-            if reading > 0 {
+            if busy && self.paused() {
+                head.push_str(self.pause_words());
+            } else if reading > 0 {
                 head.push_str(&format!(" · {} still being read", commas(reading)));
             }
             if skipped > 0 {
@@ -1018,7 +1061,7 @@ impl UploadBatch {
             Status::Failed(e) => format!("failed: {e}"),
         };
         serde_json::json!({
-            "total": self.total(), "busy": self.busy(), "done": self.done(), "skipped": self.skipped(), "failed": self.failed(),
+            "total": self.total(), "busy": self.busy(), "paused": self.paused(), "done": self.done(), "skipped": self.skipped(), "failed": self.failed(),
             "bytes_done": self.bytes_done(), "bytes_total": self.bytes_total(),
             "left_out": self.refused.iter().map(|l| serde_json::json!({"name": l.name, "why": l.why})).collect::<Vec<_>>(),
             "files": self.items.iter().map(|u| serde_json::json!({"name": u.name, "state": name(&u.status), "tries": u.tries})).collect::<Vec<_>>(),

@@ -13,6 +13,7 @@
 
 use sha2::{Digest, Sha256};
 
+use super::pause::{BREAKS, Halt};
 use super::*;
 
 /// Bytes fingerprinted per call (one frame).
@@ -108,7 +109,8 @@ impl UploadBatch {
 
     /// Files are still being fingerprinted or asked about (the caller keeps drawing).
     pub(super) fn checking_pending(&self) -> bool {
-        self.items.iter().any(|u| u.status == Status::Checking && u.bytes.is_some())
+        let up = !self.paused();
+        self.items.iter().any(|u| u.status == Status::Checking && u.bytes.is_some() && (up || u.hash.is_none()))
     }
 
     /// The questions that may go out now: fingerprinted files not asked about yet, 1000 at a time
@@ -140,9 +142,23 @@ impl UploadBatch {
     }
 
     /// The answer to a question: which of those files I already have. True when `id` was one.
-    pub(super) fn asked_answer(&mut self, id: usize, a: &Answer) -> bool {
+    /// Without an answer (`halt`) it is asked again.
+    pub(super) fn asked_answer(&mut self, id: usize, a: &Answer, halt: Option<&Halt>) -> bool {
         let Some(i) = self.asking.iter().position(|(q, _)| *q == id) else { return false };
         let (_, files) = self.asking.remove(i);
+        if let Some(why) = halt {
+            let lost = matches!(why, Halt::NoAnswer(_));
+            for u in self.items.iter_mut().filter(|u| files.contains(&u.id) && u.status == Status::Checking) {
+                u.breaks += u32::from(lost);
+                // The question itself always breaks: it is sent unasked, as when Photos is off.
+                if u.breaks < BREAKS {
+                    u.asked = false;
+                } else {
+                    (u.status, u.breaks) = (Status::Waiting, 0);
+                }
+            }
+            return true;
+        }
         // (hash, size) -> (name, folder), only from a clean 200 with a list.
         let mut mine: Vec<(String, u64, String, String)> = Vec::new();
         if let Ok((200, body)) = a
