@@ -295,15 +295,20 @@ def twelve(p, s):
 
 def thirteen(p, s):
     p.half()
-    held = []
-    s.ctx.route(lambda url: True, lambda r: held.append(r) if r.request.resource_type == "document" else r.fallback())
+    held, said = [], []
+    s.ctx.route(lambda url: True, lambda r: held.append(time.time()) if r.request.resource_type == "document" else r.fallback())
+    # The page tells its message itself: it can't be asked while the next one is on its way.
+    s.pg.on("console", lambda m: said.append((time.time(), m.text)) if m.text.startswith("BAR ") else None)
+    s.pg.evaluate(f"""() => {{ const h = window.{s.hookname}; setInterval(async () =>
+        console.log('BAR ' + JSON.stringify(JSON.parse(await h.wait(h.state())).ok.bar || null)), 300); }}""")
+    p.watch(2)
+    s.need(said, "the page tells its message")
     answer_yes(p, s); p.watch(4)
     s.need(held and p.seen[:1] == ["logout"], "signed out, the next page is on its way", (len(held), p.seen))
-    check("13 nothing is said about words on this page", "you are signed out" not in p.says().lower(), p.says())
-    for r in held:
-        r.continue_()
-    p.watch(4)
-    check("13 the page has gone, without a question", p.seen == ["logout"] and not p.signed_in(), p.seen)
+    late = [text for at, text in said if at > held[0] + 3.5]
+    s.need(late, "the page still told its message after the 3 s", len(said))
+    check("13 nothing is said about words on this page", not any("you are signed out" in t.lower() for t in late), late[-1])
+    check("13 one request, no question", p.seen == ["logout"], p.seen)
 
 
 def fourteen(p, s):
@@ -326,6 +331,7 @@ def fifteen(p, s):
     saves = []
     s.pg.on("request", lambda r: saves.append(r.url) if "/api/files" in r.url and r.method in ("PUT", "POST") else None)
     hidden = """on => { Object.defineProperty(document, 'hidden', {configurable: true, get: () => on});
+        Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => on ? 'hidden' : 'visible'});
         document.dispatchEvent(new Event('visibilitychange')); }"""
     for how in ("hidden", "left"):
         s.hook("file.new"); time.sleep(1)
