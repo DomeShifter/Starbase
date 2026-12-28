@@ -203,12 +203,11 @@ fn a_job_cut_off_inside_a_chunk_neither_loses_nor_doubles() {
     // Cut off after the renames, before the job record: those items count as done once.
     let (dir2, store, ids) = library(300);
     let id = store.create_batch("ann", &ids, &Map::new()).unwrap();
-    let mut rec = job(&store, &id);
-    let paths: Vec<String> = ids[..BIN_CHUNK].iter().map(|i| store.load_index()[i].clone()).collect();
-    let mut index = store.load_index();
-    assert!(store.to_bin_many(&paths, &mut index).iter().all(Result::is_ok));
-    rec["chunk"] = json!(true);
-    store.save_batch(&id, &rec).unwrap();
+    STOP_AFTER_RENAMES.set(true);
+    store.batch_step(&id).unwrap();
+    STOP_AFTER_RENAMES.set(false);
+    assert_eq!(job(&store, &id)["chunk"], json!(true));
+    assert_eq!(one_place_each(&store, &ids), (BIN_CHUNK, 300 - BIN_CHUNK), "control: renamed");
     {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         store.recover_batches();

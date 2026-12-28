@@ -287,10 +287,16 @@ async fn what_a_cut_off_part_had_done_counts_as_done() {
     let ids = w.files("ann/Team", 6);
     w.share("ann/Team", json!({"bob": "edit"})).await;
     let job = w.bin_job("bob", &ids);
-    for id in &ids[..2] {
-        assert_eq!(w.call("DELETE", &format!("/api/files/{id}"), &w.bob).await.status, 200);
+    // As a stop between two renames leaves it: two of the six are in the Bin, the ids not written yet.
+    let index = w.store().load_index();
+    job_test::STOP_AFTER_RENAMES.set(true);
+    assert!(!w.part(&job));
+    job_test::STOP_AFTER_RENAMES.set(false);
+    for n in 2..6 {
+        let name = format!("f{n:04}.txt");
+        std::fs::rename(w.store().full(&format!("ann/.bin/{name}")), w.store().full(&format!("ann/Team/{name}"))).unwrap();
     }
-    w.edit_job(&job, |r| r["chunk"] = json!(true));
+    job_test::write_index(w.store(), &index);
     w.share("ann/Team", json!({"bob": "remove"})).await;
     {
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());

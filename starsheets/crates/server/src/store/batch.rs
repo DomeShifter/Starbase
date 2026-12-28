@@ -120,6 +120,12 @@ thread_local! {
     pub(crate) static STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
+// Tests: a Bin chunk stops dead after its renames, before the job's own record.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static STOP_AFTER_RENAMES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 // Tests (card 514): run by a chunk of this thread once its moves are planned, before the first.
 #[cfg(test)]
 thread_local! {
@@ -353,7 +359,7 @@ impl Store {
         }
         let out = self.to_bin_many_by(&paths, &mut index, who_);
         #[cfg(test)]
-        if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
+        if CRASH_AFTER_RECORD.with(std::cell::Cell::get) || STOP_AFTER_RENAMES.get() {
             return Ok(false);
         }
         for ((fid, path), r) in which.into_iter().zip(&paths).zip(out) {

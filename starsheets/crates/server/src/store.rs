@@ -963,12 +963,16 @@ thread_local! {
 /// Card 275 Photos tests: Moves as transfer jobs (as across disks), paused and waited on.
 #[cfg(test)]
 pub(crate) mod job_test {
+    pub(crate) use super::batch::STOP_AFTER_RENAMES;
     pub(crate) use super::batch::copies::tests::planted;
     pub(crate) use super::batch::restore::{BackItem, STOP_BACK_AT};
     pub(crate) use super::batch::tests::{job_state, slim_job};
     pub(crate) use super::transfer::tests::{
         Knobs, MOVE_KILL_POINTS, move_as_job, move_killed_at, next_job, pause_every, pause_next, progress, resume_job, wait_job, wait_job_copying,
     };
+    pub(crate) fn write_index(store: &super::Store, index: &super::Index) {
+        store.save_index(index).unwrap();
+    }
 }
 
 /// Runs `f` and stops it (a panic, as if the server stopped) at its `step`-th [`crash_point`];
