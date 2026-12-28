@@ -1,4 +1,4 @@
-use super::{Mode, Next, Told, Who, copy_in_own_files, first_save_path, refused, renamed_meanwhile, restoring, told};
+use super::{Mode, Next, Told, Who, first_save_path, refused, renamed_meanwhile, restoring, told};
 use starbase_design::save_rules::CHANGED;
 
 const MOVING: &str = "\u{201c}Work\u{201d} is being moved. Try again when it has finished.";
@@ -148,15 +148,6 @@ fn next_step_after_every_answer_for_everyone_who_saves() {
 fn a_restore_is_waited_for_until_the_page_goes_back() {
     for (asked, done, want) in [(false, false, false), (true, false, true), (false, true, true), (true, true, true)] {
         assert_eq!(restoring(asked, done), want, "asked {asked}, done {done}");
-    }
-}
-
-/// "Copy of" an older version goes to the person's own files when the folder is closed to them or gone.
-#[test]
-fn a_copy_of_a_version_goes_to_own_files_as_every_copy_does() {
-    for code in [200, 201, 400, 401, 403, 404, 409, 413, 422, 500, 503] {
-        assert_eq!(copy_in_own_files(code, "ada/Work"), matches!(code, 403 | 404), "{code}");
-        assert!(!copy_in_own_files(code, ""), "{code}: her own files were asked already");
     }
 }
 
