@@ -518,7 +518,9 @@ async fn what_i_put_in_an_album_stays_when_my_own_photos_show_other_folders() {
             mounts::set_photos_mode(&w.app.store, &user(who), mounts::PhotosMode::Only).unwrap();
         }
         for person in ["bob", "cy", "dan", "eve"] {
-            assert_eq!(w.seen(person, &al).await, "own* work*", "{person}, after {who:?} chose");
+            // The album's owner has neither in their own account, so isn't told where they were taken.
+            let want = if person == "cy" { "own work" } else { "own* work*" };
+            assert_eq!(w.seen(person, &al).await, want, "{person}, after {who:?} chose");
             assert!(w.note(person, &al).await.is_null(), "{person}, after {who:?} chose");
         }
         assert!(w.note("cy", &id).await.is_null(), "after {who:?} chose");

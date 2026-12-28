@@ -889,19 +889,26 @@ fn kittest_photos_undo_of_remove_from_album_asks_for_what_the_server_took_out() 
     });
 }
 
-/// Adding to somebody else's album: Undo and "Open album" go to that album.
+/// Adds p2 to the album bob shares.
+fn add_to_bobs(t: &mut T) {
+    let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+    let album = super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), owner: "bob".into(), ..Default::default() };
+    t.d.home_mut().photos.add_to(&ctx, &store, &album, vec!["p2".into()]);
+}
+
+/// Undo after adding to somebody else's album goes to that album.
 #[test]
-fn kittest_photos_adding_to_anothers_album_undoes_and_opens_that_album() {
-    let add = |t: &mut T| {
-        let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
-        let album = super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), owner: "bob".into(), ..Default::default() };
-        t.d.home_mut().photos.add_to(&ctx, &store, &album, vec!["p2".into()]);
-    };
+fn kittest_photos_undo_of_adding_to_anothers_album_goes_to_that_album() {
     let answer = json!({"id": "a1", "name": "Trip", "added": 1, "ids": ["p2"], "note": null});
-    early("api/photos/albums/*", answer.clone(), add, 1, |r| r.path() == "api/photos/albums/bob/a1/remove");
+    early("api/photos/albums/*", answer, add_to_bobs, 1, |r| r.path() == "api/photos/albums/bob/a1/remove");
+}
+
+/// And so does "Open album" in the note.
+#[test]
+fn kittest_photos_open_album_after_adding_to_anothers_album_opens_that_album() {
     let mut t = grid(Tab::Favourites);
-    t.d.server.on(Method::Post, "api/photos/albums/*", answer);
-    add(&mut t);
+    t.d.server.on(Method::Post, "api/photos/albums/*", json!({"id": "a1", "name": "Trip", "added": 1, "ids": ["p2"], "note": null}));
+    add_to_bobs(&mut t);
     t.d.frames(4);
     let album = t.d.home().photos.pick.note.clone().and_then(|n| n.album).expect("a note with its album");
     assert_eq!((album.key().as_str(), album.name.as_str()), ("bob/a1", "Trip"));
