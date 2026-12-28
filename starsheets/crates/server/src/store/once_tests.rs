@@ -173,7 +173,7 @@ fn an_answer_whose_file_or_folder_is_gone_is_not_given_again() {
     let first = file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one");
     let id = first.1["id"].as_str().unwrap();
     // Moved it is still there.
-    let moved = ask(&s, "POST", &["files", id, "move"], &[("to", "ann/Other"), ("who", "ann")], b"");
+    let moved = ask(&s, "POST", &["files", id, "move"], &[("folder", "ann/Other"), ("who", "ann")], b"");
     assert_eq!((moved.0, names(&s, "ann/Other")), (200, vec!["a.txt".to_string()]), "{moved:?}");
     assert_eq!(file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one"), first);
     assert!(names(&s, "ann/Up").is_empty());
