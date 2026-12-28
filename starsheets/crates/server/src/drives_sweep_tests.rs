@@ -374,7 +374,9 @@ fn every_body_id_read_is_counted() {
         // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
         // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
         ("notes.rs", 7),
-        ("photos/albums.rs", 10),
+        // 9 (was 10): taking pictures out of an album is one function for both routes, in shared_albums.rs.
+        // It and its Undo only touch ids the album holds, or held by its own record of what was taken out.
+        ("photos/albums.rs", 9),
         ("photos/dups_keep.rs", 6),
         ("photos/export.rs", 2),
         // (was 5; see S8 below) card 319 S1b writes the stamp-checked subset back into `others`; it only narrows the
@@ -411,7 +413,8 @@ fn every_body_id_read_is_counted() {
         // the reader's own stored notice key (never a request body). It returns a name only when the reader
         // is a listed member of that album (the same member list role_in uses), else None; an unreadable
         // file is None too. It reads no picture bytes and gives out no picture id.
-        ("photos/shared_albums.rs", 8),
+        // 9: the removal both album routes share (see photos/albums.rs above) writes the album's `files`.
+        ("photos/shared_albums.rs", 9),
         // 5: the link store's own "file" field, never a request body: lookup by file, the card 303 S6
         // lists, and `live_path` (card 355 S3a folded the two copies in serve_for/the unlock check into
         // it, 6 -> 5). It only finds the path after the token lookup; no byte is read before the expiry,
@@ -425,6 +428,10 @@ fn every_body_id_read_is_counted() {
         // name is hidden from the job's result; nothing is opened or allowed by it.
         ("store/batch.rs", 3),
         ("store/batch_move.rs", 3),
+        // 1: card 701, the `["id"]` of an answer the SERVER kept for this same person and request, never a
+        // request body. It only decides whether that answer is still true (the file is there); if not, the
+        // request runs as a new one, with all its checks. Nothing is opened or given out by the id.
+        ("store/once.rs", 1),
         ("store/transfer.rs", 2),
     ];
     let pinned: Vec<(String, usize)> = pinned.iter().map(|(f, n)| (f.to_string(), *n)).collect();
@@ -559,8 +566,10 @@ fn raw_path_of_only_where_allowed() {
     // the room's look for its own file (live_away.rs).
     // publiclink.rs 1 (card 355 S3a, was 2): `live_path` alone, with the id saved in the link entry the
     // token found; nothing in the request names it (publicview_a_token_reaches_only_its_own_file).
+    // store/once.rs 1 (card 701): is the file of the server's own kept answer still there, yes or no; the id is
+    // not from the request, and the place found goes nowhere.
     let allowed: Vec<(String, usize)> =
-        [("imports.rs", 1), ("live.rs", 7), ("live_away.rs", 1), ("preview.rs", 1), ("publiclink.rs", 1), ("sharing.rs", 1)]
+        [("imports.rs", 1), ("live.rs", 7), ("live_away.rs", 1), ("preview.rs", 1), ("publiclink.rs", 1), ("sharing.rs", 1), ("store/once.rs", 1)]
             .iter()
             .map(|(f, n)| (f.to_string(), *n))
             .collect();

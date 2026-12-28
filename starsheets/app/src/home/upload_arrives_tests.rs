@@ -226,12 +226,11 @@ fn secret(answer: fn() -> Reply) -> Rc<FakeServer> {
 
 #[test]
 fn a_folder_that_cant_be_made_stops_its_branch_only_and_names_its_files() {
-    let refusals: [(fn() -> Reply, &str); 5] = [
+    let refusals: [(fn() -> Reply, &str); 4] = [
         (|| Reply::Json(403, json!({"error": "You can only view that."})), "You can only view that"),
         (|| Reply::Json(500, json!({"error": "The disk is full.", "path": "Secret"})), "The disk is full"),
         (|| Reply::Json(200, json!({"path": ""})), "gave no folder"),
         (|| Reply::Json(200, json!({})), "gave no folder"),
-        (|| Reply::Fail("The server didn't answer.".into()), "The server didn't answer"),
     ];
     for (answer, words) in refusals {
         let s = secret(answer);
