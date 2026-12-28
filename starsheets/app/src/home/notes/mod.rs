@@ -19,6 +19,10 @@ mod app;
 mod clicks_tests;
 #[cfg(test)]
 mod leave_tests;
+#[cfg(any(target_arch = "wasm32", test))]
+mod merge;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod share_role_tests;
 #[cfg(any(target_arch = "wasm32", test))]

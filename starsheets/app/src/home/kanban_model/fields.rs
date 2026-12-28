@@ -287,9 +287,23 @@ pub(super) fn merge_extra(base: &Card, mine: &Card, theirs: &Card, fields: &[Val
     out
 }
 
-/// Checklist items lined up by their text: a tick and a rename of another item both stay. When both
-/// rewrote the same items: theirs, and any of mine they don't have.
-pub(super) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, String)], theirs: &[(bool, String)]) -> (Vec<(bool, String)>, bool) {
+/// Checklist items lined up by their text: a tick and a rename of another item both stay, and so do a tick and a move
+/// of the same one. When both rewrote the same items: theirs, and any of mine they don't have.
+pub(in crate::home) fn merge_checklist(
+    base: &[(bool, String)],
+    mine: &[(bool, String)],
+    theirs: &[(bool, String)],
+) -> (Vec<(bool, String)>, bool) {
+    let only = |items: &[(bool, String)], text: &str| {
+        let mut same = items.iter().filter(|x| x.1 == text);
+        same.next().filter(|_| same.next().is_none()).map(|x| x.0)
+    };
+    // One item on all sides: its tick, as whoever changed it left it.
+    let tick = |text: &str| match (only(base, text), only(mine, text), only(theirs, text)) {
+        (Some(b), Some(m), Some(t)) => Some(if m == b { t } else { m }),
+        _ => None,
+    };
+    let at = |items: &[(bool, String)], text: &str| items.iter().position(|x| x.1 == text);
     let merged = merge_seq(
         base,
         mine,
@@ -299,10 +313,25 @@ pub(super) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, String)], 
         &mut |b, m, t| (if m.0 == b.0 { t.0 } else { m.0 }, m.1.clone()),
         &mut |t, m, out| {
             out.extend_from_slice(t);
-            out.extend(m.iter().filter(|item| !t.contains(item)).cloned());
+            out.extend(m.iter().filter(|item| t.iter().all(|x| x.1 != item.1)).cloned());
         },
     );
-    (merged.items, merged.clashes > 0)
+    let mut items: Vec<(bool, String)> = Vec::with_capacity(merged.items.len());
+    for (on, text) in merged.items {
+        let Some(ticked) = tick(&text) else {
+            items.push((on, text));
+            continue;
+        };
+        // One moved it while the other changed something there: it came out twice, and stays where it was moved to.
+        if let Some(first) = at(&items, &text) {
+            if at(mine, &text).max(at(theirs, &text)) <= at(base, &text) {
+                continue;
+            }
+            items.remove(first);
+        }
+        items.push((ticked, text));
+    }
+    (items, merged.clashes > 0)
 }
 
 /// What an Undo leaves as it is because somebody else changed it too, by the names people see.
@@ -364,4 +393,61 @@ pub(in crate::home) fn take_back(after: &Card, before: &Card, now: &Card, fields
         out.extra.insert(VALUES.into(), Value::Object(kept));
     }
     out
+}
+
+#[cfg(test)]
+mod checklist_tests {
+    use super::merge_checklist;
+
+    fn rows(s: &str) -> Vec<(bool, String)> {
+        s.split_whitespace().map(|w| (w.starts_with('+'), w.trim_start_matches('+').to_string())).collect()
+    }
+
+    #[test]
+    fn kanban_a_checklist_item_dragged_by_one_and_ticked_by_the_other_is_there_once() {
+        for (base, mine, theirs, want) in [
+            ("a b c", "c a b", "a b +c", "+c a b"),
+            ("a b c", "b c a", "+a b c", "b c +a"),
+            ("a b c", "a +b c", "b a c", "+b a c"),
+            ("a b c", "+a b c", "b c a", "b c +a"),
+            ("a b c", "c x a b", "a b +c y", "+c x a b y"),
+            // Moved by both.
+            ("a b c d", "c a b d", "a b d c", "a b d c"),
+            // Equal items are different items.
+            ("a a b", "a a b", "a a +b", "a a +b"),
+            ("a b", "+a b", "a +b", "+a +b"),
+        ] {
+            let (got, _) = merge_checklist(&rows(base), &rows(mine), &rows(theirs));
+            assert_eq!(got, rows(want), "{base} / {mine} / {theirs}");
+        }
+    }
+
+    #[test]
+    fn kanban_no_checklist_item_is_lost_or_doubled_by_moves_and_ticks() {
+        let mut seed = 7u64;
+        let mut die = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        for round in 0..20_000 {
+            let base = rows("a b c d e");
+            let (mut mine, mut theirs) = (base.clone(), base.clone());
+            for side in [&mut mine, &mut theirs] {
+                for _ in 0..=die(3) {
+                    let i = die(5);
+                    if die(2) == 0 {
+                        side[i].0 = true;
+                    } else {
+                        let item = side.remove(i);
+                        side.insert(die(5), item);
+                    }
+                }
+            }
+            let (mut got, _) = merge_checklist(&base, &mine, &theirs);
+            got.sort_by(|a, b| a.1.cmp(&b.1));
+            let ticked = |t: &str| mine.iter().chain(&theirs).any(|x| x.0 && x.1 == t);
+            let want: Vec<_> = base.iter().map(|x| (ticked(&x.1), x.1.clone())).collect();
+            assert_eq!(got, want, "round {round}: {mine:?} / {theirs:?}");
+        }
+    }
 }
