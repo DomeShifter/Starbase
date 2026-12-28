@@ -126,15 +126,15 @@ async fn an_attached_server_folder_is_said() {
         auth::save(&w.app.store, &all).unwrap();
     });
     let folder = w.app.store.full("ann/starbase-mounts");
-    std::fs::create_dir(&folder).unwrap();
+    std::fs::create_dir_all(folder.join("Work")).unwrap();
     let before = w.picture();
-    let words = "A server folder is still connected inside Ann Lee's folder. Take it out of the server's Docker settings, delete the \
-                 empty folder “starbase-mounts” in Ann Lee's folder on the server, then try again.";
+    let words = "A server folder is still connected inside Ann Lee's folder. Take it out of the server's Docker settings, then delete the \
+                 folder “starbase-mounts” in Ann Lee's folder on the server (only empty folders may be left in it) and try again.";
     assert_eq!(look(&w, "ann", &w.boss).await.json["why"], words);
     let r = w.call("DELETE", "/api/users?username=ann", &w.boss).await;
     assert_eq!((r.status, &r.json["error"]), (400, &json!(words)));
     assert!(before == w.picture(), "nothing changed");
-    std::fs::remove_dir(&folder).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
     ok(&w.call("DELETE", "/api/users?username=ann", &w.boss).await, "as it says");
 }
 
