@@ -78,8 +78,8 @@ def main(browser, theme):
         s.upload([top], target="Upload folder", opener="New")
         s.need(s.wait_for(lambda: saved[0] > 5, 30, 0.1), "some files are saved")
         s.ctx.set_offline(True)
-        check(s.wait_text("waiting for the connection, goes on by itself", 15), f"{tag} 1: the bar says that it waits", up())
-        time.sleep(20)
+        check(s.wait_for(lambda: up().get("waits_for") == "waiting for the connection, goes on by itself", 15), f"{tag} 1: the bar says that it waits", up())
+        s.pg.wait_for_timeout(20000)  # not time.sleep: held requests only go on while Playwright runs
         check(up().get("failed") == 0 and up().get("left_out") == [], f"{tag} 1: no file failed meanwhile", up())
         s.shot(f"701-{tag}-4-offline")
         s.ctx.set_offline(False)
@@ -131,7 +131,7 @@ def main(browser, theme):
         s.ctx.clear_cookies()
         top, want = folder_of("Out", 5)
         s.upload([top], target="Upload folder", opener="New")
-        check(s.wait_text("sign in to go on", 20), f"{tag} 4: the bar asks to sign in", up())
+        check(s.wait_for(lambda: up().get("waits_for") == "sign in to go on", 20), f"{tag} 4: the bar asks to sign in", up())
         s.shot(f"701-{tag}-6-signed-out")
         s.ctx.add_cookies(cookies)  # signed in again, in another tab
         s.wait_for(lambda: up().get("done") == 5, 60)
