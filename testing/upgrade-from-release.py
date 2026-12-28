@@ -67,6 +67,7 @@ import os
 import re
 import secrets
 import shlex
+import signal
 import struct
 import subprocess
 import sys
@@ -87,10 +88,12 @@ if not ROOT.startswith("/") or ".." in ROOT.split("/"):
 BIND = "127.0.0.1" if HOST == "127.0.0.1" else "0.0.0.0"  # a test server is open to the network only if HOST says so
 shq = shlex.quote
 FAILS = []
+CHECKS = [0]  # how many checks ran: a run with none must never say PASS
 NOTES = []  # what the guide must say / what was seen, for the closing summary
 
 
 def check(ok, what):
+    CHECKS[0] += 1
     print(("PASS " if ok else "FAIL ") + what, flush=True)
     if not ok:
         FAILS.append(what)
@@ -104,12 +107,12 @@ def info(what):
 # ---------------------------------------------------------------- what is EXPECTED to differ
 # (regex on the path of a recorded value, reason). Anything not matched is a FAULT.
 EXPECTED_UPDATE = [
-    (r"^drives/incomplete$", "new field in the drives list: says whether the list is complete"),
+    (r"^drives/incomplete$", "new field in the drives list: says the list is complete", lambda x, y: x == "<absent>" and y is False),
     (r"^listing\.folder_info/.*/modified$", "new: folders now carry a modified time in the listing (0.5.0 gave none)"),
 ]
 # After going back to the old image, a recording is compared with the one the new image left.
 EXPECTED_BACK = [
-    (r"^drives/incomplete$", "0.5.0 does not know the field: gone again, as before the update"),
+    (r"^drives/incomplete$", "0.5.0 does not know the field: gone again, as before the update", lambda x, y: x is False and y == "<absent>"),
     (r"^listing\.folder_info/.*/modified$", "0.5.0 gives no folder modified time: gone again, as before the update"),
 ]
 
@@ -141,14 +144,30 @@ class Box:
     """One test install: a folder pair and a container, run exactly as docs/install/docker.md says."""
 
     def __init__(self, scenario):
-        self.name = f"sb-upgrade-{scenario}-{secrets.token_hex(2)}"
+        self.made = False  # the clean-up removes a folder only if this run made it
+        self.name = f"sb-upgrade-{scenario}-{secrets.token_hex(8)}"
         self.dir = f"{ROOT.rstrip('/')}/{self.name}"
-        self.port = free_port()
-        self.base = f"http://{HOST}:{self.port}/"
-        d = shq(self.dir)
-        sh(f"mkdir -p {d}/data {d}/backups && chown 1000:1000 {d}/data {d}/backups")
+        self.scanned = 0
+        try:
+            r = shq(ROOT)
+            out = sh(f"mkdir -p {r}; if [ -L {r} ]; then echo LINK; fi; stat -c '%a' {r}", False).split()
+            if not out or out[0] == "LINK" or not re.fullmatch(r"[0-7]+", out[-1]):
+                sys.exit(f"refusing STARBASE_UPGRADE_ROOT {ROOT}: it is a symbolic link or cannot be inspected")
+            mode = int(out[-1], 8)
+            if mode & 0o002 and not mode & 0o1000:
+                sys.exit(f"refusing STARBASE_UPGRADE_ROOT {ROOT}: others can write there without the sticky bit (mode {out[-1]}); use a folder only you can write")
+            self.port = free_port()
+            self.base = f"http://{HOST}:{self.port}/"
+            d = shq(self.dir)
+            sh(f"mkdir {d}")  # no -p: fails if the name exists (also as a link)
+            self.made = True
+            sh(f"mkdir {d}/data {d}/backups && chown 1000:1000 {d}/data {d}/backups")
+        except BaseException:
+            self.drop()
+            raise
 
     def run(self, image):  # the guide's docker run (name, port and folders are the test's own)
+        self.scanned = 0  # a new container has a new log
         sh(f"docker run -d --name {self.name} --restart unless-stopped -p {BIND}:{self.port}:8080 "
            f"--memory 1536m --memory-swap 1536m -v {shq(self.dir + '/data')}:/data -v {shq(self.dir + '/backups')}:/backups {shq(image)}")
         return self.wait_up()
@@ -178,6 +197,8 @@ class Box:
 
     def drop(self):
         sh(f"docker rm -f {self.name} >/dev/null 2>&1", False)
+        if not self.made:
+            return
         if not os.path.basename(self.dir).startswith("sb-upgrade-"):
             print(f"not removing {self.dir}: not one of this test's folders")
             return
@@ -351,7 +372,8 @@ def seed(box, pw, ph_dir):
         a.call("POST", f"api/files/{facts['files']['notes \U0001F4DD.md']}/versions/{q(vs[0]['v'])}/name?name={q('First draft é')}")
 
     # --- sharing: a file (edit), a file (view), a folder, and from the others to the owner
-    a.ok("POST", f"api/files/{facts['files']['Q1 budget é.xlsx']}/sharing", {"people": {S: "edit"}})
+    if not os.environ.get("STARBASE_UPGRADE_SEE_NOSHARE"):  # a control: leaves one share out, to see the audit name it
+        a.ok("POST", f"api/files/{facts['files']['Q1 budget é.xlsx']}/sharing", {"people": {S: "edit"}})
     a.ok("POST", f"api/files/{facts['files']['Minutes ü.docx']}/sharing", {"people": {T: "view", S: "view"}})
     a.ok("POST", f"api/folders/sharing?path={q(O + '/Plans ' + chr(0x1F4C1))}", {"people": {T: "edit"}})
     sec.api.ok("POST", f"api/files/{facts['files']['second notes.md']}/sharing", {"people": {O: "view"}})
@@ -509,7 +531,7 @@ REFUSED_BY_DESIGN = [  # (method address, status, how often, why)
 ]
 
 
-def audit(people, S):
+def audit(people, S, facts):
     """After the FIRST recording: the recording itself must be sound, or 'unchanged' proves nothing.
     Every address answered 200 (except the refusals above) and nothing important is empty."""
     refused, bad = {}, []
@@ -536,7 +558,6 @@ def audit(people, S):
         "owner bin": bool(flat(own["bin"][1])),
         "drives": bool((own["drives"] or {}).get("drives")),
         "notes": bool((own["notes.list"] or {}).get("rows")),
-        "notes bin": bool(flat(own["notes.bin"][1])),
         "albums": bool(flat(own["albums"][1])),
         "11 photos with a thumbnail": len([k for k in keys if re.fullmatch(r"photo\[.*\]\.thumb", k)]) == 11,
         "the 1 Locked picture (12 in all)": any("[0]" in k for k in flat(own["locked"][1])),
@@ -548,6 +569,75 @@ def audit(people, S):
         need[f"{who}: settings"] = bool(st["settings"])
     for what, ok in need.items():
         check(ok, f"first recording is not empty: {what}")
+    audit_facts(people, S, facts)
+
+
+def holds(body, user, role):
+    """True if somewhere in body the person is given that role (as {user: role} or as a row with both)."""
+    if isinstance(body, dict):
+        if body.get(user) == role or (user in body.values() and role in body.values()):
+            return True
+        return any(holds(v, user, role) for v in body.values())
+    if isinstance(body, list):
+        if len(body) == 2 and body[0] == user and body[1] == role:
+            return True
+        return any(holds(v, user, role) for v in body)
+    return False
+
+
+def audit_facts(people, S, facts):
+    """The first recording must hold what the seed did, seen from both sides, or 'unchanged' proves nothing."""
+    O, Sc, T = (p.username for p in people)
+    own, sec, thr = S[O], S[Sc], S[T]
+    ROLE = {"edit": ("edit", "editor"), "view": ("view", "viewer")}
+
+    def row(st, name):
+        return next((st[k] for k in st if re.fullmatch(r"file\[.*/" + re.escape(name) + r"\]\.row", k)), None)
+
+    def sharing(st, name):
+        k = next((k for k in st if re.fullmatch(r"file\[.*/" + re.escape(name) + r"\]\.sharing", k)), None)
+        return st[k] if k else (None, None)
+    # file shares: (file, owner, person, role)
+    for name, who, person, role in [("Q1 budget é.xlsx", O, Sc, "edit"), ("Minutes ü.docx", O, T, "view"), ("Minutes ü.docx", O, Sc, "view"),
+                                    ("second notes.md", Sc, O, "view"), ("third data.csv", T, O, "edit"), ("Board é.kanban", O, Sc, "edit")]:
+        c, body = sharing(S[who], name)
+        check(c == 200 and holds(body, person, role), f"seed held: {name} is shared by {who} with {person} ({role}), owner's side" + ("" if c == 200 and holds(body, person, role) else f" (status {c}, saw {str(body)[:200]})"))
+        r = row(S[person], name)
+        check(bool(r) and r.get("role") in ROLE[role], f"seed held: {person} sees {name} as {role}, receiver's side" + ("" if r else " (not in the list)") + (f" (saw role {r.get('role')})" if r and r.get("role") not in ROLE[role] else ""))
+    plans = json.dumps([thr.get("listing.shared"), thr.get("listing.extra_folders"), thr.get("listing.folders")], ensure_ascii=False)
+    check("Plans \U0001F4C1" in plans, "seed held: the folder 'Plans' shared with " + T + " is in their list (the owner's side of a folder share is not recorded)")
+    # public links
+    want = {"link[0].meta": 200, "link[0].no_password": 200, "link[0].content": 200, "link[0].download": 200,
+            "link[1].meta": 401, "link[1].no_password": 401, "link[1].unlock_wrong": 401, "link[1].unlock": 200, "link[1].content": 404, "link[1].download": 200}
+    got = {k: (own.get(k)[0] if isinstance(own.get(k), (tuple, list)) else own.get(k)) for k in want}
+    check(got == want, "seed held: both public links answer as set (no password: opens; password: refuses, wrong password refused, right one opens)" + ("" if got == want else f": {got}"))
+    # the note share and the notes
+    nb = "Notizen é"
+    c, body = own.get(f"notebook[{nb}].share", (None, None))
+    check(c == 200 and holds(body, Sc, "edit"), f"seed held: notebook {nb} is shared with {Sc} (edit), owner's side" + ("" if c == 200 and holds(body, Sc, "edit") else f" (status {c}, saw {str(body)[:200]})"))
+    c, body = sec.get(f"notebook[{nb}].content", (None, None))
+    check(c == 200 and "One é" in json.dumps(body, ensure_ascii=False), f"seed held: {Sc} can open the shared notebook {nb}")
+    c, body = own.get(f"notebook[{nb}].content", (None, None))
+    st = {n.get("id"): n.get("state") for n in (body.get("notes") or [])} if isinstance(body, dict) else {}
+    check(c == 200 and st.get("n3") == "binned" and st.get("n1") != "binned" and st.get("n2") != "binned", "seed held: of the notes n1, n2, n3, only n3 is in the Bin" + f" (saw {st})" * (st.get("n3") != "binned"))
+    # the album and its members
+    ab = own["albums"][1]
+    trip = next((a_ for a_ in (ab.get("albums") or []) if a_.get("name") == "Trip é"), None) if isinstance(ab, dict) else None
+    ok = bool(trip) and trip.get("count") == 4 and len(trip.get("files") or []) == 4 and trip.get("people") == 1 and trip.get("shared") is True
+    check(ok, "seed held: album 'Trip é' has its 4 pictures and 1 member, owner's side" + ("" if ok else f" (saw {str(ab)[:300]})"))
+    sb = sec["albums"][1]
+    check(isinstance(sb, dict) and any(a_.get("name") == "Trip é" for a_ in (sb.get("shared") or [])), f"seed held: {Sc} sees the album 'Trip é' in the albums shared with them (the viewer role itself is not in the answer)")
+    # the board: its cards, and the one in its Bin
+    bid = facts["files"]["Board é.kanban"]
+    c, raw, _ = people[0].api.call("GET", f"api/files/{bid}")
+    try:
+        board = raw if isinstance(raw, dict) else json.loads(raw)
+    except Exception:
+        board = None
+    cols = [(c_.get("name"), [x.get("title") for x in c_.get("cards", [])]) for c_ in (board or {}).get("columns", [])]
+    text = json.dumps(board, ensure_ascii=False)
+    ok = c == 200 and cols == [("To do é", ["one"]), ("Done", ["three"])] and "two" in text
+    check(ok, "seed held: the board has 'one' and 'three' in their columns and 'two' only in its Bin" + ("" if ok else f" (status {c}, saw {text[:300]})"))
 
 
 def flat(v, path="", out=None):
@@ -579,7 +669,7 @@ def compare(who, before, after, expected, label):
     n = len(flat(before))
     print(f"-- {who}: {n} recorded values compared ({label}), {len(ds)} differ", flush=True)
     for p, x, y in ds:
-        why = next((r for rx, r in expected if re.search(rx, p)), None)
+        why = next((e[1] for e in expected if re.search(e[0], p) and (len(e) < 3 or e[2](x, y))), None)
         print(f"   {'expected' if why else 'FAULT   '} {p}: {str(x)[:90]} -> {str(y)[:90]}" + (f"   [{why}]" if why else ""), flush=True)
         if not why:
             faults.append((p, x, y))
@@ -701,15 +791,18 @@ def save_once(people, tag, box=None):
     check(bad == 0 and done, f"{tag}: {len(done)} files open and save once, earlier versions kept")
 
 
-def scan_log(text, tag):
+def scan_log(box, tag):
+    lines = box.log().splitlines()
+    new, box.scanned = lines[box.scanned:], len(lines)
+    text = "\n".join(new)
     bad = []
-    for line in text.splitlines():
+    for line in new:
         if LOG_BAD.search(line):
             why = next((r for rx, r in LOG_KNOWN if re.search(rx, line)), None)
             print(f"   log {'known' if why else 'FAULT'}: {line[:160]}" + (f"   [{why}]" if why else ""), flush=True)
             if not why:
                 bad.append(line)
-    check(not bad, f"{tag}: log has no unexplained error or warning ({len(text.splitlines())} lines)")
+    check(not bad, f"{tag}: log has no unexplained error or warning ({len(new)} new lines)")
     m = re.search(r"Starbase server ([^:]+):", text)
     info(f"{tag}: server says {m.group(0) if m else '(no version line)'}")
 
@@ -718,14 +811,15 @@ def scan_log(text, tag):
 def scenario(kind, old, new, back, ph_dir):
     print(f"\n===== scenario: {kind} ({old} -> {new}{', then back' if back else ''}) =====", flush=True)
     pw = {k: secrets.token_urlsafe(12) for k in ("owner", "second", "second2", "third", "link")}
-    box = Box(kind)
+    box = None
     try:
+        box = Box(kind)
         box.run(old)
-        scan_log(box.log(), "old start")
+        scan_log(box, "old start")
         people, facts = seed(box, pw, ph_dir)
         S0 = {p.username: record(p, facts, facts["links"]) for p in people}
         info(f"recorded with {old}: " + ", ".join(f"{u} {len(flat(s))} values" for u, s in S0.items()))
-        audit(people, S0)
+        audit(people, S0, facts)
         if kind == "kill":  # a save right before the power goes
             fid = facts["files"]["data é.csv"]
             people[0].api.ok("PUT", f"api/files/{fid}", b"last,words\n1,2\n", "text/csv", {"If-Match": "*"})
@@ -747,7 +841,7 @@ def scenario(kind, old, new, back, ph_dir):
             print(box.log()[-1500:])
             return
         info(f"server away {up - t0:.1f} s (stop {t1 - t0:.1f} s, start to answering {up - t1:.1f} s)")
-        scan_log(box.log(), "new start")
+        scan_log(box, "new start")
         # old sign-ins
         for p in people:
             c = p.api.call("GET", "api/files")[0]
@@ -771,6 +865,7 @@ def scenario(kind, old, new, back, ph_dir):
             c = Api(box.base).call("POST", "api/login", {"username": people[2].username, "password": people[2].password, "code": code})[0]
             check(c == 200, "a two-step backup code made before the update still signs in")
         save_once(people, "after update", box)
+        scan_log(box, "after update, end")
         S2 = {p.username: record(p, facts, facts["links"]) for p in people}
         if back:
             box.stop_clean()
@@ -783,13 +878,14 @@ def scenario(kind, old, new, back, ph_dir):
                 check(False, "going back: the old image starts on the folder")
                 return
             info(f"back: old image answering after {up - t0:.1f} s")
-            scan_log(box.log(), "back start")
+            scan_log(box, "back start")
             for p in people:
                 f, n = compare(p.username, S2[p.username], record(p, facts, facts["links"]), EXPECTED_BACK, "back")
                 NOTES.append(f"back {p.username}: {len(f)} differences of {n}")
             save_once(people, "after going back", box)
+            scan_log(box, "back, end")
     finally:
-        if not ARGS.keep:
+        if box and not ARGS.keep:
             box.drop()
 
 
@@ -803,17 +899,29 @@ def main():
     ap.add_argument("--kill-only", type=int, metavar="N", help="only the kill scenario, up to N times, stop at the first FAIL")
     ap.add_argument("--keep", action="store_true", help="leave containers and folders")
     ARGS = ap.parse_args()
+    if ARGS.kill_only is not None and ARGS.kill_only < 1:
+        ap.error("--kill-only needs a number of 1 or more")
+
+    def stop(signum, frame):  # SIGTERM and SIGHUP clean up like Ctrl+C
+        raise KeyboardInterrupt(f"signal {signum}")
+    for sg in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sg, stop)
     import tempfile
     with tempfile.TemporaryDirectory() as ph:
         fixtures.photos(ph, "dates")
         fixtures.docs(ph)
         fixtures.sheet(ph)
         kinds = ["control"] if ARGS.control else ["kill"] * ARGS.kill_only if ARGS.kill_only else ["clean", "kill"]
+        ran = 0
         for k in kinds:
+            ran += 1
             scenario(k, ARGS.old, ARGS.new, ARGS.back and k == "clean", ph)
             if ARGS.kill_only and FAILS:
                 break
     print("\nNOTES:\n  " + "\n  ".join(NOTES) if NOTES else "")
+    if not ran or not CHECKS[0]:
+        print("\nNOTHING WAS CHECKED: no scenario ran, so there is no result")
+        sys.exit(2)
     print(f"\n{len(FAILS)} FAIL" if FAILS else "\nall PASS")
     sys.exit(1 if FAILS else 0)
 
