@@ -64,3 +64,38 @@ fn healthcheck_and_the_bin_clean_up_start_with_the_server() {
     let ran = || std::fs::read_to_string(&log).is_ok_and(|t| t.contains("bin clean-up: first run"));
     assert!(within_a_minute(ran), "the first Bin clean-up runs at start-up");
 }
+
+/// Card 702: a server that an earlier version left half way through making the first account: its
+/// files are hidden in `.moving-…`. They come back at the next start, nothing is replaced, and what
+/// only looks like such a folder is left alone.
+#[test]
+fn files_hidden_by_an_earlier_version_come_back() {
+    for done in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let write = |rel: &str, text: &str| {
+            let full = data.join(rel);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        };
+        let user = r#"{"users":[{"username":"boss","name":"Boss","colour":"","owner":true,"hash":"x","created":1,"id":"0011223344556677"}]}"#;
+        write(".starsheets/users.json", user);
+        write(".moving-0a1b2c3d/Work/Plan.txt", "plan");
+        write(".moving-0a1b2c3d/Note.txt", "old");
+        write(".moving-ffffffff/Note.txt", "older");
+        write(".moving-house/List.txt", "mine");
+        if done {
+            write(".starsheets/layout.json", r#"{"layout":"spaces"}"#);
+            write("boss/Note.txt", "new");
+        }
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let _server = Server(program(root.path(), port).env("STARBASE_AUTH", "on").spawn().unwrap());
+        let read = |rel: &str| std::fs::read_to_string(data.join(rel)).unwrap_or_default();
+        assert!(within_a_minute(|| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()), "it starts");
+        assert_eq!(read("boss/Work/Plan.txt"), "plan");
+        let notes = [read("boss/Note.txt"), read("boss/Note (2).txt"), read("boss/Note (3).txt")];
+        assert_eq!(notes, if done { ["new", "old", "older"] } else { ["old", "older", ""] });
+        assert_eq!(read(".moving-house/List.txt"), "mine");
+        assert!(!data.join(".moving-0a1b2c3d").exists() && !data.join(".moving-ffffffff").exists());
+    }
+}

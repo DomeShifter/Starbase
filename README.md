@@ -97,7 +97,8 @@ them itself when it stops). Then pull the new image and start it with the same c
 **Whole suite**
 
 - **Several people, one server:** each person has their own account and files; the owner adds
-  people and can reset passwords. Sign in with Starbase's own accounts or single sign-on (OIDC).
+  people and can reset passwords. An owner who forgot their own makes a
+  [one-time code on the server](docs/install/docker.md#the-owner-cant-sign-in). Sign in with Starbase's own accounts or single sign-on (OIDC).
 - **Sharing:** Editor and Viewer roles, and Commenter in Docs and Slides, for people or for anyone with
   the link, in one Share window. A Sharing view lists everything you share right now, and a
   Shared with me page lists what others share with you.

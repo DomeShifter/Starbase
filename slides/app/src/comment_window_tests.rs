@@ -4,9 +4,10 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
+use starbase_design::half_written::half_written;
 use starbase_design::ui::message_bar;
 
-use crate::shell::{should_guard_unload, unsaved_here};
+use crate::shell::{asks_on_leaving, unsaved_here};
 use crate::shell_tests::{FakeDrive, State, harness_on_server};
 
 type Deck = Harness<'static, (State, FakeDrive)>;
@@ -470,7 +471,7 @@ fn a_viewer_gets_no_window() {
 fn the_browser_asks_before_a_text_is_lost() {
     let asks = |h: &Deck| {
         let s = &h.state().0;
-        should_guard_unload(unsaved_here(&s.app, &s.shell), false)
+        asks_on_leaving(unsaved_here(&s.app), false)
     };
     let mut h = harness_on_server(false);
     assert!(!asks(&h), "control: a presentation without changes");
@@ -485,7 +486,7 @@ fn the_browser_asks_before_a_text_is_lost() {
     assert!(!asks(&h), "cancelled");
     comment(&mut h);
     send(&mut h, [letters("whole"), tap(Key::Enter, Modifiers::COMMAND)]);
-    assert!(!h.state().0.shell.comment.unsent(), "sent");
+    assert!(half_written().is_none(), "sent");
 }
 
 #[test]
@@ -788,6 +789,104 @@ fn the_whole_window_is_in_view_with_its_messages() {
         let (top, bottom) = edges(&h);
         assert!(top >= 0.0 && bottom <= 600.0, "from {top} to {bottom}, refused: {refused}");
         assert!(bottom - top > 400.0, "control: the text has the room there is, {top} to {bottom}");
+    }
+}
+
+/// Card 583: a new field that takes bare text doesn't compile, its maker has to choose. It does not hold in Sheets yet.
+#[test]
+fn plain_text_is_no_choice() {
+    // Two answers for something that is `Kept`: then this doesn't compile.
+    trait Choice<A> {
+        const NONE: bool = true;
+    }
+    struct Kept;
+    impl<T> Choice<()> for T {}
+    impl<T: starbase_design::half_written::Kept> Choice<Kept> for T {}
+    const { assert!(<String as Choice<_>>::NONE) };
+}
+
+/// Card 583: written anew from its text, a comment that came back would count as saved.
+#[test]
+fn a_comment_that_lost_its_slide_is_still_asked_about() {
+    let mut h = typed("about it");
+    let id = slide_id(&h, 1);
+    send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+    run(&mut h, "slide.delete", json!({"ids": [id]}));
+    assert_eq!(half_written(), Some("a comment"));
+    comment(&mut h);
+    assert_eq!((text(&h).as_str(), half_written()), ("about it", Some("a comment")));
+    click(&mut h, "comment:cancel");
+    assert_eq!(half_written(), None);
+}
+
+fn signed_out(h: &Deck) -> bool {
+    h.ctx.data(|d| d.get_temp(egui::Id::unique("signed out"))).unwrap_or(false)
+}
+
+/// As after a save: what isn't saved has a question of its own.
+fn saved(h: &mut Deck) {
+    deckcraft_engine::cmd::file::mark_saved(&mut h.state_mut().0.app.session, None).unwrap();
+}
+
+fn sign_out(h: &mut Deck) {
+    let ctx = h.ctx.clone();
+    h.state_mut().0.shell.sign_out.chosen(&ctx);
+    steps(h, 3);
+}
+
+#[test]
+fn sign_out_asks_before_a_comment_is_lost() {
+    let asks = |h: &Deck| h.query_by_label("You are still writing a comment. Sign out and lose it?").is_some();
+    let mut h = typed("half");
+    saved(&mut h);
+    send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
+    for no in ["Cancel", "Escape"] {
+        sign_out(&mut h);
+        assert!(asks(&h) && !signed_out(&h), "{no}: nothing happens before the answer");
+        comment(&mut h);
+        assert!(!is_open(&h) && asks(&h), "{no}: no comment window under the question");
+        if no == "Escape" {
+            send(&mut h, [tap(Key::Escape, Modifiers::NONE)])
+        } else {
+            click(&mut h, "signout:Cancel")
+        }
+        assert!(!asks(&h) && !signed_out(&h), "{no}");
+        assert_eq!((state(&h)["kept"].as_u64(), half_written()), (Some(1), Some("a comment")), "{no}: the words stay");
+    }
+    sign_out(&mut h);
+    click(&mut h, "signout:Sign out");
+    assert_eq!((asks(&h), signed_out(&h)), (false, true));
+}
+
+#[test]
+fn sign_out_with_nothing_half_written_asks_nothing() {
+    let mut h = deck();
+    saved(&mut h);
+    sign_out(&mut h);
+    assert!(signed_out(&h) && h.query_by_label("Sign out?").is_none());
+}
+
+/// A change that isn't saved is asked about before the request too: afterwards it can't be saved any more.
+#[test]
+fn sign_out_asks_before_a_change_is_lost() {
+    let mut h = deck();
+    sign_out(&mut h);
+    assert!(!signed_out(&h) && h.query_by_label("Your last changes aren't saved yet. Sign out and lose them?").is_some());
+    click(&mut h, "signout:Sign out");
+    assert!(signed_out(&h));
+    assert!(!asks_on_leaving(true, false), "it was given up");
+    assert!(asks_on_leaving(true, false), "only once");
+}
+
+/// Words given up don't hide a change of the presentation that isn't saved.
+#[test]
+fn the_let_through_is_only_for_the_words() {
+    for (dirty, server) in [(true, false), (false, true), (false, false)] {
+        let mut h = typed("half");
+        saved(&mut h);
+        sign_out(&mut h);
+        click(&mut h, "signout:Sign out");
+        assert_eq!(asks_on_leaving(dirty, server), dirty || server, "changed {dirty}, on its way {server}");
     }
 }
 

@@ -9,6 +9,7 @@ use std::ops::Range;
 use egui::{Context, Event, Key, RichText, Ui};
 use serde_json::{Value, json};
 use starbase_design::current::{space, text};
+use starbase_design::half_written::WindowField;
 use starbase_design::link_address::clean_url;
 use starbase_design::ui::{self, FormButtons, FormEnd, FormOptions, Look, PickForm, SIDE_ROW_H, SideRow};
 use wordcraft_doc::{Document, Path, Pos, StoryRef};
@@ -499,13 +500,14 @@ impl Open {
             let name = ui.label(RichText::new("Text").size(text::NOTE).color(look.dim)).id;
             ui.add_space(space::XS);
             let hint = if self.range.is_empty() { "The words to show" } else { "" };
-            let field = ui::text_field(ui, look, "link_text", &mut self.typed_text, hint).labelled_by(name);
+            let field = ui::text_field(ui, look, "link_text", &mut WindowField(&mut self.typed_text), hint).labelled_by(name);
             target(ui.ctx(), "link:text", field.rect);
             ui.add_space(space::M);
         }
         let name = ui.label(RichText::new("Link").size(text::NOTE).color(look.dim)).id;
         ui.add_space(space::XS);
-        let field = ui::text_field(ui, look, "link_address", &mut self.typed, "Paste a link, or choose a place below").labelled_by(name);
+        let field =
+            ui::text_field(ui, look, "link_address", &mut WindowField(&mut self.typed), "Paste a link, or choose a place below").labelled_by(name);
         target(ui.ctx(), "link:address", field.rect);
         if opening {
             field.request_focus();

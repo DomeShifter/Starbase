@@ -1,6 +1,6 @@
 //! Starting and stopping the server: `serve` (reads the settings, finishes what a stop cut off,
 //! starts the background jobs, listens, and saves at a stop), the jobs that run on a clock, and
-//! the program's two small commands (`healthcheck`, `photos-decisions`).
+//! the program's small commands (`healthcheck`, `photos-decisions`, `way-in`).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -175,6 +175,55 @@ pub(crate) fn photos_decisions() -> ! {
     }
 }
 
+const HELP: &str = "usage: starsheets-server [command]
+
+without a command      starts the server
+way-in [username]      makes a one-time code for an owner who can't sign in (docs/install/docker.md)
+healthcheck            says by its exit code whether the server here answers
+photos-decisions       checks a copy of the photo index";
+
+/// A first word that is no command: the help, and nothing is started.
+pub(crate) fn help(word: &str) -> ! {
+    if matches!(word, "help" | "--help" | "-h") {
+        println!("{HELP}");
+        std::process::exit(0)
+    }
+    eprintln!("starsheets-server has no command {word:?}. Nothing was started.\n\n{HELP}");
+    std::process::exit(2)
+}
+
+/// Whether people sign in here (STARBASE_AUTH).
+fn sign_in_on() -> bool {
+    !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no")
+}
+
+/// The folder the files are in: `base`, or the one chosen inside it (`.starsheets-root`).
+fn root_in(base: &std::path::Path) -> PathBuf {
+    match chosen_root(base) {
+        Some(sub) if !sub.is_empty() => base.join(sub),
+        _ => base.to_path_buf(),
+    }
+}
+
+/// `starsheets-server way-in [username]` (way_in.rs), beside the running server: it only looks at
+/// the server's files and leaves the code's own file there.
+pub(crate) fn way_in() -> ! {
+    let names: Vec<String> = std::env::args().skip(2).collect();
+    if names.len() > 1 || names.iter().any(|n| n.starts_with('-')) {
+        eprintln!("usage: starsheets-server way-in [username]");
+        std::process::exit(2)
+    }
+    let store = Store { root: root_in(&PathBuf::from(env("STORE", "/data"))), keep: 0, spaces: sign_in_on() };
+    match crate::way_in::command(&store, names.first().map(String::as_str)) {
+        Ok(said) => println!("{said}"),
+        Err(why) => {
+            eprintln!("{why}");
+            std::process::exit(1)
+        }
+    }
+    std::process::exit(0)
+}
+
 #[tokio::main]
 pub(crate) async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
@@ -186,19 +235,16 @@ pub(crate) async fn serve() {
     if let Some(said) = storemove::recover(&base) {
         println!("{said}");
     }
-    let root = match chosen_root(&base) {
-        Some(sub) if !sub.is_empty() => base.join(sub),
-        _ => base.clone(),
-    };
+    let root = root_in(&base);
     let _ = std::fs::create_dir_all(&root);
-    let store = Store {
-        root,
-        keep: env("KEEP", "100").parse().unwrap_or(100),
-        spaces: !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no"),
-    };
+    let store = Store { root, keep: env("KEEP", "100").parse().unwrap_or(100), spaces: sign_in_on() };
     // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
     {
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Card 702: files hidden by an earlier version that stopped half way come back first.
+        for line in spaces::put_back(&store) {
+            println!("{line}");
+        }
         // Card 276: id-list lines a crash left in a journal go into the file before anything reads it.
         match store.fold_journals() {
             Ok(0) => {}
@@ -222,7 +268,7 @@ pub(crate) async fn serve() {
         }
     }
     let port: u16 = env("PORT", "8080").parse().unwrap_or(8080);
-    let auth = !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no");
+    let auth = sign_in_on();
     if let Some(why) = auth::given_setup_code().and_then(|c| auth::weak_setup_code(&c)) {
         eprintln!("{why}");
         std::process::exit(1);
@@ -282,11 +328,15 @@ pub(crate) async fn serve() {
         }
     } else {
         println!("Sign-in is on ({} accounts).", auth::users(&app.store).len());
-        match spaces::migrate(&app.store) {
+        let moved = {
+            let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            spaces::migrate(&app.store)
+        };
+        match moved {
             Ok(0) => {}
             Ok(n) => println!("Moved {n} files and folders into people's own folders (once, for accounts)."),
             Err(e) => {
-                eprintln!("Couldn't move files into people's own folders: {e}");
+                eprintln!("Starbase can't start: the files from before accounts can't go into people's own folders. {e}");
                 std::process::exit(1);
             }
         }
@@ -307,6 +357,16 @@ pub(crate) async fn serve() {
             println!("Photos: index and thumbnails in {}.", p.cache_dir().display());
         }
         println!("Photos: {} workers, {} MB each.", p.cfg.workers, p.cfg.child_memory / 1024 / 1024);
+    }
+    if auth {
+        // Card 702: said in the log only; a slow or silent disk holds up nothing.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let known = photos::service(&app.store).map(|p| p.cache_dir().to_path_buf());
+            for line in spaces::left_behind(&app.store, known.as_deref()) {
+                println!("{line}");
+            }
+        });
     }
     start_change_source(&app.store);
     tokio::spawn(backup_schedule(app.clone()));

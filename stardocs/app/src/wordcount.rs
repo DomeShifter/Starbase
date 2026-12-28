@@ -14,6 +14,7 @@
 use egui::text::{CCursorRange, CharIndex};
 use egui::{Event, Id, Key, Rect, Ui, pos2, vec2};
 use serde_json::{Value, json};
+use starbase_design::half_written::WindowField;
 use starbase_design::status_bar::{self as bar, BarLook};
 use starbase_design::ui::{Look, MenuChoice, dialog_footer, line_field_at, segmented, tick_box};
 use starbase_spell::Language;
@@ -346,7 +347,7 @@ impl WordCount {
         let rect = Rect::from_min_size(pos2(slot.left() + before, slot.center().y - PAGE_BOX.y / 2.0), PAGE_BOX);
         words(rect.right() + pad, &of);
         let house = Look::pick(crate::theme::is_dark());
-        let r = line_field_at(ui, house, rect, &mut Digits(&mut b.text), page_box_id(), bar::TEXT, "");
+        let r = line_field_at(ui, house, rect, &mut WindowField(&mut Digits(&mut b.text)), page_box_id(), bar::TEXT, "");
         ctx.accesskit_node_builder(r.id, |node| node.set_label("Page number"));
         crate::shell::target(&ctx, "details bar: page box", rect);
         (b.slot, b.pass) = (slot, ctx.cumulative_pass_nr());

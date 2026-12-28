@@ -2,7 +2,7 @@
 //! beside it and on Ctrl+Enter (which started the show); here it goes only when it is sent or cancelled.
 //!
 //! The place, slide and shape, is fixed when the window opens. What is closed with Esc or the cross is kept
-//! per slide, in memory only: the browser asks before the page is left (`unsent`).
+//! per slide, in memory only: as a [`half_written::Draft`], so leaving asks first.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,6 +13,7 @@ use deckcraft_engine::{DocState, Target};
 use deckcraft_ui_egui::SlideApp;
 use egui::{Context, Event, Key, Modifiers};
 use serde_json::{Value, json};
+use starbase_design::half_written;
 use starbase_design::ui::{self as house, Look, message_bar};
 
 use crate::shell::{Drive, Shell, target};
@@ -39,10 +40,10 @@ struct Place {
     shape: Option<ShapeId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Draft {
     place: Place,
-    text: String,
+    text: half_written::Draft,
     slide: Seen,
     object: Seen,
 }
@@ -66,7 +67,7 @@ impl Seen {
 }
 
 impl Draft {
-    fn new(place: Place, text: String) -> Self {
+    fn new(place: Place, text: half_written::Draft) -> Self {
         Self { place, text, slide: Seen::default(), object: Seen::default() }
     }
 
@@ -230,12 +231,6 @@ impl CommentWindow {
         self.wanted = true;
     }
 
-    /// There is text that was not sent: the browser asks before the page is left.
-    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
-    pub(crate) fn unsent(&self) -> bool {
-        !self.kept.is_empty() || self.open.as_ref().is_some_and(|o| !o.draft.text.trim().is_empty())
-    }
-
     /// Takes this window's keys out of a frame's raw input. `free`: no other window and no show is in the way.
     /// `now`: egui's clock. Returns what was typed after such a key: it belongs to the next frame.
     pub(crate) fn keys(&mut self, events: &mut Vec<Event>, free: bool, now: f64) -> Vec<Event> {
@@ -288,7 +283,7 @@ impl CommentWindow {
     fn keep(&mut self, app: &SlideApp, ctx: &Context, may: bool) {
         let Some(open) = self.close(ctx) else { return };
         let draft = open.draft;
-        if draft.text.trim().is_empty() {
+        if !draft.text.typed() {
             return;
         }
         let words = match find(app.session.active(), &draft) {
@@ -322,7 +317,7 @@ impl CommentWindow {
         } else if let Some(i) = self.kept.iter().position(lost) {
             (Draft::new(here, self.kept.remove(i).text), Back::Moved)
         } else {
-            (Draft::new(here, String::new()), Back::New)
+            (Draft::new(here, half_written::Draft::empty("a comment")), Back::New)
         };
         self.openings += 1;
         self.open = Some(Open { draft, back, error: None, number: self.openings, field: None, view: !may });
@@ -351,7 +346,7 @@ impl CommentWindow {
         };
         json!({
             "open": self.is_open(),
-            "text": self.open.as_ref().map(|o| o.draft.text.clone()),
+            "text": self.open.as_ref().map(|o| o.draft.text.text().to_string()),
             "slide": slide,
             "shape": self.open.as_ref().and_then(|o| o.draft.place.shape).map(|s| s.0),
             "object": object,
@@ -404,7 +399,7 @@ impl Shell {
         if pressed.on_slide {
             open.draft.place.shape = None;
         }
-        let ready = may && matches!(place, Found::Here { .. }) && !open.draft.text.trim().is_empty();
+        let ready = may && matches!(place, Found::Here { .. }) && open.draft.text.typed();
         if pressed.cancel {
             self.comment.close(ctx);
         } else if ready && (pressed.send || ask == Some(Ask::Send)) {
@@ -437,7 +432,7 @@ impl Shell {
     fn send_comment(&mut self, app: &mut SlideApp, ctx: &Context, drive: Option<&dyn Drive>, by_key: bool) {
         let Some(open) = self.comment.open.as_ref() else { return };
         let Place { slide, shape, .. } = open.draft.place;
-        let p = json!({"text": open.draft.text.trim(), "slide": slide.0, "id": shape.map(|s| s.0)});
+        let p = json!({"text": open.draft.text.text().trim(), "slide": slide.0, "id": shape.map(|s| s.0)});
         match self.command(app, drive, "comment.add", p) {
             Ok(_) => {
                 self.comment.close(ctx);
@@ -506,7 +501,7 @@ fn draw(ctx: &Context, look: &Look, open: &mut Open, place: &Found, may: bool) -
             target(ctx, "comment:on-slide", b.rect);
             pressed.on_slide = b.clicked();
         }
-        let ready = may && matches!(place, Found::Here { .. }) && !open.draft.text.trim().is_empty();
+        let ready = may && matches!(place, Found::Here { .. }) && open.draft.text.typed();
         let buttons = house::dialog_footer(ui, look, &["Cancel", "Comment"], ready);
         for (name, b) in ["comment:cancel", "comment:send"].into_iter().zip(&buttons) {
             target(ctx, name, b.rect);
