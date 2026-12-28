@@ -5,7 +5,7 @@ In SBK_BROWSER (chromium or firefox), each case with a new person and a notebook
  undone  no network: a new note, Delete, Undo, type more, Done. Network back, ONE "Try again": the server never had the
          note, so it answers the delete "gone"; the note must be on the server, with all its text.
  gone    n1 deleted, its Undo doesn't get through, typed in; meanwhile n1 is deleted for good. "Try again": the text
-         must still be on the page, and nothing is said to be saved.
+         must still be on the page and be saved as a note (card 700; before, it stayed unsaved).
  held    a delete doesn't get through, then a rename does: "Try again" must still be there after typing in another
          note, and both are sent.
 Since card 419 the page also tries again by itself: with the network back it may be faster than the click.
@@ -58,10 +58,12 @@ def run(case):
             s.click_text("notes:note-done")
             assert s.wait_for(lambda: not notes().get("noteDialog"), 10), "closed"
 
-        def delete(nid):
+        def delete(nid, after_save=False):
+            """`after_save`: the note's words are not saved yet, so its delete waits for them (card 419)."""
             open_note(nid)
             s.click_text("notes:note-delete")
-            assert s.wait_for(lambda: notes().get("opHeld"), 20), ("the delete is held", notes())
+            stuck = lambda n: f"bin:{nid}" in (n.get("itemOps") or []) and n.get("waiting") if after_save else n.get("opHeld")
+            assert s.wait_for(lambda: stuck(notes()), 20), ("the delete is held", notes())
 
         def network_back(what):
             """Whether "Try again" was there until then."""
@@ -95,7 +97,7 @@ def run(case):
                 s.click_text("notes:add")
                 assert s.wait_for(lambda: notes().get("waiting"), 20), "the save got no answer"
                 nid = next(n["id"] for n in notes()["notes"] if n["text"] == w)
-                delete(nid)
+                delete(nid, after_save=True)
                 s.click_text("message:undo")
                 card(nid)
                 type_more(nid, " more")
@@ -137,16 +139,13 @@ def run(case):
             want = {**start, nid: ("active", w + " more")}
             rec("the note is on the server with all its text", s.wait_for(lambda: stored() == want, 25), (stored(), notes().get("error")))
         elif case == "gone":
-            s.wait_for(lambda: not notes().get("itemOps"), 25)
-            time.sleep(3)
-            n = notes()
-            rec("the text is on the page", ["start one " + w] == [x["text"] for x in n["notes"] if x["id"] == "n1"], n)
-            rec("not said to be saved: an error shows, unsaved", bool(n.get("error")) and n.get("dirty"), n)
+            there = lambda all: ["start one " + w] == [x for x in all if w in x]
+            rec("the text is on the page", s.wait_for(lambda: not notes().get("itemOps") and there([x["text"] for x in notes()["notes"]]), 25), notes())
+            rec("and on the server, once", s.wait_for(lambda: there([x[1] for x in stored().values()]), 25), (stored(), notes()))
         else:
             want = {"n1": ("binned", "start one"), "n2": ("active", "start two " + w)}
             rec("the delete and the text are on the server", s.wait_for(lambda: stored() == want, 25), (stored(), notes()))
-        if case != "gone":
-            rec("nothing waits any more", s.wait_for(lambda: "notes:retry" not in targets() and not notes().get("dirty"), 15), notes())
+        rec("nothing waits any more", s.wait_for(lambda: "notes:retry" not in targets() and not notes().get("dirty"), 15), notes())
         s.shot(f"{BR}-{case}-after")
 
 

@@ -16,8 +16,8 @@ In SBK_BROWSER (chromium or firefox), each case with a new person of its own:
            it back on the server too. Then the connection goes: a word added now waits in this browser, and
            goes up by itself when the connection is back.
  lostdocs  the same in Docs.
- notebook  two people with one notebook open: B saves, then A presses Done. B's text stays on the server, A is told, and
-           what A typed is still on the page.
+ notebook  two people with one notebook open: B saves, then A presses Done. both texts are on the server and on
+           A's page, one of them in a copy beside the note (card 700).
 Args: [CASES comma].  Run by starbase-browser-kit."""
 import json, os, re, secrets, subprocess, sys, time
 from pathlib import Path
@@ -307,9 +307,10 @@ def notebook(s, rec, js, other, w):
         book["notes"][0]["text"] = "written by the other person"
         js(c2.request.put(url, data=json.dumps(book), headers=tag(r)))
     s.click_text("notes:note-done")
-    rec("the page says a newer version was saved elsewhere", s.wait_for(lambda: "newer version" in (notes().get("error") or ""), 20), notes())
-    rec("the other person's text is on the server", js(rq.get(url))["notes"][0]["text"] == "written by the other person", js(rq.get(url)))
-    rec("what was typed is still on the page", w in json.dumps(notes().get("notes")), notes())
+    # Card 700: both are kept, one of them in a copy beside the note.
+    kept = lambda all: any(n["text"] == "written by the other person" for n in all) and any(w in n["text"] for n in all)
+    rec("both texts are on the server", s.wait_for(lambda: kept(js(rq.get(url))["notes"]), 20), (js(rq.get(url)), notes()))
+    rec("both are on the page, without an error", s.wait_for(lambda: kept(notes().get("notes") or []) and not notes().get("error"), 20), notes())
     s.shot(f"{BR}-notebook")
     c2.close()
 

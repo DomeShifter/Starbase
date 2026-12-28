@@ -501,8 +501,8 @@ fn notes_kept_the_second_undo_still_knows_what_it_restored() {
     assert_eq!(n.book.as_ref().unwrap().get("a").map(|a| a.text.as_str()), Some(TYPED));
 }
 
-/// Card 576: the restore meets another refusal after typing and Done. 409, deleted again: the words stay on the page, and
-/// that they aren't saved is said. 500: held; one "Try again" sends all.
+/// Card 576: the restore meets another refusal after typing and Done. 409, deleted again: the words are a new note, which
+/// is saved. 500: held; one "Try again" sends all.
 #[test]
 fn notes_kept_a_restore_refused_after_typing() {
     let mut n = restore_held(false);
@@ -511,11 +511,9 @@ fn notes_kept_a_restore_refused_after_typing() {
     assert_eq!(try_again(&mut n), Some("restore"));
     op(&mut n, 409, deleted_again());
     assert!(n.book.as_ref().unwrap().notes.iter().any(|x| x.text == TYPED && x.state == State::Active));
-    let words = n.error.clone().unwrap();
-    assert_eq!(words, "Your changes to this note were not saved. Copy them somewhere safe, then reload the page.");
-    // Something else that worked takes the error away: nothing typed here is saved any more, so it is still said.
-    renamed(&mut n);
-    body(n).get_by_label(&words);
+    assert_eq!(n.said.as_deref(), Some("That note was deleted again somewhere else. What you typed is in a new note."));
+    assert!(n.problem().is_none());
+    sends_a_new_note(&mut n, 2);
     let mut n = restore_held(false);
     type_into(&mut n, "a");
     let mut n = press_done(n);
@@ -597,7 +595,6 @@ fn notes_kept_deleting_the_notebook_ends_what_was_held() {
         if !held {
             assert_eq!(try_again(&mut n), Some("restore"), "out, not answered");
         }
-        n.typed_lost = true;
         n.take_answers(vec![("f1".into(), Response::Reply("delete", 200, serde_json::json!({ "bin": "f1" })))]);
         assert!(n.book.is_none() && n.restored_as.is_empty());
         assert!(n.problem().is_none() && !n.unsent(), "{:?}", n.problem());
@@ -606,18 +603,20 @@ fn notes_kept_deleting_the_notebook_ends_what_was_held() {
     }
 }
 
-/// Card 576: what was typed can't be saved (409) and a rename took the error away: leaving asks, it doesn't wait for
-/// a save that never goes.
+/// Card 576: what was typed can't be saved and a rename took the error away: leaving asks, it doesn't wait for a save
+/// that never goes. After a restore that met a delete (409) the words are saved as a new note: leaving waits for that.
 #[test]
 fn notes_kept_leaving_asks_while_the_changes_cannot_be_saved() {
-    let mut n = restore_held(false);
-    type_into(&mut n, "a");
-    let mut n = press_done(n);
-    assert_eq!(try_again(&mut n), Some("restore"));
-    op(&mut n, 409, deleted_again());
-    renamed(&mut n);
-    assert!(!leave(&mut n, Leave::Drive));
-    assert!(n.confirm_close.is_some() && n.leave_after_save.is_none(), "asked at once");
+    for status in [409, 500] {
+        let mut n = restore_held(false);
+        type_into(&mut n, "a");
+        let mut n = press_done(n);
+        assert_eq!(try_again(&mut n), Some("restore"));
+        op(&mut n, status, deleted_again());
+        renamed(&mut n);
+        assert!(!leave(&mut n, Leave::Drive));
+        assert_eq!((n.confirm_close.is_some(), n.leave_after_save.is_some()), (status == 500, status == 409), "{status}");
+    }
 }
 
 /// Typed in the open note, then its own "Delete": the words go to the Bin with it, and Undo has them.
@@ -703,7 +702,8 @@ fn delete_in_an_open_note_that_is_gone_keeps_the_words() {
 /// A delete that waits for a refused save isn't called done; once the save goes through, it is.
 #[test]
 fn a_delete_that_waits_for_a_refused_save_says_so() {
-    let theirs = br#"{"format":1,"notes":[]}"#.to_vec();
+    // A notebook this page can't read can't be put together with its own.
+    let theirs = br#"{"format":2,"notes":[]}"#.to_vec();
     for refusal in [Response::Failed("The disk is full.".into()), Response::Newer(theirs, "v2".into())] {
         let mut n = typing();
         assert!(n.close_note(Closing::Delete));
