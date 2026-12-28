@@ -201,7 +201,7 @@ impl T {
         }
         if !self.d.home().copies.window_open() {
             let all: Vec<String> = crate::house::targets(&self.d.h.ctx).as_object().unwrap().iter().filter(|(k, _)| k.starts_with("cop") || k.contains("sel:") || k.contains("photos:copy")).map(|(k, v)| format!("{k} {v}")).collect();
-            eprintln!("panicked TMP at {at:?} {tr:#?} {all:?}");
+            eprintln!("panicked TMP at {at:?} {tr:?} {all:?}");
         }
         // <TMP
         let h = self.d.home();
@@ -469,7 +469,6 @@ fn any_order(round: u64) {
     for _ in 0..40 {
         let step = rnd(9);
         log.push(step);
-        eprintln!("panicked TMP round {round} {log:?}"); // TMP
         match step {
             0 if started < 5 && !t.d.home().copies.window_open() => {
                 t.w.borrow_mut().there = rnd(3) as usize;
