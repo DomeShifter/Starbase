@@ -1190,7 +1190,7 @@ impl Home {
         // its row, to-do 3 row 15).
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         house::form_style(&mut child);
-        let te = child.add_sized(rect.size(), house::field(text, house::BODY));
+        let te = child.add_sized(rect.size(), house::field(&mut starbase_design::half_written::WindowField(text), house::BODY));
         if *focus {
             te.request_focus();
             // The whole name is selected, so typing replaces it (as in Drive).

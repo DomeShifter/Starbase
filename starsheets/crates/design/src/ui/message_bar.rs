@@ -546,6 +546,9 @@ fn show_now(ctx: &egui::Context, look: &Look, inside: Option<Rect>) -> MessageBa
     {
         m.until = m.until.min(end);
     }
+    if out.closed {
+        crate::half_written::press_closed_a_message();
+    }
     if out.action_clicked || out.second_clicked || out.closed {
         m = None;
     }

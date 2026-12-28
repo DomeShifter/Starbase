@@ -108,10 +108,12 @@ fn crash_message_is_wired_into_every_app() {
         let guard = if app == "Sheets" { sheets_guard } else { web.as_str() };
         assert!(guard.contains("!starbase_design::crash::reloading()"), "{app}: Reload would ask 'Leave site?'");
     }
-    // Sheets' page has a guard of its own (changes on their way to the server).
-    let page = include_str!("../../../app/index.html");
-    let guards: Vec<&str> = page.lines().filter(|l| l.contains("addEventListener('beforeunload'")).collect();
-    assert_eq!(guards.len(), 1, "{guards:?}");
-    assert!(guards[0].contains("if (window.__ssUnsaved && !window.__sbReloading)"), "Reload would ask 'Leave site?': {}", guards[0]);
-    assert!(include_str!("crash.rs").contains("Reflect::set(&window, &\"__sbReloading\".into(), &true.into())"), "Reload does not tell the page");
+    // One question for each page: a second one would ask again after Sign out's yes, and after Reload.
+    for page in [
+        include_str!("../../../app/index.html"),
+        include_str!("../../../../stardocs/app/index.html"),
+        include_str!("../../../../slides/app/index.html"),
+    ] {
+        assert!(!page.contains("beforeunload"), "a page asks beside the app");
+    }
 }
