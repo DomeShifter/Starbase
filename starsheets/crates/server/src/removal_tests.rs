@@ -120,7 +120,7 @@ async fn only_an_owner_removes() {
     let w = world().await;
     let before = w.picture();
     let ask = removal::Ask { by: "bea", id: None, end_links: true };
-    let gone = |w: &W| crate::lockstat::as_request(|| spaces::remove(&w.app.store, "ann", &ask));
+    let gone = |w: &W| crate::lockstat::as_request(|| spaces::remove(&w.app.store, "ann", &ask)).map(|away| away.folder);
     assert_eq!(gone(&w), Err((403, removal::NOT_OWNER.to_string())));
     assert!(before == w.picture(), "nothing changed");
     make_owner(&w, "bea", true);

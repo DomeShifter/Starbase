@@ -32,8 +32,9 @@ pub(crate) const KINDS: &[Kind] = &[
     Kind { name: "desktop apps", left: devices_left, forget: devices::remove_all },
     Kind { name: "shares", left: |s, u| entries(s, "sharing.json", u, |all| sharing::names(s, all, u)), forget: sharing::forget_person },
     Kind { name: "comments", left: |s, u| entries(s, "commenting.json", u, |all| commenting::names(all, u)), forget: commenting::forget_person },
-    Kind { name: "albums", left: |s, u| Ok(at(s, &photolink::albums_file(s, u))), forget: photolink::forget_person },
-    Kind { name: "others' albums", left: others_albums, forget: |_, _| Ok(()) }, // photolink::forget_person, above
+    // These two go to the owner, before the shares here: `spaces::retire_to`.
+    Kind { name: "albums", left: |s, u| Ok(at(s, &photolink::albums_file(s, u))), forget: |_, _| Ok(()) },
+    Kind { name: "others' albums", left: others_albums, forget: |_, _| Ok(()) },
     Kind { name: "settings", left: |s, u| Ok(if shared_settings(s, u)? { None } else { spaces::settings_left(s, u) }), forget: forget_settings },
     Kind { name: "own words", left: |s, u| Ok(if shared_words(s, u)? { None } else { words::left(s, u)? }), forget: forget_words },
     Kind { name: "picture", left: |s, u| Ok(at(s, &avatar::path(s, u))), forget: |s, u| gone(&avatar::path(s, u)) },
@@ -53,10 +54,12 @@ pub(crate) const KINDS: &[Kind] = &[
 ];
 
 /// After `username`'s account is removed: every kind goes, whatever becomes of the others; the
-/// first error is returned.
-pub(crate) fn forget(store: &Store, username: &str) -> io::Result<()> {
+/// first error is returned. `albums_wait`: their albums couldn't be handed over yet. Then what was
+/// shared with them, and the server folders they were given (in the settings), stays for the next try:
+/// it says which pictures may stay in the albums. The name stays closed until then.
+pub(crate) fn forget(store: &Store, username: &str, albums_wait: bool) -> io::Result<()> {
     let mut first = Ok(());
-    for kind in KINDS {
+    for kind in KINDS.iter().filter(|k| !(albums_wait && ["shares", "settings"].contains(&k.name))) {
         // Then it is looked at the strict way: `forget` takes a damaged list for an empty one.
         let done = twice(|| (kind.forget)(store, username).and_then(|()| (kind.left)(store, username).map(drop)));
         if let Err(e) = &done {
