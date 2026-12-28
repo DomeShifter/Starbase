@@ -142,7 +142,8 @@ def three(p, s):
         check(f"3 {how}: it was tried once, the page stays", p.seen == ["logout"] and p.comment().get("kept") == 1, (p.seen, p.comment()))
         check(f"3 {how}: it says so", "could not sign out" in p.says().lower(), p.says())
         s.shot(f"{br}-3-{how.replace(' ', '-')}")
-        s.ctx.unroute("**/api/logout")
+        if how != "silence":  # letting go of a held request sends it, and a late yes signs out (case 9)
+            s.ctx.unroute("**/api/logout")
     check("3 the words are still there", p.words_back() == "half a thought", p.comment())
 
 
