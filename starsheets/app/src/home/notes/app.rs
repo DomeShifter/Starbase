@@ -74,12 +74,26 @@ fn address_is_here(id: &str) -> bool {
 
 thread_local! {
     static POPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The tab was shown again: the notebook may have changed meanwhile (card 700).
+    static SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Listens for Back/Forward once; `Home::follow_notes_history` then shows what the address names.
 fn listen_for_history(ctx: &egui::Context) {
     use wasm_bindgen::JsCast;
     let Some(w) = web_sys::window() else { return };
+    let wake = ctx.clone();
+    let on_show = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
+        let state = web_sys::window().and_then(|w| w.document()).and_then(|d| js_sys::Reflect::get(&d, &"visibilityState".into()).ok());
+        if state.and_then(|s| s.as_string()).is_none_or(|s| s == "visible") {
+            SHOWN.with(|s| s.set(true));
+            wake.request_repaint();
+        }
+    });
+    if let Some(d) = w.document() {
+        let _ = d.add_event_listener_with_callback("visibilitychange", on_show.as_ref().unchecked_ref());
+    }
+    on_show.forget();
     let ctx = ctx.clone();
     let on_pop = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
         POPPED.with(|p| p.set(true));
@@ -130,6 +144,39 @@ impl Notes {
         Response::refused(status, crate::home::said(&serde_json::from_slice(bytes).unwrap_or_default(), status), saves)
     }
 
+    /// The tab was shown again: asks whether the notebook changed. The server sends it only if it did, and no answer is
+    /// nothing to tell: the next save would.
+    fn look_again(&mut self, ctx: &egui::Context) {
+        self.look |= SHOWN.with(|s| s.take());
+        let now = ctx.input(|i| i.time);
+        let goes = self.looks_now(now);
+        if let Some(at) = self.look_at {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - now).max(0.05)));
+        }
+        if !goes {
+            return;
+        }
+        let (inbox, ctx, from, asked) = (self.inbox.clone(), ctx.clone(), self.id.clone(), self.version.clone());
+        let opening = std::rc::Rc::downgrade(&self.opening);
+        let limit = Some(time_for(self.known.last().map_or(0, |k| k.0.len()), 0));
+        let url = format!("api/notes/{}?since={}", enc(&from), enc(&asked));
+        wasm_bindgen_futures::spawn_local(async move {
+            let answer = match fetch_with_timeout(Method::Get, &url, None, None, limit).await {
+                Ok((200, headers, bytes)) => {
+                    let (bytes, version) = headers.get("ETag").ok().flatten().map_or_else(Default::default, |v| (bytes, v.trim_matches('"').into()));
+                    Response::Seen { bytes, version, asked }
+                }
+                Ok((status, _, _)) if !super::state::no_answer(status) => Response::Seen { bytes: vec![], version: String::new(), asked },
+                _ => Response::NotSeen,
+            };
+            if opening.strong_count() == 0 {
+                return; // left meanwhile
+            }
+            inbox.borrow_mut().push_back((from, answer));
+            ctx.request_repaint();
+        });
+    }
+
     /// The notebook as the server has it now.
     async fn as_it_is(url: &str, limit: Option<i32>) -> Response {
         match fetch_with_timeout(Method::Get, url, None, None, limit).await {
@@ -166,10 +213,10 @@ impl Notes {
         let opening = std::rc::Rc::downgrade(&self.opening);
         let bytes = body.map(|b| b.to_string().into_bytes());
         wasm_bindgen_futures::spawn_local(async move {
-            // "Opening your notebook…" waits for the list: it must end (card 700).
+            // "Opening your notebook…" waits for the list, "Deleting the notebook…" for the delete: they must end (card 700).
             let limit = match what {
                 "item" => Some(time_for(0, 0)),
-                "list" => Some(LIST_MS),
+                "list" | "delete" => Some(LIST_MS),
                 _ => None,
             };
             let response = match fetch_with_timeout(method, &url, bytes, None, limit).await {
@@ -235,9 +282,11 @@ impl Notes {
 
     /// Returns where to go once the user leaves this notebook (after its last save).
     fn ui(&mut self, ui: &mut Ui, photos: bool, can_create: bool, books: &[BookRow]) -> Option<Leave> {
-        self.accept_reply();
-        self.send_todo(&ui.ctx().clone());
         let ctx = ui.ctx().clone();
+        self.busy = self.hands_on(&ctx);
+        self.accept_reply();
+        self.send_todo(&ctx);
+        self.look_again(&ctx);
         if self.book.is_some() {
             let id = self.id.clone();
             self.moving.tick(&ctx, &id);
@@ -322,6 +371,9 @@ impl Notes {
         if let Some(bytes) = save {
             self.save(&ctx, bytes);
         }
+        if !self.todo.is_empty() {
+            ctx.request_repaint();
+        }
         if let Some(at) = self.again_at {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - ctx.input(|i| i.time)).max(0.05)));
         }
@@ -377,7 +429,7 @@ impl Notes {
         });
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding, "notHere": self.not_here.as_ref().map(|n| format!("{:?}", n.1)),
-            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "waiting": self.waiting, "waitsForSignIn": self.waits_for_sign_in, "typed_lost": self.typed_lost,
+            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "waiting": self.waiting, "waitsForSignIn": self.waits_for_sign_in,
             "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.new_book.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,

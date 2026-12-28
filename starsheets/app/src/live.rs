@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
+use starbase_design::ui::Here;
 use starsheets_sync::queue::{Heard, Queue, Refusal};
 use starsheets_sync::{self as sync, ToClient, ToServer};
 use wasm_bindgen::JsCast as _;
@@ -33,7 +34,7 @@ pub struct LiveStatus {
 
 thread_local! {
     /// Other people (tabs) in the open file, for the avatars in the title row.
-    static OTHERS: RefCell<Vec<sync::Person>> = const { RefCell::new(Vec::new()) };
+    static OTHERS: RefCell<Vec<Here>> = const { RefCell::new(Vec::new()) };
     static STATUS: RefCell<Option<LiveStatus>> = const { RefCell::new(None) };
     /// The document live editing looks after (the tab's own autosave leaves it alone).
     static HANDLED: RefCell<Option<u64>> = const { RefCell::new(None) };
@@ -54,7 +55,7 @@ pub fn status_for(doc: u64) -> Option<LiveStatus> {
 }
 
 /// The other people with the open file, one per person (a person's other tabs count once).
-pub fn others() -> Vec<sync::Person> {
+pub fn others() -> Vec<Here> {
     OTHERS.with(|o| o.borrow().clone())
 }
 
@@ -306,16 +307,9 @@ impl Live {
                 ctx.request_repaint_after(std::time::Duration::from_millis(130));
             }
         }
-        let mut seen = std::collections::HashSet::new();
         let mine = crate::account::me().map(|m| m.username).unwrap_or_default();
-        let others: Vec<sync::Person> = self
-            .people
-            .iter()
-            .filter(|p| p.client != self.you && (p.username.is_empty() || p.username != mine))
-            .filter(|p| p.username.is_empty() || seen.insert(p.username.clone()))
-            .cloned()
-            .collect();
-        OTHERS.with(|o| *o.borrow_mut() = others);
+        let tabs = self.people.iter().cloned().map(|p| (p.client, Here { username: p.username, name: p.name, colour: p.colour, can: p.can }));
+        OTHERS.with(|o| *o.borrow_mut() = starbase_design::ui::others_here(tabs, &self.you, &mine));
         let unsaved = self.queue.unsaved();
         // A connection can look open long after the network went: the browser knows sooner.
         let open = self.open && web_sys::window().is_none_or(|w| w.navigator().on_line());
@@ -606,7 +600,7 @@ impl Live {
                 // A cell being typed in comes back after the reload with its text. Where that can't be
                 // kept, the page stays as it is, and also for words anywhere else.
                 let mut stays = tried || !self.queue.is_empty();
-                let half = starbase_design::half_written::half_written().is_some() || crate::shell::typed_in_text_box(app);
+                let half = crate::shell::half_written(app).is_some();
                 let keeps = || draft::keep_cell(&TabStore, draft_owner().as_ref(), self.file.as_ref().map_or("", |(_, id)| id.as_str()), app);
                 if !stays && (half || !keeps()) {
                     stays = true;

@@ -4132,6 +4132,9 @@ impl Store {
                 continue;
             }
             gone.insert(relpaths[it.i].as_str());
+            if !it.was_file {
+                crate::spaces::away_binned(self, &it.src, &it.bin.join(&it.target));
+            }
             let side = sidecar_of(&it.src);
             out[it.i] = if it.was_file && fs::symlink_metadata(&side).is_ok_and(|m| m.is_file()) {
                 fs::create_dir_all(it.bin.join(".sidecars")).and_then(|()| fs::rename(&side, binned_sidecar(&it.bin, &it.target))).map(|()| it.target)
@@ -5563,7 +5566,7 @@ impl Store {
         } else {
             self.at_claimed(index, &target, put)?
         }
-        crate::spaces::away_put_back(self, original, &target);
+        crate::spaces::away_binned(self, &src, &self.full(&target));
         let shown = match (foreign, access) {
             (true, Some(a)) => crate::hidepath::shown_for_bin(self, a.me(), &target),
             _ => target,
@@ -5804,7 +5807,7 @@ impl Store {
         let _ = fs::remove_file(&job.side);
         bins.remove(&job.key);
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
-        crate::spaces::away_put_back(self, job.info["original"].as_str().unwrap_or_default(), &target);
+        crate::spaces::away_binned(self, &job.src, &dst);
         Ok(aside)
     }
 

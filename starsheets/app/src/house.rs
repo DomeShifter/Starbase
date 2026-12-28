@@ -475,8 +475,8 @@ pub fn menu_sep(ui: &mut Ui) {
 /// A one-line text field the house way: the text centred top to bottom in the box (never riding
 /// high), BODY size (SEARCH_TEXT for search bars), with room at the sides. Use it for every
 /// single-line field: search bars, rename boxes, name fields.
-pub fn field<'t>(text: &'t mut dyn egui::TextBuffer, size: f32) -> egui::TextEdit<'t> {
-    egui::TextEdit::singleline(text).font(egui::FontId::proportional(size)).align(egui::Align2::LEFT_CENTER).margin(vec2(S, XS))
+pub fn field<'t>(text: &'t mut (dyn starbase_design::half_written::Kept + 't), size: f32) -> egui::TextEdit<'t> {
+    starbase_design::half_written::edit_line(text).font(egui::FontId::proportional(size)).align(egui::Align2::LEFT_CENTER).margin(vec2(S, XS))
 }
 
 /// A one-line text box the shared way (rounded, padded, BODY text, dim hint). `salt` keeps two

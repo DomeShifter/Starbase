@@ -24,7 +24,7 @@ mod turn_on;
 pub use turn_on::migrate;
 pub(crate) use turn_on::{first_owner, left_behind, put_back, system, without_account};
 
-fn layout_path(store: &Store) -> std::path::PathBuf {
+pub(crate) fn layout_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("layout.json")
 }
 
@@ -296,11 +296,12 @@ fn noted_follow(store: &Store, from: &str, to: &str) {
     }
 }
 
-/// Something from the Bin that was at `was` is back at `at`. Under the same name nothing changes, and
-/// what stands at `was` by now is another folder.
-pub(crate) fn away_put_back(store: &Store, was: &str, at: &str) {
-    if store.full(was).symlink_metadata().is_err() {
-        noted_follow(store, was, at);
+/// `was` went to `at` in a Bin, or came back from there: a folder noted in [`UNFINISHED`] is noted in the
+/// Bin meanwhile, so that another one made under its old name is never taken for it.
+pub(crate) fn away_binned(store: &Store, was: &std::path::Path, at: &std::path::Path) {
+    let rel = |p: &std::path::Path| p.strip_prefix(&store.root).ok().and_then(|p| p.to_str()).map(str::to_string);
+    if let (Some(was), Some(at)) = (rel(was), rel(at)) {
+        noted_follow(store, &was, &at);
     }
 }
 
@@ -322,7 +323,8 @@ pub(crate) fn unfinished_names(store: &Store) -> io::Result<Vec<String>> {
 /// Not moved after all, or the name is somebody's again: nothing of theirs is touched.
 fn finish_removal(store: &Store, who: &str) -> io::Result<Away> {
     let Some(to) = &moved_to(store, who)? else { return Ok(Away::default()) };
-    if !store.full(to).is_dir() || somebodys(store, who)? {
+    // In a Bin it can only be since the lists said where it went.
+    if !store.full(to).is_dir() || to.contains("/.bin/") || somebodys(store, who)? {
         return Ok(Away::default());
     }
     for name in ["index.json", "folders.json", "bin.json"] {

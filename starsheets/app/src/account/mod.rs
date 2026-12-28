@@ -417,14 +417,8 @@ fn address_request() -> Option<String> {
 
 /// The other people with this file open.
 pub fn others_ui(ui: &mut Ui) {
-    let others = crate::live::others();
-    for p in others.iter().rev().take(5) {
-        crate::avatar::show(ui, &p.username, &p.name, &p.colour, 30.0).on_hover_text(format!("{} is here", p.name));
-        ui.add_space(2.0);
-    }
-    if others.len() > 5 {
-        ui.label(RichText::new(format!("+{}", others.len() - 5)).size(house::NOTE).color(theme::text_dim()))
-            .on_hover_text(others[5..].iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("\n"));
+    for (name, rect) in starbase_design::ui::people_here(ui, theme::look(), &crate::live::others(), crate::avatar::picture) {
+        house::target(ui.ctx(), &name, rect);
     }
 }
 
@@ -442,6 +436,7 @@ enum Reply {
     Info {
         auth: bool,
         setup: bool,
+        had_accounts: bool,
         signup: bool,
         signup_code: bool,
         signed_in: bool,
@@ -637,7 +632,7 @@ fn renew_sso() {
     if let Some(s) = session_storage() {
         let _ = s.set_item(RENEWING, &now_ms().to_string());
     }
-    crate::files::clear_unsaved_flag();
+    crate::unload_guard::set_saving(false);
     let _ = w.location().set_href(&format!("api/oidc/login?silent=1&next={}", crate::files::enc(&here)));
 }
 
@@ -652,7 +647,7 @@ const AFTER_FRESH: &str = starbase_design::drive::ACCOUNT_PARAM;
 fn go_fresh_login() {
     let Some(w) = web_sys::window() else { return };
     let here = starbase_design::drive::account_link(&here(), "profile");
-    crate::files::clear_unsaved_flag();
+    crate::unload_guard::set_saving(false);
     let _ = w.location().set_href(&format!("api/oidc/login?fresh=1&next={}", crate::files::enc(&here)));
 }
 
@@ -711,7 +706,7 @@ fn go_sso_login() {
     let Some(w) = web_sys::window() else { return };
     let here = crate::continueto::from_address()
         .unwrap_or_else(|| format!("{}{}", w.location().pathname().unwrap_or_default(), w.location().search().unwrap_or_default()));
-    crate::files::clear_unsaved_flag();
+    crate::unload_guard::set_saving(false);
     let _ = w.location().set_href(&format!("api/oidc/login?next={}", crate::files::enc(&here)));
 }
 
@@ -859,6 +854,8 @@ pub struct Account {
     /// First-time setup: the setup code the folder list was last asked for with (the server
     /// lists folders only to someone with the code).
     storage_code: String,
+    /// First-time setup: the server had accounts before (card 702).
+    had_accounts: bool,
     restarting: Option<f64>,
     polled: f64,
     /// Backups (owner): what the server said, the backups kept (None = loading, or not set up),
@@ -1002,7 +999,7 @@ fn signup_reply(v: Json) -> Reply {
 }
 
 fn reload() {
-    crate::files::clear_unsaved_flag();
+    crate::unload_guard::set_saving(false);
     if let Some(w) = web_sys::window() {
         let _ = w.location().reload();
     }
@@ -1076,6 +1073,7 @@ impl Account {
             call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::Info {
                 auth: v["auth"].as_bool().unwrap_or(false),
                 setup: v["setup"].as_bool().unwrap_or(false),
+                had_accounts: v["had_accounts"].as_bool().unwrap_or(false),
                 signup: v["signup"].as_bool().unwrap_or(false),
                 signup_code: v["signup_code"].as_bool().unwrap_or(false),
                 signed_in: v["signed_in"].as_bool().unwrap_or(true),
@@ -1133,8 +1131,9 @@ impl Account {
                         ME.with(|m| *m.borrow_mut() = Some(fresh));
                     }
                 }
-                Reply::Info { auth, setup, signup, signup_code, signed_in, user, sso } => {
+                Reply::Info { auth, setup, had_accounts, signup, signup_code, signed_in, user, sso } => {
                     self.auth = auth;
+                    self.had_accounts = had_accounts;
                     self.signup = signup;
                     self.signup_code = signup_code;
                     self.sso = sso;
@@ -1215,7 +1214,7 @@ impl Account {
                 Reply::SignedIn => match crate::continueto::from_address() {
                     Some(next) => {
                         if let Some(w) = web_sys::window() {
-                            crate::files::clear_unsaved_flag();
+                            crate::unload_guard::set_saving(false);
                             let _ = w.location().replace(&next);
                         }
                     }
@@ -1252,7 +1251,7 @@ impl Account {
                 }
                 Reply::Go(url) => {
                     if let Some(w) = web_sys::window() {
-                        crate::files::clear_unsaved_flag();
+                        crate::unload_guard::set_saving(false);
                         let _ = w.location().set_href(&url);
                     }
                 }
@@ -1621,8 +1620,7 @@ impl Account {
             SIGN_IN.with(|s| *s.borrow_mut() = false);
         }
         let since = *self.renew_waiting.get_or_insert(now);
-        let unsaved =
-            web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"__ssUnsaved".into()).ok()).is_some_and(|v| v.is_truthy()) || holds_unsaved();
+        let unsaved = holds_unsaved();
         let typing = TYPING.with(|t| *t.borrow());
         // Any text field with focus (share, rename, new folder ...) or any dialog open: the
         // renewal leaves the page, so what was typed there would be lost.
@@ -1695,7 +1693,7 @@ impl Account {
 
     fn field(ui: &mut Ui, text: &mut String, hint: &str, password: bool) -> egui::Response {
         let text = &mut WindowField(text);
-        if password { house::password_box(ui, hint, text, hint) } else { house::text_box(ui, hint, text, hint) }
+        crate::account_had_accounts::in_view(if password { house::password_box(ui, hint, text, hint) } else { house::text_box(ui, hint, text, hint) })
     }
 
     fn messages(&self, ui: &mut Ui) {
@@ -1729,7 +1727,7 @@ impl Account {
         }
         let unsaved = crate::unload_guard::unsaved() || HOLDS.with(std::cell::Cell::get);
         if let Some(agreed) = self.sign_out.ui(ctx, theme::look(), crate::unload_guard::engine(), unsaved, house::target) {
-            starbase_design::browser_file::sign_out_from(ctx, agreed, "", crate::files::clear_unsaved_flag);
+            starbase_design::browser_file::sign_out_from(ctx, agreed, "", || crate::unload_guard::set_saving(false));
         }
         self.app_part_ended(ctx);
         self.sign_in_dom(ctx);
@@ -3188,58 +3186,63 @@ impl Account {
     fn setup(&mut self, ctx: &egui::Context) {
         let mut go = false;
         let mut choose = false;
+        let said: Vec<String> = [&self.error, &self.done].into_iter().flatten().cloned().collect();
+        let said: Vec<&str> = said.iter().map(String::as_str).collect();
         house::dialog(ctx, "starsheets_setup", 400.0, "Welcome to Starbase", None, |ui| {
-            house::note(ui, "This server has no accounts yet. Make yours: you'll be its owner and can add other people afterwards.");
-            house::note(
-                ui,
-                "The setup code is printed in the server's log when it starts (with Docker: docker logs followed by the container's name). If the server was started with STARBASE_PASSWORD (or the older STARSHEETS_PASSWORD), that is the code.",
-            );
-            if let Some(sso) = self.sso.as_ref().filter(|s| s.owner_group) {
-                house::note(ui, "Or, if you are in the owner group at your sign-in service, sign in with it: you become the owner.");
-                if ui.add(house::secondary(&sso.label)).clicked() {
-                    go_sso_login();
-                }
-            }
-            house::gap(ui);
-            house::label(ui, "Setup code", "");
-            let r = Self::field(ui, &mut self.code, "From the server's log", false);
-            self.first(&r);
-            // With the code typed, ask again for the folders files could be kept in.
-            let code = self.code.trim().to_string();
-            if code.len() >= 10 && code != self.storage_code {
-                self.storage_code = code.clone();
-                let url = format!("api/storage?code={}", crate::files::enc(&code));
-                call(&self.inbox, ctx, Method::Get, &url, None, Reply::Storage);
-            }
-            house::gap(ui);
-            house::label(ui, "Your name", "What other people see next to your cursor.");
-            Self::field(ui, &mut self.name, "Name", false);
-            ui.add_space(house::S);
-            house::label(ui, "Username and password", "For signing in. The username is letters and numbers.");
-            Self::field(ui, &mut self.username, "Username", false);
-            ui.add_space(house::S);
-            Self::field(ui, &mut self.password, "Password (8 characters or more)", true);
-            ui.add_space(house::S);
-            let r = Self::field(ui, &mut self.password2, "Password again", true);
-            go |= Self::enter(ui, &r);
-            // Where files go: the server's own folder, or a folder inside it (the shared picker).
-            if self.storage.as_ref().is_some_and(|v| !storage_folders(v, "folders").is_empty()) {
-                house::gap(ui);
-                house::label(
+            crate::account_had_accounts::form(ui, &said, |ui| {
+                crate::account_had_accounts::ui(ui, self.had_accounts);
+                ui.add_space(house::S);
+                house::note(
                     ui,
-                    "Where to keep files",
-                    "Your spreadsheets are saved here. You can change it later (your avatar › Where files are kept).",
+                    "The setup code is printed in the server's log when it starts (with Docker: docker logs followed by the container's name). If the server was started with STARBASE_PASSWORD (or the older STARSHEETS_PASSWORD), that is the code.",
                 );
-                let pick = self.storage_pick.clone().unwrap_or_default();
-                ui.horizontal(|ui| {
-                    house::text(ui, &if pick.is_empty() { "The top folder".to_string() } else { pick.replace('/', " › ") });
-                    let r = ui.add(house::secondary("Choose folder…"));
-                    house::target(ctx, "setup:storage:choose", r.rect);
-                    if r.clicked() {
-                        choose = true;
+                if let Some(sso) = self.sso.as_ref().filter(|s| s.owner_group) {
+                    house::note(ui, "Or, if you are in the owner group at your sign-in service, sign in with it: you become the owner.");
+                    if ui.add(house::secondary(&sso.label)).clicked() {
+                        go_sso_login();
                     }
-                });
-            }
+                }
+                house::gap(ui);
+                house::label(ui, "Setup code", "");
+                let r = Self::field(ui, &mut self.code, "From the server's log", false);
+                self.first(&r);
+                // With the code typed, ask again for the folders files could be kept in.
+                let code = self.code.trim().to_string();
+                if code.len() >= 10 && code != self.storage_code {
+                    self.storage_code = code.clone();
+                    let url = format!("api/storage?code={}", crate::files::enc(&code));
+                    call(&self.inbox, ctx, Method::Get, &url, None, Reply::Storage);
+                }
+                house::gap(ui);
+                house::label(ui, "Your name", "What other people see next to your cursor.");
+                Self::field(ui, &mut self.name, "Name", false);
+                ui.add_space(house::S);
+                house::label(ui, "Username and password", "For signing in. The username is letters and numbers.");
+                Self::field(ui, &mut self.username, "Username", false);
+                ui.add_space(house::S);
+                Self::field(ui, &mut self.password, "Password (8 characters or more)", true);
+                ui.add_space(house::S);
+                let r = Self::field(ui, &mut self.password2, "Password again", true);
+                go |= Self::enter(ui, &r);
+                // Where files go: the server's own folder, or a folder inside it (the shared picker).
+                if self.storage.as_ref().is_some_and(|v| !storage_folders(v, "folders").is_empty()) {
+                    house::gap(ui);
+                    house::label(
+                        ui,
+                        "Where to keep files",
+                        "Your spreadsheets are saved here. You can change it later (your avatar › Where files are kept).",
+                    );
+                    let pick = self.storage_pick.clone().unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        house::text(ui, &if pick.is_empty() { "The top folder".to_string() } else { pick.replace('/', " › ") });
+                        let r = ui.add(house::secondary("Choose folder…"));
+                        house::target(ctx, "setup:storage:choose", r.rect);
+                        if r.clicked() {
+                            choose = true;
+                        }
+                    });
+                }
+            });
             self.messages(ui);
             go |= house::actions(ui, &["Create account"]).is_some();
         });

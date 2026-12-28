@@ -10,8 +10,8 @@ use gridcraft_ui_egui::SheetApp;
 use serde_json::Value;
 
 /// Seconds a PDF waits.
-const LONGEST: f64 = 10.0;
-const BAR: &str = "pdf-wait";
+pub(crate) const LONGEST: f64 = 10.0;
+pub(crate) const BAR: &str = "pdf-wait";
 
 /// How far a file of a web font is on its way from the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,12 +123,39 @@ impl WebFonts {
         missing.filter(|m| m.load != Load::None && !(m.load == Load::Got && drawn(m.face))).collect()
     }
 
-    fn all_missing(&self, app: &SheetApp, ctx: &egui::Context) -> Vec<Missing> {
-        let mut names = app.used_fonts();
+    /// Of the fonts `names`, with a name in it as often as it likes.
+    fn all_missing(&self, names: &[String], ctx: &egui::Context) -> Vec<Missing> {
+        let mut names: Vec<&String> = names.iter().collect();
         names.sort();
         names.dedup();
         names.iter().flat_map(|n| self.missing(n, ctx)).collect()
     }
+
+    /// How many files of these fonts may still come.
+    pub(crate) fn coming(&self, names: &[String], ctx: &egui::Context) -> usize {
+        self.all_missing(names, ctx).iter().filter(|m| m.load != Load::Failed).count()
+    }
+
+    /// Asks once more for those of these fonts that failed.
+    pub(crate) fn try_failed_again(&self, names: &[String], ctx: &egui::Context) {
+        if self.all_missing(names, ctx).iter().any(|m| m.load == Load::Failed) {
+            self.forget_failed();
+        }
+    }
+
+    /// Those of these fonts that the print made just now had to do without, in words.
+    pub(crate) fn printed_without(&self, app: &SheetApp, names: &[String], ctx: &egui::Context, print: bool) -> Option<String> {
+        said_without(app, &self.all_missing(names, ctx), print)
+    }
+}
+
+/// Only the fonts of what was printed: a workbook lists some that no cell has.
+fn said_without(app: &SheetApp, missing: &[Missing], print: bool) -> Option<String> {
+    let used = app.session.print_fonts.used();
+    let printed = |m: &&Missing| used.iter().any(|(name, bold, italic)| *name == m.name && *bold == m.face.bold && *italic == m.face.italic);
+    let mut names: Vec<String> = missing.iter().filter(printed).filter_map(|m| Some(m.face.of(menu_name(&m.name)?))).collect();
+    names.dedup();
+    without(&names, print)
 }
 
 struct Missing {
@@ -161,7 +188,7 @@ fn shown(app: &SheetApp) -> (u64, usize) {
 impl PdfWait {
     /// For `Services::hold_pdf`: keeps the command while a font of the spreadsheet isn't there.
     pub fn hold(&self, app: &SheetApp, id: &str, params: &Value, fonts: &WebFonts, ctx: &egui::Context) -> bool {
-        let missing = fonts.all_missing(app, ctx);
+        let missing = fonts.all_missing(&app.used_fonts(), ctx);
         if missing.is_empty() {
             // One that waits is made in the next frame.
             return false;
@@ -219,7 +246,7 @@ impl PdfWait {
             };
             since
         };
-        let missing = fonts.all_missing(app, ctx);
+        let missing = fonts.all_missing(&app.used_fonts(), ctx);
         let left = since + LONGEST - now;
         if left > 0.0 && missing.iter().any(|m| m.load != Load::Failed) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.min(0.25)));
@@ -228,12 +255,7 @@ impl PdfWait {
         let Some(h) = self.0.borrow_mut().take() else { return };
         message_bar::clear(ctx, BAR);
         make(app, &h.id, h.params);
-        // Only the fonts of what was printed: a workbook lists some that no cell has.
-        let used = app.session.print_fonts.used();
-        let printed = |m: &&Missing| used.iter().any(|(name, bold, italic)| *name == m.name && *bold == m.face.bold && *italic == m.face.italic);
-        let mut names: Vec<String> = missing.iter().filter(printed).filter_map(|m| Some(m.face.of(menu_name(&m.name)?))).collect();
-        names.dedup();
-        if let Some(words) = without(&names, is_print(&h.id)) {
+        if let Some(words) = said_without(app, &missing, is_print(&h.id)) {
             message_bar::say(ctx, BAR, &words, None);
         }
     }

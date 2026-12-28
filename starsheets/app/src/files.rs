@@ -12,6 +12,7 @@ use std::sync::Arc;
 use crate::filename::{copy_name, display_name, rename_to, stem};
 use crate::notopen::{Absent, NOT_OPEN};
 use crate::shell::{SaveState, SaveStatus};
+use crate::unload_guard;
 use crate::versions::{CURRENT, Req};
 use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
@@ -332,7 +333,7 @@ impl Files {
             Some(l) => l.unsaved,
             None => (self.busy && !opening) || app.session.active().is_some_and(|d| self.needs_save(d)),
         };
-        set_unsaved_flag(unsaved);
+        unload_guard::set_saving(unsaved);
         if let (Some(l), Some(link)) = (&live, &mut self.link)
             && let Some(at) = l.saved_at
         {
@@ -526,7 +527,7 @@ impl Files {
                 Ok(id) => {
                     // What was typed since is not in the copy: then the browser asks before the page goes.
                     if app.session.active().is_some_and(|d| Arc::ptr_eq(&d.wb, &sent)) {
-                        set_unsaved_flag(false);
+                        unload_guard::set_saving(false);
                     }
                     go_to(&id);
                 }
@@ -702,7 +703,7 @@ impl Files {
                 }
             }
             Reply::Navigate(id) => {
-                set_unsaved_flag(false);
+                unload_guard::set_saving(false);
                 go_to(&id);
             }
         }
@@ -785,7 +786,7 @@ impl Files {
         // Only a tab that is closing or hidden before live editing connected saves them itself.
         let waiting = self.link.as_ref().is_some_and(|l| l.doc == d.uid)
             && app.session.sync_log.as_ref().is_some_and(|steps| steps.iter().any(|s| s.doc == d.uid));
-        let leaving_new = (waiting || crate::live::new_file_unsent(d.uid)) && flush_flag();
+        let leaving_new = (waiting || crate::live::new_file_unsent(d.uid)) && unload_guard::wants_save_now();
         if waiting && !leaving_new {
             ctx.request_repaint();
             return;
@@ -808,8 +809,8 @@ impl Files {
         if self.busy || self.renaming || !(now_wanted || self.needs_save(d)) || app.editor.is_some() {
             return;
         }
-        // The tab is closing or being hidden (index.html sets the flag): save now, don't wait.
-        let closing = take_flush_flag();
+        // The tab is closing or being hidden (unload_guard.rs): save now, don't wait.
+        let closing = unload_guard::take_save_now();
         let flush = closing || now_wanted;
         if now - self.changed_at < SAVE_AFTER && !flush {
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
@@ -953,7 +954,7 @@ impl Files {
             words => starbase_design::to_bin::say(&bar, words),
         };
         let draw = |window| crate::house::to_bin(ctx, window);
-        self.to_bin.frame(ctx, page, draw, (API, &page_url("")), say, || set_unsaved_flag(false));
+        self.to_bin.frame(ctx, page, draw, (API, &page_url("")), say, || unload_guard::set_saving(false));
     }
 
     /// The New popup, each frame while it is open. Create opens the blank tab on the click itself
@@ -1471,33 +1472,6 @@ pub fn file_url(id: &str, name: &str) -> String {
 /// Opens a new tab; false when the browser blocked it.
 fn open_tab(id: &str) -> bool {
     web_sys::window().and_then(|w| w.open_with_url_and_target(&page_url(id), "_blank").ok().flatten()).is_some()
-}
-
-/// Whether the page asked for an immediate save (closing or hiding the tab).
-fn flush_flag() -> bool {
-    web_sys::window().is_some_and(|w| js_sys::Reflect::get(&w, &"__ssFlushNow".into()).is_ok_and(|v| v.is_truthy()))
-}
-
-/// Whether the page asked for an immediate save (closing or hiding the tab); clears the request.
-fn take_flush_flag() -> bool {
-    let Some(w) = web_sys::window() else { return false };
-    let on = flush_flag();
-    if on {
-        let _ = js_sys::Reflect::set(&w, &"__ssFlushNow".into(), &false.into());
-    }
-    on
-}
-
-/// Tells the page (index.html) whether leaving now would lose changes.
-/// After signing in or out the page reloads on purpose: nothing to warn about.
-pub(crate) fn clear_unsaved_flag() {
-    set_unsaved_flag(false);
-}
-
-fn set_unsaved_flag(on: bool) {
-    if let Some(w) = web_sys::window() {
-        let _ = js_sys::Reflect::set(&w, &"__ssUnsaved".into(), &on.into());
-    }
 }
 
 pub(crate) use crate::store::Method;

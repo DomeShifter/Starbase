@@ -217,6 +217,7 @@ async fn the_note_follows_the_folder() {
         ok(&w.call("DELETE", &format!("/api/folders?path={}", enc(&at)), &w.boss).await, "to the Bin");
         let key = w.record("bin.json").iter().find(|(_, rec)| rec["original"] == *at).unwrap().0.clone();
         let name = key.strip_prefix("boss/").unwrap();
+        assert_eq!(w.record("unfinished-removals.json")["ann"], format!("boss/.bin/{name}"));
         if taken {
             ok(&go(&format!("folders?path=boss&name={}", at.strip_prefix("boss/").unwrap().replace(' ', "%20"))).await, "another one there");
         }

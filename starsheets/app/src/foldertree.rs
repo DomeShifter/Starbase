@@ -1954,7 +1954,7 @@ mod tests {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(260.0, 400.0)).with_accessibility_check(false).build_ui_state(
             |ui, s: &mut St| {
                 s.opened |= tree_list_ui(ui, "t", &mut s.t, 300.0).is_some();
-                let r = ui.add(house::field(&mut s.name, house::BODY));
+                let r = ui.add(house::field(&mut WindowField(&mut s.name), house::BODY));
                 if s.first {
                     r.request_focus();
                     s.first = false;

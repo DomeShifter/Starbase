@@ -2,7 +2,7 @@
 //! somebody else signed in waits for "Try again" with the typing kept.
 
 use super::book::{Notebook, State};
-use super::state::{Editor, ItemOp, Notes, Response};
+use super::state::{Closing, Editor, ItemOp, Notes, Response};
 
 const OTHER: &str = "You're signed in as Ben now. This page belongs to Ann: sign in as Ann to save it.";
 
@@ -140,11 +140,11 @@ pub(super) enum Line {
 }
 
 impl Server {
-    fn notes(&self) -> Vec<serde_json::Value> {
+    pub(super) fn notes(&self) -> Vec<serde_json::Value> {
         serde_json::from_str::<serde_json::Value>(&self.book).unwrap()["notes"].as_array().unwrap().clone()
     }
 
-    fn put(&mut self, from: &str, bytes: Vec<u8>) -> Response {
+    pub(super) fn put(&mut self, from: &str, bytes: Vec<u8>) -> Response {
         if from != self.book {
             // The browser then asks for the notebook as it is now.
             return match self.says {
@@ -427,23 +427,25 @@ fn notes_without_an_answer_a_stored_save_is_the_pages_own_also_after_a_delete() 
     }
 }
 
-/// Somebody else's change, at whatever moment, is never written over: said, kept here, and nothing goes by itself.
+/// Somebody else's change, at whatever moment, and what is typed here are both on the server, without a question.
 #[test]
-fn notes_without_an_answer_somebody_elses_notebook_is_never_written_over() {
+fn notes_two_pages_somebody_elses_changes_and_mine_are_both_saved() {
     for case in 0..5 {
         let (mut n, mut s) = page();
         type_in(&mut n, "a", "typed");
-        match case {
+        let want = match case {
             // They save while this page's save finds nobody, or after it was stored.
             0 | 1 => {
                 frame(&mut n, &mut s, if case == 0 { Line::Away } else { Line::Lost }, 0.0);
                 s.other(|b| b.notes[1].text = "theirs".into());
+                vec!["typed", "theirs"]
             }
             // The same note and a delete of this page.
             2 => {
                 frame(&mut n, &mut s, Line::Lost, 0.0);
                 s.other(|b| b.notes[0].text = "theirs".into());
                 delete(&mut n, "b");
+                vec!["theirs", "typed", "six"]
             }
             // They typed in the note this page then takes out of the Bin.
             3 => {
@@ -454,6 +456,7 @@ fn notes_without_an_answer_somebody_elses_notebook_is_never_written_over() {
                 frame(&mut n, &mut s, Line::Lost, 0.0);
                 s.other(|b| b.notes[1].text = "theirs".into());
                 type_in(&mut n, "a", "typed");
+                vec!["typed", "theirs"]
             }
             // They bring back what this page saved before its last save.
             _ => {
@@ -463,17 +466,466 @@ fn notes_without_an_answer_somebody_elses_notebook_is_never_written_over() {
                 settle(&mut n, &mut s);
                 type_in(&mut n, "a", "typed last");
                 s.book = first;
+                vec!["typed", "typed last", "six"]
+            }
+        };
+        settle(&mut n, &mut s);
+        let texts: Vec<_> = s.notes().iter().map(|x| x["text"].as_str().unwrap().to_string()).collect();
+        assert_eq!(texts, want, "case {case}");
+        assert_eq!(s.binned("b"), case == 2, "case {case}");
+        assert_eq!(n.said.take().is_some(), want.len() == 3, "case {case}: a copy is told");
+        all_well(&mut n, &mut s);
+    }
+}
+
+#[test]
+fn notes_two_pages_two_texts_in_one_note_are_told_by_name() {
+    let (mut n, mut s) = page();
+    s.other(|b| b.notes[0].text = "theirs".into());
+    type_in(&mut n, "a", "typed");
+    settle(&mut n, &mut s);
+    assert_eq!(n.said.take().as_deref(), Some("“Milk” was also changed somewhere else. Both are kept: yours is “Milk (copy)”."));
+    s.other(|b| b.notes.retain(|x| x.id != "a"));
+    type_in(&mut n, "a", "typed again");
+    settle(&mut n, &mut s);
+    assert_eq!(n.said.take().as_deref(), Some("“Milk” was deleted somewhere else. What you typed is kept in a new note."));
+    assert_eq!(s.text("a").as_deref(), Some("typed again"));
+    all_well(&mut n, &mut s);
+}
+
+/// A colleague's words this page never showed: "Delete forever" right after the delete doesn't take them.
+#[test]
+fn notes_two_pages_delete_forever_takes_no_words_never_shown() {
+    for at_once in [true, false] {
+        for typed in [false, true] {
+            let (mut n, mut s) = page();
+            s.other(|b| b.notes[0].text = "theirs".into());
+            if typed {
+                type_in(&mut n, "b", "typed");
+            }
+            delete(&mut n, "a");
+            if !at_once {
+                settle(&mut n, &mut s);
+            } else {
+                forget(&mut n, "a");
+                settle(&mut n, &mut s);
+                assert!(n.said.is_some(), "told");
+            }
+            assert_eq!(stored(&s, "a"), is("binned", "theirs"), "at once {at_once}, typed {typed}");
+            let shown = n.book.as_ref().unwrap().get("a").expect("in the Bin here too");
+            assert_eq!((shown.state, shown.text.as_str()), (State::Binned, "theirs"));
+            // Seen now: gone when asked for.
+            forget(&mut n, "a");
+            settle(&mut n, &mut s);
+            assert_eq!(stored(&s, "a"), None);
+        }
+    }
+}
+
+/// `n` with note `id` open.
+pub(super) fn open_note(n: &mut Notes, id: &str) {
+    n.editor = Some(Editor::of(n.book.as_ref().unwrap().get(id).unwrap()));
+}
+
+pub(super) fn done(n: &mut Notes, s: &mut Server) {
+    assert!(n.close_note(Closing::Done));
+    settle(n, s);
+    assert!(n.problem().is_none() && !n.unsaved_work(), "{:?}", n.problem());
+}
+
+/// The tab is shown again: the page reads the notebook, if it may now.
+pub(super) fn look(n: &mut Notes, s: &Server) {
+    if !n.pending && !n.op_out {
+        n.looking = true;
+        let (bytes, version) = if n.version == s.book { Default::default() } else { (s.book.clone().into_bytes(), s.book.clone()) };
+        let asked = n.version.clone();
+        answer(n, Response::Seen { bytes, version, asked });
+    }
+}
+
+/// The note that is open while both notebooks become one.
+#[test]
+fn notes_two_pages_the_open_note_keeps_what_is_typed() {
+    // Open, nothing typed: it shows theirs, and Done changes nothing.
+    let (mut n, mut s) = page();
+    open_note(&mut n, "a");
+    s.other(|b| b.notes[0].text = "theirs".into());
+    type_in(&mut n, "b", "typed");
+    settle(&mut n, &mut s);
+    assert_eq!(n.editor.as_ref().unwrap().text, "theirs");
+    done(&mut n, &mut s);
+    assert_eq!((s.text("a").as_deref(), s.text("b").as_deref(), s.notes().len()), (Some("theirs"), Some("typed"), 2));
+
+    // Typed in the title, they in the text: one note.
+    let (mut n, mut s) = page();
+    open_note(&mut n, "a");
+    n.editor.as_mut().unwrap().title = "Oat milk".into();
+    s.other(|b| b.notes[0].text = "theirs".into());
+    type_in(&mut n, "b", "typed");
+    settle(&mut n, &mut s);
+    let e = n.editor.as_ref().unwrap();
+    assert_eq!((e.id.as_str(), e.title.as_str(), e.text.as_str()), ("a", "Oat milk", "theirs"));
+    done(&mut n, &mut s);
+    assert_eq!((s.notes()[0]["title"].as_str(), s.text("a").as_deref(), s.notes().len()), (Some("Oat milk"), Some("theirs"), 2));
+
+    // Both in the text: the dialog goes on in the copy.
+    let (mut n, mut s) = page();
+    open_note(&mut n, "a");
+    n.editor.as_mut().unwrap().text = "typed here ".into();
+    s.other(|b| b.notes[0].text = "theirs".into());
+    type_in(&mut n, "b", "typed");
+    settle(&mut n, &mut s);
+    let e = n.editor.as_mut().unwrap();
+    assert!(e.id != "a" && e.text == "typed here ", "the cursor's space stays: {:?}", e.text);
+    e.text.push_str("on");
+    done(&mut n, &mut s);
+    let texts: Vec<_> = s.notes().iter().map(|x| x["text"].as_str().unwrap().to_string()).collect();
+    assert_eq!(texts, ["theirs", "typed here on", "typed"]);
+}
+
+/// The tab is shown again: what somebody else changed is there, nothing is saved for it, and an answer that comes late or
+/// empty changes nothing.
+#[test]
+fn notes_two_pages_a_tab_shown_again_shows_what_changed() {
+    let seen = |s: &Server, asked: &str| Response::Seen { bytes: s.book.clone().into_bytes(), version: s.book.clone(), asked: asked.into() };
+    let (mut n, mut s) = page();
+    assert!(!n.may_look(), "not asked for");
+    n.look = true;
+    assert!(n.may_look());
+    let asked = n.version.clone();
+    s.other(|b| b.notes[0].text = "theirs".into());
+    n.looking = true;
+    assert!(!n.may_look(), "one at a time");
+    answer(&mut n, seen(&s, &asked));
+    assert_eq!((n.book.as_ref().unwrap().get("a").unwrap().text.as_str(), n.looking), ("theirs", false));
+    assert!(!n.dirty && n.said.is_none() && n.problem().is_none());
+    all_well(&mut n, &mut s);
+    // No change, or no answer.
+    n.looking = true;
+    let asked = n.version.clone();
+    answer(&mut n, Response::Seen { bytes: vec![], version: String::new(), asked });
+    assert!(!n.looking && n.problem().is_none());
+    // Saved meanwhile: that answer is older than what is here. While a save is out it isn't taken either.
+    let (asked, old) = (n.version.clone(), seen(&s, &n.version));
+    type_in(&mut n, "b", "typed");
+    settle(&mut n, &mut s);
+    answer(&mut n, old);
+    assert_eq!(n.book.as_ref().unwrap().get("b").unwrap().text, "typed");
+    let old = seen(&s, &n.version);
+    assert_ne!(asked, n.version);
+    type_in(&mut n, "b", "typed on");
+    let version = n.version.clone();
+    let bytes = n.sends_now(0.0).1.unwrap();
+    answer(&mut n, old);
+    assert!(n.pending, "the save is still out");
+    let a = s.put(&version, bytes);
+    answer(&mut n, a);
+    assert_eq!((s.text("b").as_deref(), n.problem(), n.unsaved_work()), (Some("typed on"), None, false));
+    // Typed and not saved yet: both.
+    let asked = n.version.clone();
+    s.other(|b| b.notes[0].text = "theirs again".into());
+    type_in(&mut n, "b", "typed last");
+    answer(&mut n, seen(&s, &asked));
+    settle(&mut n, &mut s);
+    assert_eq!((s.text("a").as_deref(), s.text("b").as_deref()), (Some("theirs again"), Some("typed last")));
+}
+
+/// Somebody is in the middle of a drag or a question: the notebook under it changes only after that.
+#[test]
+fn notes_two_pages_nothing_changes_under_the_pointer() {
+    let (mut n, mut s) = page();
+    s.other(|b| b.notes[0].text = "theirs".into());
+    type_in(&mut n, "b", "typed");
+    n.busy = true;
+    assert_eq!(frame(&mut n, &mut s, Line::Fine, 0.0), "save");
+    assert!(n.pending && n.arrived.is_some() && n.book.as_ref().unwrap().get("a").unwrap().text == "words");
+    assert_eq!(n.sends_now(500.0), (None, None), "nothing goes meanwhile");
+    n.busy = false;
+    answer(&mut n, Response::Seen { bytes: vec![], version: String::new(), asked: String::new() });
+    assert!(!n.pending && n.book.as_ref().unwrap().get("a").unwrap().text == "theirs");
+    settle(&mut n, &mut s);
+    all_well(&mut n, &mut s);
+}
+
+/// The other page's notebook can't be read here: nothing is written over it, and that is said.
+#[test]
+fn notes_two_pages_a_newer_format_is_left_alone() {
+    let (mut n, mut s) = page();
+    s.other(|b| b.format += 1);
+    let theirs = s.book.clone();
+    type_in(&mut n, "a", "typed");
+    for _ in 0..2 {
+        settle(&mut n, &mut s);
+        assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")) && n.unsaved_work());
+        assert_eq!((&s.book, n.book.as_ref().unwrap().get("a").unwrap().text.as_str()), (&theirs, "typed"));
+        n.retry = true;
+    }
+}
+
+/// A checklist that is open: rows keep their fields, whoever adds or moves one.
+#[test]
+fn notes_two_pages_rows_of_the_open_checklist_keep_their_fields() {
+    let rows = |s: &str| s.split(' ').map(|w| (w.starts_with('+'), w.trim_start_matches('+').to_string())).collect::<Vec<_>>();
+    let (mut n, mut s) = page();
+    assert!(n.book.as_mut().unwrap().add_list("l", "Shop", &rows("milk eggs"), "t1"));
+    n.dirty = true;
+    settle(&mut n, &mut s);
+    open_note(&mut n, "l");
+    let e = n.editor.as_mut().unwrap();
+    e.count_rows();
+    e.items[1].1 = "eggs, six ".into();
+    let ids = e.row_ids.clone();
+    s.other(|b| b.notes[0].items = rows("bread +milk eggs"));
+    type_in(&mut n, "b", "typed");
+    settle(&mut n, &mut s);
+    let e = n.editor.as_ref().unwrap();
+    assert_eq!(e.items, [(false, "bread".into()), (true, "milk".into()), (false, "eggs, six ".into())]);
+    assert_eq!(e.row_ids[1..], ids[..]);
+    assert!(!ids.contains(&e.row_ids[0]));
+    done(&mut n, &mut s);
+    assert_eq!(s.notes()[0]["items"].as_array().unwrap().len(), 3);
+    assert_eq!(s.notes().len(), 3, "no copy");
+}
+
+/// "Edit labels" is open: a name being typed stays, a label somebody else made is there, and one they deleted is not.
+#[test]
+fn notes_two_pages_edit_labels_shows_theirs_and_keeps_a_name_being_typed() {
+    let (mut n, mut s) = page();
+    let b = n.book.as_mut().unwrap();
+    assert!(b.add_label("Home") && b.add_label("Work"));
+    n.dirty = true;
+    settle(&mut n, &mut s);
+    let row = |a: &str, b: &str| (a.to_string(), b.to_string());
+    n.labels_ui =
+        Some(super::state::LabelsUi { rows: vec![row("Home", "Hom"), row("Work", "Work")], asks: Some("Work".into()), ..Default::default() });
+    s.other(|b| assert!(b.delete_label("Work", "t3") && b.add_label("Shop")));
+    type_in(&mut n, "b", "typed");
+    settle(&mut n, &mut s);
+    let ui = n.labels_ui.as_ref().unwrap();
+    assert_eq!((&ui.rows, &ui.asks), (&vec![row("Home", "Hom"), row("Shop", "Shop")], &None));
+}
+
+/// All that is written in a note, as text or as rows.
+fn all_words(text: &str, items: &[super::book::Item]) -> String {
+    items.iter().fold(text.to_string(), |all, i| format!("{all} {}", i.1))
+}
+
+/// Three pages of one notebook, a line that fails at random. Every word typed, on the wall or in the open note, is on the
+/// server in the end: in a note, in a copy or in the Bin, unless somebody pressed "Delete forever" on a note that showed
+/// it, or took it out of the note that was open.
+#[test]
+fn notes_two_pages_at_random_every_word_stays() {
+    random_pages(700);
+}
+
+/// Page `who` deleted note `id`, or brought it back.
+fn clicked_last(bins: &mut Vec<(String, Vec<(usize, bool)>)>, id: &str, who: usize, binned: bool) {
+    match bins.iter_mut().find(|b| b.0 == id) {
+        Some(b) => b.1.push((who, binned)),
+        None => bins.push((id.into(), vec![(who, binned)])),
+    }
+}
+
+fn random_pages(first_seed: u64) {
+    let mut seed = first_seed;
+    let mut dice = move |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % n
+    };
+    let (mut copies, mut stayed, mut held) = (0, 0, 0);
+    for round in 0..2_000 {
+        let (mut first, mut s) = page();
+        let list = ["milk", "eggs", "ham"].map(|w| (false, w.to_string()));
+        assert!(first.book.as_mut().unwrap().add_list("c", "List", &list, "t1"));
+        first.dirty = true;
+        settle(&mut first, &mut s);
+        let start = first.book.clone().unwrap();
+        let mut pages = vec![first];
+        for _ in 0..2 {
+            let mut n = Notes { id: "f1".into(), writable: true, ..Notes::default() };
+            answer(&mut n, Response::Opened(start.clone(), s.book.clone()));
+            pages.push(n);
+        }
+        let (mut now, mut log) = (0.0, vec![]);
+        let mut words: Vec<String> = ["words", "six", "milk", "eggs", "ham"].map(String::from).into();
+        // Who deleted a note (true) or brought it back, in that order.
+        let mut bins: Vec<(String, Vec<(usize, bool)>)> = vec![];
+        let mut forgotten = vec![];
+        for step in 0..45 {
+            // A copy of a note deleted here goes to the Bin by itself: that delete is this page's too.
+            for (page, n) in pages.iter().enumerate() {
+                for op in n.ops.iter().filter(|o| o.what == "bin") {
+                    if let Some(b) = bins.iter_mut().find(|b| b.0 == op.note && b.1.iter().all(|c| c.0 != page)) {
+                        // Before what is there: only who did it counts, not when.
+                        b.1.insert(0, (page, true));
+                    }
+                }
+            }
+            let who = dice(3);
+            let n = &mut pages[who];
+            let what = dice(18);
+            let in_bin = |n: &Notes| -> Vec<_> { n.book.as_ref().unwrap().notes.iter().map(|x| (x.id.clone(), x.state == State::Binned)).collect() };
+            let before = in_bin(n);
+            let mut clicked = |n: &Notes| {
+                for (id, binned) in in_bin(n) {
+                    if before.iter().all(|b| b.0 != id || b.1 == binned) {
+                        continue;
+                    }
+                    clicked_last(&mut bins, &id, who, binned);
+                }
+            };
+            if let Some(e) = n.editor.as_mut().filter(|_| what < 14) {
+                let word = format!("<{who}.{step}>");
+                let all = format!("{} {}", all_words(&e.text, &e.items), e.new_item);
+                log.push(format!("{who} in {}: {what} {word}", e.id));
+                match what {
+                    0..=2 if e.list => e.items.push((false, word.clone())),
+                    0..=2 => e.text.push_str(&word),
+                    3 | 4 if e.list => e.new_item.push_str(&word),
+                    // Everything taken out, perhaps to write it anew.
+                    5 | 6 => {
+                        (e.title, e.text, e.new_item) = Default::default();
+                        e.items.clear();
+                        words.retain(|w| !all.contains(w));
+                    }
+                    7 => e.turn(),
+                    8 => assert!(n.close_note(Closing::Delete)),
+                    9 => assert!(n.close_note(Closing::Archive)),
+                    10 | 11 if !e.items.is_empty() => {
+                        let i = step % e.items.len();
+                        e.items[i].0 ^= true;
+                    }
+                    _ => assert!(n.close_note(Closing::Done)),
+                }
+                if what < 3 || (what < 5 && n.editor.as_ref().is_some_and(|e| e.new_item.contains(&word))) {
+                    words.push(word);
+                }
+                clicked(n);
+                continue;
+            }
+            let notes = &n.book.as_ref().unwrap().notes;
+            if notes.is_empty() {
+                continue;
+            }
+            let (id, state, text) = {
+                let x = &notes[dice(notes.len())];
+                (x.id.clone(), x.state, all_words(&x.text, &x.items))
+            };
+            let act = if n.editor.is_some() { 12 + dice(4) } else { dice(16) };
+            match (act, state) {
+                (0 | 1, State::Active | State::Archived) => {
+                    open_note(n, &id);
+                    log.push(format!("{who} opens {id}"));
+                }
+                (13, _) => {
+                    look(n, &s);
+                    log.push(format!("{who} looks"));
+                }
+                (2 | 3, State::Active) if n.book.as_ref().unwrap().get(&id).unwrap().items.is_empty() => {
+                    let word = format!("<{who}.{step}>");
+                    type_in(n, &id, &format!("{text}{word}"));
+                    log.push(format!("{who} types {word} in {id}"));
+                    words.push(word);
+                }
+                (4, State::Active) => {
+                    delete(n, &id);
+                    log.push(format!("{who} deletes {id}"));
+                }
+                // Tick a row on the wall.
+                (7, State::Active) if n.book.as_ref().unwrap().get(&id).unwrap().is_list() => {
+                    let book = n.book.as_mut().unwrap();
+                    let i = step % book.get(&id).unwrap().items.len();
+                    n.dirty |= book.tick(&id, i, "t4");
+                    log.push(format!("{who} ticks row {i} of {id}"));
+                }
+                // Deleted, undone while nobody answers, and deleted again.
+                (7, State::Active) => {
+                    delete(n, &id);
+                    now += 40.0;
+                    let went = [frame(n, &mut s, Line::Fine, now), frame(n, &mut s, Line::Fine, now + 1.0)];
+                    if n.book.as_ref().unwrap().get(&id).is_some_and(|x| x.state == State::Binned) {
+                        undo(n, &id);
+                        n.dirty = true;
+                        let then = frame(n, &mut s, Line::Away, now + 2.0);
+                        delete(n, &id);
+                        log.push(format!("{who} deletes {id}, undoes that and deletes it again: {went:?} {then}"));
+                    }
+                    // Not what the answers meanwhile changed on the page: only what was clicked.
+                    clicked_last(&mut bins, &id, who, true);
+                    continue;
+                }
+                (4 | 5, State::Binned) => {
+                    undo(n, &id);
+                    n.dirty = true;
+                    log.push(format!("{who} undoes {id}"));
+                }
+                (6, State::Binned) => {
+                    forget(n, &id);
+                    log.push(format!("{who} forgets {id}: {text}"));
+                    forgotten.push(id.clone());
+                    words.retain(|w| !text.contains(w));
+                }
+                (6, State::Active) => {
+                    let (id, word) = (format!("n{who}.{step}"), format!("<new {who}.{step}>"));
+                    add(n, &id, &word);
+                    log.push(format!("{who} adds {id}"));
+                    words.push(word);
+                }
+                _ => {
+                    now += [0.1, 3.0, 40.0][dice(3)];
+                    let line = [Line::Fine, Line::Fine, Line::Fine, Line::Away, Line::Lost][dice(5)];
+                    let went = frame(n, &mut s, line, now);
+                    log.push(format!("{who}: {went} {}", ["fine", "away", "lost"][line as usize]));
+                    continue;
+                }
+            }
+            if act != 13 {
+                clicked(n);
             }
         }
-        let theirs = s.book.clone();
-        settle(&mut n, &mut s);
-        let texts = |b: &str| Notebook::parse(b.as_bytes()).unwrap().notes.into_iter().map(|x| x.text).collect::<Vec<_>>();
-        assert_eq!(texts(&s.book), texts(&theirs), "case {case}");
-        assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")) && n.unsaved_work(), "case {case}: {:?}", n.problem());
-        n.retry = true;
-        settle(&mut n, &mut s);
-        assert_eq!(texts(&s.book), texts(&theirs), "case {case}: not on Try again either");
+        for _ in 0..2 {
+            for (who, n) in pages.iter_mut().enumerate() {
+                look(n, &s);
+                // Done with a note that was emptied deletes it.
+                let open = n.editor.as_ref().map(|e| e.id.clone());
+                let binned = |n: &Notes| open.as_ref().and_then(|id| n.book.as_ref()?.get(id)).is_some_and(|x| x.state == State::Binned);
+                let before = binned(n);
+                assert!(n.close_note(Closing::Done));
+                if let Some(id) = open.as_ref().filter(|_| !before && binned(n)) {
+                    clicked_last(&mut bins, id, who, true);
+                }
+                settle(n, &mut s);
+            }
+        }
+        for (who, n) in pages.iter().enumerate() {
+            assert!(n.problem().is_none() && !n.unsaved_work(), "seed {first_seed}, round {round}, page {who}: {:?} {log:?}", n.problem());
+        }
+        let notes = s.notes();
+        let all: Vec<_> = notes.iter().map(|x| format!("{} {}", x["text"], x["items"])).collect();
+        let there = |w: &str| all.iter().any(|x| x.contains(w));
+        for w in &words {
+            assert!(there(w), "seed {first_seed}, round {round}: {w} is lost {log:?} {notes:?}");
+        }
+        // Where the last click put it, unless one page brought it back and another deleted it: either may be the last to
+        // arrive. (Deleted for good, it comes back with what somebody else typed in it.)
+        for (id, clicks) in bins.iter().filter(|b| !forgotten.contains(&b.0)) {
+            let (who, binned) = clicks[clicks.len() - 1];
+            if clicks.iter().any(|c| c.0 != who) && clicks.iter().any(|c| !c.1) {
+                continue;
+            }
+            if let Some(x) = notes.iter().find(|x| x["id"] == id.as_str()) {
+                assert_eq!(x["state"] == "binned", binned, "seed {first_seed}, round {round}: {id} of {clicks:?} {log:?} {notes:?}");
+                held += 1;
+            }
+        }
+        let mut ids: Vec<_> = notes.iter().map(|x| x["id"].to_string()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), notes.len(), "seed {first_seed}, round {round}: one id, one note");
+        copies += notes.iter().filter(|x| x["title"].as_str().unwrap().contains("(copy)")).count();
+        stayed += notes.iter().filter(|x| x["state"] == "binned").count();
     }
+    assert!(copies > 100 && stayed > 100 && held > 100, "all are reached: {copies} {stayed} {held}");
 }
 
 /// After a refusal the page asks for the notebook as it is now, and that may go without an answer too.
@@ -528,38 +980,85 @@ fn notes_unsaved_a_refused_rename_does_not_stop_the_saves() {
     }
 }
 
-/// Everything typed here is saved, or "saved elsewhere" is said; somebody else's words in note "a" stay either way.
-fn theirs_stay(n: &mut Notes, s: &mut Server, when: &str) {
-    settle(n, s);
-    let theirs = s.notes().iter().any(|x| x["id"] == "a" && x["text"] == "theirs");
-    assert!(theirs, "{when}: written over");
-}
-
-/// Somebody else typed in a note that this page then deletes, and takes out of the Bin again with its own old words.
+/// Somebody else typed in a note that this page then deletes, and takes out of the Bin again.
 #[test]
-fn notes_without_an_answer_words_in_a_note_deleted_here_are_never_written_over() {
+fn notes_two_pages_words_in_a_note_deleted_here_come_back_with_it() {
     for refused_first in [false, true] {
         let (mut n, mut s) = page();
         s.other(|b| b.notes[0].text = "theirs".into());
         if refused_first {
             type_in(&mut n, "b", "typed");
-            theirs_stay(&mut n, &mut s, "refused");
-            assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")));
+            settle(&mut n, &mut s);
         }
         delete(&mut n, "a");
-        theirs_stay(&mut n, &mut s, "deleted");
-        type_in(&mut n, "b", "typed");
-        n.retry = refused_first;
-        theirs_stay(&mut n, &mut s, "typed");
+        settle(&mut n, &mut s);
+        type_in(&mut n, "b", "typed after");
+        settle(&mut n, &mut s);
+        assert_eq!(stored(&s, "a"), is("binned", "theirs"));
         undo(&mut n, "a");
-        theirs_stay(&mut n, &mut s, "undone");
-        for id in ["b", "a"] {
-            type_in(&mut n, id, "typed again");
-            theirs_stay(&mut n, &mut s, "typed after the Undo");
-            n.retry = true;
-            theirs_stay(&mut n, &mut s, "Try again");
+        settle(&mut n, &mut s);
+        assert_eq!((stored(&s, "a"), n.book.as_ref().unwrap().get("a").unwrap().text.as_str()), (is("active", "theirs"), "theirs"));
+        assert_eq!((s.text("b").as_deref(), s.notes().len()), (Some("typed after"), 2));
+        all_well(&mut n, &mut s);
+    }
+}
+
+fn listed(n: &mut Notes, s: &mut Server, rows: &[(bool, &str)]) {
+    let rows: Vec<_> = rows.iter().map(|(on, w)| (*on, w.to_string())).collect();
+    assert!(n.book.as_mut().unwrap().edit_list("a", "Milk", &rows, "t5"));
+    n.dirty = true;
+    settle(n, s);
+}
+
+/// A row and labels that are only in a save nobody answered: not deleted by whoever ticks the same row or puts the same
+/// label on it. Also if that save did arrive, and they then deleted them: better back than gone.
+#[test]
+fn notes_two_pages_what_nobody_answered_for_is_not_deleted_by_them() {
+    for arrived in [false, true] {
+        let (mut n, mut s) = page();
+        listed(&mut n, &mut s, &[(false, "milk"), (false, "eggs")]);
+        open_note(&mut n, "a");
+        let e = n.editor.as_mut().unwrap();
+        e.items = vec![(true, "milk".into()), (false, "eggs".into()), (false, "bread".into())];
+        e.labels = vec!["Home".into(), "Shop".into()];
+        e.created.clone_from(&e.labels);
+        assert!(n.close_note(Closing::Done));
+        assert_eq!(frame(&mut n, &mut s, if arrived { Line::Lost } else { Line::Away }, 0.0), "save");
+        s.other(|b| {
+            b.notes[0].items = vec![(true, "milk".into()), (false, "eggs".into())];
+            (b.notes[0].labels, b.labels) = (vec!["Home".into()], vec!["Home".into()]);
+        });
+        settle(&mut n, &mut s);
+        let a = &s.notes()[0];
+        assert_eq!(a["items"], serde_json::json!([[true, "milk"], [false, "eggs"], [false, "bread"]]), "arrived: {arrived}");
+        let all: serde_json::Value = serde_json::from_str(&s.book).unwrap();
+        assert_eq!((&a["labels"], &all["labels"]), (&serde_json::json!(["Home", "Shop"]), &serde_json::json!(["Home", "Shop"])));
+        assert_eq!(s.notes().len(), 2, "no copy");
+        all_well(&mut n, &mut s);
+    }
+}
+
+/// Deleted, undone while nobody answers, and deleted again; the tab is left and shown again before the Undo goes: it is
+/// deleted, with what was typed in between.
+#[test]
+fn notes_typed_then_deleted_twice_and_the_tab_shown_again() {
+    for typed in [false, true] {
+        let (mut n, mut s) = page();
+        delete(&mut n, "a");
+        settle(&mut n, &mut s);
+        undo(&mut n, "a");
+        n.dirty = true;
+        assert_eq!(frame(&mut n, &mut s, Line::Away, 2000.0), "restore");
+        if typed {
+            type_in(&mut n, "a", "typed");
         }
-        assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")) && n.unsaved_work(), "{:?}", n.problem());
+        delete(&mut n, "a");
+        s.other(|b| b.notes[1].text = "theirs".into());
+        look(&mut n, &s);
+        settle(&mut n, &mut s);
+        assert_eq!(stored(&s, "a"), is("binned", if typed { "typed" } else { "words" }));
+        assert_eq!((s.text("b").as_deref(), s.notes().len(), n.said.as_deref()), (Some("theirs"), 2, None));
+        all_well(&mut n, &mut s);
     }
 }
 
@@ -601,12 +1100,12 @@ fn notes_without_an_answer_a_note_typed_in_and_deleted_at_once_is_the_pages_own(
 }
 
 /// Where a note is on the server and what it says there: what a reload or another tab shows.
-fn stored(s: &Server, id: &str) -> Option<(String, String)> {
+pub(super) fn stored(s: &Server, id: &str) -> Option<(String, String)> {
     let word = |v: &serde_json::Value| v.as_str().unwrap().to_string();
     s.notes().iter().find(|n| n["id"] == id).map(|n| (word(&n["state"]), word(&n["text"])))
 }
 
-fn is(state: &str, text: &str) -> Option<(String, String)> {
+pub(super) fn is(state: &str, text: &str) -> Option<(String, String)> {
     Some((state.into(), text.into()))
 }
 
@@ -687,19 +1186,18 @@ fn notes_typed_then_deleted_a_refused_save_deletes_nothing() {
         assert_eq!(stored(&s, "a"), is("binned", "typed"));
         assert!(n.problem().is_none() && !n.unsaved_work());
     }
-    // Somebody else changed the notebook: theirs stays, the page keeps the words and says so.
+    // Somebody else typed in the note: both versions are in the Bin.
     let (mut n, mut s) = page();
     s.other(|b| b.notes[0].text = "theirs".into());
     type_in(&mut n, "a", "typed");
     delete(&mut n, "a");
     n.dirty = true;
-    for _ in 0..2 {
-        settle(&mut n, &mut s);
-        assert_eq!(stored(&s, "a"), is("active", "theirs"));
-        assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")) && n.unsaved_work());
-        assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().text, "typed");
-        n.retry = true;
-    }
+    settle(&mut n, &mut s);
+    assert_eq!(stored(&s, "a"), is("binned", "theirs"));
+    let copy = s.notes().iter().find(|x| x["text"] == "typed").expect("mine").clone();
+    assert_eq!((copy["state"].as_str(), copy["title"].as_str()), (Some("binned"), Some("Milk (copy)")));
+    assert_eq!(n.said.take().as_deref(), Some("“Milk” was also changed somewhere else. Both versions go to the Bin."));
+    all_well(&mut n, &mut s);
 }
 
 /// Undo at whatever moment brings back exactly what was typed, to where the note was; also typed in after it.
@@ -780,7 +1278,7 @@ fn notes_typed_then_deleted_twice_the_bin_holds_the_words() {
     assert_eq!(stored(&s, "a"), is("binned", "typed"));
 }
 
-/// The same, and somebody else deleted the note forever meanwhile: that is said, and the words typed here stay.
+/// The same, and somebody else deleted the note forever meanwhile: the words typed here are in the Bin.
 #[test]
 fn notes_typed_then_deleted_twice_and_gone_on_the_server() {
     let (mut n, mut s) = page();
@@ -793,9 +1291,8 @@ fn notes_typed_then_deleted_twice_and_gone_on_the_server() {
     n.dirty = true;
     s.other(|b| b.notes.retain(|x| x.id != "a"));
     settle(&mut n, &mut s);
-    assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")) && n.unsaved_work(), "{:?}", n.problem());
-    let a = n.book.as_ref().unwrap().get("a").expect("it stays");
-    assert_eq!((a.state, a.text.as_str()), (State::Binned, "typed"));
+    assert_eq!(stored(&s, "a"), is("binned", "typed"));
+    all_well(&mut n, &mut s);
 }
 
 /// Undone, shown in the Bin for a moment by the answer to the delete, and undone again there: no refusal, no stop.
@@ -831,7 +1328,7 @@ fn notes_typed_then_deleted_forever_is_gone() {
     }
 }
 
-fn forget(n: &mut Notes, id: &str) {
+pub(super) fn forget(n: &mut Notes, id: &str) {
     n.queue_op(id, "forget");
     assert!(n.book.as_mut().unwrap().delete_forever(id));
     n.dirty = true;
@@ -863,8 +1360,7 @@ fn notes_labels_changed_with_a_note_in_the_bin_are_the_pages_own() {
 }
 
 /// A person at random, a line that fails at random, and sometimes somebody else. Once everything is quiet the server has
-/// every note as the person left it, or the page says that it isn't saved and still has the words. Somebody else's note
-/// is never lost.
+/// every note as the person left it, and somebody else's notes.
 #[test]
 fn notes_typed_then_deleted_at_random() {
     let mut seed = 419_u64;
@@ -872,7 +1368,7 @@ fn notes_typed_then_deleted_at_random() {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) as usize % n
     };
-    let (mut quiet, mut told, mut stayed) = (0, 0, 0);
+    let mut stayed = 0;
     // Whether the answer to a delete, or to a save that left the note out, was lost.
     let lost = |log: &[String]| log.iter().any(|l| l == "bin lost" || l == "save lost");
     for round in 0..600 {
@@ -952,10 +1448,7 @@ fn notes_typed_then_deleted_at_random() {
         for id in theirs {
             assert_eq!(stored(&s, &id), is("active", "theirs"), "round {round}: {log:?}");
         }
-        let said = n.problem().is_some();
-        assert!(others || !said, "round {round}: {:?} {log:?}", n.problem());
-        assert_eq!(n.unsaved_work(), said, "round {round}: {log:?}");
-        (quiet, told) = (quiet + usize::from(!said), told + usize::from(said));
+        assert!(n.problem().is_none() && !n.unsaved_work(), "round {round}: {:?} {log:?}", n.problem());
         for (id, state, words) in want {
             let there = stored(&s, &id).map(|(st, t)| (serde_json::from_value::<State>(st.into()).unwrap(), t));
             let shown = n.book.as_ref().unwrap().get(&id).map(|x| (x.state, x.text.clone()));
@@ -964,14 +1457,11 @@ fn notes_typed_then_deleted_at_random() {
             if state.is_none() && shown.as_ref().is_some_and(|(st, _)| *st == State::Binned) && there == shown {
                 assert!(lost(&log), "round {round}: {id} {log:?}");
                 stayed += 1;
-            } else if said {
-                assert_eq!(shown.map(|(_, t)| t), state.map(|_| words), "round {round}, on the page: {id} {log:?}");
             } else {
                 assert_eq!(there, state.map(|st| (st, words)), "round {round}: {id} {log:?}");
             }
         }
     }
-    assert!(quiet > 400 && told > 20, "both ends are reached: {quiet} {told}");
     assert!(stayed > 0, "a lost answer to a delete is reached");
 }
 
@@ -1006,19 +1496,20 @@ fn notes_without_an_answer_an_undo_right_after_the_delete_holds() {
     }
 }
 
-/// Somebody else's words in a note deleted here are the only thing the page doesn't have: still somebody else's.
+/// Somebody else's words in a note deleted here are the only thing the page doesn't have: it has them after its next save.
 #[test]
-fn notes_without_an_answer_a_deleted_notes_other_words_alone_are_a_change() {
+fn notes_two_pages_a_deleted_notes_other_words_are_shown() {
     let (mut n, mut s) = page();
     s.other(|b| b.notes[0].text = "theirs".into());
     delete(&mut n, "a");
-    theirs_stay(&mut n, &mut s, "deleted");
+    settle(&mut n, &mut s);
     // Typed and taken back: the save carries what the server has in every other note.
     type_in(&mut n, "b", "six");
-    theirs_stay(&mut n, &mut s, "saved");
-    assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")), "{:?}", n.problem());
+    settle(&mut n, &mut s);
+    assert_eq!((n.problem(), n.unsaved_work()), (None, false));
     undo(&mut n, "a");
     type_in(&mut n, "b", "typed");
-    n.retry = true;
-    theirs_stay(&mut n, &mut s, "undone");
+    settle(&mut n, &mut s);
+    assert_eq!((stored(&s, "a"), stored(&s, "b")), (is("active", "theirs"), is("active", "typed")));
+    all_well(&mut n, &mut s);
 }
