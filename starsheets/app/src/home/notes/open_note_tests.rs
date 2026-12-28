@@ -255,3 +255,19 @@ fn notes_open_a_read_shows_that_the_save_arrived() {
     assert_eq!((n.problem(), n.unsaved_work(), n.said.as_deref()), (None, false, None));
     all_well(&mut n, &mut s);
 }
+
+/// "Delete forever" got no answer, and then the note turns out to have words this page never showed: it stays in the
+/// Bin, that is said, and nothing waits any more.
+#[test]
+fn notes_open_a_delete_for_good_that_is_dropped_leaves_nothing_waiting() {
+    let (mut n, mut s) = page();
+    delete(&mut n, "a");
+    settle(&mut n, &mut s);
+    forget(&mut n, "a");
+    assert_eq!(frame(&mut n, &mut s, Line::Away, 0.0), "forget");
+    s.other(|b| b.notes.iter_mut().find(|x| x.id == "a").unwrap().text = "theirs".into());
+    look(&mut n, &s);
+    assert!(n.said.take().is_some_and(|w| w.contains("still in the Bin")));
+    assert_eq!((n.problem(), n.unsaved_work()), (None, false));
+    assert_eq!(stored(&s, "a"), is("binned", "theirs"));
+}
