@@ -27,7 +27,8 @@ pub struct PickView<'a> {
     pub title: &'a str,
     /// "My Drive › Budgets" (shown after "Now in: ").
     pub now_in: &'a str,
-    /// The folder being looked at.
+    /// The folder being looked at, with the way to it ("My files › Holiday › 2025"). Too long for the
+    /// window, it is cut at the front ([`way_that_fits`]).
     pub here: &'a str,
     /// Show the back arrow.
     pub can_back: bool,
@@ -71,6 +72,18 @@ const ROW: f32 = 48.0;
 pub fn filter_rows<'a>(rows: &'a [PickRow], search: &str) -> Vec<(usize, &'a PickRow)> {
     let q = search.trim().to_lowercase();
     rows.iter().enumerate().filter(|(_, r)| q.is_empty() || r.name.to_lowercase().contains(&q)).collect()
+}
+
+/// As much of the way `here` as fits: the folders at the front go first, so the folder being looked at (the last
+/// name) always shows; too long by itself, that name is cut in the middle.
+pub fn way_that_fits(here: &str, fits: impl Fn(&str) -> bool) -> String {
+    const STEP: &str = " \u{203a} ";
+    if fits(here) {
+        return here.to_string();
+    }
+    let parts: Vec<&str> = here.split(STEP).collect();
+    let shorter = (1..parts.len()).map(|n| format!("\u{2026}{STEP}{}", parts[n..].join(STEP))).find(|w| fits(w));
+    shorter.unwrap_or_else(|| crate::headerfit::middle_truncate(parts.last().copied().unwrap_or(here), fits))
 }
 
 /// Draws the picker. `search` is the box's text (kept by the caller). `icon(name, colour)` gives
@@ -125,7 +138,15 @@ pub fn folder_picker(
                     out.actions.push(PickAction::Back);
                 }
             }
-            ui.add(egui::Label::new(RichText::new(view.here).size(text::BODY).strong().color(look.text)).truncate());
+            let room = ui.available_width() - 1.0;
+            let wide = |w: &str| ui.painter().layout_no_wrap(w.to_string(), FontId::proportional(text::BODY), look.text).size().x;
+            let way = way_that_fits(view.here, |w| wide(w) <= room);
+            let cut = way != view.here;
+            let r = ui.add(egui::Label::new(RichText::new(way).size(text::BODY).strong().color(look.text)).truncate());
+            out.targets.push(("picker:here".into(), r.rect));
+            if cut {
+                r.on_hover_text(view.here);
+            }
         });
         ui.add_space(space::XS);
         // The note takes its room from the list, so the window keeps its size when it comes and goes.

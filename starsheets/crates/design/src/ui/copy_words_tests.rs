@@ -92,6 +92,10 @@ fn a_copy_that_stopped() {
     is(&stop(7, CopyStop::FolderGone), "Copying stopped", gone, None, true);
     let unsure = format!("Then it stopped: the server couldn't check what you may copy. 5 weren't copied. {AGAIN}");
     is(&stop(7, CopyStop::Unsure), "7 pictures copied to Holiday 2025", &unsure, OPEN, true);
+    // It goes on by itself: never also "copy them all again".
+    let goes_on = "Starbase couldn't save that it stopped. The rest is copied the next time Starbase starts, unless you close this.";
+    is(&stop(0, CopyStop::Stalled), "Copying stopped", goes_on, None, true);
+    is(&stop(7, CopyStop::Stalled), "7 pictures copied to Holiday 2025", &format!("Then it stopped. {goes_on}"), OPEN, true);
     is(&stop(0, CopyStop::Other("Try later.".into())), "Nothing was copied", "Try later.", None, true);
 }
 

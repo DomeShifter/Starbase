@@ -25,21 +25,31 @@ struct Job {
     locked: usize,
     state: &'static str,
     message: &'static str,
+    /// Answered or cancelled.
     seen: bool,
+    /// The second round, from "Copy anyway".
     again: bool,
+    /// Its thread is gone; its record is still open.
+    dead: bool,
 }
 
 impl Job {
     fn status(&self) -> Json {
         let ended = self.state != "running";
-        let there = if ended && !self.again { self.there } else { 0 };
+        let there = if ended && !self.seen { self.there } else { 0 };
         let copied = self.done.saturating_sub(self.refused.len() + self.locked + self.there);
         let rows: Vec<Json> =
             (0..there).map(|n| json!({"id": format!("t{n}"), "name": format!("t{n}.jpg"), "there_name": format!("old{n}.jpg")})).collect();
-        let to_show = ended && self.state != "cancelled" && !self.seen && (there > 0 || !self.refused.is_empty() || !self.message.is_empty());
-        json!({"job": self.id, "op": "copy", "state": self.state, "total": self.total, "done": self.done, "copied": copied, "there": rows,
+        let to_show =
+            self.dead || ended && self.state != "cancelled" && !self.seen && (there > 0 || !self.refused.is_empty() || !self.message.is_empty());
+        let (state, message) = if self.dead { ("failed", "It stopped, and Starbase couldn't save that.") } else { (self.state, self.message) };
+        let mut v = json!({"job": self.id, "op": "copy", "state": state, "total": self.total, "done": self.done, "copied": copied, "there": rows,
             "there_n": there, "locked_left": self.locked, "waiting": false, "in_photos": true, "to_show": to_show, "folder": self.folder,
-            "failed": self.refused.iter().map(|(id, why)| json!({"id": id, "why": why})).collect::<Vec<_>>(), "message": self.message, "started": 5})
+            "failed": self.refused.iter().map(|(id, why)| json!({"id": id, "why": why})).collect::<Vec<_>>(), "message": message, "started": 5});
+        if self.dead {
+            v["can_cancel"] = json!(true);
+        }
+        v
     }
 }
 
@@ -86,7 +96,7 @@ impl World {
             ([id], _) => self.at(id).map_or(Reply::Json(404, json!({"error": "gone"})), |j| Reply::Json(200, j.status())),
             ([id, "cancel"], _) => match self.at(id) {
                 Some(j) if j.state == "running" => {
-                    j.state = "cancelled";
+                    (j.state, j.seen, j.dead) = ("cancelled", true, false);
                     Reply::Json(200, json!({"ok": true}))
                 }
                 _ => Reply::Json(409, json!({"error": "It has already finished."})),
@@ -94,12 +104,15 @@ impl World {
             ([id, "there"], _) => {
                 let again = body["again"] == true;
                 let Some(j) = self.at(id) else { return Reply::Json(404, json!({"error": "gone"})) };
-                if j.state == "running" || j.again {
+                if j.state == "running" {
+                    return Reply::Json(409, json!({"error": "It is still copying."}));
+                }
+                if j.seen || again && j.there == 0 {
                     return Reply::Json(409, json!({"error": "That was answered already."}));
                 }
-                (j.seen, j.again) = (true, true);
+                j.seen = true;
                 let (folder, n) = (j.folder.clone(), j.there);
-                if again { Reply::Json(202, self.start(&folder, n, true)) } else { Reply::Json(200, json!({"ok": true})) }
+                if again { Reply::Json(202, self.start(&folder, n, true)) } else { Reply::Json(200, json!({"ok": true, "skipped": n})) }
             }
             _ => Reply::Json(404, json!({"error": "no such address"})),
         }
@@ -410,6 +423,163 @@ fn kittest_card586_a_lost_answer_brings_the_bar_back() {
     assert_eq!(t.ended().0, "2 pictures copied to My files");
 }
 
+/// × on a copy the server lost the thread of: it is cancelled, so that nothing more is copied after a restart.
+#[test]
+fn kittest_card586_closing_a_stopped_copy_cancels_it() {
+    let stopped = || Job { id: "job1".into(), folder: "bob/Keep".into(), total: 3, done: 1, state: "running", dead: true, ..Default::default() };
+    let mut t = page(&["a"], World { jobs: vec![stopped()], ..Default::default() });
+    let (title, detail) = t.ended();
+    assert_eq!(title, "1 picture copied to Keep");
+    assert!(detail.ends_with("The rest is copied the next time Starbase starts, unless you close this."), "{detail}");
+    t.hit("copied-bar:close");
+    assert_eq!((t.sent("api/files/batch/job1/cancel").len(), t.sent("api/files/batch/job1/there").len()), (1, 0));
+    assert_eq!((t.w.borrow().jobs[0].state, t.state()["ended"].clone()), ("cancelled", json!([])));
+    // The word is lost before the server had it: the bar comes back, for it would still go on.
+    t.w.borrow_mut().jobs = vec![stopped()];
+    t.d.home_mut().batch.checked = false;
+    t.d.frames(4);
+    t.s.on_fn(Method::Post, "api/files/batch/*", |_| Reply::Json(502, json!({"error": "no word"})));
+    t.hit("copied-bar:close");
+    assert_eq!(t.state()["ended"], json!([]));
+    t.d.frames(12);
+    assert_eq!((t.ended().1, t.d.home().error.as_deref()), (detail, Some("no word")));
+    // The server started again and finished it: the bar says how it ended.
+    t.w.borrow_mut().jobs[0].dead = false;
+    t.w.borrow_mut().finish("job1");
+    let w = t.w.clone();
+    t.s.on_fn(Method::Post, "api/files/batch/*", move |r| w.borrow_mut().answer(r));
+    t.hit("copied-bar:close");
+    t.d.frames(8);
+    assert_eq!(t.ended(), ("3 pictures copied to Keep".into(), String::new()));
+}
+
+/// A page with two of its three pictures there already, and the question open.
+fn asked() -> T {
+    let mut t = page(&["a", "b", "c"], World { there: 2, quick: true, ..Default::default() });
+    t.copy();
+    t.d.frames(8);
+    t.w.borrow_mut().quick = false;
+    t.hit("copied-bar:choose");
+    t
+}
+
+/// Skip after "Copy anyway" in another tab, or after one whose answer was lost: these were copied, not skipped.
+#[test]
+fn kittest_card586_skip_too_late_never_says_skipped() {
+    let mut t = asked();
+    // Another tab answers while the question is open here.
+    let there = |again: bool| Req {
+        method: Method::Post,
+        url: "api/files/batch/job1/there".into(),
+        if_match: None,
+        body: Some(json!({ "again": again }).to_string().into_bytes()),
+        failed: false,
+    };
+    t.w.borrow_mut().answer(&there(true));
+    t.hit("copy-there:skip");
+    assert_eq!(t.d.home().error.as_deref(), Some("That was answered already."));
+    assert_eq!(t.state()["ended"], json!([]), "nothing is said to be skipped");
+
+    let mut t = asked();
+    let w = t.w.clone();
+    t.s.on_fn(Method::Post, "api/files/batch/*", move |r| {
+        w.borrow_mut().answer(r);
+        Reply::Json(502, json!({"error": "no word"}))
+    });
+    t.hit("copy-there:again");
+    t.d.frames(12);
+    assert_eq!(t.state()["running"][0]["title"], "Copying 0 of 2 to My files", "the server had heard it");
+    assert_eq!(t.ended(), ("1 picture copied to My files".into(), String::new()));
+    assert!(t.d.home().undo.waiting.is_empty());
+
+    // A lost Skip that was heard: the bar asks no more, and says only what it knows.
+    let mut t = asked();
+    let w = t.w.clone();
+    t.s.on_fn(Method::Post, "api/files/batch/*", move |r| {
+        w.borrow_mut().answer(r);
+        Reply::Json(502, json!({"error": "no word"}))
+    });
+    t.hit("copy-there:skip");
+    assert_eq!(t.state()["ended"][0]["action"], "Choose", "not known yet: it still asks");
+    t.d.frames(12);
+    assert_eq!(t.ended(), ("1 picture copied to My files".into(), String::new()));
+}
+
+/// How many were skipped is the server's word.
+#[test]
+fn kittest_card586_the_number_skipped_is_the_servers() {
+    let mut t = asked();
+    t.s.on(Method::Post, "api/files/batch/*", json!({"ok": true, "skipped": 1}));
+    t.hit("copy-there:skip");
+    assert_eq!(t.ended().1, "1 was already there and was skipped.");
+}
+
+/// The bar closed while "Copy anyway" is on its way: what is copied then has its bar all the same.
+#[test]
+fn kittest_card586_closed_before_copy_anyway_is_answered() {
+    let mut t = asked();
+    t.s.on_fn(Method::Post, "api/files/batch/*", |_| Reply::Hold);
+    t.hit("copy-there:again");
+    t.hit("copied-bar:close");
+    assert_eq!(t.state()["ended"], json!([]));
+    let w = t.w.clone();
+    t.s.answer_held("api/files/batch/job1/there", |r| w.borrow_mut().answer(r));
+    t.d.frames(3);
+    assert_eq!(t.state()["running"][0]["title"], "Copying 0 of 2 to My files");
+    assert!(t.has("copy-bar:cancel"));
+    assert_eq!(t.sent("api/files/batch/job1/there"), [json!({"again": true})], "closing said nothing against it");
+}
+
+/// Until the server takes the copy, the ticks and the Undo of what was done before are kept.
+#[test]
+fn kittest_card586_a_refused_start_keeps_ticks_and_undo() {
+    let mut t = page(&["a", "b"], World::default());
+    let g = t.d.home_mut().undo.start("Favourite".into(), 1, false);
+    t.d.home_mut().undo.answered(g, Some(undo::Step::Star { id: "a".into(), on: true }), 0.0);
+    t.s.on_fn(Method::Post, "api/files/batch", |_| Reply::Hold);
+    t.copy();
+    assert_eq!(t.d.home().photos.alb.selected.len(), 2, "not answered yet");
+    t.s.answer_held("api/files/batch", |_| Reply::Json(409, json!({"error": "The folder for the copies is gone."})));
+    t.d.frames(3);
+    assert_eq!(t.d.home().error.as_deref(), Some("The folder for the copies is gone."));
+    assert_eq!((t.d.home().photos.alb.selected.len(), t.state()["running"].clone()), (2, json!([])));
+    let ctx = t.d.h.ctx.clone();
+    t.d.home_mut().undo(&ctx);
+    t.d.frames(3);
+    assert_eq!(t.sent("api/files/a/star"), [json!({"on": false})], "Ctrl+Z is for the star");
+    // Accepted: the ticks go, but not ones made meanwhile.
+    t.copy();
+    t.d.home_mut().photos.alb.selected.remove("b");
+    let w = t.w.clone();
+    t.s.answer_held("api/files/batch", |r| w.borrow_mut().answer(r));
+    t.d.frames(3);
+    assert_eq!(t.d.home().photos.alb.selected.len(), 1);
+}
+
+/// The folder gets another name while the bar is up: the bar and Open folder follow it.
+#[test]
+fn kittest_card586_the_bar_follows_a_renamed_folder() {
+    let mut t = page(&["a"], World::default());
+    t.pick_all();
+    t.hit(COPY);
+    t.press("Keep");
+    t.press("Copy here");
+    assert_eq!(t.state()["running"][0]["title"], "Copying 0 of 1 to Keep");
+    let named = |t: &T, name: &str| t.w.borrow_mut().jobs[0].folder = format!("bob/{name}");
+    named(&t, "Kept");
+    t.d.frames(8);
+    assert_eq!(t.state()["running"][0]["title"], "Copying 0 of 1 to Kept");
+    t.finish("job1");
+    named(&t, "Later");
+    let ctx = t.d.h.ctx.clone();
+    t.d.home_mut().refresh(&ctx);
+    t.d.frames(4);
+    assert_eq!(t.ended().0, "1 picture copied to Later", "Drive's new list: the ended bar asks too");
+    named(&t, "Last");
+    t.hit("copied-bar:open");
+    assert_eq!(t.d.home().photo_folder().as_deref(), Some("bob/Last"));
+}
+
 #[test]
 fn why_it_stopped_is_read_from_the_servers_words() {
     let of = |v: Json| stop_of(&v);
@@ -420,6 +590,7 @@ fn why_it_stopped_is_read_from_the_servers_words() {
         of(json!({"message": "Starbase couldn't read who shares what a moment ago, so the rest wasn't copied. Try again."})),
         CopyStop::Unsure
     );
+    assert_eq!(of(json!({"can_cancel": true, "message": "It stopped, and Starbase couldn't save that."})), CopyStop::Stalled);
     assert_eq!(of(json!({"message": "Something else."})), CopyStop::Other("Something else.".into()));
 }
 
@@ -516,9 +687,11 @@ fn any_order(round: u64) {
     ids.dedup();
     assert_eq!(ids.len(), n, "two bars for one copy: {why}");
     // Who is asked nothing any more has answered or closed it; what is open is on a bar.
-    for j in w.borrow().jobs.iter().filter(|j| j.state == "done" && !j.again && j.there > 0) {
+    for j in w.borrow().jobs.iter().filter(|j| j.state == "done" && !j.seen && j.there > 0) {
         assert!(ids.contains(&j.id.as_str()), "the question of {} is lost: {why}", j.id);
     }
-    let first = w.borrow().jobs.iter().filter(|j| !j.again || j.seen).count();
+    assert!(t.d.home().copies.jobs.iter().all(|j| !j.hidden), "a closed bar is kept: {why}");
+    assert!(t.d.home().undo.waiting.is_empty(), "Undo waits for a copy: {why}");
+    let first = w.borrow().jobs.iter().filter(|j| !j.again).count();
     assert!(first <= started, "a copy was begun twice: {why}");
 }

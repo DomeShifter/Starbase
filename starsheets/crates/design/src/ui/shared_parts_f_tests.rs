@@ -4,6 +4,7 @@
 use super::*;
 use egui::{Pos2, Rect, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 
 const SIZES: [(f32, f32); 2] = [(1280.0, 800.0), (640.0, 720.0)];
 const LOOKS: [&Look; 2] = [&Look::LIGHT, &Look::DARK];
@@ -101,13 +102,17 @@ fn rows() -> Vec<PickRow> {
 }
 
 fn pick_harness(w: f32, hgt: f32, look: &'static Look, main_on: bool) -> Harness<'static, (String, Option<PickOut>)> {
+    pick_harness_in("My Drive", w, hgt, look, main_on)
+}
+
+fn pick_harness_in(here: &'static str, w: f32, hgt: f32, look: &'static Look, main_on: bool) -> Harness<'static, (String, Option<PickOut>)> {
     Harness::builder().with_size(vec2(w, hgt)).build_ui_state(
         move |ui, st: &mut (String, Option<PickOut>)| {
             let r = rows();
             let v = PickView {
                 title: "Move \u{201c}Household budget 2027\u{201d}",
                 now_in: "My Drive \u{203a} Budgets",
-                here: "My Drive",
+                here,
                 can_back: true,
                 rows: &r,
                 loading: false,
@@ -142,6 +147,25 @@ fn picker_fits_and_row_click_goes_in() {
             assert!(new.right() < cancel.left() && cancel.right() < main.left(), "+ New folder, Cancel, Move here in order at {w}");
         }
     }
+}
+
+/// A long way to the folder is cut at the front: the folder "Move here" is about is always named.
+#[test]
+fn picker_always_names_the_folder_you_are_in() {
+    const DEEP: &str = "My files \u{203a} Household \u{203a} Everything about the garden \u{203a} Drawings of the shed \u{203a} Summer 2027";
+    for (w, hgt) in SIZES {
+        let mut h = pick_harness_in(DEEP, w, hgt, LOOKS[0], true);
+        h.run();
+        let out = h.state().1.as_ref().unwrap();
+        inside(window(w, hgt), &out.targets, "picker");
+        assert!(h.query_by_label_contains("\u{203a} Summer 2027").is_some() && h.query_by_label(DEEP).is_none(), "{w}");
+    }
+    let of = |here: &str, n: usize| super::folder_picker::way_that_fits(here, |w| w.chars().count() <= n);
+    assert_eq!(of("A \u{203a} B \u{203a} C", 9), "A \u{203a} B \u{203a} C");
+    assert_eq!(of("My files \u{203a} Bills \u{203a} 2027", 16), "\u{2026} \u{203a} Bills \u{203a} 2027");
+    assert_eq!(of("My files \u{203a} Bills \u{203a} 2027", 5), "2027");
+    let long = of("My files \u{203a} Everything about the garden", 12);
+    assert!(long.starts_with("Every") && long.ends_with("garden") && long.contains('\u{2026}'), "{long}");
 }
 
 #[test]

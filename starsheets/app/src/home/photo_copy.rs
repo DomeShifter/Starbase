@@ -43,12 +43,26 @@ struct Chooser {
 /// What a request's answer is for.
 pub(super) enum CopyAsk {
     /// The start of the copy with this key.
-    Started(u64),
-    /// How far a job got.
+    Started(u64, Begun),
+    /// How far a job got, or (ended) where its folder is now.
     Status(String),
+    /// Where a job's folder is now, to open it; what this page knew of it: the folder, and whether Photos shows it.
+    Open(String, String, bool),
     Cancel(String),
-    /// "Copy anyway" (true) or "Skip" / closed (false) about a job's pictures that were there already.
-    There(String, bool),
+    /// × on the bar of a copy that would go on later: cancelled, so that it doesn't.
+    Closed(String),
+    /// "Skip", or closed, about a job's pictures that were there already.
+    Skip(String),
+    /// "Copy anyway" about them, and its number in Undo.
+    Again(String, u64),
+}
+
+/// What waits for the server's word that a copy began.
+pub(super) struct Begun {
+    /// Its number in Undo.
+    group: u64,
+    /// The ticks it was made from (None: from the open picture).
+    ticked: Option<HashSet<String>>,
 }
 
 /// One copy, from the click to the end of its bar.
@@ -81,8 +95,14 @@ struct CopyJob {
     from_viewer: bool,
     reloaded: bool,
     cancelling: bool,
-    /// The answer about the ones already there is on its way.
+    /// The answer about the ones already there, or the × of its bar, is on its way.
     answering: bool,
+    /// Its bar was closed: not drawn, but kept until the server has said what came of it.
+    hidden: bool,
+    /// The server knows that this end was read.
+    seen: bool,
+    /// Ended: ask where its folder is now.
+    look: bool,
     polling: bool,
     next_poll: f64,
     settled: bool,
@@ -120,6 +140,15 @@ impl CopyJob {
         self.stop = (self.state == "failed").then(|| stop_of(v));
     }
 
+    /// Takes in a status or list entry of this job, whose state may be another one now. `to`: its folder and name.
+    /// `names`: of the files it names, those known here.
+    fn take(&mut self, v: &Json, to: Option<(String, String)>, names: &HashMap<String, String>) {
+        self.update(v, |id| names.get(id).cloned());
+        self.moved_to(to);
+        self.until = None;
+        self.settled &= !self.running();
+    }
+
     fn run(&self) -> CopyRun {
         CopyRun {
             place: self.place.clone(),
@@ -128,6 +157,13 @@ impl CopyJob {
             waiting: self.waiting,
             cancelling: self.cancelling,
             reloaded: self.reloaded,
+        }
+    }
+
+    /// The folder, as the server says it is now, and its name.
+    fn moved_to(&mut self, to: Option<(String, String)>) {
+        if let Some((folder, place)) = to {
+            (self.folder, self.place) = (folder, place);
         }
     }
 
@@ -160,11 +196,19 @@ impl CopyJob {
     fn asks(&self) -> bool {
         !self.running() && self.state == "done" && self.there_n > 0
     }
+
+    /// The server's list or status `v` says that the question was answered, not here or without this page hearing it.
+    fn answered_elsewhere(&self, v: &Json) -> bool {
+        self.asks() && !self.answering && v["state"] == "done" && v["there_n"].as_u64() == Some(0)
+    }
 }
 
 /// Why the server stopped, from its status.
 fn stop_of(v: &Json) -> CopyStop {
     let message = v["message"].as_str().unwrap_or("");
+    if v["can_cancel"] == true {
+        return CopyStop::Stalled;
+    }
     if let (Some(needed), Some(free)) = (v["needed"].as_u64(), v["free"].as_u64()) {
         return CopyStop::NoRoom(needed, free);
     }
@@ -273,6 +317,20 @@ impl Home {
             self.answer_move_browse(&mut c.flow, &[]);
             self.copies.chooser = Some(c);
         }
+        // A folder may have been renamed or moved: the ended bars name it as it is now.
+        self.copies.jobs.iter_mut().filter(|j| !j.running()).for_each(|j| j.look = true);
+    }
+
+    /// File id → name of the refused ones in a status that are in Drive's list here.
+    fn refused_names(&self, v: &Json) -> HashMap<String, String> {
+        let ids = v["failed"].as_array().into_iter().flatten().filter_map(|r| r["id"].as_str());
+        ids.filter_map(|id| self.file(id)).map(|f| (f.id.clone(), f.name.clone())).collect()
+    }
+
+    /// The folder a status or list entry names, and how a bar calls it.
+    fn copy_place(&self, v: &Json) -> Option<(String, String)> {
+        let folder = v["folder"].as_str().filter(|f| !f.is_empty())?;
+        Some((folder.to_string(), self.folder_label(folder)))
     }
 
     /// Others can open `folder`: by itself or by a folder it is in.
@@ -329,7 +387,10 @@ impl Home {
         self.store.set_setting(LAST_FOLDER, folder);
         self.copies.next += 1;
         let key = self.copies.next;
-        self.copy_call(ctx, Method::Post, "api/files/batch".into(), Some(copy_body(&want.ids, folder)), CopyAsk::Started(key));
+        // Ctrl+Z is about this from now on (it waits); what was done before it keeps its Undo when this is refused.
+        let group = self.undo.start(String::new(), 1, false);
+        let begun = Begun { group, ticked: (!from_viewer).then(|| self.photos.alb.selected.clone()) };
+        self.copy_call(ctx, Method::Post, "api/files/batch".into(), Some(copy_body(&want.ids, folder)), CopyAsk::Started(key, begun));
         self.copies.jobs.push(CopyJob {
             key,
             folder: folder.to_string(),
@@ -342,10 +403,17 @@ impl Home {
             from_viewer,
             ..Default::default()
         });
-        // Ctrl+Z is now about this, not about what was done before it.
-        self.undo.for_good(NO_UNDO);
-        self.photos.clear_selection();
         ctx.request_repaint();
+    }
+
+    /// The server answered the start of a copy, number `group` in Undo: it began (None), or `why` it may not have.
+    fn copy_undo(&mut self, group: u64, answer: Result<(), Option<String>>, now: f64) {
+        match answer {
+            Ok(()) => self.undo.cannot(group, NO_UNDO.into()),
+            Err(Some(why)) => self.undo.cannot(group, why),
+            Err(None) => {}
+        }
+        self.undo.answered(group, None, now);
     }
 
     /// The server's list of my jobs (batch.rs asks for it when the page opens, and again after a lost
@@ -355,7 +423,26 @@ impl Home {
         for v in list.as_array().into_iter().flatten().filter(|v| v["op"] == "copy") {
             let id = v["job"].as_str().unwrap_or("");
             let shown = v["state"] == "running" || v["to_show"] == true;
-            if id.is_empty() || !shown || self.copies.jobs.iter().any(|j| j.id == id) {
+            if id.is_empty() {
+                continue;
+            }
+            let (to, names) = (self.copy_place(v), self.refused_names(v));
+            if let Some(j) = self.copies.by_id(id) {
+                if j.answering {
+                    continue;
+                }
+                if j.hidden && shown {
+                    // The word that closed it never arrived: it is still open.
+                    j.hidden = false;
+                    j.take(v, to, &names);
+                } else if j.hidden {
+                    self.copies.drop_id(id);
+                } else if j.answered_elsewhere(v) {
+                    self.copy_answered_elsewhere(id, v, to);
+                }
+                continue;
+            }
+            if !shown {
                 continue;
             }
             self.copies.next += 1;
@@ -373,7 +460,21 @@ impl Home {
             job.settled = !job.running();
             self.copies.jobs.push(job);
         }
+        // Closed, and the server doesn't know it any more.
+        self.copies.jobs.retain(|j| !j.hidden || j.answering);
         ctx.request_repaint();
+    }
+
+    /// Job `id` asks nothing any more: its bar says what its copy did, or goes when that is nothing.
+    fn copy_answered_elsewhere(&mut self, id: &str, v: &Json, to: Option<(String, String)>) {
+        let names = self.refused_names(v);
+        let Some(j) = self.copies.by_id(id) else { return };
+        j.take(v, to, &names);
+        j.seen = true;
+        let end = j.end();
+        if end.copied + end.refused.len() + end.locked + end.left_out == 0 {
+            self.copies.drop_id(id);
+        }
     }
 
     /// The list of my jobs couldn't be read.
@@ -387,7 +488,12 @@ impl Home {
     pub(super) fn copies_reply(&mut self, ctx: &egui::Context, ask: CopyAsk, r: Result<Json, (u16, String)>) {
         let now = ctx.input(|i| i.time);
         match (ask, r) {
-            (CopyAsk::Started(key), Ok(v)) => {
+            (CopyAsk::Started(key, begun), Ok(v)) => {
+                self.copy_undo(begun.group, Ok(()), now);
+                // Ticks changed meanwhile are for something else.
+                if begun.ticked.is_some_and(|t| t == self.photos.alb.selected) {
+                    self.photos.clear_selection();
+                }
                 let id = v["job"].as_str().unwrap_or("").to_string();
                 // The list of my jobs may have come first and shown it already: this one knows the names.
                 self.copies.jobs.retain(|j| j.key == key || j.id != id);
@@ -400,33 +506,43 @@ impl Home {
                     self.copy_call(ctx, Method::Post, format!("api/files/batch/{id}/cancel"), None, CopyAsk::Cancel(id));
                 }
             }
-            (CopyAsk::Started(key), Err((status, e))) => {
-                let Some(at) = self.copies.jobs.iter().position(|j| j.key == key) else { return };
-                let job = self.copies.jobs.remove(at);
+            (CopyAsk::Started(key, begun), Err((status, e))) => {
+                let at = self.copies.jobs.iter().position(|j| j.key == key);
+                let job = at.map(|at| self.copies.jobs.remove(at)).unwrap_or_default();
                 if undo::lost(status) {
                     // The server may have begun it all the same: then its bar comes back.
                     self.copies.recheck = Some(now + 1.0);
-                    self.error = Some(format!("The connection was lost, so it isn't known whether copying began. Look in {}.", job.place));
+                    let words = format!("it isn't known whether copying began. Look in {}.", job.place);
+                    self.copy_undo(begun.group, Err(Some(format!("The connection was lost: {words}"))), now);
+                    self.error = Some(format!("The connection was lost, so {words}"));
                 } else {
+                    self.copy_undo(begun.group, Err(None), now);
                     self.error = Some(e);
                 }
             }
             (CopyAsk::Status(id), Ok(v)) => {
-                let names: HashMap<String, String> = v["failed"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|r| r["id"].as_str().and_then(|id| self.file(id)))
-                    .map(|f| (f.id.clone(), f.name.clone()))
-                    .collect();
-                if let Some(j) = self.copies.by_id(&id).filter(|j| j.running()) {
-                    j.polling = false;
+                let (to, names) = (self.copy_place(&v), self.refused_names(&v));
+                let Some(j) = self.copies.by_id(&id) else { return };
+                j.polling = false;
+                if j.running() {
                     j.next_poll = now + POLL_EVERY;
                     j.update(&v, |id| names.get(id).cloned());
+                    j.moved_to(to);
+                } else if j.answered_elsewhere(&v) {
+                    self.copy_answered_elsewhere(&id, &v, to);
+                } else if !j.answering && v["state"].as_str().is_some_and(|s| s != j.state) {
+                    // A stopped one goes on, or was cancelled in another tab.
+                    j.take(&v, to, &names);
+                } else {
+                    j.moved_to(to);
                 }
             }
             (CopyAsk::Status(id), Err((404, _))) => {
                 let Some(j) = self.copies.by_id(&id) else { return };
+                if !j.running() {
+                    j.polling = false;
+                    return;
+                }
                 let words = format!("The server no longer knows how this copy ended. Look in {} to see what is there.", j.place);
                 self.copies.drop_id(&id);
                 self.error = Some(words);
@@ -438,6 +554,14 @@ impl Home {
                     j.next_poll = now + POLL_EVERY * 3.0;
                 }
             }
+            (CopyAsk::Open(id, folder, in_photos), r) => {
+                let now_at = r.ok().and_then(|v| Some((self.copy_place(&v)?, v["in_photos"] == true)));
+                if let (Some((to, _)), Some(j)) = (&now_at, self.copies.by_id(&id)) {
+                    j.moved_to(Some(to.clone()));
+                }
+                let (folder, in_photos) = now_at.map_or((folder, in_photos), |((f, _), shown)| (f, shown));
+                self.open_copies_folder(ctx, &folder, in_photos);
+            }
             // "It has already finished": the next status says how.
             (CopyAsk::Cancel(_), Ok(_) | Err((409, _))) => {}
             (CopyAsk::Cancel(id), Err((_, e))) => {
@@ -446,9 +570,19 @@ impl Home {
                     self.error = Some(e);
                 }
             }
-            (CopyAsk::There(id, true), Ok(v)) => {
+            (CopyAsk::Closed(id), Ok(_) | Err((404, _))) => self.copies.drop_id(&id),
+            // It went on and finished before the ×: its bar comes back and says how.
+            (CopyAsk::Closed(id), Err((409, _))) => {
+                if let Some(j) = self.copies.by_id(&id) {
+                    (j.hidden, j.answering, j.settled) = (false, false, false);
+                    (j.state, j.stop, j.until, j.next_poll) = ("running".into(), None, None, now);
+                }
+            }
+            (CopyAsk::Again(id, group), Ok(v)) => {
+                self.copy_undo(group, Ok(()), now);
                 let new = v["job"].as_str().unwrap_or("").to_string();
                 self.copies.jobs.retain(|j| j.id == id || j.id != new);
+                // Also when its bar was closed meanwhile: these are being copied now, on a bar with Cancel.
                 let Some(j) = self.copies.by_id(&id) else { return };
                 let before = CopyEnd { there: 0, ..j.end() };
                 *j = CopyJob {
@@ -465,35 +599,52 @@ impl Home {
                     next_poll: now + POLL_EVERY / 2.0,
                     ..Default::default()
                 };
-                self.undo.for_good(NO_UNDO);
             }
-            (CopyAsk::There(id, false), Ok(_)) => {
+            (CopyAsk::Skip(id), Ok(v)) => {
                 if let Some(j) = self.copies.by_id(&id) {
-                    j.skipped = std::mem::take(&mut j.there_n);
+                    if j.hidden {
+                        return self.copies.drop_id(&id);
+                    }
+                    // How many is the server's word, not what was clicked.
+                    j.skipped = v["skipped"].as_u64().unwrap_or(0) as usize;
+                    j.there_n = 0;
                     j.there.clear();
-                    j.answering = false;
-                    j.until = None;
+                    (j.answering, j.seen, j.until) = (false, true, None);
                 }
             }
             // Answered in another tab, or the server forgot it: nothing is left to ask here.
-            (CopyAsk::There(id, _), Err((404 | 409, e))) => {
-                if self.copies.by_id(&id).is_some() {
-                    self.copies.drop_id(&id);
+            (CopyAsk::Skip(id), Err((404 | 409, e))) => {
+                if self.copies.by_id(&id).is_some_and(|j| !j.hidden) {
                     self.error = Some(e);
                 }
+                self.copies.drop_id(&id);
             }
-            (CopyAsk::There(id, again), Err((status, e))) => {
-                if let Some(j) = self.copies.by_id(&id) {
-                    j.answering = false;
-                    if again && undo::lost(status) {
-                        // Asked again, the server says whether it had heard it.
-                        self.copies.recheck = Some(now + 1.0);
-                    }
-                    self.error = Some(e);
-                }
+            (CopyAsk::Again(id, group), Err((404 | 409, e))) => {
+                self.copy_undo(group, Err(None), now);
+                self.copies.drop_id(&id);
+                self.error = Some(e);
             }
+            (CopyAsk::Again(id, group), Err((status, e))) => {
+                let lost = undo::lost(status);
+                let why = "The connection was lost: it isn't known whether copying began.".to_string();
+                self.copy_undo(group, Err(lost.then_some(why)), now);
+                self.copy_answer_failed(&id, lost, e, now);
+            }
+            (CopyAsk::Skip(id) | CopyAsk::Closed(id), Err((status, e))) => self.copy_answer_failed(&id, undo::lost(status), e, now),
         }
         ctx.request_repaint();
+    }
+
+    /// An answer about job `id` was refused, or (`lost`) nobody knows whether the server had it: then its list says so,
+    /// and a closed bar stays away until it has.
+    fn copy_answer_failed(&mut self, id: &str, lost: bool, e: String, now: f64) {
+        let Some(j) = self.copies.by_id(id) else { return };
+        j.answering = false;
+        j.hidden &= lost;
+        if lost {
+            self.copies.recheck = Some(now + 1.0);
+        }
+        self.error = Some(e);
     }
 
     /// Answers for the pictures of job `id` that were there already.
@@ -501,7 +652,8 @@ impl Home {
         let Some(j) = self.copies.by_id(id).filter(|j| !j.answering) else { return };
         j.answering = true;
         let body = serde_json::json!({ "again": again }).to_string().into_bytes();
-        self.copy_call(ctx, Method::Post, format!("api/files/batch/{id}/there"), Some(body), CopyAsk::There(id.to_string(), again));
+        let ask = if again { CopyAsk::Again(id.to_string(), self.undo.start(String::new(), 1, false)) } else { CopyAsk::Skip(id.to_string()) };
+        self.copy_call(ctx, Method::Post, format!("api/files/batch/{id}/there"), Some(body), ask);
     }
 
     /// Asks after the running copies, and settles each once when it has ended: the lists show the copies.
@@ -515,6 +667,10 @@ impl Home {
         let mut poll = Vec::new();
         for j in self.copies.jobs.iter_mut().filter(|j| j.running() && !j.id.is_empty() && !j.polling && now >= j.next_poll) {
             j.polling = true;
+            poll.push(j.id.clone());
+        }
+        for j in self.copies.jobs.iter_mut().filter(|j| j.look && !j.running() && !j.hidden && !j.polling && !j.id.is_empty()) {
+            (j.look, j.polling) = (false, true);
             poll.push(j.id.clone());
         }
         for id in poll {
@@ -623,7 +779,7 @@ impl Home {
     /// The copy that ended first and whose bar is still up; the next one's comes after it.
     fn copy_end_bar(&mut self, ctx: &egui::Context, page: egui::Rect, over: bool) {
         let now = ctx.input(|i| i.time);
-        let Some(at) = self.copies.jobs.iter().position(|j| !j.running() && (j.from_viewer || !over)) else { return };
+        let Some(at) = self.copies.jobs.iter().position(|j| !j.running() && !j.hidden && (j.from_viewer || !over)) else { return };
         let end = self.copies.jobs[at].end();
         let bar = copy_words::copy_end_words(&end);
         let (out, hovered) = self.copy_bar(ctx, page, over, "copied-bar", &bar);
@@ -639,20 +795,28 @@ impl Home {
             house::target(ctx, if asks { "copied-bar:choose" } else { "copied-bar:open" }, r);
         }
         if out.closed {
-            // Seen: it doesn't come back with the next page load. Nothing more is copied.
-            let body = serde_json::json!({ "again": false }).to_string().into_bytes();
-            let asked = self.copies.jobs[at].answering;
-            self.copies.jobs.retain(|j| j.key != key);
+            // Seen: it doesn't come back with the next page load. Nothing more is copied, or (an answer on its way
+            // may be "Copy anyway") what is copied has its bar.
             self.copies.asking.take_if(|a| *a == id);
-            if !asked {
-                self.copy_call(ctx, Method::Post, format!("api/files/batch/{id}/there"), Some(body), CopyAsk::There(id, false));
+            let job = &mut self.copies.jobs[at];
+            job.hidden = true;
+            if job.answering {
+                // That answer decides.
+            } else if job.seen {
+                self.copies.drop_id(&id);
+            } else if job.stop == Some(CopyStop::Stalled) {
+                job.answering = true;
+                self.copy_call(ctx, Method::Post, format!("api/files/batch/{id}/cancel"), None, CopyAsk::Closed(id));
+            } else {
+                self.answer_there(ctx, &id, false);
             }
         } else if out.action_clicked && asks {
             if !self.copies.jobs[at].answering {
                 self.copies.asking = Some(id);
             }
         } else if out.action_clicked {
-            self.open_copies_folder(ctx, &folder, end.in_photos);
+            // The folder may have another name by now.
+            self.copy_call(ctx, Method::Get, format!("api/files/batch/{id}"), None, CopyAsk::Open(id, folder, end.in_photos));
         } else if gone {
             self.copies.jobs.retain(|j| j.key != key);
             ctx.request_repaint();
@@ -705,7 +869,7 @@ impl Home {
             "refused": b.refused.iter().map(|(n, w)| format!("{n}: {w}")).collect::<Vec<_>>() })
         };
         let runs = self.copies.jobs.iter().filter(|j| j.running()).map(|j| bar(copy_words::copy_run_words(&j.run(), "Photos")));
-        let ended = self.copies.jobs.iter().filter(|j| !j.running()).map(|j| bar(copy_words::copy_end_words(&j.end())));
+        let ended = self.copies.jobs.iter().filter(|j| !j.running() && !j.hidden).map(|j| bar(copy_words::copy_end_words(&j.end())));
         serde_json::json!({
             "running": runs.collect::<Vec<_>>(),
             "ended": ended.collect::<Vec<_>>(),

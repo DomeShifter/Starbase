@@ -36,6 +36,8 @@ pub enum CopyStop {
     FolderGone,
     /// The server couldn't read who shares what.
     Unsure,
+    /// The server lost the thread of it: it goes on when the server starts again, unless it is cancelled.
+    Stalled,
     /// In the server's own words.
     Other(String),
 }
@@ -170,6 +172,10 @@ pub fn copy_end_words(c: &CopyEnd) -> JobBar {
                     n => format!("{} copies were already in it; {}.", thousands(n), not(rest)),
                 };
                 ("Copying stopped".into(), format!("The folder {place} is gone, or no longer yours to change. {what}"))
+            }
+            CopyStop::Stalled => {
+                let words = "Starbase couldn't save that it stopped. The rest is copied the next time Starbase starts, unless you close this.";
+                (if some { title } else { "Copying stopped".into() }, if some { format!("Then it stopped. {words}") } else { words.into() })
             }
             CopyStop::Unsure if some => (title, format!("Then it stopped: the server couldn't check what you may copy. {}. {AGAIN}", not(rest))),
             CopyStop::Unsure => (nothing, "The server couldn't check what you may copy. Try again.".into()),
