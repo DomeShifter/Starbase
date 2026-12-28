@@ -305,7 +305,8 @@ impl Store {
             return Err(Bad::new(409, "That was answered already."));
         }
         // The new job first: a stop in between asks once more, instead of losing the answer.
-        let reply = if again { self.create_copy(s(&rec, "who"), &ids, &rec, true)? } else { Reply::Json(json!({"ok": true, "skipped": ids.len()}), 200) };
+        let reply =
+            if again { self.create_copy(s(&rec, "who"), &ids, &rec, true)? } else { Reply::Json(json!({"ok": true, "skipped": ids.len()}), 200) };
         answered(&mut rec);
         self.save_batch(id, &rec)?;
         Ok(reply)
