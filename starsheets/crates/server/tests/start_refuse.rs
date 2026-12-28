@@ -1,6 +1,6 @@
-//! Card 702: the real server program with a data folder that something is wrong with. Where nobody
-//! could use it, it stops, says which folder and what to do, and changes nothing. Whatever is only
-//! unusual starts as it always did.
+//! Card 702: the real server program with a data folder that something is wrong with. Where it
+//! would look new, or can't read what everybody needs, it stops, says which folder and what to do,
+//! and changes nothing. Where people can still look at their files it starts and says what is wrong.
 #![cfg(unix)]
 
 use std::fs::{self, Permissions};
@@ -11,6 +11,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const USER: &str = r#"{"users":[{"username":"boss","name":"Boss","colour":"","owner":true,"hash":"x","created":1,"id":"0011223344556677"}]}"#;
+
+const CODE: &str = "made-up-setup-code";
 
 /// The server doesn't run as root here: root may read and write everything, whatever the rights say.
 const SOMEBODY: u32 = 1000;
@@ -72,6 +74,12 @@ impl Place {
 
     /// Starts the program: how it ended (None: it runs and answers) and what it said.
     fn start(&self, auth: &str) -> (Option<i32>, String) {
+        let (ended, said, _) = self.run(auth);
+        (ended, said)
+    }
+
+    /// The same, with the server still running and its port.
+    fn run(&self, auth: &str) -> (Option<i32>, String, Option<(Server, u16)>) {
         let top = self.dir.path();
         let program = top.join("server");
         if !program.exists() {
@@ -83,6 +91,7 @@ impl Place {
         c.env("STORE", top.join("data"))
             .env("STARBASE_PHOTOS_CACHE", top.join("cache"))
             .env("STARBASE_AUTH", auth)
+            .env("STARBASE_PASSWORD", CODE)
             .env("PORT", port.to_string())
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::from(log));
@@ -103,12 +112,12 @@ impl Place {
         let said = || fs::read_to_string(top.join("log")).unwrap();
         while Instant::now() < end {
             if let Some(ended) = server.0.try_wait().unwrap() {
-                return (Some(ended.code().unwrap_or(-1)), said());
+                return (Some(ended.code().unwrap_or(-1)), said(), None);
             }
             if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
                 // What is looked at beside the start is in the log soon after.
                 std::thread::sleep(Duration::from_millis(700));
-                return (None, said());
+                return (None, said(), Some((server, port)));
             }
             std::thread::sleep(Duration::from_millis(30));
         }
@@ -135,6 +144,36 @@ impl Place {
     }
 }
 
+const LOGIN: &str = r#"{"username":"boss","password":"bosspassword"}"#;
+
+/// One request and its whole answer.
+fn ask(port: u16, method: &str, path: &str, cookie: &str, body: &str) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let cookie = if cookie.is_empty() { String::new() } else { format!("Cookie: {cookie}\r\n") };
+    write!(
+        s,
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{cookie}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut answer = Vec::new();
+    s.read_to_end(&mut answer).unwrap();
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+fn cookie_of(answer: &str) -> String {
+    let line = answer.lines().find(|l| l.to_lowercase().starts_with("set-cookie:")).unwrap_or_else(|| panic!("no cookie: {answer}"));
+    line.split_once(':').unwrap().1.split(';').next().unwrap().trim().to_string()
+}
+
+/// The text `key` has in an answer.
+fn text_of(answer: &str, key: &str) -> String {
+    let (_, rest) = answer.split_once(&format!("\"{key}\":\"")).unwrap_or_else(|| panic!("no {key}: {answer}"));
+    rest.split('"').next().unwrap().to_string()
+}
+
 /// Everything below `dir` belongs to [`SOMEBODY`].
 fn give(dir: &Path) {
     std::os::unix::fs::lchown(dir, Some(SOMEBODY), Some(SOMEBODY)).unwrap();
@@ -146,20 +185,57 @@ fn give(dir: &Path) {
 }
 
 #[test]
-fn records_that_cant_be_written_stop_it() {
-    let p = Place::used();
-    p.rights(".starsheets", 0o555);
+fn records_that_cant_be_written_still_show_the_files() {
+    let p = Place::new();
+    let (link, cookie, id) = {
+        let (_, said, server) = p.run("on");
+        let (_server, port) = server.expect(&said);
+        let made = ask(port, "POST", "/api/setup", "", &format!(r#"{{"code":"{CODE}","username":"boss","name":"Boss","password":"bosspassword"}}"#));
+        assert!(made.starts_with("HTTP/1.1 2"), "{made}");
+        let cookie = cookie_of(&ask(port, "POST", "/api/login", "", LOGIN));
+        let made = ask(port, "POST", "/api/files?name=Note.csv&as_is=1&folder=boss", &cookie, "a,words of mine\n");
+        assert!(made.starts_with("HTTP/1.1 2"), "{made}");
+        let id = text_of(&made, "id");
+        for _ in 0..2 {
+            assert!(ask(port, "GET", "/api/files", &cookie, "").contains("Note.csv"));
+        }
+        let shared = ask(port, "POST", &format!("/api/files/{id}/sharing"), &cookie, r#"{"people":{},"public":{"on":true}}"#);
+        (text_of(&shared, "token"), cookie, id)
+    };
     let at = p.at(".starsheets");
-    p.stops("on", &["can't write in", at.to_str().unwrap(), "chmod -R u+rwX", "Starbase doesn't start"]);
+    p.rights(".starsheets", 0o555);
+    let (ended, said, server) = p.run("on");
+    assert_eq!(ended, None, "it must start: {said}");
+    for w in ["can't write in", at.to_str().unwrap(), "chmod -R u+rwX", "nobody new can sign in", "nothing can be saved"] {
+        assert!(said.contains(w), "{w:?} is missing: {said}");
+    }
+    {
+        let (_server, port) = server.unwrap();
+        let list = ask(port, "GET", "/api/files", &cookie, "");
+        assert!(list.starts_with("HTTP/1.1 200") && list.contains("Note.csv"), "{list}");
+        for path in [format!("/api/files/{id}"), format!("/api/public/{link}/download")] {
+            let got = ask(port, "GET", &path, if path.contains("public") { "" } else { &cookie }, "");
+            assert!(got.starts_with("HTTP/1.1 200") && got.contains("words of mine"), "{path}: {got}");
+        }
+        // What the log says doesn't work.
+        for (path, cookie, body) in [("/api/login", "", LOGIN), ("/api/files?name=New.csv&as_is=1&folder=boss", &*cookie, "b,2\n")] {
+            let got = ask(port, "POST", path, cookie, body);
+            assert!(!got.starts_with("HTTP/1.1 2"), "{path}: {got}");
+        }
+    }
     p.rights(".starsheets", 0o755);
     p.starts("on", &["Sign-in is on (1 accounts)."]);
     let left: Vec<_> = fs::read_dir(&at).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.contains("try")).collect();
     assert!(left.is_empty(), "the test file is gone again: {left:?}");
-    // A new folder: nothing can be made in it.
+}
+
+#[test]
+fn a_folder_nothing_can_be_made_in_stops_it() {
     for auth in ["on", "off"] {
         let p = Place::new();
         p.rights("", 0o555);
-        p.stops(auth, &["can't write in", p.at("").to_str().unwrap().trim_end_matches('/')]);
+        let at = p.at("");
+        p.stops(auth, &["can't write in", at.to_str().unwrap().trim_end_matches('/'), "isn't connected", "Starbase doesn't start"]);
     }
 }
 
@@ -220,7 +296,7 @@ fn a_note_that_cant_be_understood_stops_it() {
 #[test]
 fn what_is_only_unusual_still_starts() {
     let quiet = |said: &str| assert!(!said.contains("can't"), "{said}");
-    quiet(&Place::new().starts("on", &["No accounts yet."]));
+    quiet(&Place::new().starts("on", &["No accounts yet.", "isn't connected", "make no account"]));
     quiet(&Place::new().starts("off", &[]));
     quiet(&Place::used().starts("on", &["Sign-in is on (1 accounts)."]));
     // The top folder chosen again (an empty line).
@@ -272,7 +348,7 @@ fn an_empty_folder_chosen_at_setup_starts() {
             .env("STORE", top.join("data"))
             .env("STARBASE_PHOTOS_CACHE", top.join("cache"))
             .env("STARBASE_AUTH", "on")
-            .env("STARBASE_PASSWORD", "made-up-setup-code")
+            .env("STARBASE_PASSWORD", CODE)
             .env("PORT", port.to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
