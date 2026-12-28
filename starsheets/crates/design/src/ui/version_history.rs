@@ -696,7 +696,7 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
         super::keep_keys(ui, &f, ui.clip_rect(), false);
         // Taken: the panel's own Enter and Escape come after this.
         let own = !super::is_covered(ui);
-        let mut take = |k| own && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+        let take = |k| own && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
         let (enter, esc) = (f.lost_focus() && take(egui::Key::Enter), take(egui::Key::Escape));
         if enter {
             let n = name.trim().to_string();
