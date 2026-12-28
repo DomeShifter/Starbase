@@ -42,6 +42,8 @@ thread_local! {
     static ASKED_AGAIN: Cell<bool> = const { Cell::new(false) };
     /// The last yes, until it is used or taken back ([`withdraw`]): the server's answer can come late.
     static AGREED: RefCell<Option<Agreed>> = const { RefCell::new(None) };
+    /// The page holds something that isn't saved, as [`SignOutQuestion::ui`] last saw it.
+    static UNSAVED: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Words {
@@ -227,7 +229,7 @@ pub struct Agreed {
 pub(crate) const BAR: &str = "sign out";
 
 /// Signing out was asked for anew, or they chose to stay: a yes given before counts no more.
-fn withdraw() {
+pub(crate) fn withdraw() {
     AGREED.take();
 }
 
@@ -243,9 +245,11 @@ pub(crate) fn deletes() -> bool {
     AGREED.with(|a| a.borrow().as_ref().is_some_and(|a| a.shown.is_some()))
 }
 
-/// Said when signing out didn't work. An answer can be lost too, so it doesn't say "still signed in".
+/// Said when signing out didn't work. An answer can be lost too, so it doesn't say "still signed in". From here on
+/// nothing is deleted for the yes that was given: a late answer of the server only lets the page go.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
 pub(crate) fn could_not(store: &dyn Store, me: &Me) -> String {
+    AGREED.with(|a| a.borrow_mut().iter_mut().for_each(|a| a.shown = None));
     let kept = if left(store, me, &[]) == Left::default() { "" } else { " Your unsent changes are still in this browser." };
     format!("Could not sign out. Check the connection and try again.{kept}")
 }
@@ -268,7 +272,8 @@ pub(crate) fn signed_out(store: &dyn Store, me: &Me, other: bool, mark: &str) ->
         Some(agreed) if names.is_empty() => Ok(agreed),
         Some(Agreed { shown: Some(_), .. }) => Err(format!("You are signed out, but changes to {names} are still in this browser.")),
         _ if left != Left::default() => Err("You are signed out. Your unsent changes are still in this browser.".into()),
-        _ => Err(ONLY_HERE.into()),
+        _ if UNSAVED.get() || half_written().is_some() => Err(ONLY_HERE.into()),
+        _ => Err("You are signed out.".into()),
     }
 }
 
@@ -301,6 +306,8 @@ pub struct ThisDocument {
     pub name: String,
     /// [`crate::unsent::Kept::keys`].
     pub keys: Vec<String>,
+    /// [`crate::unsent::Kept::to_send`]: copies of earlier visits that the page sends when they stay.
+    pub sends: Vec<String>,
     /// Something in it may not be on the server.
     pub unsent: bool,
     /// Words that can't be saved any more, in the page's own sentence.
@@ -392,6 +399,8 @@ impl SignOutQuestion {
                 PRESS.set((before, TOUCHED.get()));
             }
         }
+        let rest = unsaved || engine.is_some() || this.unsent || this.lost.is_some();
+        UNSAVED.set(rest);
         if !self.open {
             return None;
         }
@@ -409,7 +418,7 @@ impl SignOutQuestion {
         let shown = self.shown.take().unwrap_or_else(|| left(here.store, &here.me, &this.keys));
         let agreed = |shown: Option<Left>| Agreed {
             before: next(),
-            rest: unsaved || engine.is_some() || this.unsent || this.lost.is_some(),
+            rest,
             shown,
             me: here.me.clone(),
             own: if this.unsent { this.keys.clone() } else { Vec::new() },
@@ -419,12 +428,9 @@ impl SignOutQuestion {
             if closed || picked == Some(STAY) {
                 self.open = false;
                 self.stayed = picked == Some(STAY);
-                let others: Vec<String> = Left { copies: shown.copies.iter().filter(|c| c.name.is_some()).cloned().collect(), others: 0 }
-                    .names(this.unsent.then_some(""), &this.keys);
-                let others = &others[usize::from(this.unsent)..];
-                if self.stayed && !others.is_empty() {
-                    let their = if others.len() == 1 { "its" } else { "their" };
-                    message_bar::say_until_closed(ctx, BAR, &format!("Open {} to send {their} changes.", listed(others)));
+                let words = stay_words(this, &shown);
+                if self.stayed && !words.is_empty() {
+                    message_bar::say_until_closed(ctx, BAR, &words);
                 }
                 ctx.request_repaint();
                 return None;
@@ -476,6 +482,16 @@ impl SignOutQuestion {
     }
 }
 
+/// What Stay doesn't send: other documents, to be opened, and copies of the open one that this page can't send.
+fn stay_words(this: &ThisDocument, shown: &Left) -> String {
+    let others = &shown.to_be_sent().names(Some(""), &this.keys)[1..];
+    let their = if others.len() == 1 { "its" } else { "their" };
+    let open = (!others.is_empty()).then(|| format!("Open {} to send {their} changes.", listed(others)));
+    let own = shown.of_file(&this.keys).any(|c| !this.keys.contains(&c.key) && !this.sends.contains(&c.key));
+    let kept = own.then(|| format!("Other unsent changes to {} are still in this browser.", listed(&Left::default().names(Some(&this.name), &[]))));
+    open.into_iter().chain(kept).collect::<Vec<_>>().join(" ")
+}
+
 /// Which button of [`unsent_window`] stays.
 const STAY: usize = 1;
 
@@ -511,11 +527,9 @@ fn unsent_window(
         };
         lines.push(format!("{n} in this browser {are} kept only under your username. {they} here until you open the document."));
     }
-    let buttons = match (names.is_empty(), this.unsent || shown.copies.iter().any(|c| c.name.is_some())) {
-        (true, _) => ["Sign out", "Stay"],
-        (false, false) => ["Sign out and delete it here", "Stay"],
-        (false, true) => ["Sign out and delete it here", "Stay and send it"],
-    };
+    let out = ["Sign out", "Sign out and delete it here", "Sign out and delete them here"][names.len().min(2)];
+    let sent = shown.to_be_sent().names(this.unsent.then_some(""), &this.keys).len();
+    let buttons = [out, ["Stay", "Stay and send it", "Stay and send them"][sent.min(2)]];
     let mut lines = lines.into_iter();
     let first = lines.next().unwrap_or_default();
     let mut says = first.clone();

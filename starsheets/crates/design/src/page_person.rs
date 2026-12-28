@@ -55,6 +55,15 @@ pub(crate) fn learn(page: &mut Option<Person>, said: Person) {
     page.get_or_insert(said);
 }
 
+/// Whom the server knows now, after a reply: the one it names, nobody once it says "please sign in". So the page of
+/// one person isn't held up for good by another who has left.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn heard(last: &mut Option<Person>, status: u16, said: Option<&Person>) {
+    if said.is_some() || status == 401 {
+        *last = said.cloned();
+    }
+}
+
 /// Whether a request to `url` gets the header: to this site (`origin`) only, one that writes or one for the
 /// person's unfinished uploads (the page asks for them again long after it was opened: card 701).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -81,7 +90,7 @@ mod web {
 
     thread_local! {
         static PAGE: RefCell<Option<super::Person>> = const { RefCell::new(None) };
-        /// Whom the last reply that names a person answered.
+        /// Whom the last replies answered ([`super::heard`]).
         static LAST: RefCell<Option<super::Person>> = const { RefCell::new(None) };
     }
 
@@ -139,11 +148,12 @@ mod web {
         let fetch: js_sys::Function = js_sys::Reflect::get(&w, &"fetch".into())?.dyn_into()?;
         // Runs before the app sees the reply, so whatever it sends next is marked.
         let learn = Closure::<dyn Fn(JsValue) -> JsValue>::new(|reply: JsValue| {
-            if let Some(r) = reply.dyn_ref::<web_sys::Response>()
-                && let Some(person) = said(&r.headers())
-            {
-                LAST.with(|l| l.replace(Some(person.clone())));
-                PAGE.with(|p| super::learn(&mut p.borrow_mut(), person));
+            if let Some(r) = reply.dyn_ref::<web_sys::Response>() {
+                let person = said(&r.headers());
+                LAST.with(|l| super::heard(&mut l.borrow_mut(), r.status(), person.as_ref()));
+                if let Some(person) = person {
+                    PAGE.with(|p| super::learn(&mut p.borrow_mut(), person));
+                }
             }
             reply
         })

@@ -62,6 +62,7 @@ pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with};
 use starbase_design::browser_file::{
     enc, go_home, header, home_address, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
 };
+use starbase_design::half_written::ThisDocument;
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
@@ -1251,15 +1252,19 @@ impl Link {
         s.saves.kept().is_some() && !s.saves.refused() && !s.view_only && !matches!(s.page, Page::Returning { .. })
     }
 
-    /// For Sign out's question: the document's name, this page's keys in the browser's store, and what is said of
-    /// words that can't be saved any more.
-    pub fn for_sign_out(&self) -> (String, Vec<String>, Option<String>) {
+    /// For Sign out's question, all but whether something is unsent.
+    pub fn for_sign_out(&self) -> ThisDocument {
         let s = self.state.borrow();
-        (s.name.clone(), s.kept.keys(s.whose().as_ref()), s.lost.clone())
+        let sends = if s.view_only { Vec::new() } else { s.kept.to_send() };
+        ThisDocument { name: s.name.clone(), keys: s.kept.keys(s.whose().as_ref()), sends, unsent: false, lost: s.lost.clone() }
     }
 
-    /// "Stay and send it": what failed is sent now. What can't be sent says why again: its message may be closed.
+    /// "Stay and send it": what failed is sent now, and an earlier visit's copy after it, as with the bar's own Send.
+    /// What can't be sent says why again: its message may be closed.
     pub fn send_or_say_why(&self) {
+        if self.unsent_words().is_some() {
+            self.send_unsent();
+        }
         if self.can_retry() {
             return self.retry_save();
         }

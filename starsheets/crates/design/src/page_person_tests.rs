@@ -1,4 +1,4 @@
-use super::{Person, for_other, learn, marks, refused};
+use super::{Person, for_other, heard, learn, marks, refused};
 
 fn who(username: &str, account: Option<&str>) -> Person {
     Person { username: username.into(), account: account.map(str::to_string) }
@@ -49,6 +49,23 @@ fn page_person_words_name_both_people() {
     );
     let other = "You're signed in as Ben now. This page belongs to Ann: reload it to go on as Ben, or sign in as Ann.";
     assert_eq!(refused("Ben", Some("Ann"), false), other);
+}
+
+/// Ben signs in on Ann's browser and leaves again: her page isn't held up by him any more.
+#[test]
+fn page_person_who_has_left_is_not_signed_in() {
+    let (ann, ben, mut last) = (who("ann", None), who("ben", None), None);
+    for (status, said, now) in [
+        (200, Some(&ann), Some(&ann)),
+        (403, Some(&ben), Some(&ben)),
+        // No answer about anybody: a picture the browser keeps, a server that is away.
+        (200, None, Some(&ben)),
+        (502, None, Some(&ben)),
+        (401, None, None),
+    ] {
+        heard(&mut last, status, said);
+        assert_eq!(last.as_ref(), now, "{status}");
+    }
 }
 
 /// Ben's role (viewer, "no access") is not Ann's: her page leaves such an answer alone.

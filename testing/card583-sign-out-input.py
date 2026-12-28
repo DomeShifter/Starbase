@@ -16,6 +16,10 @@ requests the page sends and the browser's own question, so that it also runs aga
 13  signed out, and the next page is slow to come: nobody chose to stay, so nothing is said about words on this page
 14  the server can't sign out, that message is closed, and the yes comes late: closing it isn't typing, the browser doesn't ask
 15  Sheets, a file that is not on the server yet: it is saved at once when the page is hidden, and when it is left
+23  two documents, no answer for 15 s, and the yes comes after it: nothing is deleted
+24  the open document has an earlier visit's copy: Stay sends it
+25  the same with new words that can't be sent yet: neither is lost, neither is written over
+26  somebody else signs in while the question is open: their session isn't ended; once they have left it asks again
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,5]. Needs starbase_ui.py (~/.claude/tools)."""
 import io, json, os, sys, time, zipfile
 
@@ -579,8 +583,93 @@ def twenty_two(p, s):
     check("22 bob is still signed in, ada's copy is there", p.signed_in() and p.copies() == ["Letter"], p.copies())
 
 
+def words_of(s, i):
+    """What a document on the server says."""
+    r = s.ctx.request.get(f"{base}/api/files/{i}")
+    return zipfile.ZipFile(io.BytesIO(r.body())).read("word/document.xml").decode() if r.status == 200 else f"status {r.status}"
+
+
+def twenty_three(p, s):
+    first, second = two_kept(p, s)
+    second.close()
+    p.on(first)
+    held = []
+    first.route("**/api/logout", lambda r: held.append(r))
+    p.stay = True
+    p.sign_out(); p.press("Sign out", 17)
+    s.need(len(held) == 1, "the request is on its way", len(held))
+    check("23 no answer: it says that they are kept", "could not sign out" in p.says().lower() and "still in this browser" in p.says(), p.says())
+    p.seen.clear()
+    held[0].continue_(); p.watch(6)
+    check("23 the late yes deletes nothing", p.copies() == ["Budget-notes", "Letter"], p.copies())
+    check("23 the page stays and says what is the case", "/docs" in first.url and not p.signed_in()
+          and "you are signed out. your unsent changes are still in this browser" in p.says().lower(), (first.url, p.says()))
+    s.shot(f"{br}-23-late-yes-two-documents")
+
+
+def twenty_four(p, s):
+    letter = p.make("Letter")
+    p.doc("Letter")
+    p.offline("earlier words")
+    s.pg.close(run_before_unload=False)
+    p.doc("Letter")
+    s.need("save:unsent-send" in p.targets() and p.copies() == ["Letter"], "the earlier copy is offered", sorted(p.targets())[:60])
+    p.sign_out()
+    s.shot(f"{br}-24-earlier-copy")
+    s.need('"Letter' in p.window(), "it asks", p.window())
+    p.press("Cancel", 1)
+    check("24 Stay sends the earlier copy", s.wait_for(lambda: p.copies() == [], 40), p.copies())
+    check("24 it doesn't say to open the document that is open", 'open "letter' not in p.says().lower(), p.says())
+    check("24 the words are on the server", "earlier words" in words_of(s, letter), words_of(s, letter)[-300:])
+
+
+def twenty_five(p, s):
+    letter = p.make("Letter")
+    p.doc("Letter")
+    p.offline("earlier words")
+    s.pg.close(run_before_unload=False)
+    pg = p.doc("Letter")
+    p.offline("newer words")
+    p.sign_out()
+    s.need('"Letter' in p.window(), "it asks", p.window())
+    p.press("Cancel", 1)
+    check("25 offline: Stay says that the earlier ones are still here", 'other unsent changes to "letter' in p.says().lower(), p.says())
+    pg.unroute("**/api/files/**")
+    s.need(s.wait_for(lambda: "save:unsent-send" in p.targets() and p.shell().get("saved") == "saved", 90), "online again", (p.shell().get("saved"), p.says()))
+    check("25 the new words are sent", "newer words" in words_of(s, letter), words_of(s, letter)[-300:])
+    p.sign_out(); p.press("Cancel", 1)
+    check("25 online: Stay sends the earlier copy", s.wait_for(lambda: p.copies() == [], 60), (p.copies(), p.says()))
+    check("25 the new words are not written over", "newer words" in words_of(s, letter), words_of(s, letter)[-300:])
+    rows = s.ctx.request.get(base + "/api/files").json()
+    rows = rows if isinstance(rows, list) else rows.get("files", [])
+    beside = [f for f in rows if str(f.get("name", "")).startswith("Letter-") and "conflicted copy" in f["name"]]
+    check("25 the earlier ones are in a copy beside it", any("earlier words" in words_of(s, f["id"]) for f in beside), beside)
+
+
+def twenty_six(p, s):
+    p.make("Letter")
+    p.doc("Letter")
+    p.offline("ada's words")
+    s.pg.close(run_before_unload=False)
+    pg = p.tab("/?test", app="drive")
+    p.sign_out()
+    s.need('"Letter' in p.window(), "it asks", p.window())
+    # Bob signs in while the window is open: this page doesn't know it yet.
+    s.ctx.request.post(base + "/api/login", data=json.dumps({"username": "bob", "password": "bobspassword"}), headers={"content-type": "application/json"})
+    p.press("Sign out", 6)
+    who = json.dumps(s.ctx.request.get(base + "/api/info").json())
+    check("26 bob stays signed in, ada's copy is there", "bob" in who and p.copies() == ["Letter"], (who[:200], p.copies()))
+    check("26 it says whose page it is", "this page belongs to ada" in p.says().lower(), p.says())
+    s.shot(f"{br}-26-somebody-else-signed-in")
+    s.ctx.request.post(base + "/api/logout", data="{}", headers={"content-type": "application/json"})
+    pg.evaluate("fetch('/api/users')"); p.watch(3)
+    p.sign_out()
+    check("26 bob has left: it asks again", "signout:Sign out" in p.targets(), p.says())
+
+
 CASES = (one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen,
-         sixteen, seventeen, eighteen, nineteen, twenty, twenty_one, twenty_two)
+         sixteen, seventeen, eighteen, nineteen, twenty, twenty_one, twenty_two,
+         twenty_three, twenty_four, twenty_five, twenty_six)
 for n, case in enumerate(CASES, 1):
     if only and str(n) not in only:
         continue

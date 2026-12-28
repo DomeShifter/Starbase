@@ -126,6 +126,9 @@ fn window(h: &Harness<'_, Page>) -> String {
 const TITLE: &str = "Some changes aren't sent yet";
 const DELETE: &str = "Sign out and delete it here";
 const STAY: &str = "Stay and send it";
+/// The same with more documents than one.
+const DELETE_ALL: &str = "Sign out and delete them here";
+const STAY_ALL: &str = "Stay and send them";
 
 #[test]
 fn nothing_unsent_signs_out_at_once() {
@@ -145,9 +148,9 @@ fn a_yes_deletes_what_was_shown_and_stays_for_what_came_after() {
     assert!(window(&h).contains("Your last changes to \"Budget.docx\" and \"Plan.docx\" may not be on the server."), "{}", window(&h));
     // Changed at the press: shown again.
     b.types(&s, "two and more", 3.0);
-    press(&mut h, DELETE);
+    press(&mut h, DELETE_ALL);
     assert_eq!((h.state().yes, h.query_by_label(TITLE).is_some()), (0, true));
-    press(&mut h, DELETE);
+    press(&mut h, DELETE_ALL);
     assert_eq!((h.state().yes, deletes()), (1, true));
     b.types(&s, "two and still more", 4.0);
     let why = signed_out(&s, &me("ann"), false, "m1").unwrap_err();
@@ -233,6 +236,70 @@ fn a_failed_sign_out_says_what_is_still_here() {
     assert_eq!(could_not(&s, &me("ann")), "Could not sign out. Check the connection and try again. Your unsent changes are still in this browser.");
 }
 
+/// The page gave up waiting and said that the changes are still here: a yes of the server after that deletes nothing.
+#[test]
+fn a_yes_after_the_page_said_they_are_kept_deletes_nothing() {
+    let s = store();
+    Tab::new(&s, "ann", "Plan").types(&s, "one", 1.0);
+    let mut mine = Tab::new(&s, "ann", "Budget");
+    let this = ThisDocument { name: "Budget.docx".into(), keys: mine.keys(), unsent: true, ..Default::default() };
+    let mut h = page(&s, this, 800.0);
+    press(&mut h, DELETE_ALL);
+    assert!(deletes());
+    assert!(could_not(&s, &me("ann")).ends_with("Your unsent changes are still in this browser."));
+    assert!(!deletes());
+    mine.types(&s, "two", 2.0);
+    let why = signed_out(&s, &me("ann"), false, "m").unwrap_err();
+    assert_eq!((why.as_str(), texts(&s).len()), ("You are signed out. Your unsent changes are still in this browser.", 2));
+    // Nothing was kept, and nothing was said to be: the page goes, late as it is.
+    let s = store();
+    page(&s, ThisDocument::default(), 800.0);
+    could_not(&s, &me("ann"));
+    assert!(signed_out(&s, &me("ann"), false, "m").is_ok());
+}
+
+/// The open document has a copy of an earlier visit. Stay sends it, so it isn't one to open; one that this page can't
+/// send is said to be still here.
+#[test]
+fn stay_never_says_to_open_the_document_that_is_open() {
+    for (unsent, sends) in [(false, true), (true, true), (false, false), (true, false)] {
+        let s = store();
+        let mut before = Tab::new(&s, "ann", "Plan");
+        before.types(&s, "earlier", 1.0);
+        Tab::new(&s, "ann", "Trip").types(&s, "two", 2.0);
+        let mut mine = Tab::new(&s, "ann", "Plan");
+        if unsent {
+            mine.types(&s, "newer", 3.0);
+        }
+        mine.0.look(&s, &mine.1);
+        // Offline the bar offers nothing to send either.
+        mine.0.answered(!sends);
+        assert_eq!(mine.0.to_send().len(), usize::from(sends));
+        let this = ThisDocument { name: "Plan.docx".into(), keys: mine.keys(), sends: mine.0.to_send(), unsent, lost: None };
+        let mut h = page(&s, this, 800.0);
+        press(&mut h, STAY_ALL);
+        let kept = if sends { "" } else { " Other unsent changes to \"Plan.docx\" are still in this browser." };
+        assert_eq!(said(&h), format!("Open \"Trip.docx\" to send its changes.{kept}"), "unsent: {unsent}, sends: {sends}");
+    }
+}
+
+/// Signed out after all, though they had taken it back: words that are only on the page are spoken of when there are any.
+#[test]
+fn only_what_was_typed_is_said_to_be_only_here() {
+    for typed in [false, true] {
+        let mut h = page(&store(), ThisDocument::default(), 800.0);
+        h.state_mut().this.unsent = typed;
+        choose(&mut h);
+        if typed {
+            press(&mut h, STAY);
+        }
+        // Another page of theirs took the yes, or they stayed.
+        let _ = signed_out(&store(), &me("ann"), true, "m");
+        let words = signed_out(&store(), &me("ann"), false, "m").unwrap_err();
+        assert_eq!(words, if typed { "You are signed out. What you typed is only on this page." } else { "You are signed out." });
+    }
+}
+
 /// MUST 6: copies under a username are counted and stay; the open page's own one counts as its own.
 #[test]
 fn copies_under_a_username_are_counted_and_never_deleted() {
@@ -243,7 +310,7 @@ fn copies_under_a_username_are_counted_and_never_deleted() {
     s.set(&unsent_key("docs", "ann", "f7"), &old);
     s.set("starbase.unsent.docs/ann/f8/v1", &old);
     s.set("starbase.unsent.docs/ben/f9/v1", &old);
-    let this = ThisDocument { name: "Mine.docx".into(), keys: unknown.keys(), unsent: true, lost: None };
+    let this = ThisDocument { name: "Mine.docx".into(), keys: unknown.keys(), unsent: true, ..Default::default() };
     let mut h = page(&s, this, 800.0);
     let words = window(&h);
     assert!(words.contains("\"Mine.docx\"") && words.contains("2 unsent copies in this browser are kept only under your username."), "{words}");
@@ -334,14 +401,14 @@ fn stay_says_which_other_document_to_open() {
             Tab::new(&s, "ann", f).types(&s, "two", 1.0 + f64::from(u8::try_from(n).unwrap()));
         }
         s.set("starbase.unsent.docs//account/id-ann/f1/v1", "rubbish");
-        let this = ThisDocument { name: "Plan.docx".into(), keys: mine.keys(), unsent: true, lost: None };
+        let this = ThisDocument { name: "Plan.docx".into(), keys: mine.keys(), unsent: true, ..Default::default() };
         let mut h = page(&s, this, 360.0);
-        for b in [STAY, DELETE] {
+        for b in [STAY_ALL, DELETE_ALL] {
             let r = h.get_by_label(b).rect();
             assert!(r.min.x >= 0.0 && r.max.x <= 360.0, "{b}: {r:?}");
         }
         assert!(window(&h).contains("Your last changes to \"Plan.docx\","), "this one first: {}", window(&h));
-        press(&mut h, STAY);
+        press(&mut h, STAY_ALL);
         assert_eq!((said(&h).as_str(), h.state().stayed, h.state().yes), (says, 1, 0));
         assert_eq!(texts(&s).len(), 1 + more.len());
     }
@@ -353,7 +420,7 @@ fn sent_while_it_asks_is_the_answer() {
     let s = store();
     let mut mine = Tab::new(&s, "ann", "Plan");
     let (made, _) = mine.types(&s, "one", 1.0);
-    let mut h = page(&s, ThisDocument { name: "Plan.docx".into(), keys: mine.keys(), unsent: true, lost: None }, 800.0);
+    let mut h = page(&s, ThisDocument { name: "Plan.docx".into(), keys: mine.keys(), unsent: true, ..Default::default() }, 800.0);
     assert!(h.query_by_label(TITLE).is_some() && h.state().yes == 0);
     mine.0.confirmed(&s, made.turn);
     h.state_mut().this.unsent = false;
@@ -367,7 +434,7 @@ fn this_pages_own_copy_goes_too_unless_something_was_typed_after_the_yes() {
     for typed in [false, true] {
         let s = store();
         let mut mine = Tab::new(&s, "ann", "Plan");
-        let mut h = page(&s, ThisDocument { name: "Plan.docx".into(), keys: mine.keys(), unsent: true, lost: None }, 800.0);
+        let mut h = page(&s, ThisDocument { name: "Plan.docx".into(), keys: mine.keys(), unsent: true, ..Default::default() }, 800.0);
         press(&mut h, DELETE);
         mine.types(&s, "one", 1.0);
         if typed {
@@ -404,7 +471,7 @@ impl Rng {
 /// goes that its person wasn't shown (and it hasn't changed since), and whatever is left at the end is said.
 #[test]
 fn in_any_order_nothing_goes_unshown_and_nothing_left_is_unsaid() {
-    let (mut gone, mut late, mut stays, mut refused) = (0, 0, 0, 0);
+    let (mut gone, mut late, mut stays, mut refused, mut gave_up) = (0, 0, 0, 0, 0);
     for seed in 1..=60_u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let s = store();
@@ -441,11 +508,18 @@ fn in_any_order_nothing_goes_unshown_and_nothing_left_is_unsaid() {
                     choose(&mut h);
                     (shown, asked) = (BTreeSet::new(), Some(who));
                     if h.query_by_label(TITLE).is_some() {
+                        let one = h.query_by_label(STAY).is_some();
                         if rng.below(3) == 0 {
-                            press(&mut h, STAY);
+                            press(&mut h, if one { STAY } else { STAY_ALL });
                         } else {
                             shown = texts(&s).into_iter().filter(|t| t.starts_with(names[who])).collect();
-                            press(&mut h, DELETE);
+                            press(&mut h, if one { DELETE } else { DELETE_ALL });
+                            if rng.below(3) == 0 {
+                                // No answer in time: from here on they are said to be kept.
+                                could_not(&s, &me(names[who]));
+                                shown.clear();
+                                gave_up += 1;
+                            }
                         }
                     }
                 }
@@ -466,5 +540,6 @@ fn in_any_order_nothing_goes_unshown_and_nothing_left_is_unsaid() {
             }
         }
     }
-    assert!([gone, late, stays, refused].iter().all(|n| *n > 20), "the cases came up: {:?}", [gone, late, stays, refused]);
+    let came = [gone, late, stays, refused, gave_up];
+    assert!(came.iter().all(|n| *n > 20), "the cases came up: {came:?}");
 }

@@ -220,6 +220,16 @@ impl Left {
         }
         names
     }
+
+    /// Without what can't be read: nothing can send that.
+    pub fn to_be_sent(&self) -> Self {
+        Left { copies: self.copies.iter().filter(|c| c.name.is_some()).cloned().collect(), others: 0 }
+    }
+
+    /// The copies of the page's own document (`own`: its keys).
+    pub fn of_file<'a>(&'a self, own: &'a [String]) -> impl Iterator<Item = &'a Copy> {
+        self.copies.iter().filter(|c| own.iter().any(|k| k.rsplit('/').nth(1) == Some(c.file.as_str())))
+    }
 }
 
 /// "A", "A and B", "A, B, C and 2 more".
@@ -329,6 +339,16 @@ impl Kept {
     pub fn keys(&self, whose: Option<&Whose>) -> Vec<String> {
         let next = whose.and_then(Whose::prefix).map(|p| p + &self.visit);
         self.own.iter().map(|o| o.0.clone()).chain(self.aside.iter().map(|a| a.1.clone())).chain(next).collect()
+    }
+
+    /// The copies of earlier visits that this page offers, or is sending already. Offline it offers none
+    /// ([`Self::question`]).
+    pub fn to_send(&self) -> Vec<String> {
+        if self.offline {
+            return Vec::new();
+        }
+        let taken = [&self.offered, &self.going, &self.sent];
+        taken.into_iter().flatten().map(|o| &o.0).chain(&self.earlier).cloned().collect()
     }
 
     /// Somebody signed out since this page was loaded, or since a save of it that was made after that.

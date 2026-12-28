@@ -3367,9 +3367,9 @@ impl Shell {
         let document = document_unsaved(app);
         let mut this = ThisDocument { unsent: document, ..Default::default() };
         if let Some(link) = link.filter(|_| self.sign_out.is_open()) {
-            (this.name, this.keys, this.lost) = link.for_sign_out();
+            this = ThisDocument { unsent: document, ..link.for_sign_out() };
         }
-        let agreed = self.sign_out.ui_with(ctx, look, reply(app), unsaved(app) && !document, &this, target);
+        let agreed = self.sign_out.ui_with(ctx, look, reply(app), dictionary_unsaved(), &this, target);
         if self.sign_out.stayed()
             && let Some(link) = link
         {
@@ -3386,11 +3386,12 @@ fn reply(app: &WordApp) -> Option<&'static str> {
 
 /// Signing out now would lose a change: the same things the browser asks about.
 fn unsaved(app: &WordApp) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    if crate::words::unsent() {
-        return true;
-    }
-    document_unsaved(app)
+    dictionary_unsaved() || document_unsaved(app)
+}
+
+/// A word for the person's dictionary isn't on the server yet.
+fn dictionary_unsaved() -> bool {
+    cfg!(target_arch = "wasm32") && crate::words::unsent()
 }
 
 /// The same for the document alone, without the person's dictionary.
