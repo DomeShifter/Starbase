@@ -313,35 +313,43 @@ fn kittest_card586_a_lost_start_is_not_taken_for_another_tabs() {
 
 /// Sam's Bin couldn't be looked into for one of them: the Undo has ended, and that one can still be asked for again,
 /// with the keys or on the bar, until it is back.
+fn undone_again(keys: bool) {
+    let mut t = page(&["a", "b", "c"], &["a", "b", "c"]);
+    t.bin_all();
+    t.hit(YES);
+    t.ends();
+    t.w.away.set(2);
+    t.hit("job-bar:undo");
+    t.ends();
+    assert_eq!(t.bar(), ("2 pictures are back".into(), "1 couldn't be put back".into()));
+    let again = |t: &mut T| {
+        if keys {
+            t.d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+            t.d.frames(4);
+        } else {
+            t.hit("job-bar:undo");
+        }
+    };
+    again(&mut t);
+    let jobs = t.jobs();
+    assert_eq!((jobs.len(), &jobs[jobs.len() - 1]["items"]), (3, &json!([{"bin": "b.jpg", "original": "sam/Trip/b.jpg", "space": "sam", "id": "b"}])));
+    t.ends();
+    assert_eq!(t.bar().0, "1 picture is back");
+    assert!(!t.has("job-bar:undo"), "nothing left");
+    t.d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    t.d.frames(4);
+    assert_eq!(t.jobs().len(), 3, "nothing is left to undo");
+}
+
 #[test]
 fn kittest_card586_what_failed_for_the_moment_can_be_undone_again() {
-    for keys in [true, false] {
-        let mut t = page(&["a", "b", "c"], &["a", "b", "c"]);
-        t.bin_all();
-        t.hit(YES);
-        t.ends();
-        t.w.away.set(2);
-        t.hit("job-bar:undo");
-        t.ends();
-        assert_eq!(t.bar(), ("2 pictures are back".into(), "1 couldn't be put back".into()));
-        let again = |t: &mut T| {
-            if keys {
-                t.d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-                t.d.frames(4);
-            } else {
-                t.hit("job-bar:undo");
-            }
-        };
-        again(&mut t);
-        let jobs = t.jobs();
-        assert_eq!((jobs.len(), &jobs[jobs.len() - 1]["items"]), (3, &json!([{"bin": "b.jpg", "original": "sam/Trip/b.jpg", "space": "sam", "id": "b"}])));
-        t.ends();
-        assert_eq!(t.bar().0, "1 picture is back");
-        assert!(!t.has("job-bar:undo"), "nothing left");
-        t.d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-        t.d.frames(4);
-        assert_eq!(t.jobs().len(), 3, "nothing is left to undo");
-    }
+    undone_again(false);
+}
+
+/// (A second page in the same test would start without its fonts.)
+#[test]
+fn kittest_card586_what_failed_for_the_moment_can_be_undone_again_with_the_keys() {
+    undone_again(true);
 }
 
 /// The answer comes when the person has gone to another page: no question opens there, and nothing goes.
