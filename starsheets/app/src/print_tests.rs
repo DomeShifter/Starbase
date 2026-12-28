@@ -499,6 +499,26 @@ fn keys_in_the_screen_never_reach_the_cells() {
     assert!(file(&h) != before, "control: on the cells Delete works");
 }
 
+/// A click on a cell while the screen is on its way: it is not for the sheet any more.
+#[test]
+fn a_click_while_the_screen_comes_selects_nothing() {
+    let cell = egui::pos2(500.0, 500.0);
+    for after in [1, 2, 3] {
+        let (mut h, _) = table(3);
+        let before = doc(&h).selection.clone();
+        ctrl_p(&mut h, false);
+        h.run_steps(after);
+        click(&mut h, cell);
+        h.run_steps(5);
+        assert!(h.state().print.is_open(), "{after} frames later");
+        assert_eq!(doc(&h).selection, before, "{after} frames later");
+        h.state_mut().print.close();
+        h.run_steps(2);
+        click(&mut h, cell);
+        assert_ne!(doc(&h).selection, before, "control: without the screen it selects");
+    }
+}
+
 fn push_key_and_letters(h: &mut Sheets) {
     super::push(h, Key::Delete, Modifiers::NONE);
     h.input_mut().events.push(Event::Text("x".into()));
