@@ -1229,6 +1229,12 @@ impl Access {
         self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), false)
     }
 
+    /// Whether an album of mine may show `file` to other people: only one I may change. One I may
+    /// only view shows to whoever may open it anyway.
+    pub fn may_pass_on(&self, file: &str) -> bool {
+        self.file_role(file) >= Role::Edit
+    }
+
     /// What I may do with `file` by where it was last seen (`path`), for a file that is not there now, so in no
     /// list (card 640): by its folder's shares as they are now, or its own.
     pub fn role_where_it_was(&self, file: &str, path: &str) -> Role {

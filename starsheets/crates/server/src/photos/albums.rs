@@ -159,8 +159,12 @@ pub(super) fn seen_if(acc: &sharing::Access, id: &str, safe: impl FnOnce(&str) -
     if !acc.photo_allowed(&a.store, path) || media_of(path).is_none() || acc.file_role(id) < sharing::Role::View || !safe(path) {
         return None;
     }
-    let gps = acc.file_role(id) >= sharing::Role::Edit && acc.folder_listed(&crate::store::parent_of(path));
-    Some((id.to_string(), path.clone(), gps))
+    Some((id.to_string(), path.clone(), may_know_place(acc, id)))
+}
+
+/// Whether `acc`'s person may know where picture `id` was taken.
+pub(super) fn may_know_place(acc: &sharing::Access, id: &str) -> bool {
+    acc.file_role(id) >= sharing::Role::Edit && acc.file_paths.get(id).is_some_and(|p| acc.folder_listed(&crate::store::parent_of(p)))
 }
 
 /// Whether picture `id` may be put in an album (personal or shared): one I may see, never one in
@@ -451,6 +455,7 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
         let at = all.iter().position(|al| al["id"] == id.as_str()).ok_or_else(|| error(404, "no such album"))?;
         let ids: Vec<String> = b["files"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
         let mut added = 0;
+        let mut note = None;
         // The ids this call really changed (an undo must undo only those).
         let mut changed: Vec<String> = Vec::new();
         match act.as_str() {
@@ -464,6 +469,7 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
                 changed = add_new(&mut files, ids.iter().map(String::as_str), MAX_FILES, |f| addable(a, &acc, f));
                 added = changed.len();
                 all[at]["files"] = json!(files);
+                note = me.as_ref().and_then(|u| super::shared_albums::view_only_note(a, &u.username, &all[at], &changed));
             }
             _ => {
                 let gone: HashSet<&String> = ids.iter().collect();
@@ -480,7 +486,8 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
             json!({"deleted": true})
         } else {
             // `added`: how many were new (pictures already in the album aren't added twice).
-            json!({"id": all[at]["id"], "name": all[at]["name"], "count": files_of(&all[at]).len(), "added": added, "ids": changed})
+            // `note`: what the people it is shared with won't all see, or null.
+            json!({"id": all[at]["id"], "name": all[at]["name"], "count": files_of(&all[at]).len(), "added": added, "ids": changed, "note": note})
         };
         save(a, &me, all)?;
         Ok(out)

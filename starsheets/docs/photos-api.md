@@ -308,7 +308,11 @@ always a Manager and can't be removed or changed.
   used nowhere else: Drive lists, search, zip downloads and a guest's own Timeline, Places,
   People and Events never show these pictures.
 - A picture stays in a shared album while its owner or the person who added it can still see
-  it, so a picture moved to the Locked folder or the Bin drops out for everyone. Unknown
+  it, so a picture moved to the Locked folder or the Bin drops out for everyone. Everyone in the
+  album sees it when one of those two can edit it. One they can only view shows to the people who
+  can open it with their own account, with its place only if they may know that anyway. The answers
+  of `members`, of `settings` with `"link": true`, and of `add` to your own shared album have
+  `"note"`: a sentence saying how many pictures that is about, or null. Unknown
   album, not a member, picture not in the album: always the same 404.
 - Places and face names are shown to guests unless the owner turns them off for the album;
   folders are never shown. Removing an account takes it off every member list.
