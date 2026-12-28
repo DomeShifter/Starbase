@@ -805,6 +805,7 @@ fn three_big_jobs_leave_only_small_summaries_behind() {
         "{last}"
     );
     assert_eq!(last["results"].as_array().map(Vec::len), Some(0));
+    assert_eq!(last["summary"], json!(true), "{last}");
     // Everything is back where it was.
     assert_eq!(one_place_each(&store, &ids), (0, 1500));
     let _ = fs::remove_dir_all(dir);

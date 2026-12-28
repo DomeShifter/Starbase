@@ -102,11 +102,8 @@ pub(crate) fn slim(rec: &mut Value) -> bool {
             o.insert("locked_n".into(), json!(locked));
         }
     }
-    let bulky: Vec<String> = o
-        .iter()
-        .filter(|(k, v)| !["failed", "marks", "there"].contains(&k.as_str()) && (v.is_array() || v.is_object()))
-        .map(|(k, _)| k.clone())
-        .collect();
+    let bulky: Vec<String> =
+        o.iter().filter(|(k, v)| !["failed", "there"].contains(&k.as_str()) && (v.is_array() || v.is_object())).map(|(k, _)| k.clone()).collect();
     for k in &bulky {
         o.remove(k);
     }
@@ -671,6 +668,10 @@ impl Store {
             },
             "results": done_results, "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
         });
+        if rec["total"].is_u64() {
+            // Slimmed: the refused items have lost their marks, so none there doesn't mean that there was none.
+            v["summary"] = json!(true);
+        }
         if s(rec, "op") == "copy" {
             copies::status(rec, &mut v);
             v["folder"] = json!(self.copy_folder_now(rec));

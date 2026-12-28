@@ -423,6 +423,19 @@ async fn what_failed_for_the_moment_is_marked_and_goes_back_later() {
     let again: Vec<Value> =
         rows.iter().filter(|r| failed.iter().any(|f| f["again"] == true && f["bin"] == r["bin"] && f["space"] == r["space"])).cloned().collect();
     assert_eq!((failed.len(), again.iter().map(|r| &r["id"]).collect::<Vec<_>>()), (3, vec![&json!(ids[0]), &json!(ids[2])]), "{v}");
+    assert_eq!(v["summary"], Value::Null, "{v}");
+    // Read long after its end, it has no marks left, and says so: what failed is still named, with its reason.
+    let job = v["job"].as_str().unwrap();
+    store::job_test::slim_job(w.store(), job);
+    let late = w.ok("bob", "GET", &format!("/api/files/batch/{job}"), Value::Null).await;
+    assert_eq!((&late["summary"], &late["restored"]), (&json!(true), &json!(1)), "{late}");
+    let plain = |v: &Value| {
+        let mut rows: Vec<String> = v["failed"].as_array().unwrap().iter().map(|f| format!("{} {} {}", f["space"], f["bin"], f["why"])).collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(plain(&late), plain(&v));
+    assert!(late["failed"].as_array().unwrap().iter().all(|f| f["again"].is_null()), "{late}");
     let v = w.put_back("bob", &again).await;
     assert_eq!((&v["restored"], &v["failed"]), (&json!(2), &json!([])), "{v}");
     assert!(ids.iter().all(|id| w.at(id).is_some() && w.put_back_lines(id) == ["bob"]));
