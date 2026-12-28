@@ -570,7 +570,7 @@ impl ChartPanel {
 /// A Min or Max box: the bound as typed (empty = automatic). Returns what to set when the text
 /// changed to a number or to nothing: a number, or null for automatic.
 fn axis_bound(ui: &mut Ui, salt: &str, draft: &mut Option<String>, now: Option<f64>) -> Option<serde_json::Value> {
-    let mut text = draft.clone().unwrap_or_else(|| now.map(|v| v.to_string()).unwrap_or_default());
+    let mut text = draft.clone().unwrap_or_else(|| now.map(crate::typed::number_text).unwrap_or_default());
     let r = house::text_box(ui, salt, &mut SavedAsTyped(&mut text), "Auto");
     if r.lost_focus() {
         *draft = None;
@@ -588,7 +588,7 @@ fn axis_value(text: &str) -> Option<serde_json::Value> {
     if t.is_empty() {
         return Some(serde_json::Value::Null);
     }
-    t.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| json!(v))
+    crate::typed::number(t).map(|v| json!(v))
 }
 
 /// Sheets' trendline options under the Trendline tick: type, degree or period, label, R².
@@ -793,6 +793,10 @@ mod tests {
         assert_eq!(axis_value(""), Some(serde_json::Value::Null));
         assert_eq!(axis_value(" 2.5 "), Some(json!(2.5)));
         assert_eq!(axis_value("-"), None, "half-typed: nothing set yet");
+        {
+            let _l = crate::testregion::region(crate::testregion::GERMANY).enter();
+            assert_eq!(axis_value("2,5"), Some(json!(2.5)), "card 691: a decimal comma");
+        }
         let mut s = gridcraft_engine::Session::new();
         s.execute("file.new", json!({})).unwrap();
         for (c, v) in [("A1", "x"), ("B1", "y"), ("A2", "a"), ("B2", "1"), ("A3", "b"), ("B3", "50")] {
