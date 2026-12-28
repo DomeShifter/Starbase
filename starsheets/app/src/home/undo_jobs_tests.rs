@@ -608,9 +608,13 @@ fn kittest_card539_ctrl_z_after_a_small_delete_that_cannot_be_undone_says_so() {
         let (w, s) = world();
         let mut d = Driver::at_folder(&s, "ada/Trips");
         one_deleted_before(&w, &mut d);
-        s.on_fn(Method::Delete, "api/files/*", move |_| {
-            if lost { Reply::Fail("connection lost".into()) } else { unreachable!("a folder is deleted") }
-        });
+        s.on_fn(
+            Method::Delete,
+            "api/files/*",
+            move |_| {
+                if lost { Reply::Fail("connection lost".into()) } else { unreachable!("a folder is deleted") }
+            },
+        );
         s.on(Method::Delete, "api/folders", json!({"bin": "x", "space": "ann", "original": "ann/x"}));
         choose(&mut d, 1..2);
         if !lost {
