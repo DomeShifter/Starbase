@@ -216,7 +216,7 @@ fn kittest_card586_copies_go_where_i_say_and_the_bar_tells_the_end() {
     t.d.expect_text("4 selected \u{b7} 1 only to look at");
     t.hit(COPY);
     t.d.expect_text("Copy 3 pictures (4 files)");
-    t.d.expect_text("Shared with me");
+    t.d.expect_text("Now in: Shared with me");
     assert!(t.sent("api/files/batch").is_empty(), "nothing before Copy here");
     t.press("Keep");
     t.press("Copy here");
@@ -259,6 +259,7 @@ fn kittest_card586_offered_inside_a_shared_folder_and_not_in_mine() {
     t.d.home_mut().photo_open_tree_folder(&ctx, "sam/Trip");
     t.d.frames(6);
     t.pick_all();
+    assert_eq!(t.d.home().photos.alb.selected.len(), 2, "control: {:?} {}", t.d.home().photo_folder(), t.d.home().head_shown);
     assert_eq!(t.d.home().head_shown["selection"]["actions"][0], json!({"name": "copy-to-mine", "enabled": true}));
     t.hit(COPY);
     t.d.expect_text("Copy 2 pictures");
@@ -280,7 +281,9 @@ fn kittest_card586_the_window_says_when_others_can_open_the_folder() {
     t.d.expect_text("Copy \u{201c}a.jpg\u{201d}");
     assert!(t.state()["window"]["note"].is_null(), "My files is mine alone");
     t.press("Open");
+    assert_eq!(t.state()["window"]["in"], "bob/Open");
     assert_eq!(t.state()["window"]["note"], "Others can open this folder, so they will see the copies.");
+    t.hit("photos:copy:back");
     t.press("Keep");
     assert!(t.state()["window"]["note"].is_null(), "another folder picked: the words go");
 }
@@ -420,6 +423,7 @@ fn why_it_stopped_is_read_from_the_servers_words() {
 /// lost: every copy the server knows is on one bar at most, nothing hangs, and none is started twice.
 #[test]
 fn kittest_card586_any_order_ends_with_one_bar_for_each_copy() {
+    std::panic::set_hook(Box::new(|i| eprintln!("TMP {i}\n{}", std::backtrace::Backtrace::force_capture()))); // TMP
     for round in 0..24_u64 {
         let mut seed = 586 + round;
         let mut rnd = move |n: u64| {

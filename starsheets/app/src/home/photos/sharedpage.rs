@@ -69,7 +69,7 @@ impl Page {
 
 /// Where the page is in reading the route.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) enum Load {
+pub(in crate::home) enum Load {
     /// Not asked yet (also: asked again, "Try again" or every time the page is opened).
     #[default]
     Idle,
@@ -80,7 +80,7 @@ pub(super) enum Load {
 
 /// One folder shared with me, or a drive I'm in.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct SharedFolder {
+pub(in crate::home) struct SharedFolder {
     pub path: String,
     pub name: String,
     /// The line under its name: "Sam \u{b7} Can view", "Manager".
