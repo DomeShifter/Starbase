@@ -11,6 +11,8 @@ Real mouse and keyboard, in SBK_BROWSER (chromium or firefox), each case with ne
           again: what is typed next, without a click, is at that place.
  forever  somebody else writes in a note while the owner's page is behind; the owner deletes it, then "Delete forever".
           Words the owner never saw don't go: the note stays in the Bin and shows them.
+ book     one page. Words are in the "Take a note" box, not added; "Delete notebook" is clicked while the save is slow: the
+          notebook goes only once they are saved, and Undo brings it back with them.
 Args: [CASES comma].  Run by starbase-browser-kit."""
 import json, os, re, secrets, sys
 from pathlib import Path
@@ -20,7 +22,7 @@ from starbase_ui import Session, dig
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
-ALL = ("both", "shown", "cursor", "forever")
+ALL = ("both", "shown", "cursor", "forever", "book")
 CASES = next((a.split(",") for a in sys.argv[1:] if set(a.split(",")) <= set(ALL)), ALL)
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 T = "2026-12-24T06:00:00.000Z"
@@ -103,6 +105,29 @@ def run(case):
                 s.click_text("notes:note-done")
 
         texts = lambda: sorted(n["text"] for n in stored(nb)["notes"] if n["state"] == "active")
+
+        if case == "book":
+            with s.setup():
+                nb = notebook("Gone", [note("n1", "Eggs", "six")])
+                show(nb)
+            held, slow = [], [True]
+            s.pg.route(f"**/api/notes/{nb}", lambda x: held.append(x) if slow and x.request.method == "PUT" else x.continue_())
+            s.click_text("notes:new-text")
+            s.pg.keyboard.type("buy milk", delay=30)
+            s.click_text("notes:notebook-menu")
+            s.click_text("Delete notebook")
+            assert s.wait_for(lambda: held, 10), nt()
+            s.pg.wait_for_timeout(1000)
+            rec("not deleted before the words are saved", rq.get(f"{s.base}/api/notes/{nb}").status == 200 and nt().get("open"), nt())
+            rec("nothing can be typed meanwhile", not {"notes:new-text", "notes:card:0"} & set(targets()), sorted(targets()))
+            s.shot(f"{BR}-book")
+            slow.clear()
+            for x in held:
+                x.continue_()
+            rec("then it goes", s.wait_for(lambda: nt().get("bookUndo") and rq.get(f"{s.base}/api/notes/{nb}").status == 404, 20), nt())
+            s.click_text("Undo")
+            rec("and comes back with the words", s.wait_for(lambda: idle() and sorted(n["text"] for n in stored(nt()["id"])["notes"]) == ["buy milk", "six"], 20), nt())
+            return
 
         if case == "both":
             with s.setup():

@@ -499,7 +499,8 @@ impl Notes {
         let opening = self.todo.iter().any(|t| matches!(t, Todo::Open(_)));
         if self.opens_another() {
             // Also while the old notebook is still being saved: words typed there now would be missed (card 700).
-            let _ = house::status_line(ui, house::Status::Loading, "Opening your notebook…");
+            let words = if self.deleting.is_some() { "Deleting the notebook…" } else { "Opening your notebook…" };
+            let _ = house::status_line(ui, house::Status::Loading, words);
             return None;
         }
         if self.book.is_none()
@@ -1102,7 +1103,7 @@ impl Notes {
                 ui.close();
             }
             if house::menu_row(ui, Some("delete"), "Delete notebook", "", owner) {
-                self.todo.push(Todo::Delete(self.id.clone()));
+                self.delete_book();
                 ui.close();
             }
             if !owner {
@@ -1259,7 +1260,11 @@ impl Notes {
                 house::side_outline(ui, r.rect);
             }
             if r.clicked() && (!open || self.shelf.bin_open) {
-                leave = Some(Leave::Book(id.clone()));
+                if open && self.deleting.is_some() {
+                    self.shelf.bin_open = false; // not opened anew while its delete is out (card 700)
+                } else {
+                    leave = Some(Leave::Book(id.clone()));
+                }
                 acted = true;
             }
         }
@@ -2125,7 +2130,7 @@ mod tests {
         h.get_by_label("Notebook").click();
         h.run();
         h.get_by_label("Delete notebook").click();
-        h.run();
+        h.run_steps(3); // "Deleting the notebook…" turns until the answer
         assert_eq!(h.state().todo, vec![Todo::Delete("a1".into())]);
         h.state_mut().todo.clear();
         h.state_mut().reply("delete", 200, &serde_json::json!({ "ok": true, "bin": "k9" }));
@@ -2155,7 +2160,7 @@ mod tests {
             h.get_by_label("Notebook").click();
             h.run();
             h.get_by_label("Delete notebook").click();
-            h.run();
+            h.run_steps(3); // "Deleting the notebook…" turns until the answer
             assert_eq!(h.state().todo, vec![Todo::Delete("a1".into())]);
             h.state_mut().todo.clear();
             // The calls in flight hold this inbox; each answer is tagged with the notebook open when asked.
