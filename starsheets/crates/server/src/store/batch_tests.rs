@@ -424,6 +424,7 @@ fn an_older_server_finishes_a_chunk_of_another_persons_bin() {
         store.synced_index().unwrap()
     };
     let ids: Vec<String> = (0..4).map(|n| before.iter().find(|(_, p)| **p == format!("bea/Pics/p{n}.jpg")).unwrap().0.clone()).collect();
+    crate::auth::add(&store, "bea", "Bea", "beapassword1").unwrap();
     let binned = store.create_batch("bea", &ids, &Map::new()).unwrap();
     run(&store, &binned);
     let gone = store.batch_status(&binned, &job(&store, &binned));
