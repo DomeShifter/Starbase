@@ -178,7 +178,6 @@ async fn an_album_follows_the_rights_of_now() {
 }
 
 const ONE: &str = "In this album, 1 picture you added shows only to people who can already open it: it isn't shared with you as \"Can edit\".";
-const TWO: &str = "In this album, 2 pictures you added show only to people who can already open them: they aren't shared with you as \"Can edit\".";
 /// The same in the owner's own album, which also holds what people put in whose accounts are gone.
 const ONE_HERE: &str = "In this album, 1 picture shows only to people who can already open it: it isn't shared with you as \"Can edit\".";
 const TWO_HERE: &str = "In this album, 2 pictures show only to people who can already open them: they aren't shared with you as \"Can edit\".";
