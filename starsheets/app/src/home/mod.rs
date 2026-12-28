@@ -100,9 +100,9 @@ mod kanban_tags_tests;
 mod kanban_tags_ui;
 mod photo_copy;
 pub(crate) use kanban_tags_ui::TAG_LIST;
-mod leave;
 #[cfg(test)]
 mod kinds_tests;
+mod leave;
 #[cfg(test)]
 mod legacy_docs_tests;
 mod listing;
@@ -185,6 +185,8 @@ mod state_keys_tests;
 mod test;
 pub(crate) mod textpreview;
 #[cfg(test)]
+mod today_tests;
+#[cfg(test)]
 mod typed_list_tests;
 mod undo;
 #[cfg(test)]
@@ -197,8 +199,6 @@ mod upload_leave_tests;
 mod upload_pause_tests;
 mod video;
 mod viewer;
-#[cfg(test)]
-mod today_tests;
 mod viewopts;
 
 const LEFT: f32 = 256.0;
