@@ -120,7 +120,7 @@ impl CustomNumber {
     fn undo_preview(&mut self, app: &mut SheetApp) {
         if let Some((_, n)) = self.preview.take() {
             for _ in 0..n {
-                let _ = app.run("edit.undo", json!({}));
+                let _ = app.run_beside("edit.undo", json!({}));
             }
         }
     }

@@ -78,7 +78,7 @@ impl AutoLink {
         self.linked = Some(now);
         for c in emptied {
             // One step: the link and its blue underline go together (patch 0053).
-            app.run_or_alert("insert.link", json!({ "cell": c.a1(), "remove": true, "plain": true }));
+            app.run_beside_or_alert("insert.link", json!({ "cell": c.a1(), "remove": true, "plain": true }));
         }
     }
 }
@@ -140,7 +140,7 @@ fn link_pasted(app: &mut SheetApp) {
         })
         .unwrap_or_default();
     for (at, target) in found {
-        app.run_or_alert("insert.link", json!({ "cell": at.a1(), "target": target }));
+        app.run_beside_or_alert("insert.link", json!({ "cell": at.a1(), "target": target }));
     }
 }
 
@@ -155,7 +155,7 @@ fn link_if_address(app: &mut SheetApp, doc: u64, sheet: usize, cell: CellRef) {
     }) else {
         return;
     };
-    app.run_or_alert("insert.link", json!({ "cell": cell.a1(), "target": target }));
+    app.run_beside_or_alert("insert.link", json!({ "cell": cell.a1(), "target": target }));
 }
 
 #[cfg(test)]
