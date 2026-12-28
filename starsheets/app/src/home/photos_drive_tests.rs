@@ -190,6 +190,11 @@ fn owners_photos(role: &str, counts: Value) -> (std::rc::Rc<FakeServer>, Driver)
         Reply::Json(200, json!({"enabled": true, "role": "owner", "photos": [], "waiting": 0}))
     });
     s.on_fn(Method::Get, "api/photos/thumb/*", |_| Reply::Hold);
+    // Move to bin asks first (photo_bin.rs): both may go, to the drive's Bin.
+    s.on_fn(Method::Post, "api/files/batch", |r| match String::from_utf8_lossy(r.body.as_deref().unwrap_or_default()).contains("ask_bin") {
+        true => Reply::Json(200, json!({"may": {format!("{TOP}/a.jpg"): TOP, format!("{TOP}/b.jpg"): TOP}})),
+        false => Reply::Json(202, json!({"job": "j1", "total": 2})),
+    });
     let mut d = Driver::photos(&s);
     d.frames(4);
     (s, d)
@@ -290,7 +295,14 @@ fn changes_offered(role: &str, may: bool) {
     }
     d.key(egui::Key::Delete);
     d.frames(3);
-    assert_eq!(d.home().photos.pics.len(), if may { 0 } else { 2 }, "{role}: Delete");
+    assert_eq!(d.home().photos.pics.len(), 2, "{role}: Delete alone moves nothing");
+    let yes = crate::house::targets(&d.h.ctx).get("photos-bin:ok").copied();
+    assert_eq!(yes.is_some(), may, "{role}: the question");
+    if let Some(r) = yes {
+        d.click_at(r.center());
+        d.frames(3);
+        assert_eq!(d.home().photos.pics.len(), 0, "{role}: after the yes");
+    }
     assert_eq!(!s.writes().is_empty(), may, "{role}: what was sent");
 }
 
