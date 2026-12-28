@@ -526,8 +526,10 @@ impl Home {
         if !into.is_empty() {
             self.refresh(ctx);
             self.reload_access(ctx);
-            // Photos lists again only a folder that shows them: anything else would lose its place for nothing.
-            if let Some(f) = self.photos.folder.clone().filter(|f| self.photos.on && into.iter().any(|to| under(to, f))) {
+            // Photos lists again only a folder that shows them: anything else would lose its place for nothing (and a
+            // click made just then).
+            let folders = self.photos.on && self.photos.alb.tab == photos::albums::Tab::Photos;
+            if let Some(f) = self.photos.folder.clone().filter(|f| folders && into.iter().any(|to| under(to, f))) {
                 self.photos.relist_until = now + photos::PASTE_RELIST_FOR;
                 self.photos.months.fresh = true;
                 self.photos.list(ctx, &self.store, &f);
