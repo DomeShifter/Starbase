@@ -129,7 +129,10 @@ fn read_kept(store: &Store) -> Option<Vec<u8>> {
     match &read {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             if !before {
-                log::note(store, &format!("{} can't be read: {e}. Does {} belong to the user the server runs as?", file.display(), store.meta().display()));
+                log::note(
+                    store,
+                    &format!("{} can't be read: {e}. Does {} belong to the user the server runs as?", file.display(), store.meta().display()),
+                );
                 *told = Some(file);
             }
         }
