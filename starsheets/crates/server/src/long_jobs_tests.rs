@@ -754,7 +754,7 @@ impl W {
 }
 
 /// A move of many that a stop cut off ends as any other: what follows a move follows for the files
-/// that lay there before the stop too, once each.
+/// that lay there before the stop too.
 #[tokio::test]
 async fn a_cut_off_move_of_many_ends_like_any_other() {
     let w = W::new().await;
@@ -793,33 +793,131 @@ async fn a_cut_off_move_of_many_ends_like_any_other() {
     let _ = std::fs::remove_dir_all(&w.store().root);
 }
 
-/// The list of files, or who shares what, can't be read at the start: the job stays as it is, and the
-/// next start ends it.
+impl W {
+    /// A start at which `list` can't be read; it can again right after.
+    async fn restart_without(&self, list: &str) {
+        let list = self.store().meta().join(list);
+        store::forget_kept(&list);
+        store::fail_read_anywhere(&list, usize::MAX);
+        self.restart();
+        store::end_fail_anywhere(&list);
+        // Long enough for a job that went on all the same to have done its next part.
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+    }
+    /// The files are looked through, as while the server runs.
+    fn walk(&self) {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.store().synced_index().unwrap();
+    }
+    /// The ids the list of files has for `path`.
+    fn ids_at(&self, path: &str) -> Vec<String> {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.store().load_index().into_iter().filter(|(_, p)| p == path).map(|(id, _)| id).collect()
+    }
+    /// The job ended: `moved` of its files moved, each other one was left with a reason.
+    async fn finished_later(&self, job: &str, moved: usize, left: usize) {
+        let rec = self.closed(job).await;
+        assert_eq!((&rec["state"], n(&rec, "results"), n(&rec, "failed")), (&json!("done"), moved, left), "{rec}");
+        assert_eq!(why_each(&rec), ["The server stopped during this move and could not finish it. This file was left where it is."]);
+    }
+}
+
+/// The list of files, or who shares what, can't be read at the start: the job stays as it is. The next
+/// start finishes what had moved, moves nothing more and ends the job.
 #[tokio::test]
 async fn a_cut_off_move_of_many_waits_for_the_next_start_when_a_list_cannot_be_read() {
     for list in ["index.json", "sharing.json"] {
         let w = W::new().await;
         let (_, space) = w.drive().await;
-        let ids = w.files("ann/Team", 2);
+        let ids = w.files("ann/Team", 3);
         let token = w.share_file(&ids[0]).await;
         let bx = format!("{space}/Box");
         let job = w.move_job("ann", &ids, &bx);
-        w.cut_off(&job, &ids, 1, "ann/Team", &bx);
-        let list = w.store().meta().join(list);
-        store::forget_kept(&list);
-        store::fail_read_anywhere(&list, usize::MAX);
-        w.restart();
-        store::end_fail_anywhere(&list);
-        // Long enough for a job that went on all the same to have done its next part.
-        tokio::time::sleep(Duration::from_millis(1000)).await;
+        // The third file's part had not begun.
+        w.cut_off(&job, &ids[..2], 1, "ann/Team", &bx);
+        w.restart_without(list).await;
         let rec = w.job(&job);
-        assert_eq!((n(&rec, "pending"), n(&rec, "results")), (2, 0), "{list:?}: {rec}");
+        assert_eq!((n(&rec, "pending"), n(&rec, "results")), (2, 0), "{list}: {rec}");
         w.restart();
-        let rec = w.closed(&job).await;
-        assert_eq!((&rec["state"], n(&rec, "results"), n(&rec, "failed")), (&json!("done"), 2, 0), "{list:?}: {rec}");
+        w.finished_later(&job, 1, 2).await;
         let (bob, link) = w.seen(&ids[0], &token).await;
-        assert!(bob != 200 && link != 200, "{list:?}: {bob} {link}");
-        assert_eq!((w.times_moved(&ids[0]).await, w.still_in(&bx, &ids)), (1, 2));
+        assert!(bob != 200 && link != 200, "{list}: {bob} {link}");
+        assert!(!w.still_listed(&ids[0]), "{list}");
+        assert_eq!((w.times_moved(&ids[0]).await, w.still_in(&bx, &ids), w.still_in("ann/Team", &ids)), (1, 1, 2), "{list}");
+        let _ = std::fs::remove_dir_all(&w.store().root);
+    }
+}
+
+/// Between the two starts ann takes the file back and shares it again: that stays.
+#[tokio::test]
+async fn a_later_start_leaves_a_file_that_was_taken_back() {
+    let w = W::new().await;
+    let (_, space) = w.drive().await;
+    let ids = w.files("ann/Team", 3);
+    let bx = format!("{space}/Box");
+    let job = w.move_job("ann", &ids, &bx);
+    w.cut_off(&job, &ids[..2], 1, "ann/Team", &bx);
+    w.restart_without("sharing.json").await;
+    let r = w.call("POST", &format!("/api/files/{}/move?folder={}", ids[0], enc("ann/Team")), &w.ann).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let token = w.share_file(&ids[0]).await;
+    w.walk();
+    w.restart();
+    w.finished_later(&job, 0, 3).await;
+    assert_eq!(w.still_in("ann/Team", &ids), 3);
+    assert_eq!(w.seen(&ids[0], &token).await, (200, 200));
+    let _ = std::fs::remove_dir_all(&w.store().root);
+}
+
+/// Between the two starts the file goes elsewhere and another one takes its place: neither is touched.
+#[tokio::test]
+async fn a_later_start_leaves_another_file_at_the_same_place() {
+    let w = W::new().await;
+    let (_, space) = w.drive().await;
+    let ids = w.files("ann/Team", 3);
+    let (bx, at) = (format!("{space}/Box"), format!("{space}/Box/f0000.txt"));
+    let job = w.move_job("ann", &ids, &bx);
+    w.cut_off(&job, &ids[..2], 1, "ann/Team", &bx);
+    w.restart_without("sharing.json").await;
+    let r = w.call("POST", &format!("/api/files/{}/move?folder={}", ids[0], enc("ann/Other")), &w.ann).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    std::fs::write(w.store().full(&at), b"another").unwrap();
+    w.walk();
+    let (other, moved) = (w.ids_at(&at), w.times_moved(&ids[0]).await);
+    assert!(other.len() == 1 && other[0] != ids[0]);
+    w.restart();
+    w.finished_later(&job, 0, 3).await;
+    assert_eq!((w.ids_at(&at), w.ids_at("ann/Other/f0000.txt")), (other, vec![ids[0].clone()]));
+    assert_eq!(w.times_moved(&ids[0]).await, moved);
+    let _ = std::fs::remove_dir_all(&w.store().root);
+}
+
+/// Between the two starts the moved file was given a new id: it gets its own back, and only that one.
+/// Unless another file lies there by now: that one keeps its own.
+#[tokio::test]
+async fn a_later_start_gives_a_moved_file_its_one_id_back() {
+    for replaced in [false, true] {
+        let w = W::new().await;
+        let ids = w.files("ann/Team", 3);
+        let token = w.share_file(&ids[0]).await;
+        let job = w.move_job("ann", &ids, "ann/Box");
+        w.cut_off(&job, &ids[..2], 1, "ann/Team", "ann/Box");
+        w.restart_without("index.json").await;
+        if replaced {
+            std::fs::write(w.store().full("ann/Box/f0000.txt"), b"another").unwrap();
+        }
+        w.walk();
+        let new = w.ids_at("ann/Box/f0000.txt");
+        assert!(new.len() == 1 && new[0] != ids[0], "{new:?}");
+        w.restart();
+        w.finished_later(&job, usize::from(!replaced), 2 + usize::from(replaced)).await;
+        assert_eq!(w.ids_at("ann/Box/f0000.txt"), if replaced { new } else { vec![ids[0].clone()] }, "replaced: {replaced}");
+        if replaced {
+            assert_ne!(w.seen(&ids[0], &token).await, (200, 200));
+        } else {
+            assert_eq!(w.seen(&ids[0], &token).await, (200, 200));
+        }
+        assert_eq!(w.still_in("ann/Team", &ids), 2);
         let _ = std::fs::remove_dir_all(&w.store().root);
     }
 }
