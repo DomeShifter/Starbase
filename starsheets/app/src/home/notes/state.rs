@@ -483,6 +483,8 @@ pub(in crate::home) struct Notes {
     pub(super) arrived: Option<Arrived>,
     pub(super) busy: bool,
     pub(super) waits_since: Option<f64>,
+    /// When a key was last pressed (seconds).
+    typed_at: Option<f64>,
     /// The tab was shown again: read the notebook again. That call is out.
     pub(super) look: bool,
     pub(super) looking: bool,
@@ -1139,11 +1141,15 @@ impl Notes {
         self.look && self.book.is_some() && !self.looking && !self.pending && !self.op_out && self.arrived.is_none()
     }
 
-    /// Somebody is in the middle of something: what is under the pointer mustn't change now. A pointer that only moves
-    /// holds it back for a few seconds at most.
+    /// Somebody is in the middle of something: what is under the pointer mustn't change now. A pointer that only moves,
+    /// or typing, holds it back for a few seconds at most.
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(super) fn hands_on(&mut self, ctx: &egui::Context) -> bool {
         let (now, down, moves) = ctx.input(|i| (i.time, i.pointer.any_down(), i.pointer.time_since_last_movement() < 1.0));
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Ime(_)))) {
+            self.typed_at = Some(now);
+        }
+        let types = self.typed_at.is_some_and(|at| now - at < 1.0);
         let since = if self.arrived.is_some() { *self.waits_since.get_or_insert(now) } else { now };
         if self.arrived.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -1151,7 +1157,7 @@ impl Notes {
             self.waits_since = None;
         }
         let asks = self.confirm.is_some() || egui::Popup::is_any_open(ctx) || self.editor.as_ref().is_some_and(|e| e.drag.is_some());
-        down || asks || (moves && now - since < 5.0)
+        down || asks || ((moves || types) && now - since < 5.0)
     }
 
     /// Puts the server's notebook together with this page's, once nobody is in the middle of something.

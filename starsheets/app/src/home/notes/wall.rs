@@ -755,6 +755,8 @@ impl Notes {
         let changed = match act {
             Act::Open => {
                 self.editor = book.get(&id).map(Editor::of);
+                // With what others wrote in it since: two windows side by side are never hidden.
+                self.look = true;
                 false
             }
             Act::Tick(index) => can_edit && book.tick(&id, index, &now),
