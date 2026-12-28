@@ -176,7 +176,7 @@ def run(case):
             rec("a label on no note goes at once", s.wait_for(lambda: stored(nb)["labels"] == ["Home"], 10), stored(nb))
             s.click_text("notes:label-row:0:delete")
             s.click_text("notes:label-delete:ok")
-            rec("Delete label takes it off", s.wait_for(lambda: not stored(nb)["labels"] and not of(nb, "n1").get("labels"), 10), stored(nb))
+            rec("Delete label takes it off", s.wait_for(lambda: not stored(nb).get("labels") and not of(nb, "n1").get("labels"), 10), stored(nb))
             rec("and the notes stay", sorted(n["text"] for n in stored(nb)["notes"]) == ["oat", "six"], stored(nb))
             return
 
