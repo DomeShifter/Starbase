@@ -1219,7 +1219,7 @@ mod tests {
         h.run();
         h.get_by_label("Uploading 1 of 15,000");
         h.get_by_label("1 B of 14.6 KB");
-        h.get_by_label("p1.jpg");
+        h.get_by_label("Trip/p1.jpg");
         assert!(h.query_by_label_contains("p2.jpg").is_none(), "only the file being sent has a line");
         assert!(h.query_by_label_contains("p5000.jpg").is_none());
         h.get_by_label("Cancel");
@@ -1240,7 +1240,7 @@ mod tests {
         let mut h = harness(b);
         h.run();
         h.get_by_label_contains("1 failed");
-        h.get_by_label("p0.jpg");
+        h.get_by_label("Trip/p0.jpg");
         h.get_by_label("failed (the server said 500)");
         h.get_by_label("Retry").click();
         h.run();
