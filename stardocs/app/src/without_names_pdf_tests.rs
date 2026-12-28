@@ -95,10 +95,23 @@ fn unpacked(pdf: &[u8]) -> Vec<(String, String)> {
     out
 }
 
-/// Every made-up name in it. (Two letters by themselves also come up in a font's tag or a file's number.)
+/// The file's own number, twice in the trailer and again in its properties: a checksum in base64 over the whole file,
+/// the time included, so its letters differ from second to second. Only what has exactly that form counts as one.
+fn file_numbers(all: &[(String, String)]) -> Vec<&str> {
+    let form = |n: &&str| {
+        n.len() == 24 && n.strip_suffix("==").is_some_and(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/')))
+    };
+    let trailers = all.iter().filter_map(|(_, text)| text.rsplit_once("/ID")?.1.split_once(']'));
+    trailers.flat_map(|(ids, _)| ids.split(['(', ')'])).filter(form).collect()
+}
+
+/// Every made-up name in it. (Two letters by themselves also come up in a font's tag; the file's number, where a whole
+/// "name" comes up in about one file of two hundred, is left out.)
 pub(crate) fn names_in(all: &[(String, String)]) -> Vec<String> {
+    let numbers = file_numbers(all);
     let mut found = Vec::new();
     for (place, text) in all {
+        let text = numbers.iter().fold(text.clone(), |text, number| text.replace(number, " "));
         for (i, _) in text.match_indices("Zq").chain(text.match_indices("zq")) {
             let word: String = text[i..].chars().take_while(char::is_ascii_alphabetic).collect();
             if word.len() > 4 {
