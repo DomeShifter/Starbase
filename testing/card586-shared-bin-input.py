@@ -182,8 +182,11 @@ def main():
         all_ticked(8); click(p, "photos:head:sel:bin"); wait(asked, 10); click(p, "photos-bin:ok"); time.sleep(6); shot("5-lost")
         check(len(begun("bin")) == before + 1, "a lost answer: sent once", len(begun("bin")) - before)
         check(len(binned(sam)) == 6 and inside(lake) == [] and inside(look) == LOOK, "exactly those six went", (binned(sam), inside(lake)))
-        check((state(p).get("home") or {}).get("error") or batch(p), "and the page says something", batch(p))
+        check("job-bar:undo" in targets(p) and batch(p).get("undo") == 6, "its bar came back, with the Undo", batch(p))
         p.unroute("**/api/files/batch")
+        click(p, "job-bar:undo"); done("restore")
+        check(len(inside(lake)) == 6 and binned(sam) == [], "that Undo brings all six back", (inside(lake), binned(sam)))
+        p.keyboard.press("Escape"); everything("h:shared", 8); all_ticked(8); click(p, "photos:head:sel:bin"); wait(asked, 10); click(p, "photos-bin:ok"); done("bin")
 
         # 4. sam's Bin page says who it was, and sam brings them back himself.
         q = p; p = sam.new_page(); s.goto("/?test", page=p); wait(lambda: state(p).get("home"))
@@ -203,9 +206,12 @@ def main():
         check(batch(p).get("undo") == 0 and "job-bar:undo" not in targets(p), "and nothing is offered to undo", batch(p))
         s.goto("/?test", page=p); p.evaluate("async () => await starsheets.wait(starsheets.run('home:photos', {on: true}))")
         everything("h:shared", 8); all_ticked(8)
-        check("photos:head:sel:bin" not in targets(p), "only to look at: no Move to bin", head(p).get("selection"))
-        count = len(sent); p.keyboard.press("Delete"); time.sleep(1.5)
-        check(not asked() and len(sent) == count, "and the Delete key does nothing", sent[count:])
+        off = [x["enabled"] for x in (head(p).get("selection") or {}).get("actions") or [] if x["name"] == "bin"]
+        check(off == [False], "only to look at: Move to bin is off", head(p).get("selection"))
+        count, t = len(sent), targets(p).get("photos:head:sel:bin")
+        if t: p.mouse.click(*t[:2])
+        p.keyboard.press("Delete"); time.sleep(1.5)
+        check(not asked() and len(sent) == count, "a click on it and the Delete key do nothing", sent[count:])
         p.keyboard.press("Escape")
 
         # 6. The drive: its own Bin.

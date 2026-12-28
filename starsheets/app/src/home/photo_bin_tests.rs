@@ -48,7 +48,9 @@ impl World {
     }
     fn answer(&self, r: &Req) -> Reply {
         if r.method == Method::Get {
-            let Some(n) = r.path().rsplit("/j").next().and_then(|n| n.parse().ok()) else { return Reply::Json(200, json!([])) };
+            let Some(n) = r.path().rsplit("/j").next().and_then(|n| n.parse().ok()) else {
+                return Reply::Json(200, (1..=self.jobs.borrow().len()).map(|n| self.status(n)).collect());
+            };
             return Reply::Json(200, self.status(n));
         }
         let b: Json = serde_json::from_slice(r.body.as_deref().unwrap()).unwrap();
@@ -246,7 +248,32 @@ fn lost_start(ran: bool) {
     assert_eq!(t.jobs().len(), usize::from(ran));
     assert_eq!(t.s.sent(Method::Post, "api/files/batch").len(), 2, "the question and the one start");
     assert_eq!(t.listed().len(), if ran { 0 } else { 2 });
-    assert!(t.d.home().error.is_some());
+    // It ran: its bar is back, and the Undo is for that very job. It didn't: the page says it doesn't know.
+    assert_eq!((t.d.home().error.is_none(), t.has("job-bar:undo")), (ran, ran), "{:?}", t.d.home().error);
+    if ran {
+        t.d.expect_text("2 pictures moved to Sam\u{2019}s Bin");
+        t.hit("job-bar:undo");
+        assert_eq!((t.jobs().len(), t.jobs()[1]["op"].clone(), t.jobs()[1]["items"][0]["id"].clone()), (2, json!("restore"), json!("a")));
+    }
+}
+
+/// The same pictures went before and were brought back: a lost start that never ran is not that older job.
+#[test]
+fn kittest_card586_a_lost_start_is_not_taken_for_an_older_job() {
+    let mut t = page(&["a", "b"], &["a", "b"]);
+    t.bin_all();
+    t.w.ended.set(true);
+    t.hit(YES);
+    t.ends();
+    t.hit("job-bar:undo");
+    t.ends();
+    *t.w.lose.borrow_mut() = Some(("bin".into(), false));
+    t.bin_all();
+    t.hit(YES);
+    t.d.idle("after the lost answer");
+    t.d.frames(8);
+    assert_eq!((t.jobs().len(), t.has("job-bar:undo")), (2, false));
+    assert!(t.d.home().error.as_deref().is_some_and(|e| e.starts_with("The connection was lost")));
 }
 
 #[test]

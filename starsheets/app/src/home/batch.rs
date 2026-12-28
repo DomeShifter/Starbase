@@ -33,6 +33,8 @@ pub(super) enum BatchAsk {
 /// What Ctrl+Z adds after a delete of which nothing is in the person's own Bin.
 pub(super) const ONLY_THEY: &str = "What isn't in your Bin is in someone else's, and only they can put it back.";
 
+const LOST: &str = "The connection was lost, so it isn't known what went to the Bin. Look at the pictures here.";
+
 /// One file in a Bin, as an Undo sends it back.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Back {
@@ -88,6 +90,8 @@ pub(super) struct Job {
     pub reloaded: bool,
     /// File id → name, for listing refused items.
     pub names: HashMap<String, String>,
+    /// Others' pictures: every file asked to go.
+    pub ids: std::collections::HashSet<String>,
     pub polling: bool,
     pub next_poll: f64,
     /// When the finished bar goes.
@@ -113,6 +117,10 @@ pub(super) struct Batches {
     pub(super) job: Option<Job>,
     /// Asked the server for a job left running (page reload) once.
     pub(super) checked: bool,
+    /// Its start was sent and the answer lost ([`Home::lost_found`]).
+    lost: Option<Job>,
+    /// The server's jobs this page has had on the bar: a lost one is none of them.
+    known: std::collections::HashSet<String>,
 }
 
 impl Job {
@@ -217,6 +225,16 @@ impl Job {
             return Some(undo::Step::Batch { items: self.back.clone(), elsewhere: self.moved.saturating_sub(self.back.len()) });
         }
         (!self.back_move.is_empty()).then(|| undo::Step::BatchMove { items: self.back_move.clone() })
+    }
+
+    /// Whether the server's job `r` is this one: the same operation on as many files, and none that isn't mine.
+    fn is_this(&self, r: &Json) -> bool {
+        let mut rows = ["results", "failed"].into_iter().flat_map(|k| r[k].as_array().into_iter().flatten()).peekable();
+        // An old one has only its counts left.
+        if rows.peek().is_none() && r["state"] != "running" {
+            return false;
+        }
+        r["op"] == self.op.as_str() && r["total"].as_u64() == Some(self.total as u64) && rows.all(|x| x["id"].as_str().is_some_and(|i| self.ids.contains(i)))
     }
 
     /// Takes in a status answer (`GET api/files/batch/<job>`); `mine` is the caller's own space
@@ -354,6 +372,7 @@ impl Home {
             op: "bin".into(),
             place: go.place,
             total: go.ids.len(),
+            ids: go.ids.iter().cloned().collect(),
             state: "running".into(),
             photos: true,
             names: go.names,
@@ -417,6 +436,7 @@ impl Home {
             (BatchAsk::Started, Ok(v)) => {
                 if let Some(j) = self.batch.job.as_mut() {
                     j.id = v["job"].as_str().unwrap_or("").to_string();
+                    self.batch.known.insert(j.id.clone());
                     j.next_poll = now + POLL_EVERY / 2.0;
                     // Cancel clicked before the server named the job: send it now.
                     if j.cancelling && !j.id.is_empty() {
@@ -427,6 +447,12 @@ impl Home {
             }
             (ask @ (BatchAsk::Started | BatchAsk::Lost), Err(e)) => {
                 let lost = matches!(ask, BatchAsk::Lost);
+                let theirs = |j: &mut Job| j.op == "bin" && !j.place.is_empty();
+                if lost && let Some(j) = self.batch.job.take_if(theirs) {
+                    // Others' pictures may be gone from here now, and the Undo is what brings them back: the server
+                    // is asked which jobs it has (below), and this one is known by its files.
+                    self.batch.lost = Some(j);
+                }
                 if let Some(j) = self.batch.job.take() {
                     if let Some(g) = j.group {
                         if lost {
@@ -439,7 +465,7 @@ impl Home {
                         self.undo.put_back(action);
                     }
                 }
-                self.error = Some(e);
+                self.error = Some(if self.batch.lost.is_some() { LOST.into() } else { e });
                 if lost {
                     // If it does run, it gets its bar back, with that bar's own Undo.
                     self.batch.checked = false;
@@ -479,19 +505,50 @@ impl Home {
                     j.next_poll = now + POLL_EVERY * 3.0;
                 }
             }
-            (BatchAsk::Mine, Err(_)) => self.copies_not_found(now),
+            (BatchAsk::Mine, Err(_)) => {
+                self.copies_not_found(now);
+                self.lost_not_found(now);
+            }
             (BatchAsk::Mine, Ok(v)) => {
                 self.copies_found(ctx, &v);
+                self.lost_found(&v, &mine, now);
                 if self.batch.job.is_none()
                     && let Some(r) = v.as_array().into_iter().flatten().find(|r| r["state"] == "running" && r["op"] != "copy")
                 {
                     let mut j = Job { reloaded: true, photos: self.photos.on, next_poll: now + POLL_EVERY, ..Default::default() };
                     j.update(r, &mine);
+                    self.batch.known.insert(j.id.clone());
                     self.batch.job = Some(j);
                 }
             }
             (BatchAsk::Cancel, Err(e)) => self.error = Some(e),
             _ => {}
+        }
+    }
+
+    /// A start whose answer was lost: did it run after all? Its bar comes back with its Undo, ended or not.
+    fn lost_found(&mut self, jobs: &Json, mine: &str, now: f64) {
+        let Some(lost) = self.batch.lost.as_ref() else { return };
+        let ran = jobs
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["job"].as_str().is_some_and(|id| !self.batch.known.contains(id)) && lost.is_this(r))
+            .max_by_key(|r| r["started"].as_i64());
+        let (Some(r), true) = (ran, self.batch.job.is_none()) else { return self.lost_not_found(now) };
+        let Some(mut j) = self.batch.lost.take() else { return };
+        j.next_poll = now + POLL_EVERY;
+        j.update(r, mine);
+        self.batch.known.insert(j.id.clone());
+        self.batch.job = Some(j);
+        self.error.take_if(|e| e == LOST);
+    }
+
+    fn lost_not_found(&mut self, now: f64) {
+        let Some(j) = self.batch.lost.take() else { return };
+        if let Some(g) = j.group {
+            self.undo.cannot(g, format!("The connection was lost: look {} to see what went.", j.look()));
+            self.undo.answered(g, None, now);
         }
     }
 
