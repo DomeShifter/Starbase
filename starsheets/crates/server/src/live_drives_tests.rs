@@ -372,3 +372,42 @@ async fn a_link_revoked_during_a_read_error_stops_working() {
     assert!(ended(&mut d), "the connection is ended");
     assert!(place_test(&file).2, "the read error was still on");
 }
+
+/// What `t` was last told about who is here: "name: what they may do".
+fn told_of(t: &mut Tab) -> Vec<String> {
+    let mut last = Vec::new();
+    while let Ok(m) = t.rx.try_recv() {
+        if let ToClient::People { people, .. } = serde_json::from_str(&m).unwrap() {
+            last = people.iter().map(|p| format!("{}: {}", p.username, p.can)).collect();
+        }
+    }
+    last
+}
+
+// (15, card 661) Everybody hears what the others may do, also when it changes while they have the
+// file open, without anybody joining again; and that somebody who lost it is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_role_reaches_the_others() {
+    let (app, ip, ann, id, file) = team().await;
+    let mut a = open(&app, "ann", &file, "a1");
+    let _b = open(&app, "bob", &file, "b1");
+    let mut c = open(&app, "cy", &file, "c1");
+    let hears = |t: &mut Tab, want: &[&str]| {
+        let mut last = Vec::new();
+        let ok = wait_for(|| {
+            let now = told_of(t);
+            if !now.is_empty() {
+                last = now;
+            }
+            last == want
+        });
+        assert!(ok, "{} was told {last:?}, not {want:?}", t.name);
+    };
+    hears(&mut a, &["ann: edit", "bob: edit", "cy: view"]);
+    hears(&mut c, &["ann: edit", "bob: edit", "cy: view"]);
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"], ["cy", "editor"]])).await;
+    hears(&mut a, &["ann: edit", "bob: view", "cy: edit"]);
+    hears(&mut c, &["ann: edit", "bob: view", "cy: edit"]);
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["cy", "editor"]])).await;
+    hears(&mut a, &["ann: edit", "cy: edit"]);
+}

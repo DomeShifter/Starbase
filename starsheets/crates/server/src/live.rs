@@ -453,6 +453,11 @@ fn text(m: &ToClient) -> String {
     serde_json::to_string(m).unwrap_or_default()
 }
 
+/// `sync::Person::can`. A commenter only views a spreadsheet (`Role::Comment`).
+fn can_word(can_edit: bool) -> String {
+    if can_edit { "edit" } else { "view" }.into()
+}
+
 /// A person for the log: their username, or "a guest" with sign-in off.
 fn who(user: &Option<crate::auth::User>) -> String {
     user.as_ref().map_or_else(|| "a guest".to_string(), |u| u.username.clone())
@@ -1258,13 +1263,14 @@ impl Room {
                 out.send(text(&welcome));
                 let answered = mark.as_deref().map_or(0, |m| self.marks.last(m));
                 // Without sign-in (STARBASE_AUTH=off) people are guests, numbered as they come.
+                let can = can_word(can_edit);
                 let person = match user.clone() {
-                    Some(u) => sync::Person { client: client.clone(), username: u.username, name: u.name, colour: u.colour },
+                    Some(u) => sync::Person { client: client.clone(), username: u.username, name: u.name, colour: u.colour, can },
                     None => {
                         self.guests += 1;
                         let name = format!("Guest {}", self.guests);
                         let colour = starbase_design::people::css(starbase_design::people::person_colour(&name));
-                        sync::Person { client: client.clone(), username: String::new(), name, colour }
+                        sync::Person { client: client.clone(), username: String::new(), name, colour, can }
                     }
                 };
                 for (other, c) in &self.clients {
