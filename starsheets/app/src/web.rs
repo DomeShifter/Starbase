@@ -318,7 +318,7 @@ impl eframe::App for WebShell {
             // The home screen: no spreadsheet runs; dropped files are uploaded where you are.
             self.home.logic(ctx);
             crate::account::set_typing(false);
-            crate::spelling::guard_unload(self.home.asks_before_leaving());
+            crate::spelling::guard_unload(None, self.home.asks_before_leaving());
             self.share.logic(&self.app, ctx, &self.files);
             let dropped: Vec<(String, Vec<u8>)> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
             for (name, bytes) in dropped {
@@ -331,7 +331,6 @@ impl eframe::App for WebShell {
         self.app.ui.dark = dark;
         crate::theme::sync_dark(ctx, dark);
         self.files.keep_one_sheet(&mut self.app, ctx);
-        self.files.writing_note = self.notes.typed();
         self.files.logic(&mut self.app, ctx);
         // External content (IMAGE pictures): blocked in spreadsheets that aren't this person's own.
         if let Some(d) = self.app.session.active() {
@@ -366,10 +365,7 @@ impl eframe::App for WebShell {
                 doc.is_dirty()
             }
         });
-        crate::spelling::guard_unload(crate::unload_guard::should_guard(
-            self.app.editor.is_some() || self.app.held_editor.is_some() || self.notes.typed(),
-            dirty || crate::arrived::unread_changes(),
-        ));
+        crate::spelling::guard_unload(crate::shell::typed_in_sheet(&self.app), dirty || crate::arrived::unread_changes());
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
         // Settings change after input (the frame of a click or key and the one after it, as the
         // change happens in `ui`), so only then, and once a second for anything else.

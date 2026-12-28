@@ -9,6 +9,10 @@ requests the page sends and the browser's own question, so that it also runs aga
  6  the comment's slide is gone and the words came back: leaving the page still asks
  7  a comment sent, its save still on the way: nothing is sent until it is saved, then signed out by itself
  8  Docs: the same question about a change that can't be saved; Cancel stays signed in
+ 9  the yes comes after the page gave up waiting: it says "Signing out", then goes to the sign-in page all the same
+10  the same, and something was typed since: the browser asks, and who stays is told that they are signed out
+11  Sheets: half a comment is asked about, and lost after a yes without the browser's question
+12  Sheets: a note is saved by the click on the account button; no question, and it is in the file after signing in again
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,5]. Needs starbase_ui.py (~/.claude/tools)."""
 import os, sys, time
 
@@ -139,7 +143,8 @@ def three(p, s):
         check(f"3 {how}: it was tried once, the page stays", p.seen == ["logout"] and p.comment().get("kept") == 1, (p.seen, p.comment()))
         check(f"3 {how}: it says so", "could not sign out" in p.says().lower(), p.says())
         s.shot(f"{br}-3-{how.replace(' ', '-')}")
-        s.ctx.unroute("**/api/logout")
+        if how != "silence":  # letting go of a held request sends it, and a late yes signs out (case 9)
+            s.ctx.unroute("**/api/logout")
     check("3 the words are still there", p.words_back() == "half a thought", p.comment())
 
 
@@ -224,10 +229,71 @@ def eight(p, s):
     unsaved(8, p, s)
 
 
-for n, case in enumerate((one, two, three, four, five, six, seven, eight), 1):
+def late(n, p, s, typed):
+    p.stay = typed
+    p.half()
+    held = []
+    s.ctx.route("**/api/logout", lambda r: held.append(r))
+    s.pg.evaluate("localStorage.setItem('starbase.settings', localStorage.getItem('starbase.settings') || '{}')")
+    answer_yes(p, s)
+    check(f"{n} it says that signing out is under way", "signing out" in p.says().lower(), p.says())
+    p.watch(14)
+    check(f"{n} no answer: it says so", len(held) == 1 and "could not sign out" in p.says().lower(), (len(held), p.says()))
+    if typed:
+        s.click_text(COMMENT); time.sleep(1)
+        s.pg.keyboard.type(" and more", delay=25); time.sleep(0.5)
+    p.seen.clear()
+    held[0].continue_(); p.watch(6)
+    check(f"{n} signed out, this browser's copy of the settings is gone", not p.signed_in()
+          and s.pg.evaluate("localStorage.getItem('starbase.settings')") is None)
+    if not typed:
+        check(f"{n} the page has gone, without a question", p.seen == [] and COMMENT not in p.targets() and "/slides" not in s.pg.url, (p.seen, s.pg.url))
+        return
+    check(f"{n} the browser asks", p.seen == ["browser asks"], p.seen)
+    check(f"{n} it says what is the case", "you are signed out" in p.says().lower(), p.says())
+    check(f"{n} the words are there", "and more" in str(p.comment()), p.comment())
+
+
+def nine(p, s): late(9, p, s, False)
+def ten(p, s): late(10, p, s, True)
+
+
+def eleven(p, s):
+    s.hook("selection.set", range="D3"); time.sleep(0.5)
+    s.key("ctrl+alt+m"); time.sleep(1)
+    s.pg.keyboard.type("half a comment", delay=25); time.sleep(0.5)
+    s.need("Comment" in p.targets(), "the comment can be sent", sorted(p.targets())[:60])
+    p.seen.clear()
+    p.sign_out()
+    s.shot(f"{br}-11-asked")
+    check("11 nothing is sent before the answer", p.seen == [] and "signout:Cancel" in p.targets(), (p.seen, sorted(p.targets())[:60]))
+    if "signout:Cancel" in p.targets():
+        s.click_text("signout:Cancel"); time.sleep(1)
+    check("11 Cancel: still signed in, the comment's box is there", p.signed_in() and p.seen == [] and "Comment" in p.targets(), p.seen)
+    answer_yes(p, s)
+    check("11 yes: one request, and the browser doesn't ask on top", p.seen == ["logout"] and not p.signed_in(), p.seen)
+
+
+def twelve(p, s):
+    file = s.snapshot("fileId")
+    s.need(file, "the file has an id")
+    s.hook("selection.set", range="D3"); time.sleep(0.5)
+    s.key("shift+F2"); time.sleep(1)
+    s.pg.keyboard.type("a whole note", delay=25)
+    p.seen.clear()
+    p.sign_out(); p.watch(8)
+    check("12 signed out, no question", p.seen == ["logout"] and not p.signed_in(), p.seen)
+    s.sign_in("ada")
+    s.open("sheets", path=f"/?file={file}&test")
+    s.need(s.wait_for(lambda: s.snapshot("sheets"), 60), "the file is open again")
+    time.sleep(3); s.hook("selection.set", range="D3"); time.sleep(1)
+    check("12 the note is in the file", (s.snapshot("cell") or {}).get("note") == "a whole note", s.snapshot("cell"))
+
+
+for n, case in enumerate((one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve), 1):
     if only and str(n) not in only:
         continue
     with U.Session(br, base=base, outdir="shots", theme="dark" if n == 2 else "light") as s:
-        case(Page(s, "docs" if n == 8 else "slides"), s)
+        case(Page(s, {8: "docs", 11: "sheets", 12: "sheets"}.get(n, "slides")), s)
 print(f"{ran} checks, " + ("ALL PASS" if not fails else f"{len(fails)} FAIL: {fails}"), flush=True)
 sys.exit(1 if fails or not ran else 0)

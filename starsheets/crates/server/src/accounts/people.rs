@@ -13,10 +13,10 @@ use std::collections::HashMap;
 
 use super::sso;
 use crate::guard::{self, LIMITS};
-use crate::{Shared, auth, blocking, error, field, log, mounts, oidc, please_sign_in, send_json, slow, spaces, too_many, twostep, wrong};
+use crate::{Shared, auth, blocking, error, field, oidc, please_sign_in, removal, send_json, slow, spaces, too_many, twostep, wrong};
 
-/// `signup/settings`, `me/2fa/<what>`, `users/2fa`, `me/settings`, `me/appearance`, `users` and
-/// `users/sso`, `users/password`. `me` is the request's person.
+/// `signup/settings`, `me/2fa/<what>`, `users/2fa`, `me/settings`, `me/appearance`, `users`,
+/// `users/removal`, `users/sso` and `users/password`. `me` is the request's person.
 #[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
 pub(crate) async fn route(
     app: &Shared,
@@ -171,6 +171,7 @@ pub(crate) async fn route(
             .unwrap_or_default();
             send_json(&Value::Array(list), 200)
         }
+        (["users", "removal"], "GET") => removal::preview(app, me, q).await,
         (["users", "sso"], "DELETE") => {
             if me.as_ref().is_none_or(|u| !u.owner) {
                 return Some(error(403, "Only the owner can do that."));
@@ -195,47 +196,25 @@ pub(crate) async fn route(
                 None => error(500, "server error"),
             }
         }
-        (["users"] | ["users", "password"], "POST" | "DELETE") => {
-            let (reset, deleting) = (path.len() == 2, m == "DELETE");
+        (["users"], "POST" | "DELETE") | (["users", "password"], "POST") => {
+            let reset = path.len() == 2;
             // The window for a new password shows this answer: whose sign-in ended is told so.
             if reset && !signed {
                 return Some(please_sign_in(app, headers));
             }
             let Some(me) = me.filter(|u| u.owner) else { return Some(error(403, "Only the owner can do that.")) };
-            let who = q.get("username").cloned().unwrap_or_default();
+            if m == "DELETE" {
+                return Some(removal::remove(app, &me, q).await);
+            }
             // A new or reset password is hashed first, outside the store lock.
-            let hash = if deleting {
-                None
-            } else {
-                let password = field(&json, "password");
-                match slow(move || auth::hash_new(&password)).await {
-                    Some(Ok(h)) => Some(h),
-                    Some(Err(why)) => return Some(error(400, &why)),
-                    None => return Some(error(500, "server error")),
-                }
+            let password = field(&json, "password");
+            let hash = match slow(move || auth::hash_new(&password)).await {
+                Some(Ok(h)) => h,
+                Some(Err(why)) => return Some(error(400, &why)),
+                None => return Some(error(500, "server error")),
             };
             let r = blocking(app, move |app| {
-                if deleting {
-                    if who == me.username {
-                        return Err("You can't remove your own account.".to_string());
-                    }
-                    if app.store.spaces
-                        && auth::clean_username(&who).is_ok_and(|name| name == who)
-                        && app.store.full(&mounts::account_mount_dir(&who)).symlink_metadata().is_ok()
-                    {
-                        return Err("Detach and remove the account mount directory before removing this account.".to_string());
-                    }
-                    // Their folder goes to the owner as "Removed – <username>"; their shares go.
-                    let moved = spaces::remove_account(&app.store, &who);
-                    // Also after an error: the account or some of its access may be gone already.
-                    app.rooms.recheck_access();
-                    app.rooms.reread_imports();
-                    let moved = moved?;
-                    if let Some(to) = &moved {
-                        log::note(&app.store, &format!("account {who:?} removed; their folder is now {to:?}"));
-                    }
-                    Ok(json!({ "ok": true, "folder": moved }))
-                } else if reset {
+                if reset {
                     // A password set by the owner removes the person's single sign-on link: they
                     // link again themselves if they want it. Refused before anything is saved
                     // where the password couldn't be used.
@@ -246,11 +225,10 @@ pub(crate) async fn route(
                     if let Some(u) = auth::users(&app.store).iter().find(|u| u.username == who) {
                         sso::may_lose_link(app, u, false)?;
                     }
-                    let u = auth::update_hashed(&app.store, &who, None, None, hash)?;
+                    let u = auth::update_hashed(&app.store, &who, None, None, Some(hash))?;
                     auth::sign_out_after_password(&app.store, &u.username, false)?;
                     Ok(u.json())
                 } else {
-                    let hash = hash.unwrap_or_default();
                     auth::add_hashed(&app.store, &field(&json, "username"), &field(&json, "name"), hash).map(|u| {
                         let _ = spaces::ensure_space(&app.store, &u.username);
                         u.json()

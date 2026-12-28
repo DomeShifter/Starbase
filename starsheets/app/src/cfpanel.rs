@@ -7,6 +7,7 @@ use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, ve
 use gridcraft_engine::model::{CfOperator, CfRule, CfValueKind, Color, CondFormat, Underline};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
+use starbase_design::half_written::WindowField;
 
 use crate::theme;
 
@@ -325,7 +326,7 @@ impl CfPanel {
         });
         ui.add_space(10.0);
         ui.label(RichText::new("Apply to range").size(crate::house::BODY).strong());
-        crate::house::text_box(ui, "cf:range", &mut d.range, "");
+        crate::house::text_box(ui, "cf:range", &mut WindowField(&mut d.range), "");
         ui.add_space(12.0);
         ui.label(RichText::new("Format rules").size(crate::house::BODY).strong());
         ui.add_space(4.0);
@@ -497,10 +498,10 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
         crate::house::select(ui, "cf_when", PANEL_W, &mut d.when, &labels, &[]);
     }
     if boxes >= 1 && !(kind == "date" && d.when > 0) {
-        crate::house::text_box(ui, "cf:value1", &mut d.value1, hint);
+        crate::house::text_box(ui, "cf:value1", &mut WindowField(&mut d.value1), hint);
     }
     if boxes >= 2 {
-        crate::house::text_box(ui, "cf:value2", &mut d.value2, "and");
+        crate::house::text_box(ui, "cf:value2", &mut WindowField(&mut d.value2), "and");
     }
     ui.add_space(10.0);
     ui.label(RichText::new("Formatting style").size(crate::house::NOTE).color(theme::text_dim()));

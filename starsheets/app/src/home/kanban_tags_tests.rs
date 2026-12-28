@@ -450,7 +450,7 @@ fn another_window_over_the_list_keeps_the_keys() {
                 });
                 if x.modal {
                     house::dialog(&ctx, "on_top", 380.0, "On top", None, |ui| {
-                        let r = house::text_box(ui, "word", &mut x.typed, "");
+                        let r = house::text_box(ui, "word", &mut starbase_design::half_written::WindowField(&mut x.typed), "");
                         if !std::mem::replace(&mut x.asked, true) {
                             r.request_focus();
                         }

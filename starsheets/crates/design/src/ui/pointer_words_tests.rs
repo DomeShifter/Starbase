@@ -139,6 +139,7 @@ fn s578_a_jobs_words_and_what_it_refused_can_be_copied() {
         title: "Moved 3 of 4".into(),
         detail: Some("One could not be moved".into()),
         rows: vec![JobRow { label: "Big to Games".into(), status: "Waiting to move".into(), action: Some("Cancel".into()) }],
+        close: false,
         refused: vec![("notes.txt".into(), "It is open elsewhere".into())],
         state: JobState::Finished,
         warn: true,
@@ -169,6 +170,7 @@ fn s578_why_the_folders_did_not_load_can_be_copied() {
             main_on: false,
             new_folder: false,
             error: Some("The server said 500"),
+            note: None,
         };
         folder_picker(ui.ctx(), &Look::LIGHT, &mut search, &view, &|_, _| None);
     });

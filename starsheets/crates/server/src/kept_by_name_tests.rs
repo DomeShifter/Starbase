@@ -62,6 +62,8 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("spaces.rs", "\"bin.json\"", K("Bin")),
     ("spaces.rs", "\"changed.json\"", Not("who changed what, for showing")),
     ("spaces.rs", "\"layout.json\"", Not("no names")),
+    ("start_check.rs", "\"people\"", Not("only looks whether they can be read and written: keeps nothing")),
+    ("start_check.rs", "name", Not("only opens the lists every start needs: keeps nothing")),
     ("spaces.rs", "\"people\"", K("settings")),
     ("store.rs", "\"bin.json\"", K("Bin")),
     ("store.rs", "\"folders.json\"", K("folder ids")),

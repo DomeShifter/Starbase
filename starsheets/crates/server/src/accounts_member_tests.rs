@@ -158,9 +158,11 @@ me/appearance          bare   member 404 400 404 404 404 404
 me/appearance          longer member 404 404 404 404 404 404
 users/2fa              bare   member 404 404 404 404 403 404
 users/2fa              longer member 404 404 404 404 404 404
+users/removal          bare   member 403 404 404 404 404 404
+users/removal          longer member 404 404 404 404 404 404
 users/sso              bare   member 404 404 404 404 403 404
 users/sso              longer member 404 404 404 404 404 404
-users/password         bare   member 404 403 404 404 403 404
+users/password         bare   member 404 403 404 404 404 404
 users/password         longer member 404 404 404 404 404 404
 oidc                   bare   member 404 404 404 404 404 404
 oidc                   longer member 404 404 404 404 404 404
@@ -233,6 +235,8 @@ me/appearance          bare   off 404 404 | out 401 401 | boss 404 404 | ann 404
 me/appearance          longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
 users/2fa              bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
 users/2fa              longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+users/removal          bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+users/removal          longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
 users/sso              bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
 users/sso              longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
 users/password         bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
@@ -294,8 +298,9 @@ me/2fa/on              out 401 401 401 401, 401 401 401 401, 401 401 401 401, | 
 me/settings            out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 400 404 404 404, 400 404 404 404, 400 404 404 404,
 me/appearance          out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 400 404 404 404, 400 404 404 404, 400 404 404 404,
 users/2fa              out 401 401 401 403, 401 401 401 403, 401 401 401 403, | in 404 404 404 400, 404 404 404 400, 404 404 404 400,
+users/removal          out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
 users/sso              out 401 401 401 403, 401 401 401 403, 401 401 401 403, | in 404 404 404 400, 404 404 404 400, 404 404 404 400,
-users/password         out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 400 404 404 400, 400 404 404 400, 400 404 404 400,
+users/password         out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 400 404 404 404, 400 404 404 404, 400 404 404 404,
 oidc                   out 404 404 404 404, 404 404 404 404, 404 404 404 404, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
 oidc/login             out 404 404 404 404, 404 404 404 404, 404 404 404 404, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
 oidc/link              out 404 404 404 404, 404 404 404 404, 404 404 404 404, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,

@@ -604,14 +604,16 @@ impl Live {
                 let storage = web_sys::window().and_then(|w| w.session_storage().ok().flatten());
                 let tried = storage.as_ref().and_then(|s| s.get_item(&key).ok().flatten()).is_some();
                 // A cell being typed in comes back after the reload with its text. Where that can't be
-                // kept, the page stays as it is.
+                // kept, the page stays as it is, and also for words anywhere else.
                 let mut stays = tried || !self.queue.is_empty();
                 if !stays && arrived::unread_changes() {
                     // What was typed is only in that message any more.
                     stays = true;
                     arrived::say(app, NOT_RELOADED, NOT_RELOADED_UNREAD.into(), None);
                 }
-                if !stays && !draft::keep_cell(&TabStore, draft_owner().as_ref(), self.file.as_ref().map_or("", |(_, id)| id.as_str()), app) {
+                let half = starbase_design::half_written::half_written().is_some() || crate::shell::typed_in_text_box(app);
+                let keeps = || draft::keep_cell(&TabStore, draft_owner().as_ref(), self.file.as_ref().map_or("", |(_, id)| id.as_str()), app);
+                if !stays && (half || !keeps()) {
                     stays = true;
                     arrived::say(app, NOT_RELOADED, NOT_RELOADED_WHY.into(), None);
                 }
@@ -907,7 +909,7 @@ pub fn draft_owner() -> Option<Owner> {
 
 const NOT_RELOADED: &str = "Reload when you're ready";
 const NOT_RELOADED_UNREAD: &str = "Starbase was updated. Something you typed is not in the file and only stands in a message here, so the page did not reload by itself. Read that message and copy what you need, then reload the page.";
-const NOT_RELOADED_WHY: &str = "Starbase was updated. The cell you're typing in could not be kept for after a reload, so the page did not reload by itself. Finish the cell, then reload the page.";
+const NOT_RELOADED_WHY: &str = "Starbase was updated. What you're typing could not be kept for after a reload, so the page did not reload by itself. Finish or cancel it, then reload the page.";
 
 /// Opens the kept cell again with its text, after the file has loaded.
 fn restore_draft(app: &mut SheetApp, owner: &Owner, file: &str) {

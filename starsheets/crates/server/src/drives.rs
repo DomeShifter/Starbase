@@ -121,6 +121,34 @@ pub(crate) fn retire_name(store: &Store, username: &str, owner: &str) -> io::Res
     Ok(())
 }
 
+/// For the question before an account is removed (card 694): how many drives they are in, and the
+/// names of those that would be left with nobody ([`retire_name`] gives them to the first owner).
+/// Changes nothing; what can't be read is an error, never "none".
+pub(crate) fn without(store: &Store, username: &str) -> io::Result<(usize, Vec<String>)> {
+    let before = retired(store).ok_or_else(|| io::Error::other("retired.json can't be read"))?;
+    let mut after = before.clone();
+    after.insert(username.to_string(), i64::MAX);
+    let (mut ends, mut left) = (0, Vec::new());
+    for e in fs::read_dir(&store.root)? {
+        let name = e?.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_prefix('+')) else { continue };
+        let Some(rec) = try_load(store, id)? else {
+            if damaged(store, id) {
+                return Err(io::Error::other("a drive's record is damaged"));
+            }
+            continue;
+        };
+        if members(&rec, &before, "").iter().any(|(u, _, _)| u == username) {
+            ends += 1;
+            if members(&rec, &after, "").is_empty() {
+                left.push(rec["name"].as_str().unwrap_or_default().to_string());
+            }
+        }
+    }
+    left.sort();
+    Ok((ends, left))
+}
+
 /// The server owner's notes "this drive is yours now" (Q1) and "you were added" notes (slice 7,
 /// `kind: "added"`), in the drives list until cleared.
 const NOTICES: &str = "drive_notices";
@@ -186,6 +214,11 @@ fn try_load(store: &Store, id: &str) -> io::Result<Option<Value>> {
     };
     let rec = serde_json::from_slice::<Value>(&bytes).ok().filter(|_| store.plain_space(&format!("+{id}")));
     Ok(rec.filter(|rec| rec["format"] == 1 && rec["id"] == id && rec["name"].is_string() && rec["members"].is_array() && rec["version"].is_u64()))
+}
+
+/// Whether "no such drive" from [`try_load`] is a drive whose record is there but damaged.
+fn damaged(store: &Store, id: &str) -> bool {
+    id_ok(id) && store.plain_space(&format!("+{id}")) && fs::symlink_metadata(record_path(store, id)).is_ok()
 }
 
 /// Whether `me` is in the drive `space` (`+<id>`, in any case) by its record as it is now; an error
@@ -266,9 +299,8 @@ pub(crate) fn try_mine(store: &Store, me: &str) -> io::Result<(Vec<Mine>, bool)>
                 lost = true;
                 None
             }
-            // "No such drive" is also what a damaged record gives.
             Ok(None) => {
-                lost |= id_ok(id) && store.plain_space(&format!("+{id}")) && fs::symlink_metadata(record_path(store, id)).is_ok();
+                lost |= damaged(store, id);
                 None
             }
             Ok(rec) => rec,

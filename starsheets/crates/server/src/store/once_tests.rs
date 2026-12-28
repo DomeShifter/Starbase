@@ -212,6 +212,24 @@ fn a_file_in_a_folder_that_dropped_out_is_not_gone() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// The same for a folder made right in it: made anew, it would be on the server's own disk, under the
+/// network folder when that comes back.
+#[test]
+fn a_folder_in_a_folder_that_dropped_out_is_not_made_anew() {
+    let (dir, s) = store();
+    let trip = || ask(&s, "POST", &["folders"], &[("path", "ann/Up"), ("name", "Trip"), ("once", "tab.1"), ("who", "ann")], b"");
+    let first = trip();
+    assert_eq!(first.0, 201, "{first:?}");
+    fs::remove_dir(s.root.join("ann/Up/Trip")).unwrap();
+    assert_eq!(trip(), first);
+    assert!(names(&s, "ann/Up").is_empty(), "nothing is made in the empty folder");
+    // Something else is there: the folder itself is gone.
+    fs::write(s.root.join("ann/Up/x.txt"), b"x").unwrap();
+    assert_eq!(trip().0, 201);
+    assert_eq!(names(&s, "ann/Up"), ["Trip", "x.txt"]);
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// "I already have it" is no answer either once that copy is gone.
 #[test]
 fn a_copy_that_is_gone_is_no_copy() {
