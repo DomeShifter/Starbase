@@ -289,11 +289,7 @@ pub(super) fn merge_extra(base: &Card, mine: &Card, theirs: &Card, fields: &[Val
 
 /// Checklist items lined up by their text: a tick and a rename of another item both stay, and so do a tick and a move
 /// of the same one. When both rewrote the same items: theirs, and any of mine they don't have.
-pub(in crate::home) fn merge_checklist(
-    base: &[(bool, String)],
-    mine: &[(bool, String)],
-    theirs: &[(bool, String)],
-) -> (Vec<(bool, String)>, bool) {
+pub(in crate::home) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, String)], theirs: &[(bool, String)]) -> (Vec<(bool, String)>, bool) {
     let only = |items: &[(bool, String)], text: &str| {
         let mut same = items.iter().filter(|x| x.1 == text);
         same.next().filter(|_| same.next().is_none()).map(|x| x.0)

@@ -573,6 +573,109 @@ fn notes_two_pages_the_open_note_keeps_what_is_typed() {
     assert_eq!(texts, ["theirs", "typed here on", "typed"]);
 }
 
+/// The tab is shown again: what somebody else changed is there, nothing is saved for it, and an answer that comes late or
+/// empty changes nothing.
+#[test]
+fn notes_two_pages_a_tab_shown_again_shows_what_changed() {
+    let seen = |s: &Server, asked: &str| Response::Seen { bytes: s.book.clone().into_bytes(), version: s.book.clone(), asked: asked.into() };
+    let (mut n, mut s) = page();
+    assert!(!n.may_look(), "not asked for");
+    n.look = true;
+    assert!(n.may_look());
+    let asked = n.version.clone();
+    s.other(|b| b.notes[0].text = "theirs".into());
+    n.looking = true;
+    assert!(!n.may_look(), "one at a time");
+    answer(&mut n, seen(&s, &asked));
+    assert_eq!((n.book.as_ref().unwrap().get("a").unwrap().text.as_str(), n.looking), ("theirs", false));
+    assert!(!n.dirty && n.said.is_none() && n.problem().is_none());
+    all_well(&mut n, &mut s);
+    // No change, or no answer.
+    n.looking = true;
+    answer(&mut n, Response::Seen { bytes: vec![], version: String::new(), asked: n.version.clone() });
+    assert!(!n.looking && n.problem().is_none());
+    // Saved meanwhile: that answer is older than what is here. While a save is out it isn't taken either.
+    let (asked, old) = (n.version.clone(), seen(&s, &n.version));
+    type_in(&mut n, "b", "typed");
+    settle(&mut n, &mut s);
+    answer(&mut n, old);
+    assert_eq!(n.book.as_ref().unwrap().get("b").unwrap().text, "typed");
+    let old = seen(&s, &n.version);
+    assert_ne!(asked, n.version);
+    type_in(&mut n, "b", "typed on");
+    let version = n.version.clone();
+    let bytes = n.sends_now(0.0).1.unwrap();
+    answer(&mut n, old);
+    assert!(n.pending, "the save is still out");
+    let a = s.put(&version, bytes);
+    answer(&mut n, a);
+    assert_eq!((s.text("b").as_deref(), n.problem(), n.unsaved_work()), (Some("typed on"), None, false));
+    // Typed and not saved yet: both.
+    let asked = n.version.clone();
+    s.other(|b| b.notes[0].text = "theirs again".into());
+    type_in(&mut n, "b", "typed last");
+    answer(&mut n, seen(&s, &asked));
+    settle(&mut n, &mut s);
+    assert_eq!((s.text("a").as_deref(), s.text("b").as_deref()), (Some("theirs again"), Some("typed last")));
+}
+
+/// Somebody is in the middle of a drag or a question: the notebook under it changes only after that.
+#[test]
+fn notes_two_pages_nothing_changes_under_the_pointer() {
+    let (mut n, mut s) = page();
+    s.other(|b| b.notes[0].text = "theirs".into());
+    type_in(&mut n, "b", "typed");
+    n.busy = true;
+    assert_eq!(frame(&mut n, &mut s, Line::Fine, 0.0), "save");
+    assert!(n.pending && n.arrived.is_some() && n.book.as_ref().unwrap().get("a").unwrap().text == "words");
+    assert_eq!(n.sends_now(500.0), (None, None), "nothing goes meanwhile");
+    n.busy = false;
+    answer(&mut n, Response::Seen { bytes: vec![], version: String::new(), asked: String::new() });
+    assert!(!n.pending && n.book.as_ref().unwrap().get("a").unwrap().text == "theirs");
+    settle(&mut n, &mut s);
+    all_well(&mut n, &mut s);
+}
+
+/// The other page's notebook can't be read here: nothing is written over it, and that is said.
+#[test]
+fn notes_two_pages_a_newer_format_is_left_alone() {
+    let (mut n, mut s) = page();
+    s.other(|b| b.format += 1);
+    let theirs = s.book.clone();
+    type_in(&mut n, "a", "typed");
+    for _ in 0..2 {
+        settle(&mut n, &mut s);
+        assert!(n.problem().is_some_and(|e| e.contains("saved elsewhere")) && n.unsaved_work());
+        assert_eq!((&s.book, n.book.as_ref().unwrap().get("a").unwrap().text.as_str()), (&theirs, "typed"));
+        n.retry = true;
+    }
+}
+
+/// A checklist that is open: rows keep their fields, whoever adds or moves one.
+#[test]
+fn notes_two_pages_rows_of_the_open_checklist_keep_their_fields() {
+    let rows = |s: &str| s.split(' ').map(|w| (w.starts_with('+'), w.trim_start_matches('+').to_string())).collect::<Vec<_>>();
+    let (mut n, mut s) = page();
+    assert!(n.book.as_mut().unwrap().add_list("l", "Shop", &rows("milk eggs"), "t1"));
+    n.dirty = true;
+    settle(&mut n, &mut s);
+    open_note(&mut n, "l");
+    let e = n.editor.as_mut().unwrap();
+    e.count_rows();
+    e.items[1].1 = "eggs, six ".into();
+    let ids = e.row_ids.clone();
+    s.other(|b| b.notes[0].items = rows("bread +milk eggs"));
+    type_in(&mut n, "b", "typed");
+    settle(&mut n, &mut s);
+    let e = n.editor.as_ref().unwrap();
+    assert_eq!(e.items, [(false, "bread".into()), (true, "milk".into()), (false, "eggs, six ".into())]);
+    assert_eq!(e.row_ids[1..], ids[..]);
+    assert!(!ids.contains(&e.row_ids[0]));
+    done(&mut n, &mut s);
+    assert_eq!(s.notes()[0]["items"].as_array().unwrap().len(), 3);
+    assert_eq!(s.notes().len(), 3, "no copy");
+}
+
 /// Three pages of one notebook, a line that fails at random. Every word typed is on the server in the end: in a note, in
 /// a copy or in the Bin, unless somebody pressed "Delete forever" on a note that showed it.
 #[test]

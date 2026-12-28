@@ -158,6 +158,28 @@ fn seen_at(path: &Path) -> io::Result<String> {
     fs::metadata(path).map(|m| Store::file_version(&m))
 }
 
+/// The version each notebook had when it was read last, and how its file lay there then ([`seen_at`]): a page that asks
+/// whether its notebook changed (`?since=`) needs no reading and hashing as long as it lies there the same (card 700).
+static READ: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (String, String)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn read_before(path: &Path, seen: &str) -> Option<String> {
+    READ.lock().unwrap().get(path).filter(|r| r.0 == seen).map(|r| r.1.clone())
+}
+
+fn has_read(path: &Path, seen: String, version: &str) {
+    // Written just now: the next write could carry the same time, and would never be noticed.
+    let settled = fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() >= 2));
+    let mut read = READ.lock().unwrap();
+    if !settled {
+        read.remove(path);
+        return;
+    }
+    if read.len() >= 1000 {
+        read.clear();
+    }
+    read.insert(path.to_path_buf(), (seen, version.to_string()));
+}
+
 /// [`write_atomic`] over a notebook that was at `seen` ([`seen_at`]) before it was read: looked at
 /// once more right before the new bytes become the file, as [`Store::write_over`] does for files (a
 /// sync tool may have written it meanwhile). `false`: it changed, and is left as it is.
@@ -927,8 +949,22 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     if !present {
                         return bad(404, "That notebook can't be found in its folder.");
                     }
+                    // Not changed since that version: an empty answer.
+                    let since = q.get("since");
+                    let answer = |v: String, b: Vec<u8>| Answer { code: 200, json: Value::Null, etag: Some(v), bytes: Some(b) };
+                    let seen = seen_at(&full).ok();
+                    if let Some(v) = seen.as_deref().and_then(|s| read_before(&full, s)).filter(|v| Some(v) == since) {
+                        return answer(v, vec![]);
+                    }
                     match fs::read(&full) {
-                        Ok(b) => Answer { code: 200, json: Value::Null, etag: Some(version(&b)), bytes: Some(b) },
+                        Ok(b) => {
+                            let v = version(&b);
+                            if let Some(seen) = seen {
+                                has_read(&full, seen, &v);
+                            }
+                            let same = since == Some(&v);
+                            answer(v, if same { vec![] } else { b })
+                        }
                         Err(_) => unavailable(),
                     }
                 }

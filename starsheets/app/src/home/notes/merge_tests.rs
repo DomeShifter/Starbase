@@ -200,12 +200,12 @@ fn notes_merge_at_random_no_word_is_lost() {
             s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (s >> 33) as usize % n
         };
-        let mut start = book(&[("a", "A", "wa "), ("b", "B", "wb "), ("c", "C", "wc ")]);
+        let mut start = book(&[("a", "A", "wa."), ("b", "B", "wb."), ("c", "C", "wc.")]);
         assert!(start.add_list("l", "L", &[(false, "r1".into()), (false, "r2".into())], "t1"));
         let (mut server, mut next, mut log) = (start.clone(), 0, vec![]);
         let mut pages: Vec<Page> = (0..3).map(|_| Page { known: vec![start.clone()], book: start.clone(), ops: vec![] }).collect();
         // Words still to be found, on the server once every page has saved.
-        let mut typed: Vec<String> = ["wa ", "wb ", "wc ", "r1", "r2"].map(String::from).into();
+        let mut typed: Vec<String> = ["wa.", "wb.", "wc.", "r1", "r2"].map(String::from).into();
         for step in 0..60 {
             let (who, last) = (if step < 45 { die(3) } else { step % 3 }, step >= 45);
             let page = &mut pages[who];
@@ -215,7 +215,7 @@ fn notes_merge_at_random_no_word_is_lost() {
                 (0..=3, false) => {
                     let at = live[die(live.len())];
                     next += 1;
-                    let (word, n) = (format!("w{next} "), &mut page.book.notes[at]);
+                    let (word, n) = (format!("w{next}."), &mut page.book.notes[at]);
                     if n.is_list() {
                         if die(2) == 0 {
                             n.items.insert(die(n.items.len() + 1), (false, word.clone()));
@@ -230,12 +230,12 @@ fn notes_merge_at_random_no_word_is_lost() {
                     } else {
                         n.text.push_str(&word);
                     }
-                    log.push(format!("{who} types {word}in {}", n.id));
+                    log.push(format!("{who} types {word} in {}", n.id));
                     typed.push(word);
                 }
                 (4, _) => {
                     next += 1;
-                    let word = format!("w{next} ");
+                    let word = format!("w{next}.");
                     assert!(page.book.add(&format!("p{who}n{next}"), "", &word, "t2"));
                     log.push(format!("{who} adds {word}"));
                     typed.push(word);

@@ -61,7 +61,7 @@ fn shown(note: &Note) -> String {
 }
 
 /// What a question calls a note: its title, else the first words in it.
-fn called(note: &Note) -> String {
+pub(super) fn called(note: &Note) -> String {
     let text = note.text.trim();
     let first = if text.is_empty() { note.items.iter().map(|i| i.1.trim()).find(|w| !w.is_empty()).unwrap_or("") } else { text };
     book::preview(if note.title.trim().is_empty() { first } else { note.title.trim() }, 1, 40)
@@ -334,6 +334,7 @@ fn grid(ui: &mut Ui, notes: &[&Note], first: usize, offer: Offer<'_>, one_column
 /// The rows of a checklist in the note dialog: a grip to drag a row, its tick box, its words and a
 /// button to remove it; ticked rows sink under "Done"; a last field adds a row.
 fn list_rows(ui: &mut Ui, editor: &mut Editor) {
+    editor.count_rows();
     let order = book::shown_order(&editor.items);
     let open = editor.items.iter().filter(|item| !item.0).count();
     let mut places: Vec<(usize, egui::Rect)> = Vec::new();
@@ -360,7 +361,7 @@ fn list_rows(ui: &mut Ui, editor: &mut Editor) {
             let tick = house::checkbox(ui, &mut editor.items[i].0, "");
             house::target(ui.ctx(), &format!("notes:item:{row}:tick"), tick.rect);
             let width = (ui.available_width() - 44.0).max(60.0);
-            let words = ui.add(house::field(&mut editor.items[i].1, house::BODY).id_salt(("notes_item", i)).desired_width(width));
+            let words = ui.add(house::field(&mut editor.items[i].1, house::BODY).id_salt(("notes_item", editor.row_ids[i])).desired_width(width));
             house::target(ui.ctx(), &format!("notes:item:{row}:text"), words.rect);
             let cut = ui.add(house::quiet_with(Some("close"), "", false)).on_hover_text("Remove item");
             house::target(ui.ctx(), &format!("notes:item:{row}:remove"), cut.rect);
@@ -386,13 +387,17 @@ fn list_rows(ui: &mut Ui, editor: &mut Editor) {
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             if let Some((to, _)) = target {
-                book::move_item(&mut editor.items, from, to);
+                if book::move_item(&mut editor.items, from, to) {
+                    let id = editor.row_ids.remove(from);
+                    editor.row_ids.insert(to, id);
+                }
             }
             editor.drag = None;
         }
     }
     if let Some(i) = remove.filter(|i| *i < editor.items.len()) {
         editor.items.remove(i);
+        editor.row_ids.remove(i);
     }
     let add = ui.add(house::field(&mut editor.new_item, house::BODY).id_salt("notes_item_new").hint_text("List item").desired_width(f32::INFINITY));
     house::target(ui.ctx(), "notes:item-new", add.rect);
@@ -452,7 +457,7 @@ impl Notes {
             // The save-problem bar (card 125: the top bar has no save icon any more).
             ui.horizontal(|ui| {
                 ui.add(starbase_design::ui::copyable(egui::RichText::new(error).color(house::ERROR)));
-                if self.unsent() && self.can_edit() && !self.typed_lost {
+                if self.unsent() && self.can_edit() {
                     let again = ui.add(house::secondary("Try again"));
                     house::target(ui.ctx(), "notes:retry", again.rect);
                     self.retry |= again.clicked();
@@ -1322,7 +1327,8 @@ impl Notes {
             for (i, (name, typed)) in ui_state.rows.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() - 44.0).max(60.0);
-                    let words = ui.add(house::field(typed, house::BODY).id_salt(("notes_label_row", i)).desired_width(width));
+                    let words = ui.add(house::field(typed, house::BODY).id_salt(("notes_label_row", &*name)).desired_width(width));
+                    words.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Name of label {name}")));
                     house::target(ui.ctx(), &format!("notes:label-row:{i}"), words.rect);
                     if can_edit && words.lost_focus() && typed.trim() != name.as_str() {
                         if book.rename_label(name, typed, &now) {
@@ -1334,6 +1340,7 @@ impl Notes {
                         rebuild = true;
                     }
                     let cut = ui.add_enabled(can_edit, house::quiet_with(Some("delete"), "", false)).on_hover_text("Delete label");
+                    cut.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_edit, format!("Delete label {name}")));
                     house::target(ui.ctx(), &format!("notes:label-row:{i}:delete"), cut.rect);
                     if cut.clicked() && book.labelled(name) > 0 {
                         ui_state.asks = Some(name.clone());
@@ -1368,13 +1375,19 @@ impl Notes {
         let catalog = self.book.as_ref().map(|b| b.labels.clone()).unwrap_or_default();
         house::dialog(ctx, "notes_note", 460.0, "Note", Some(&mut close), |ui| {
             ui.add_enabled_ui(can_edit, |ui| {
-                let title = ui.add(house::field(&mut editor.title, house::BODY).hint_text("Title").desired_width(f32::INFINITY));
+                let title = ui.add(
+                    house::field(&mut editor.title, house::BODY)
+                        .id_salt(("notes_note_title", editor.fields.0))
+                        .hint_text("Title")
+                        .desired_width(f32::INFINITY),
+                );
                 house::target(ui.ctx(), "notes:note-title", title.rect);
                 egui::ScrollArea::vertical().id_salt("notes_note_text").max_height(320.0).show(ui, |ui| {
                     if editor.list {
                         list_rows(ui, editor);
                     } else {
-                        let text = ui.add(egui::TextEdit::multiline(&mut editor.text).hint_text("Note").desired_rows(8).desired_width(f32::INFINITY));
+                        let field = egui::TextEdit::multiline(&mut editor.text).id_salt(("notes_note_text", editor.fields.1));
+                        let text = ui.add(field.hint_text("Note").desired_rows(8).desired_width(f32::INFINITY));
                         house::target(ui.ctx(), "notes:note-text", text.rect.intersect(ui.clip_rect()));
                     }
                 });
@@ -2456,12 +2469,11 @@ mod tests {
         assert!(n.ops.is_empty());
     }
 
-    /// Card 148 L7 + M1 (scope cut): a queued restore answered 409 "deleted again since" keeps what was typed
-    /// into the restored note here on screen as a new active note, and an editor still open on the note moves
-    /// to it. The tab's version is stale (the other tab wrote the file), so it is NOT saved: the notebook is
-    /// never replaced, no reload, no save (not even "Try again"), and the plain message says it wasn't saved.
+    /// Card 148 L7: a queued restore answered 409 "deleted again since" keeps what was typed into the restored note
+    /// here on screen as a new active note, and an editor still open on the note moves to it. It is saved by itself
+    /// (card 700: a save refused as out of date is put together with the other tab's notebook).
     #[test]
-    fn card148_l7_typing_after_a_restore_409_stays_on_screen_and_is_said_not_saved() {
+    fn card148_l7_typing_after_a_restore_409_stays_on_screen_and_is_saved() {
         let mut n = bin_book("owner");
         n.queue_op("a", "restore");
         {
@@ -2481,19 +2493,16 @@ mod tests {
         assert!(!copy.extra.contains_key("binned") && !copy.extra.contains_key("deleted_by"));
         assert_eq!(n.editor.as_ref().map(|e| e.id.clone()), Some(copy.id.clone()), "the open editor writes to the copy");
         assert!(n.ops.is_empty());
-        assert_eq!(n.error.as_deref(), Some(crate::home::notes::state::TYPED_NOT_SAVED), "said plainly");
-        assert_eq!(n.said, None, "no toast, nothing says kept");
-        assert!(n.todo.is_empty(), "no reload: the notebook on screen is never replaced: {:?}", n.todo);
-        assert_eq!(n.next_send(false), (None, false), "never a save from the stale version");
-        assert_eq!(n.next_send(true), (None, false), "not on Try again either");
-        assert!(n.dirty && n.typed_lost);
+        assert_eq!((n.error.as_deref(), n.said.as_deref()), (None, Some(crate::home::notes::state::TYPED_IS_KEPT)));
+        assert!(n.todo.is_empty(), "no reload: {:?}", n.todo);
+        assert_eq!(n.next_send(false), (None, true), "the new note is saved");
+        assert!(n.dirty);
     }
 
     /// Card 148 M1 (review N1): restore A, type in A, edit another note B, then the 409: the notebook still
-    /// holds A's typed text AND B's edit (nothing replaced), the plain message shows, nothing says kept, and
-    /// leaving asks "Unsaved notes" first.
+    /// holds A's typed text AND B's edit (nothing replaced), and leaving waits for the save of both.
     #[test]
-    fn card148_m1_a_restore_409_keeps_every_edit_of_this_tab_and_asks_before_leaving() {
+    fn card148_m1_a_restore_409_keeps_every_edit_of_this_tab_and_leaving_waits() {
         let mut n = bin_book("owner");
         n.queue_op("a", "restore");
         {
@@ -2511,12 +2520,11 @@ mod tests {
         let book = n.book.as_ref().unwrap();
         assert!(book.notes.iter().any(|x| x.text == "typed into A" && x.state == State::Active), "A's typed text: {:?}", book.notes);
         assert_eq!(book.get("b").unwrap().text, "edited B", "B's edit is still in the notebook");
-        assert_eq!(n.error.as_deref(), Some(crate::home::notes::state::TYPED_NOT_SAVED));
-        assert!(n.said.is_none() && n.todo.is_empty());
-        assert_eq!(n.next_send(true), (None, false), "no save from the stale version");
+        assert!(n.error.is_none() && n.said.is_some() && n.todo.is_empty());
         let mut exit = Some(Leave::Drive);
         assert!(n.hold_leave(&mut exit).is_none() && exit.is_none(), "leaving waits");
-        assert!(matches!(n.confirm_close, Some(Leave::Drive)), "it asks \"Unsaved notes\" first");
+        assert!(matches!(n.leave_after_save, Some(Leave::Drive)) && n.confirm_close.is_none(), "until both are saved");
+        assert_eq!(n.next_send(false), (None, true));
     }
 
     /// Card 148 L1: the editor open on the note but nothing typed since the restore: no copy, the plain message.
@@ -2533,7 +2541,7 @@ mod tests {
         );
         assert_eq!(n.book.as_ref().unwrap().notes.len(), 2, "no copy");
         assert_eq!(n.said.as_deref(), Some("That note was deleted again since."));
-        assert!(n.todo.is_empty() && !n.typed_lost && n.error.is_none());
+        assert!(n.todo.is_empty() && n.error.is_none());
     }
 
     /// Card 148 L1: text typed in the open editor (not yet written back) counts, and the copy carries it.

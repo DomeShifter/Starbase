@@ -447,3 +447,47 @@ async fn l6_a_bin_op_reaches_the_duplicate_by_its_repaired_id() {
     assert_eq!((two["text"].as_str(), two["state"].as_str()), (Some("two"), Some("active")), "{two}");
     assert_eq!(note(&app, &ip, &id, &ann, "a").await["text"], "one");
 }
+
+/// Card 700: a page asks whether its notebook changed. The notebook comes only if it did, and one that lies there as it
+/// was read last isn't read again.
+#[tokio::test]
+async fn a_notebook_asked_for_since_its_own_version_is_an_empty_answer() {
+    let (app, ip, ann, bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Work").await;
+    let one = r#"{"format":1,"notes":[{"id":"a","text":"one"}]}"#;
+    let two = r#"{"format":1,"notes":[{"id":"a","text":"two"}]}"#;
+    save(&app, &ip, &id, &ann, one).await;
+    let v = etag(&open(&app, &ip, &id, &ann).await);
+    let since = async |v: &str, who: &str| send(&app, &ip, "GET", &format!("/api/notes/{id}?since={v}"), who, &[], vec![]).await;
+    let g = since(&v, &ann).await;
+    assert_eq!((g.status, g.bytes.len(), etag(&g)), (200, 0, v.clone()));
+    // Any other version, or none: all of it.
+    for old in ["", "00"] {
+        let g = since(old, &ann).await;
+        assert_eq!((g.status, etag(&g)), (200, v.clone()));
+        assert!(!g.bytes.is_empty());
+    }
+    // Changed at once, with the same length: never missed.
+    let g = save(&app, &ip, &id, &ann, two).await;
+    let new = g.json["etag"].as_str().unwrap().to_string();
+    let g = since(&v, &ann).await;
+    assert_eq!(etag(&g), new);
+    assert!(String::from_utf8_lossy(&g.bytes).contains("two"));
+    // Read, and then not again: other bytes under the same time and length aren't noticed.
+    let ix: Value = serde_json::from_slice(&std::fs::read(dir(&app, "ann").join(INDEX)).unwrap()).unwrap();
+    let path = dir(&app, "ann").join(ix["notebooks"][&id]["file"].as_str().unwrap());
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let lies = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    lies(&bytes);
+    assert!(since(&new, &ann).await.bytes.is_empty());
+    lies(&vec![b' '; bytes.len()]);
+    assert!(since(&new, &ann).await.bytes.is_empty(), "not read again");
+    lies(&bytes[1..]);
+    assert!(!since(&new, &ann).await.bytes.is_empty(), "another length is read");
+    // Who may not see it isn't told either.
+    assert_eq!(since(&new, &bob).await.status, 404);
+}

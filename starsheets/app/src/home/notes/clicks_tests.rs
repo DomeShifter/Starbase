@@ -3,7 +3,7 @@
 //! notebook that is being left.
 
 use super::book::{MAX_NOTES, Notebook, State, View};
-use super::state::{ItemOp, LabelsUi, Notes, Response, Todo, UNREACHABLE, Words};
+use super::state::{ItemOp, LabelsUi, NOT_LISTED, Notes, Response, Todo, UNREACHABLE, Words};
 use super::unsaved_tests::{Line, Server, all_well, answer, delete, frame, page, settle, type_in, undo};
 use crate::house;
 use egui_kittest::{Harness, kittest::Queryable};
@@ -333,7 +333,7 @@ fn notes_clicks_an_older_list_opens_no_other_notebook() {
         list(&mut n, &rows[..if listed { 3 } else { 2 }]);
         let opens: Vec<_> = n.todo.iter().filter(|t| matches!(t, Todo::Open(_))).cloned().collect();
         assert_eq!(opens, if listed { vec![Todo::Open("f2".into())] } else { vec![] });
-        assert_eq!((n.opens_another(), n.said.is_some()), (listed, !listed));
+        assert_eq!((n.opens_another(), n.said.as_deref()), (listed, (!listed).then_some(NOT_LISTED)));
     }
 }
 
@@ -348,6 +348,10 @@ fn notes_clicks_the_old_notebook_is_back_if_the_new_one_cannot_open() {
         n.reply("create", 201, &json!({ "id": "f2" }));
         n.todo.clear();
         if case == "list" {
+            // Perhaps that was the answer to an older call: asked once more.
+            n.reply("list", 0, &Value::Null);
+            assert!(n.said.is_none() && n.opens_another() && n.todo == [Todo::List]);
+            n.todo.clear();
             n.reply("list", 503, &Value::Null);
             assert_eq!(n.said.as_deref(), Some(UNREACHABLE));
         } else {

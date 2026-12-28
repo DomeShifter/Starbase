@@ -142,7 +142,13 @@ fn place(out: &mut Vec<Note>, mine: &[Note], i: usize, note: Note) {
 /// the server has it) in one. `known`: what the server may have had without anybody else's doing, the oldest first,
 /// with the Bin ops it answered done to each. `ops`: the Bin ops the server hasn't answered; what they do stays as shown
 /// here. `Err`: it can't be one notebook.
-pub(super) fn merge(known: &[Notebook], mine: &Notebook, theirs: &Notebook, ops: &[ItemOp], mut new_id: impl FnMut() -> String) -> Result<Merged, ()> {
+pub(super) fn merge(
+    known: &[Notebook],
+    mine: &Notebook,
+    theirs: &Notebook,
+    ops: &[ItemOp],
+    mut new_id: impl FnMut() -> String,
+) -> Result<Merged, ()> {
     if theirs.format > FORMAT {
         return Err(());
     }
