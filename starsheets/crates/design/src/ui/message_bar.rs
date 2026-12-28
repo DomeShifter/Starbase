@@ -296,14 +296,7 @@ pub fn on_notice_bar(ctx: &egui::Context) -> bool {
 /// top one, and takes at most half of its height: longer words scroll, so Close is always on screen.
 /// `action`: a button before Close ("Copy text"), for the mouse as Close is; it leaves the message.
 /// Menus and dialogs are drawn over it.
-pub fn notice_bar(
-    ctx: &egui::Context,
-    look: &Look,
-    [title, words, foot]: [&str; 3],
-    action: Option<&str>,
-    inside: Rect,
-    top: bool,
-) -> MessageBarOut {
+pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str; 3], action: Option<&str>, inside: Rect, top: bool) -> MessageBarOut {
     let (bg, fg, act) = colours(look);
     let width = message_bar_width(inside.width());
     let gap = if top { space::S } else { MESSAGE_BAR_MARGIN };
