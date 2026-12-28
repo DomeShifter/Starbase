@@ -4,7 +4,8 @@
 //! names over the list it has loaded; this adds the files whose TEXT contains the words, each
 //! with a short snippet around the match.
 //!
-//! - Text comes out of .docx/.xlsx/.pptx and .odt/.ods/.odp (the zip's XML, read with the same
+//! - Text comes out of the Word, Excel and PowerPoint kinds the apps open (templates and files with
+//!   macros too; `starbase_templates::kinds`) and .odt/.ods/.odp (the zip's XML, read with the same
 //!   zip and roxmltree the server already uses) and out of plain-text files (.txt, .md, .csv,
 //!   .tsv, .json). PDF is not searched: there is no pure-Rust text extractor among the server's
 //!   dependencies.
@@ -95,9 +96,36 @@ fn ext_of(path: &str) -> String {
     path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
 }
 
+/// How a file's text is read: every ending of one family the same way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Plain,
+    Word,
+    Excel,
+    PowerPoint,
+    OpenDocument,
+}
+
+/// The family of an ending (without its dot); None = not searched. What the apps open comes from the
+/// one table, so a new ending there is searched too. The old binary formats and Rich Text have no
+/// reader here.
+fn family(ext: &str) -> Option<Family> {
+    use starbase_templates::kinds::{FileKind, kind_of};
+    match ext {
+        "txt" | "md" | "csv" | "tsv" | "json" => Some(Family::Plain),
+        "odt" | "ods" | "odp" => Some(Family::OpenDocument),
+        "xls" => None,
+        _ => match kind_of(&format!(".{ext}"))? {
+            FileKind::Doc => Some(Family::Word),
+            FileKind::Sheet => Some(Family::Excel),
+            FileKind::Slides => Some(Family::PowerPoint),
+            FileKind::Legacy | FileKind::Board => None,
+        },
+    }
+}
+
 fn searchable(path: &str) -> bool {
-    !path.split('/').any(|p| p.starts_with('.'))
-        && matches!(ext_of(path).as_str(), "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "txt" | "md" | "csv" | "tsv" | "json")
+    !path.split('/').any(|p| p.starts_with('.')) && family(&ext_of(path)).is_some()
 }
 
 /// The file's text, from the cache when its size and time are unchanged.
@@ -123,13 +151,13 @@ fn text_of(store: &Store, id: &str, path: &str) -> Option<Arc<str>> {
 }
 
 fn extract(full: &std::path::Path, ext: &str) -> Option<String> {
-    let raw = match ext {
-        "txt" | "md" | "csv" | "tsv" | "json" => {
+    let raw = match family(ext)? {
+        Family::Plain => {
             let mut buf = Vec::new();
             std::fs::File::open(full).ok()?.take(MAX_TEXT as u64).read_to_end(&mut buf).ok()?;
             String::from_utf8_lossy(&buf).into_owned()
         }
-        _ => zip_text(full, ext, MAX_XML)?,
+        family => zip_text(full, family, MAX_XML)?,
     };
     // One line of single spaces, so a snippet reads cleanly and a match can't hide in a break.
     let mut out = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -145,23 +173,23 @@ fn extract(full: &std::path::Path, ext: &str) -> Option<String> {
 
 /// The text of an Office / OpenDocument file: its XML parts, paragraph by paragraph.
 /// `budget`: the most bytes unpacked for the whole file.
-fn zip_text(full: &std::path::Path, ext: &str, mut budget: u64) -> Option<String> {
+fn zip_text(full: &std::path::Path, family: Family, mut budget: u64) -> Option<String> {
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(full).ok()?)).ok()?;
     let mut names: Vec<String> = zip
         .file_names()
-        .filter(|n| match ext {
-            "docx" => *n == "word/document.xml",
-            "xlsx" => *n == "xl/sharedStrings.xml" || (n.starts_with("xl/worksheets/") && n.ends_with(".xml")),
-            "pptx" => n.starts_with("ppt/slides/slide") && n.ends_with(".xml"),
+        .filter(|n| match family {
+            Family::Word => *n == "word/document.xml",
+            Family::Excel => *n == "xl/sharedStrings.xml" || (n.starts_with("xl/worksheets/") && n.ends_with(".xml")),
+            Family::PowerPoint => n.starts_with("ppt/slides/slide") && n.ends_with(".xml"),
             _ => *n == "content.xml",
         })
         .map(str::to_string)
         .collect();
     names.sort();
     names.truncate(300);
-    let (paras, runs): (&[&str], &[&str]) = match ext {
-        "docx" | "pptx" => (&["p"], &["t"]),
-        "xlsx" => (&["si", "is"], &["t"]),
+    let (paras, runs): (&[&str], &[&str]) = match family {
+        Family::Word | Family::PowerPoint => (&["p"], &["t"]),
+        Family::Excel => (&["si", "is"], &["t"]),
         _ => (&["p", "h"], &[]),
     };
     let mut out = String::new();
@@ -169,13 +197,16 @@ fn zip_text(full: &std::path::Path, ext: &str, mut budget: u64) -> Option<String
         if budget == 0 || out.len() > MAX_TEXT {
             break;
         }
-        let mut xml = String::new();
+        let mut bytes = Vec::new();
         let Ok(mut part) = zip.by_name(&name) else { continue };
-        if part.by_ref().take(budget).read_to_string(&mut xml).is_err() {
+        let read = part.by_ref().take(budget).read_to_end(&mut bytes);
+        drop(part);
+        // What was unpacked counts, also when the part turns out to be unreadable.
+        budget = budget.saturating_sub(bytes.len() as u64);
+        if read.is_err() {
             continue;
         }
-        drop(part);
-        budget = budget.saturating_sub(xml.len() as u64);
+        let Ok(xml) = String::from_utf8(bytes) else { continue };
         let Ok(doc) = roxmltree::Document::parse(&xml) else { continue };
         for para in doc.descendants().filter(|n| n.is_element() && paras.contains(&n.tag_name().name())) {
             for t in para.descendants().filter(|n| n.is_text()) {
@@ -337,8 +368,8 @@ mod tests {
         std::fs::write(&damaged, raw).unwrap();
         let (one, both) = (good.len() as u64, (good.len() + first.len()) as u64);
         for (what, full) in [("readable", write("a.pptx", &first)), ("damaged", damaged), ("not text", write("c.pptx", &not_text))] {
-            assert!(zip_text(&full, "pptx", both).unwrap().contains("kangaroo"), "{what}: room for both parts");
-            assert!(!zip_text(&full, "pptx", one).unwrap().contains("kangaroo"), "{what}: the first part counts");
+            assert!(zip_text(&full, Family::PowerPoint, both).unwrap().contains("kangaroo"), "{what}: room for both parts");
+            assert!(!zip_text(&full, Family::PowerPoint, one).unwrap().contains("kangaroo"), "{what}: the first part counts");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

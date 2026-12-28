@@ -63,19 +63,18 @@ pub(super) fn now_unix() -> i64 {
     }
 }
 
-/// Unix time of 1 January of the year `now` falls in (UTC).
-fn year_start(now: i64) -> i64 {
-    // Days since 1970 -> year (Howard Hinnant's civil-from-days), then days-from-civil of Jan 1.
-    let z = now.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let y = yoe + era * 400 + i64::from((5 * doy + 2) / 153 >= 10);
-    let y1 = y - 1; // Jan 1 of y is day 306 of the March-based year y - 1
-    let (era1, yoe1) = (y1.div_euclid(400), y1.rem_euclid(400));
-    let doe1 = yoe1 * 365 + yoe1 / 4 - yoe1 / 100 + 306;
-    (era1 * 146_097 + doe1 - 719_468) * 86_400
+/// The moment the Modified chip counts from: worked out once for a search, not for every file.
+#[derive(Clone, Copy)]
+pub(super) struct Now {
+    unix: i64,
+    /// Today, as the date groups have it ([`grouping::today`]).
+    today: i64,
+}
+
+impl Now {
+    pub(super) fn get() -> Now {
+        Now { unix: now_unix(), today: grouping::today() }
+    }
 }
 
 #[cfg(test)]
@@ -113,21 +112,14 @@ mod tests {
         let sheet = f("a.xlsx", "ann", now);
         let old_doc = f("b.docx", "bob", 1_000_000);
         let slides = f("c.PPTX", "ann", now);
-        let all = |x: &Filters| [&sheet, &old_doc, &slides].map(|r| x.file_ok(r, "ann"));
+        let all = |x: &Filters| [&sheet, &old_doc, &slides].map(|r| x.file_ok(r, "ann", Now::get()));
         assert_eq!(all(&Filters::default()), [true; 3]);
         assert_eq!(all(&Filters { kind: Some("sheet"), ..Default::default() }), [true, false, false]);
         assert_eq!(all(&Filters { kind: Some("slides"), ..Default::default() }), [false, false, true]);
         assert_eq!(all(&Filters { who: 2, ..Default::default() }), [false, true, false]);
         assert_eq!(all(&Filters { when: 2, ..Default::default() }), [true, false, true]);
         assert_eq!(all(&Filters { who: 1, when: 1, kind: Some("slides") }), [false, false, true]);
-        assert!(!Filters { kind: Some("sheet"), ..Default::default() }.folder_ok(&FolderRow::default(), "ann", now));
-    }
-
-    #[test]
-    fn year_starts() {
-        assert_eq!(super::year_start(1_764_000_000), 1_767_225_600 - 31_536_000); // 2025-11-24 -> 2025-01-01
-        assert_eq!(super::year_start(1_767_225_600), 1_767_225_600); // 2026-01-01 exactly
-        assert_eq!(super::year_start(1_767_225_599), 1_735_689_600); // last second of 2025
+        assert!(!Filters { kind: Some("sheet"), ..Default::default() }.folder_ok(&FolderRow::default(), "ann", now, Now::get()));
     }
 }
 
@@ -137,15 +129,16 @@ impl Filters {
     }
 
     /// Whether something modified at `modified` passes the Modified chip.
-    fn when_ok(&self, modified: i64, now: i64) -> bool {
-        let since = match self.when {
-            1 => now - now.rem_euclid(86_400),
-            2 => now - 7 * 86_400,
-            3 => now - 30 * 86_400,
-            4 => year_start(now),
-            _ => return true,
-        };
-        modified >= since
+    fn when_ok(&self, modified: i64, now: Now) -> bool {
+        let day = || grouping::local_day(modified);
+        match self.when {
+            // The group Today, so not a file dated in the future.
+            1 => day() == Some(now.today),
+            2 => modified >= now.unix - 7 * 86_400,
+            3 => modified >= now.unix - 30 * 86_400,
+            4 => day().is_some_and(|d| starbase_design::days::ymd(d).0 >= starbase_design::days::ymd(now.today).0),
+            _ => true,
+        }
     }
 
     fn who_ok(&self, owner: &str, me: &str) -> bool {
@@ -158,13 +151,13 @@ impl Filters {
     }
 
     /// Whether a file passes all three chips (`me` is my own folder / username).
-    pub fn file_ok(&self, f: &FileRow, me: &str) -> bool {
-        self.kind.is_none_or(|k| k == kind_of(&f.name)) && self.who_ok(&f.owner, me) && self.when_ok(f.modified, now_unix())
+    pub fn file_ok(&self, f: &FileRow, me: &str, now: Now) -> bool {
+        self.kind.is_none_or(|k| k == kind_of(&f.name)) && self.who_ok(&f.owner, me) && self.when_ok(f.modified, now)
     }
 
     /// Whether a folder passes (its date is its newest file's; none passes only with any time).
-    pub fn folder_ok(&self, f: &FolderRow, me: &str, newest: i64) -> bool {
-        self.kind.is_none_or(|k| k == "folder") && self.who_ok(&f.owner, me) && self.when_ok(newest, now_unix())
+    pub fn folder_ok(&self, f: &FolderRow, me: &str, newest: i64, now: Now) -> bool {
+        self.kind.is_none_or(|k| k == "folder") && self.who_ok(&f.owner, me) && self.when_ok(newest, now)
     }
 }
 

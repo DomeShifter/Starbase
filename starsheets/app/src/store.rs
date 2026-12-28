@@ -312,8 +312,7 @@ pub fn app_icon(name: &str) -> &'static str {
 /// lists every file; boards, photos and the like open from Drive).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the web's File > Open window"))]
 pub fn in_open_list(name: &str) -> bool {
-    let n = name.to_lowercase();
-    [".xlsx", ".xlsm", ".xls", ".csv", ".ods", ".docx", ".odt", ".pptx"].iter().any(|x| n.ends_with(x))
+    starbase_templates::kinds::kind_of(name).is_some_and(|kind| kind != starbase_templates::kinds::FileKind::Board)
 }
 
 /// Percent-encodes `s` for a URL query or path part, as JavaScript's `encodeURIComponent`.

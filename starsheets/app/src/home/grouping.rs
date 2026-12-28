@@ -94,11 +94,11 @@ thread_local! {
     pub(super) static TEST_ZONE: std::cell::Cell<Option<fn(i64) -> i64>> = const { std::cell::Cell::new(None) };
 }
 
-fn today() -> i64 {
+pub(super) fn today() -> i64 {
     local_day(filters::now_unix()).unwrap_or(0)
 }
 
-fn type_of(name: &str) -> TypeGroup {
+pub(super) fn type_of(name: &str) -> TypeGroup {
     // Presentations and boards first: `file_kind` doesn't know them.
     match filters::kind_of(name) {
         "slides" => TypeGroup::Presentations,
