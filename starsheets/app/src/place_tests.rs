@@ -555,6 +555,47 @@ fn rows_numbered_again() {
     }
 }
 
+/// A list of clients behind links, with a number before each and "Paid" still empty.
+fn clients() -> Vec<(&'static str, Json)> {
+    let link = |row: u32| format!("=HYPERLINK(\"https://example.org/{row}\",\"Client {}\")", (b'A' + (row * 3 % 10) as u8) as char);
+    let heads = [("edit.clearContents", json!({"range": "A1:E10"})), set("A1", "No."), set("B1", "Client"), set("C1", "Paid")];
+    heads.into_iter().chain((2..=10).flat_map(|row| [set(&format!("A{row}"), &(row - 1).to_string()), set(&format!("B{row}"), &link(row))])).collect()
+}
+
+/// Another client stands in her row now. That is a formula, so no value of her row tells it.
+#[test]
+fn only_a_column_of_formulas_sorted() {
+    for hears in [Live, Reconnect, Reset] {
+        stays_and_looks("clients sorted", "C5", &clients(), &[("data.sort", only_her_column())], hears);
+    }
+}
+
+#[test]
+fn a_row_above_clients_numbered_again() {
+    let numbers = (2..=11).map(|row| set(&format!("A{row}"), &(row - 1).to_string()));
+    let ops: Vec<_> = [("home.insertRows", rows("2:2"))].into_iter().chain(numbers).collect();
+    for hears in [Reconnect, Reset] {
+        stays_and_looks("clients numbered", "C5", &clients(), &ops, hears);
+    }
+}
+
+/// Control: Ben fills a cell of her row that was empty. She goes on typing.
+#[test]
+fn an_empty_cell_beside_clients_filled() {
+    for hears in [Live, Reconnect, Reset] {
+        let mut room = Room::new(&clients());
+        room.click(CellRef::parse("C5").unwrap());
+        room.keys("hers");
+        room.ben(&[set("D5", "ben")], hears);
+        let mut want = cells(&wb(&room.server));
+        room.key(Key::Enter);
+        room.sends();
+        want.insert(("Sheet1".into(), "C5".into()), "hers".into());
+        room.is(&want, &format!("{hears:?}"));
+        assert!(crate::arrived::texts().is_empty(), "{hears:?}");
+    }
+}
+
 fn only_her_column() -> Json {
     json!({"range": "B1:B10", "header": true, "keys": [{"column": "B", "order": "desc"}]})
 }

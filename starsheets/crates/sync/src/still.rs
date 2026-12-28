@@ -151,7 +151,9 @@ fn not_cut(was: &Sheet, now: &Sheet, at: CellRef) -> bool {
 /// Whether it is certain, from what the sheet holds before and after alone, that nothing moved at `at`:
 /// its row still holds what it held, and what tells its column, the topmost value in it, still stands there.
 /// Its own cell may be another now, but only when no other cell of its row or column is: else the cells
-/// themselves may have moved, as in a sort of that one column. A row or value that the sheet has twice tells nothing, and
+/// themselves may have moved, as in a sort of that one column. A formula tells no row, for a new row elsewhere can
+/// rewrite it; but when a filled cell of its row holds another entry now, or none, a formula too, nothing is certain.
+/// One that was empty and is filled now says nothing. A row or value that the sheet has twice tells nothing, and
 /// neither does an empty one, unless the whole sheet holds what it held.
 pub fn nothing_moved(was: &Sheet, now: &Sheet, at: CellRef) -> bool {
     if std::ptr::eq(was, now) {
@@ -166,6 +168,10 @@ pub fn nothing_moved(was: &Sheet, now: &Sheet, at: CellRef) -> bool {
     }
     let own = others.contains(&at);
     if own && others.iter().any(|c| *c != at && (c.row == at.row || c.col == at.col)) {
+        return false;
+    }
+    let was_filled = |c: &CellRef| was.cells.get(*c).is_some_and(Cell::has_content);
+    if others.iter().any(|c| *c != at && c.row == at.row && was_filled(c)) {
         return false;
     }
     let held: Vec<(u32, &Value)> = entered(was).filter(|(c, _)| c.row == at.row && !(own && *c == at)).map(|(c, v)| (c.col, v)).collect();
