@@ -277,6 +277,9 @@ fn a_proxys_own_refusal_is_tried_again() {
                 b.answer(s.id, if s.id == LIST { none_waiting() } else { page(code) }, f64::from(t));
             }
             assert!(asked != 1 || b.failed() == 0, "{code}, big {big}: failed at the first");
+            if b.resumable() == 1 {
+                break; // "waiting to resume": it goes on by itself half a minute later
+            }
         }
         assert_eq!(asked, 3, "{code}, big {big}");
         assert!(b.failed() == 1 || b.resumable() == 1, "{code}, big {big}: {:?}", b.items[0].status);
