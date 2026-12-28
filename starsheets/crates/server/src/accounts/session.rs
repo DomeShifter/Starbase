@@ -89,10 +89,11 @@ pub(crate) async fn route(
                 if auth::any_users(&app.store) {
                     return Err((400, "This server already has an owner. Sign in instead.".to_string()));
                 }
-                let user = auth::add_hashed(&app.store, &username, &name, hash).map_err(|e| (400, e))?;
+                // Files already in the folder become the new owner's, or there is no account (card 702).
+                let make = || auth::add_hashed(&app.store, &username, &name, hash).map_err(|e| (400, e));
+                let user = spaces::first_owner(&app.store, make, |e| (400, e))?;
+                // Only now: until the account is there the code is needed to try again.
                 let _ = std::fs::remove_file(app.store.meta().join("setup-code"));
-                // Files already in the folder become the new owner's.
-                spaces::migrate(&app.store).map_err(|e| (500, e.to_string()))?;
                 Ok(session_reply(app, &user, secure))
             })
             .await;

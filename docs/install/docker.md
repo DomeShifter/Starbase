@@ -72,6 +72,13 @@ nobody else on your network can claim the server first:
 - Or choose your own with `-e STARBASE_PASSWORD="a-long-code-only-you-know"` (12 characters or
   more; the server refuses to start with a shorter one). It isn't needed once the owner exists.
 
+Everyone with an account has a folder of their own in the data folder. Files that are in the data
+folder already go into the owner's when that account is made. If another disk or folder with files is
+connected inside `/data` (say `-v /mnt/films:/data/films`), Starbase can't move those and says so instead
+of making the account. Take that `-v` or `volumes` line out, recreate the container and make the account;
+then connect the folder as in
+[Separate Starbase Drive and Photos locations](#separate-starbase-drive-and-photos-locations).
+
 The owner then adds other people (avatar › People), or turns on sign-up. Everyone signs in with a
 username and password kept on your server.
 

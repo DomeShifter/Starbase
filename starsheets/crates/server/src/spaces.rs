@@ -17,20 +17,13 @@ use crate::auth::User;
 use crate::sharing::{self, Item, Role};
 use crate::store::{Store, join, now};
 
+#[path = "spaces_turn_on.rs"]
+mod turn_on;
+pub use turn_on::migrate;
+pub(crate) use turn_on::{first_owner, put_back};
+
 fn layout_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("layout.json")
-}
-
-pub fn migrated(store: &Store) -> bool {
-    store.load_json(&layout_path(store)).get("layout").and_then(Value::as_str) == Some("spaces")
-}
-
-fn rename(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
-    #[cfg(test)]
-    if turn_on_tests::refuses(from) {
-        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-    }
-    fs::rename(from, to)
 }
 
 /// Makes `username`'s own folder if it isn't there.
@@ -39,85 +32,6 @@ pub fn ensure_space(store: &Store, username: &str) -> io::Result<()> {
         fs::create_dir_all(store.full(username))?;
     }
     Ok(())
-}
-
-/// Moves a server from before into people's own folders (see the top of this file). Returns how
-/// many things were moved. Safe to call at every start: it does nothing once done.
-pub fn migrate(store: &Store) -> io::Result<usize> {
-    if !store.spaces || migrated(store) {
-        return Ok(0);
-    }
-    let users = crate::auth::users(store);
-    let Some(owner) = users.iter().find(|u| u.owner).map(|u| u.username.clone()) else { return Ok(0) };
-    let index = store.synced_index()?;
-    store.synced_folders()?;
-    let names: Vec<String> = users.iter().map(|u| u.username.clone()).collect();
-    // Old per-file owners, before paths change.
-    let old_owner: Vec<(String, String, String)> = index
-        .iter()
-        .filter_map(|(id, path)| sharing::old_owner(store, id).filter(|o| names.contains(o)).map(|o| (id.clone(), path.clone(), o)))
-        .collect();
-    // A top-level folder already named after a person would be taken for their own folder:
-    // those are moved too (into the owner's folder), so first get them out of the way.
-    let mut tops: Vec<String> =
-        fs::read_dir(&store.root)?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).collect();
-    tops.sort();
-    let staging = format!(".moving-{}", crate::store::random_hex(4));
-    fs::create_dir_all(store.full(&staging))?;
-    for name in &tops {
-        rename(&store.full(name), &store.full(&staging).join(name))?;
-    }
-    for u in &names {
-        ensure_space(store, u)?;
-    }
-    let mut moves: Vec<(String, String)> = Vec::new();
-    for name in &tops {
-        let from = format!("{staging}/{name}");
-        // A file at the top goes home to whoever it belonged to.
-        let who = old_owner.iter().find(|(_, p, _)| p == name).map_or(owner.clone(), |(_, _, o)| o.clone());
-        let is_dir = store.full(&from).is_dir();
-        let target = free_name(store, &who, name, is_dir)?;
-        rename(&store.full(&from), &store.full(&join(&who, &target)))?;
-        moves.push((name.clone(), join(&who, &target)));
-    }
-    // All at once: a later move must not catch a path an earlier one produced.
-    save_rewritten(store, rewritten(store, &moves)?)?;
-    let moved = moves.len();
-    let _ = fs::remove_dir(store.full(&staging));
-    // Bin: the old shared bin goes into the owner's bin.
-    let old_bin = store.root.join(".bin");
-    if old_bin.is_dir() {
-        let new_bin = store.full(&owner).join(".bin");
-        fs::create_dir_all(&new_bin)?;
-        let mut bins = store.load_json(&store.meta().join("bin.json"));
-        for e in fs::read_dir(&old_bin)?.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            rename(&e.path(), &new_bin.join(&name))?;
-            if let Some(mut info) = bins.remove(&name) {
-                if let Some(o) = info.get("original").and_then(Value::as_str) {
-                    info["original"] = json!(join(&owner, o));
-                }
-                bins.insert(format!("{owner}/{name}"), info);
-            }
-        }
-        store.save_json(&store.meta().join("bin.json"), &Value::Object(bins))?;
-        let _ = fs::remove_dir(&old_bin);
-    }
-    // Files someone else made inside the owner's folders: they keep editing them.
-    let index = store.synced_index()?;
-    for (id, _, o) in &old_owner {
-        if let Some(path) = index.get(id)
-            && crate::store::space_of(path) != o
-        {
-            let mut share = sharing::get(store, Item::File(id));
-            if !share.people.iter().any(|(p, _)| p == o) {
-                share.people.push((o.clone(), Role::Edit));
-                sharing::set(store, Item::File(id), &share)?;
-            }
-        }
-    }
-    store.save_json(&layout_path(store), &json!({ "layout": "spaces", "since": now() as i64, "moved": moved }))?;
-    Ok(moved)
 }
 
 /// Removes `username`'s account and puts away what they had ([`retire_to`]). Card 514: every list
