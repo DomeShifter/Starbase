@@ -123,7 +123,7 @@ impl Preview {
         } else if self.albums > 0 {
             out.push(Item(plural(self.albums, "album", "albums")));
             if self.left_out > 0 {
-                out.push(Small(drop_out(self.left_out, "drops out", "drop out")));
+                out.push(Small(drop_out(self.left_out, "drops out", "drop out", "you")));
             }
         }
         out.push(Item(format!("What is in {who}'s Bin, into your Bin")));
@@ -174,11 +174,12 @@ impl Preview {
     }
 }
 
-fn drop_out(n: u64, one: &str, many: &str) -> String {
+/// `may`: who may not pass them on.
+fn drop_out(n: u64, one: &str, many: &str, may: &str) -> String {
     let (verb, they) = if n == 1 { (one, "it is") } else { (many, "they are") };
     let of = if n == 1 { "another person's" } else { "other people's" };
     let pass = if n == 1 { "it" } else { "them" };
-    format!("{} {verb} of them: {they} {of}, and you may not pass {pass} on.", plural(n, "picture", "pictures"))
+    format!("{} {verb} of them: {they} {of}, and {may} may not pass {pass} on.", plural(n, "picture", "pictures"))
 }
 
 pub(crate) fn first_lines(who: &str) -> String {
@@ -201,7 +202,12 @@ pub(crate) fn last(path: &str) -> &str {
 /// What the server did, for a removal (`DELETE api/users`) and for "Put away" (`POST api/users/removal`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Report {
+    /// Who has it now, username and name, when the server says: whoever puts it away isn't always the one.
+    pub to: Option<(String, String)>,
+    /// Only where the one who asked can open it.
     pub folder: Option<String>,
+    /// Whose Drive it is in otherwise, when that is known.
+    pub folder_of: Option<(String, String)>,
     /// Whose Bins got what was in theirs.
     pub bin_to: Vec<String>,
     pub notebooks: u64,
@@ -225,16 +231,18 @@ impl Report {
         let text = |v: &Json| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
         let list = |v: &Json| v.as_array().into_iter().flatten().filter_map(text).collect::<Vec<_>>();
         let n = |k: &str| v[k].as_u64().unwrap_or(0);
-        let to = &v["drives_to"];
+        let person = |v: &Json| Some((text(&v["username"])?, text(&v["name"]).unwrap_or_default()));
         Some(Report {
+            to: person(&v["to"]),
             folder: text(&v["folder"]),
+            folder_of: person(&v["folder_of"]),
             bin_to: list(&v["bin_to"]),
             notebooks: n("notebooks"),
             albums: n("albums"),
             left_out: n("album_pictures_left"),
             names_off: n("albums_names_off"),
             drives_left: n("drives_left"),
-            drives_to: (text(&to["username"]).unwrap_or_default(), text(&to["name"]).unwrap_or_default()),
+            drives_to: person(&v["drives_to"]).unwrap_or_default(),
             stayed: list(&v["stayed"]),
             // "Put away" says what stayed in its `message` too; the window lists that itself.
             message: text(if v["stayed"].is_array() { &v["albums_message"] } else { &v["message"] }),
@@ -242,19 +250,27 @@ impl Report {
     }
 
     fn files(&self) -> Option<Line> {
-        self.folder.as_ref().map(|f| Item(format!("Files: in “{}” in your Drive", last(f))))
+        let mine = self.folder.as_ref().map(|f| format!("Files: in “{}” in your Drive", last(f)));
+        mine.or_else(|| self.folder_of.as_ref().map(|(u, name)| format!("Files: in {}'s Drive", shown(name, u)))).map(Item)
     }
 
-    fn albums(&self) -> Vec<Line> {
+    /// Who has it now, when that isn't the one who asked.
+    fn another(&self, me: &str) -> Option<&str> {
+        self.to.as_ref().filter(|(u, _)| u != me).map(|(u, name)| shown(name, u))
+    }
+
+    fn albums(&self, me: &str) -> Vec<Line> {
+        let another = self.another(me);
+        let (with, to) = (another.map_or("yours".into(), |n| format!("{n}'s")), another.unwrap_or("you"));
         let mut out = Vec::new();
         if self.albums > 0 {
-            out.push(Item(format!("{}: with yours", plural(self.albums, "album", "albums"))));
+            out.push(Item(format!("{}: with {with}", plural(self.albums, "album", "albums"))));
         }
         if self.left_out > 0 {
-            out.push(Small(drop_out(self.left_out, "dropped out", "dropped out")));
+            out.push(Small(drop_out(self.left_out, "dropped out", "dropped out", to)));
         }
         if self.names_off > 0 {
-            out.push(Small(format!("Names on faces are off now in {} that came to you.", plural(self.names_off, "shared album", "shared albums"))));
+            out.push(Small(format!("Names on faces are off now in {} that came to {to}.", plural(self.names_off, "shared album", "shared albums"))));
         }
         out
     }
@@ -275,7 +291,7 @@ impl Report {
         if self.notebooks > 0 {
             out.push(Item(format!("{}: with yours, marked “(from {who})”", plural(self.notebooks, "notebook", "notebooks"))));
         }
-        out.extend(self.albums());
+        out.extend(self.albums(me));
         if self.drives_left > 0 {
             let to = if self.drives_to.0 == me { "you" } else { shown(&self.drives_to.1, &self.drives_to.0) };
             out.push(Item(if to.is_empty() {
@@ -299,13 +315,15 @@ impl Report {
 
     /// After "Put away" of what was kept under `name`.
     pub(crate) fn put_away(&self, me: &str, call: &dyn Fn(&str) -> String) -> Vec<Line> {
-        let mut out: Vec<Line> = self.files().into_iter().collect();
-        out.extend(self.albums());
+        let first = self.another(me).map(|n| Text(format!("{n} had the files already, so the rest went to {n} too.")));
+        let mut out: Vec<Line> = first.into_iter().chain(self.files()).collect();
+        out.extend(self.albums(me));
         if let Some(bins) = self.bins(me, call) {
             out.push(Item(format!("What was in the Bin: {bins}, until {BIN_DAYS} days after it was deleted.")));
         }
-        if let Some(folder) = self.folder.as_ref().filter(|_| !self.stayed.is_empty()) {
-            out.push(Item(format!("These could not go to a Bin and stay deleted, in the hidden folder .bin in “{}”:", last(folder))));
+        if !self.stayed.is_empty() {
+            let at = self.folder.as_ref().map(|f| format!(", in the hidden folder .bin in “{}”", last(f))).unwrap_or_default();
+            out.push(Item(format!("These could not go to a Bin and stay deleted{at}:")));
             out.push(Names(self.stayed.iter().map(|p| last(p).to_string()).collect()));
         }
         if out.is_empty() {
@@ -316,12 +334,18 @@ impl Report {
     }
 }
 
-/// What "Put away" does, before it is done.
+/// What "Put away" does, before it is done. Who gets it is known only by then.
 pub(crate) fn put_away_does(name: &str) -> String {
     format!(
-        "Files go to you in a folder named “Removed – {name}”. What is left of the notebooks, the albums and the Bin goes to you too. Other \
-         people's pictures that you may not pass on drop out of the albums. Public links to these files keep working. This can't be undone."
+        "What is still kept under this name goes to you: files in a folder whose name begins with “Removed – {name}”, and what is left of the \
+         albums and the Bin. If another owner has the files already, it goes to that owner. Pictures that the new owner may not pass on drop \
+         out of the albums. Putting it away doesn't change public links. This can't be undone."
     )
+}
+
+/// A second folder of that name is "Removed – ann (2)".
+fn look_for(name: &str) -> String {
+    format!("look for a folder whose name begins with “Removed – {name}” in your Drive")
 }
 
 /// How the server begins these two refusals; the window's title says the same.
@@ -368,9 +392,7 @@ pub(crate) fn maybe(who: &str, why: Option<&str>) -> Said {
 
 /// The account is gone, and nothing waits under its name.
 pub(crate) fn nobody(who: &str, username: &str) -> Said {
-    let line = format!(
-        "Another owner may have removed {who} just now. Then the files went to them. If it was you, look for “Removed – {username}” in your Drive."
-    );
+    let line = format!("Another owner may have removed {who} just now. Then the files went to them. If it was you, {}.", look_for(username));
     (format!("{who} has no account any more"), vec![Text(line)])
 }
 
@@ -394,7 +416,10 @@ pub(crate) fn put_no_answer(name: &str) -> Said {
 }
 
 pub(crate) fn put_already(name: &str) -> Said {
-    let line = format!("You or another owner may have done it just now. If it was you, look for “Removed – {name}” in your Drive.");
+    let line = format!(
+        "You or another owner may have done it just now. If it was you, {}. If it isn't there, another owner may have the files.",
+        look_for(name)
+    );
     (format!("“{name}” is put away already"), vec![Text(line)])
 }
 

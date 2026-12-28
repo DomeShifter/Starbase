@@ -305,7 +305,8 @@ async fn a_folder_that_is_elsewhere_gives_away_nothing() {
         if name == "drive" {
             let drive = post(&w.app, "/api/drives", "boss", json!({"name": "Team"})).await.json["id"].as_str().unwrap().to_string();
             if member {
-                let g = post(&w.app, &format!("/api/drives/{drive}/members"), "boss", json!({"username": "deb", "role": "manager"})).await;
+                let body = json!({"members": [["boss", "manager"], ["deb", "manager"]], "version": 1}).to_string();
+                let g = send(&w.app, "PUT", &format!("/api/drives/{drive}/members"), Some("boss"), &[], &body).await;
                 assert_eq!(g.status, 200, "{}", g.json);
             }
             let g = post(&w.app, &format!("/api/folders/move?path=boss/Removed%20%E2%80%93%20bob&to=%2B{drive}"), "boss", json!({})).await;

@@ -514,7 +514,11 @@ pub(crate) fn waiting_ui(ui: &mut Ui, waiting: &Waiting, all: &mut bool) -> Opti
         }
     };
     house::gap(ui);
-    house::label(ui, "Without an account", "These names have no account, but something is still kept under them. Put it away and it goes to you.");
+    house::label(
+        ui,
+        "Without an account",
+        "These names have no account, but something is still kept under them. Put it away and it goes to you, or to the owner who already has the files.",
+    );
     let mut picked = None;
     for name in names.iter().take(if *all { names.len() } else { FEW }) {
         ui.push_id(("people-waiting", name), |ui| {

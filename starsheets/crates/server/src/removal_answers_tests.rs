@@ -41,6 +41,23 @@ async fn people(w: &W) -> Value {
     told(&g)
 }
 
+/// bea is an owner too, and ann's album can't be saved with boss for now: her folder is his by the time bea
+/// puts away the rest.
+fn second_owner(w: &W) {
+    let s = &w.app.store;
+    crate::lockstat::as_request(|| {
+        s.save_json(&crate::photolink::albums_file(s, "ann"), &json!({"albums": [{"id": "al1", "name": "Trip", "files": []}]})).unwrap();
+        let mut users = auth::load(s);
+        users.iter_mut().find(|u| u["username"] == "bea").unwrap().insert("owner".into(), json!(true));
+        auth::save(s, &users).unwrap();
+    });
+    std::fs::create_dir_all(in_boss_way(w).join("x")).unwrap();
+}
+
+fn in_boss_way(w: &W) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("{}.tmp", crate::photolink::albums_file(&w.app.store, "boss").display()))
+}
+
 fn waits(g: &Got) -> bool {
     g.json["folders"].as_array().expect("a list").contains(&json!("ann"))
 }
@@ -77,9 +94,18 @@ async fn case(name: &str, end: bool, step: Option<usize>, hurt: &dyn Fn(&W)) -> 
         "opens": w.call("GET", &format!("/api/public/{token}/download"), "").await.status == 200,
     }});
     if waits(&waiting) {
-        let put = w.call("POST", "/api/users/removal?folder=ann", &w.boss).await;
+        let (mut by, mut cookie) = ("boss", w.boss.clone());
+        if in_boss_way(&w).is_dir() {
+            std::fs::remove_dir_all(in_boss_way(&w)).unwrap();
+            let body = json!({"username": "bea", "password": "longpassword"});
+            (by, cookie) = ("bea", cookie_of(&post(&w.app, &w.ip, "/api/login", "", body).await));
+        }
+        v["put_by"] = json!(by);
+        let put = w.call("POST", "/api/users/removal?folder=ann", &cookie).await;
         let after = w.call("GET", "/api/users/removal", &w.boss).await;
         v["truth"]["waits_after"] = json!(waits(&after));
+        v["truth"]["folder_after"] = json!(w.app.store.full("boss/Removed – ann/Trip/a.csv").is_file());
+        v["truth"]["opens_after"] = json!(w.call("GET", &format!("/api/public/{token}/download"), "").await.status == 200);
         v["truth"]["stayed"] = json!(w.app.store.full("boss/Removed – ann/.bin").is_dir());
         (v["put"], v["waiting_after"]) = (told(&put), told(&after));
     }
@@ -124,6 +150,7 @@ async fn the_page_knows_every_answer_a_removal_can_end_with() {
         });
     };
     all.push(case("ann is an owner meanwhile", false, None, &owner).await.unwrap());
+    all.push(case("another owner puts away the rest", true, None, &second_owner).await.unwrap());
     let gone = |w: &W| {
         let ask = removal::Ask { by: "boss", id: None, end_links: false };
         crate::lockstat::as_request(|| spaces::remove(&w.app.store, "ann", &ask)).unwrap();

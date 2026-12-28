@@ -108,6 +108,33 @@ fn who_has_it_now_is_said() {
     assert!(Report::read(&json!({"error": "no"})).is_none() && Report::read(&Json::Null).is_none());
 }
 
+/// "Put away" by one owner, while another one has the files: nothing says "you", or where that owner keeps it.
+#[test]
+fn what_another_owner_has_is_not_called_yours() {
+    let mut v = json!({"ok": true, "to": {"username": "ada", "name": "Ada"}, "folder": null, "folder_of": {"username": "ada", "name": "Ada"},
+        "bin_to": ["ada"], "stayed": ["1 deleted item"], "albums": 2, "album_pictures_left": 1, "albums_names_off": 1});
+    let of = |v: &Json, me: &str| text(&Report::read(v).unwrap().put_away(me, &|_| "Ada".into()));
+    let said = of(&v, "sam");
+    for part in [
+        "Ada had the files already, so the rest went to Ada too.",
+        "Files: in Ada's Drive",
+        "2 albums: with Ada's",
+        "1 picture dropped out of them: it is another person's, and Ada may not pass it on.",
+        "in 1 shared album that came to Ada.",
+        "What was in the Bin: in Ada's Bin, until",
+        "These could not go to a Bin and stay deleted:\n1 deleted item",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("you"), "{said}");
+
+    // On a shared drive, or with somebody who is no owner any more: no place at all.
+    v["to"] = json!({"username": "sam", "name": "Sam"});
+    v["folder_of"] = Json::Null;
+    let said = of(&v, "sam");
+    assert!(said.contains("2 albums: with yours") && !said.contains("Files:") && !said.contains("already"), "{said}");
+}
+
 /// The window's title says it already; the beginning is the server's.
 #[test]
 fn what_the_title_says_is_not_said_twice() {

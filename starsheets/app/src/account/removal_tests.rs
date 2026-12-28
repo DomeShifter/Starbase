@@ -265,6 +265,10 @@ fn check(case: &Case, end: bool, (title, body, then): &(String, String, Then), s
         "Not everything is put away yet" => {
             assert!(body.contains("Ann is removed."), "{at}");
             assert!(!account && waits && *then == Then::PutAway, "{at}");
+            // Whether the links were stopped, only when the server said it.
+            let stopped = body.contains("Public links to Ann's files have stopped.");
+            assert!(!stopped || !case.truth("opens"), "{at}");
+            assert!(!sure || stopped || case.truth("opens"), "{at}");
         }
         "Ann has no account any more" => assert!(!account && !waits, "{at}"),
         // These say that it isn't known.
@@ -329,11 +333,14 @@ fn lost_answers_never_make_a_sentence_untrue() {
 /// "Put away", with each answer the server really gave, and with it lost.
 #[test]
 fn what_putting_away_did_is_told_as_it_is() {
-    let mut seen = 0;
+    let (mut seen, mut others) = (0, 0);
     for case in cases().iter().filter(|c| c.truth("waits")) {
+        assert!(words::put_away_does("ann").contains("Putting it away doesn't change public links."));
+        assert_eq!(case.truth("opens"), case.truth("opens_after"), "{}", case.0["name"]);
+        let another = case.0["put_by"] != "boss";
         for lost in [false, true] {
             let mut r = Removal::default();
-            r.people("boss", Vec::new());
+            r.people(case.0["put_by"].as_str().unwrap(), Vec::new());
             r.open_put_away("ann");
             r.window.as_mut().unwrap().step = Step::Putting;
             let q = r.ask(Ask::PutAway("ann".into()));
@@ -349,6 +356,12 @@ fn what_putting_away_did_is_told_as_it_is() {
                 "“ann” is put away" => {
                     assert!(!lost && !case.truth("waits_after"), "{at}");
                     assert_eq!(body.contains("stay deleted"), case.truth("stayed"), "{at}");
+                    // boss has the folder, whoever asked.
+                    assert!(case.truth("folder_after"), "{at}");
+                    assert_eq!(body.contains("in “Removed – ann” in your Drive"), !another, "{at}");
+                    assert_eq!(body.contains("Files: in boss's Drive") && body.contains("1 album: with boss's"), another, "{at}");
+                    assert_eq!(then == Then::Nothing, another, "{at}");
+                    others += usize::from(another);
                 }
                 "“ann” is put away already" => assert!(lost && !case.truth("waits_after"), "{at}"),
                 "Not everything is put away yet" => assert!(case.truth("waits_after") && then == Then::PutAgain, "{at}"),
@@ -358,7 +371,7 @@ fn what_putting_away_did_is_told_as_it_is() {
             seen += 1;
         }
     }
-    assert!(seen > 0);
+    assert!(seen > 0 && others == 1, "{seen} {others}");
 }
 
 /// Somebody else has the username by now: that person is not "still there", and not removed.
