@@ -1090,6 +1090,8 @@ fn bytes_words(b: u64) -> String {
 mod dups;
 #[cfg(test)]
 mod dups_tests;
+#[cfg(test)]
+mod missing_tests;
 
 #[cfg(test)]
 mod tests {
