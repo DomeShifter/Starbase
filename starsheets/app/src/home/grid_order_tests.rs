@@ -874,8 +874,8 @@ fn kittest_card539_photos_undo_of_add_to_album_waits_for_the_albums_answer() {
 /// What the server says about the added pictures stands in the note, which then stays longer.
 #[test]
 fn kittest_photos_adding_to_an_album_shows_what_the_server_says_about_the_pictures() {
-    let said = |note: serde_json::Value| {
-        let mut t = grid(Tab::Favourites);
+    let mut t = grid(Tab::Favourites);
+    let mut said = |note: serde_json::Value| {
         t.d.server.on(Method::Post, "api/photos/albums/*", json!({"id": "a1", "name": "Trip", "added": 1, "ids": ["p2"], "note": note}));
         let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
         let album = super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), ..Default::default() };
