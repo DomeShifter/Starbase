@@ -9,6 +9,13 @@ use crate::store::Store;
 
 const MAX: u64 = 1024 * 1024;
 
+/// [`note`], unless the log says it already: for what every start finds again.
+pub fn note_once(store: &Store, msg: &str) {
+    if !std::fs::read_to_string(store.meta().join("log.txt")).is_ok_and(|log| log.lines().any(|l| l.ends_with(msg))) {
+        note(store, msg);
+    }
+}
+
 pub fn note(store: &Store, msg: &str) {
     let line = format!("{} {msg}", crate::store::log_stamp());
     println!("{line}");

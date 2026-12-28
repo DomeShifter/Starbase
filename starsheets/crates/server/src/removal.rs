@@ -98,6 +98,12 @@ fn look(store: &Store, username: &str, by: &str) -> io::Result<Option<Value>> {
     }
     let (ends, left, unread) = drives::without(store, username)?;
     v["notebooks"] = json!(notes::count(store, username)?);
+    let albums = photolink::albums_preview(store, username, by)?;
+    v["albums"] = json!(albums.albums);
+    // Those that show in them now and that the owner can't pass on.
+    v["album_pictures_left"] = json!(albums.left_out);
+    // Their list is damaged: it will be put aside, and no album comes along.
+    v["albums_damaged"] = json!(albums.aside.is_some());
     // Shared drives aren't theirs: a link they made there stays and isn't counted (nothing says who made it).
     let (links, in_bin) = publiclink::count_of(store, &publiclink::ids_of_person(store, username)?)?;
     v["links"] = json!(links);
@@ -130,11 +136,15 @@ pub(crate) async fn remove(app: &Shared, me: &auth::User, q: &HashMap<String, St
         // Also after an error: the account or some of its access may be gone already.
         app.rooms.recheck_access();
         app.rooms.reread_imports();
-        let folder = gone?;
-        if let Some(to) = &folder {
+        let away = gone?;
+        if let Some(to) = &away.folder {
             log::note(&app.store, &format!("account {who:?} removed; their folder is now {to:?}"));
         }
-        Ok(json!({ "ok": true, "folder": folder }))
+        let mut told = json!({ "ok": true, "folder": away.folder });
+        if let Some(message) = away.albums.message() {
+            told["message"] = json!(message);
+        }
+        Ok(told)
     })
     .await;
     answer(done)
@@ -165,13 +175,18 @@ pub(crate) async fn put_away(app: &Shared, me: Option<auth::User>, q: &HashMap<S
         let away =
             spaces::retire_to(store, &name, &me.username, true).map_err(|e| no(io::Error::other(format!("Not everything is put away yet. {e}"))))?;
         log::note(store, &format!("the folder {name:?} had no account; it is now {:?}, with {:?} still in its Bin", away.folder, away.stayed));
-        let mut told = json!({ "ok": true, "folder": away.folder, "bin_to": away.bins, "stayed": away.stayed });
+        let mut told = json!({ "ok": true, "folder": away.folder, "bin_to": away.bins, "stayed": away.stayed,
+            "albums": away.albums.albums, "album_pictures_left": away.albums.left_out });
+        let mut messages: Vec<String> = away.albums.message().into_iter().collect();
         if let Some(folder) = away.folder.filter(|_| !away.stayed.is_empty()) {
             let names: Vec<&str> = away.stayed.iter().filter_map(|path| path.rsplit('/').next()).collect();
-            told["message"] = json!(format!(
+            messages.push(format!(
                 "These couldn't be moved out of their Bin and stay deleted: {}. They are in the hidden folder .bin in \u{201c}{folder}\u{201d}.",
                 names.join(", ")
             ));
+        }
+        if !messages.is_empty() {
+            told["message"] = json!(messages.join(" "));
         }
         Ok(told)
     })

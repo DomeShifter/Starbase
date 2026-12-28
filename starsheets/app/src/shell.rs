@@ -1094,7 +1094,7 @@ impl Shell {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.horizontal(|ui| {
                     let r = ui.add(
-                        egui::TextEdit::singleline(&mut text)
+                        starbase_design::half_written::edit_line(&mut starbase_design::half_written::WindowField(&mut text))
                             .frame(Frame::NONE)
                             .desired_width(26.0)
                             .min_size(vec2(26.0, 24.0))
@@ -1779,8 +1779,18 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
         return crate::arrived::say(app, "Not open", crate::notopen::NOT_OPEN.into(), None);
     }
     // A print may wait for a font (pdf_wait.rs): what it prints is entered at the press.
-    if matches!(id, "file.print" | "file.exportPdf") && app.settle_drafts().is_err() {
-        return;
+    if matches!(id, "file.print" | "file.exportPdf") {
+        if app.settle_drafts().is_err() {
+            return;
+        }
+        // The print screen; Download as PDF starts with the same choices. The desktop program keeps its own way.
+        #[cfg(any(target_arch = "wasm32", test))]
+        {
+            if id == "file.print" {
+                return crate::print::ask(ctx);
+            }
+            crate::print::start_with(app);
+        }
     }
     // Our own entries follow the rule of the engine's commands (card 674): what is being typed is entered first. When
     // it can't be, GridCraft has said why, and nothing else happens.
@@ -1897,8 +1907,14 @@ pub(crate) fn typed_in_sheet(app: &SheetApp) -> Option<&'static str> {
     if cell { Some("in a cell") } else { typed_in_text_box(app).then_some("in a text box") }
 }
 
+/// The same for what can't be kept or entered by itself: on the tab's list, or in a text box.
 #[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn typed_in_text_box(app: &SheetApp) -> bool {
+pub(crate) fn half_written(app: &SheetApp) -> Option<&'static str> {
+    starbase_design::half_written::half_written().or_else(|| typed_in_text_box(app).then_some("in a text box"))
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn typed_in_text_box(app: &SheetApp) -> bool {
     let sheet = app.session.active().and_then(|d| d.wb.active());
     app.text_box_editor.as_ref().is_some_and(|ed| {
         let shape = sheet.and_then(|sh| sh.shapes.iter().find(|s| s.id == ed.id));
@@ -1910,17 +1926,15 @@ pub(crate) fn typed_in_text_box(app: &SheetApp) -> bool {
 /// something half-written is open, or the cell takes nothing; it stays open and the file stays, with the reason.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn settle_for_bin(app: &mut SheetApp) -> bool {
-    use starbase_design::to_bin::half_written;
+    use starbase_design::to_bin;
     let changed = app.editor.as_ref().filter(|e| e.original.as_ref() != Some(&e.text));
     let why = if crate::arrived::unread_changes() {
         // Those words are only in that message: they would not be in the file that comes back.
         Some("Not moved to the bin: a change you typed was not saved. Read and close that message first, then try again.".into())
-    } else if let Some(what) = starbase_design::half_written::half_written() {
-        Some(half_written(what))
-    } else if app.text_box_editor.is_some() {
-        Some(half_written("in a text box"))
+    } else if let Some(what) = half_written(app) {
+        Some(to_bin::half_written(what))
     } else if changed.is_some_and(|e| e.python || e.text.starts_with('=')) {
-        Some(half_written("a formula"))
+        Some(to_bin::half_written("a formula"))
     } else if changed.is_some_and(|e| app.session.locked_cell_message(e.sheet, e.cell).is_some()) {
         Some("Not moved to the bin: the cell you are typing in is locked, so your text can't be saved. Copy it if you need it and press Escape, then try again.".into())
     } else {
@@ -2553,10 +2567,7 @@ mod tests {
         use gridcraft_engine::Session;
         use gridcraft_ui_egui::Services;
         crate::arrived::empty();
-        let printed = std::rc::Rc::new(std::cell::Cell::new(0));
-        let count = printed.clone();
-        let services = Services { print: Some(Box::new(move |_: &[u8]| count.set(count.get() + 1))), ..Default::default() };
-        let mut app = SheetApp::new(Session::new(), services);
+        let mut app = SheetApp::new(Session::new(), Services::default());
         app.session.execute("file.new", json!({})).unwrap();
         app.session.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
         let tool = TOOLBAR.iter().find(|t| tool_name(t) == "print").unwrap();
@@ -2570,14 +2581,14 @@ mod tests {
             },
             (app, Shell::default(), Some(crate::notopen::Absent::opening())),
         );
-        for (open, prints) in [(false, 0), (true, 1)] {
+        for open in [false, true] {
             if open {
                 h.state_mut().2 = None;
             }
             h.run_steps(3);
             h.get_by_label("Print Ctrl+P").click();
             h.run_steps(3);
-            assert_eq!(printed.get(), prints, "open: {open}");
+            assert_eq!(crate::print::take_asked(&h.ctx), open, "the print screen comes only for a file that is there");
             assert_eq!(crate::arrived::state(&h.state().0)["count"], 1, "said once, while it was not open");
         }
     }

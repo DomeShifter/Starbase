@@ -13,6 +13,9 @@ requests the page sends and the browser's own question, so that it also runs aga
 10  the same, and something was typed since: the browser asks, and who stays is told that they are signed out
 11  Sheets: half a comment is asked about, and lost after a yes without the browser's question
 12  Sheets: a note is saved by the click on the account button; no question, and it is in the file after signing in again
+13  signed out, and the next page is slow to come: nobody chose to stay, so nothing is said about words on this page
+14  the server can't sign out, that message is closed, and the yes comes late: closing it isn't typing, the browser doesn't ask
+15  Sheets, a file that is not on the server yet: it is saved at once when the page is hidden, and when it is left
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,5]. Needs starbase_ui.py (~/.claude/tools)."""
 import os, sys, time
 
@@ -290,10 +293,66 @@ def twelve(p, s):
     check("12 the note is in the file", (s.snapshot("cell") or {}).get("note") == "a whole note", s.snapshot("cell"))
 
 
-for n, case in enumerate((one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve), 1):
+def thirteen(p, s):
+    p.half()
+    held, said = [], []
+    s.ctx.route(lambda url: True, lambda r: held.append(time.time()) if r.request.resource_type == "document" else r.fallback())
+    # The page tells its message itself: it can't be asked while the next one is on its way.
+    s.pg.on("console", lambda m: said.append((time.time(), m.text)) if m.text.startswith("BAR ") else None)
+    s.pg.evaluate(f"""() => {{ const h = window.{s.hookname}; setInterval(async () =>
+        console.log('BAR ' + JSON.stringify(JSON.parse(await h.wait(h.state())).ok.bar || null)), 300); }}""")
+    p.watch(2)
+    s.need(said, "the page tells its message")
+    answer_yes(p, s); p.watch(4)
+    s.need(held and p.seen[:1] == ["logout"], "signed out, the next page is on its way", (len(held), p.seen))
+    late = [text for at, text in said if at > held[0] + 3.5]
+    s.need(late, "the page still told its message after the 3 s", len(said))
+    check("13 nothing is said about words on this page", not any("you are signed out" in t.lower() for t in late), late[-1])
+    check("13 one request, no question", p.seen == ["logout"], p.seen)
+
+
+def fourteen(p, s):
+    p.stay = True
+    no_saves(s)
+    s.hook("slide.new"); time.sleep(3)
+    held = []
+    s.ctx.route("**/api/logout", lambda r: held.append(r))
+    answer_yes(p, s); p.watch(14)
+    s.need(len(held) == 1 and "could not sign out" in p.says().lower(), "no answer: it says so", (len(held), p.says()))
+    s.click_text("message-bar:close"); p.watch(2)
+    s.need("could not sign out" not in p.says().lower(), "the message is closed", p.says())
+    p.seen.clear()
+    held[0].continue_(); p.watch(6)
+    check("14 the page has gone, without a question", p.seen == [] and not p.signed_in() and "/slides" not in s.pg.url, (p.seen, s.pg.url))
+
+
+def fifteen(p, s):
+    p.stay = True
+    saves = []
+    s.pg.on("request", lambda r: saves.append(r.url) if "/api/files" in r.url and r.method in ("PUT", "POST") else None)
+    hidden = """on => { Object.defineProperty(document, 'hidden', {configurable: true, get: () => on});
+        Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => on ? 'hidden' : 'visible'});
+        document.dispatchEvent(new Event('visibilitychange')); }"""
+    for how in ("hidden", "left"):
+        s.hook("file.new"); time.sleep(1)
+        s.hook("selection.set", range="B2"); time.sleep(0.5)
+        s.pg.keyboard.type(f"word {how}", delay=20); s.pg.keyboard.press("Enter")
+        p.watch(0.4); saves.clear(); p.seen.clear()
+        if how == "hidden":
+            s.pg.evaluate(hidden, True); s.pg.evaluate(hidden, False)
+        else:
+            s.pg.evaluate("setTimeout(() => location.reload(), 0)")
+        p.watch(0.8)  # by itself it goes 1.5 s after the last change
+        if how == "left":
+            check("15 left: the browser asks", p.seen == ["browser asks"], p.seen)
+        check(f"15 {how}: saved at once", len(saves) >= 1, saves)
+        p.watch(4)
+
+
+for n, case in enumerate((one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen), 1):
     if only and str(n) not in only:
         continue
     with U.Session(br, base=base, outdir="shots", theme="dark" if n == 2 else "light") as s:
-        case(Page(s, {8: "docs", 11: "sheets", 12: "sheets"}.get(n, "slides")), s)
+        case(Page(s, {8: "docs", 11: "sheets", 12: "sheets", 15: "sheets"}.get(n, "slides")), s)
 print(f"{ran} checks, " + ("ALL PASS" if not fails else f"{len(fails)} FAIL: {fails}"), flush=True)
 sys.exit(1 if fails or not ran else 0)

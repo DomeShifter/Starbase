@@ -279,7 +279,7 @@ impl Notes {
                     ui.set_max_size(vec2(w - 24.0, h - 24.0));
                     if let Some(note) = self.editing.as_mut() {
                         let r = ui.add(
-                            egui::TextEdit::multiline(&mut note.text)
+                            starbase_design::half_written::edit_lines(&mut note.text)
                                 .frame(egui::Frame::NONE)
                                 .text_color(TEXT)
                                 .desired_width(w - 24.0)

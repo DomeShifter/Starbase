@@ -450,7 +450,7 @@ impl Live {
                 }
                 true
             }
-            ToClient::Applied { seq, client, cseq, change } => {
+            ToClient::Applied { seq, client, cseq, change, undo } => {
                 self.server_dirty = true;
                 // Who made it, for "Last edit … by …": you, someone here, or the server's own work.
                 let by = if client == self.you {
@@ -460,7 +460,7 @@ impl Live {
                 };
                 self.last_edit = Some(sync::LastEdit { by, at: (js_sys::Date::now() / 1000.0) as i64 });
                 let (typing_on, shown) = (typing_sheet(app), on_screen(app));
-                let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change);
+                let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change).undid(undo.as_ref(), &self.you);
                 let changed = self.act(app, typing_on, &heard);
                 crate::opencell::arrived(app, shown.as_deref(), Some(&change), &heard);
                 notes.arrived(app, shown.as_deref(), Some(&change), &heard);
@@ -600,7 +600,12 @@ impl Live {
                 // A cell being typed in comes back after the reload with its text. Where that can't be
                 // kept, the page stays as it is, and also for words anywhere else.
                 let mut stays = tried || !self.queue.is_empty();
-                let half = starbase_design::half_written::half_written().is_some() || crate::shell::typed_in_text_box(app);
+                if !stays && arrived::unread_changes() {
+                    // What was typed is only in that message any more.
+                    stays = true;
+                    arrived::say(app, NOT_RELOADED, NOT_RELOADED_UNREAD.into(), None);
+                }
+                let half = crate::shell::half_written(app).is_some();
                 let keeps = || draft::keep_cell(&TabStore, draft_owner().as_ref(), self.file.as_ref().map_or("", |(_, id)| id.as_str()), app);
                 if !stays && (half || !keeps()) {
                     stays = true;
@@ -897,6 +902,7 @@ pub fn draft_owner() -> Option<Owner> {
 }
 
 const NOT_RELOADED: &str = "Reload when you're ready";
+const NOT_RELOADED_UNREAD: &str = "Starbase was updated. Something you typed is not in the file and only stands in a message here, so the page did not reload by itself. Read that message and copy what you need, then reload the page.";
 const NOT_RELOADED_WHY: &str = "Starbase was updated. What you're typing could not be kept for after a reload, so the page did not reload by itself. Finish or cancel it, then reload the page.";
 
 /// Opens the kept cell again with its text, after the file has loaded.

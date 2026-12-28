@@ -9,6 +9,7 @@
 //! - [`WindowField`]: a short value (a name, a range, a number, a password) in a window with its own button. Those
 //!   words go with the page, without a question. Not for a sentence somebody thought about.
 //!
+//! An app that dresses a box itself starts from [`edit_line`] or [`edit_lines`], with the same choice.
 //! A helper that draws a field for others takes `&mut dyn Kept` and passes the choice on: it never makes it.
 //!
 //! What this does not do:
@@ -33,7 +34,11 @@ thread_local! {
     static NEXT: Cell<u64> = const { Cell::new(1) };
     /// When the person last typed or pressed something anywhere in the page, as [`SignOutQuestion::ui`] sees it.
     static TOUCHED: Cell<u64> = const { Cell::new(0) };
+    /// The last press of the pointer: what [`TOUCHED`] was before it and became by it.
+    static PRESS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     static GIVEN_UP: Cell<Option<Agreed>> = const { Cell::new(None) };
+    /// The browser asked again after Sign out's yes, for what came after it.
+    static ASKED_AGAIN: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Words {
@@ -133,8 +138,27 @@ pub fn half_written() -> Option<&'static str> {
 /// For the page's own question before it is left. `unsaved`: anything else the page would lose. What the person
 /// just gave up in [`SignOutQuestion`] doesn't count, once; what they did after that does.
 pub fn asks_on_leaving(unsaved: bool) -> bool {
-    let (before, rest) = GIVEN_UP.take().map_or((0, false), |a| (a.before, a.rest && TOUCHED.get() < a.before));
-    LIST.with(|l| l.borrow().iter().any(|w| w.changed >= before)) || (unsaved && !rest)
+    let given_up = GIVEN_UP.take();
+    let (before, rest) = given_up.as_ref().map_or((0, false), |a| (a.before, a.rest && TOUCHED.get() < a.before));
+    let asks = LIST.with(|l| l.borrow().iter().any(|w| w.changed >= before)) || (unsaved && !rest);
+    if given_up.is_some() {
+        ASKED_AGAIN.set(asks);
+    }
+    asks
+}
+
+/// Whether the browser asked while signing out: only then can somebody have chosen to stay on the page.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
+pub(crate) fn asked_again() -> bool {
+    ASKED_AGAIN.get()
+}
+
+/// The last press only closed a message: it changed nothing that could be lost.
+pub(crate) fn press_closed_a_message() {
+    let (before, by_it) = PRESS.get();
+    if TOUCHED.get() == by_it {
+        TOUCHED.set(before);
+    }
 }
 
 pub(crate) mod sealed {
@@ -170,6 +194,16 @@ kept! {
     WindowField<'_>, self => &mut *self.0;
 }
 
+/// The one line to type in, for a box an app dresses itself ([`crate::ui::text_field`] is the ready one).
+pub fn edit_line<'t>(text: &'t mut (dyn Kept + 't)) -> egui::TextEdit<'t> {
+    egui::TextEdit::singleline(text.buffer())
+}
+
+/// [`edit_line`] with several lines.
+pub fn edit_lines<'t>(text: &'t mut (dyn Kept + 't)) -> egui::TextEdit<'t> {
+    egui::TextEdit::multiline(text.buffer())
+}
+
 /// Signing out was agreed to: only [`SignOutQuestion`] makes one, so no page can sign out without asking.
 #[must_use]
 #[derive(Debug)]
@@ -184,6 +218,7 @@ impl Agreed {
     /// The browser needn't ask again about what was given up. Only just before the page goes to another address.
     pub fn let_through_once(self) {
         GIVEN_UP.set(Some(self));
+        ASKED_AGAIN.set(false);
     }
 }
 
@@ -221,8 +256,11 @@ impl SignOutQuestion {
             Event::PointerButton { pressed, .. } => *pressed,
             _ => false,
         };
-        if ctx.input(|i| i.events.iter().any(touches)) {
-            TOUCHED.set(next());
+        for e in ctx.input(|i| i.events.iter().filter(|e| touches(e)).cloned().collect::<Vec<_>>()) {
+            let before = TOUCHED.replace(next());
+            if matches!(e, Event::PointerButton { .. }) {
+                PRESS.set((before, TOUCHED.get()));
+            }
         }
         if !self.open {
             return None;

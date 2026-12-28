@@ -310,7 +310,8 @@ fn open_list(
     let id = ui.scope_id().with("find");
     let mut child = ui.new_child(UiBuilder::new().max_rect(edit).scope_id(id.with("in")).layout(egui::Layout::left_to_right(egui::Align::Center)));
     // Read what was typed first: text and Enter can come in the same frame.
-    let field_edit = house::field(&mut open.query, text::BODY).id(id).frame(egui::Frame::NONE).desired_width(edit.width()).return_key(None);
+    let mut query = starbase_design::half_written::Search(&mut open.query);
+    let field_edit = house::field(&mut query, text::BODY).id(id).frame(egui::Frame::NONE).desired_width(edit.width()).return_key(None);
     let r = child.add(field_edit);
     house::target(&ctx, "kanban:tag-find", edit);
     // The card window is its window: a press on the list, or on a place where nothing can be typed, gives

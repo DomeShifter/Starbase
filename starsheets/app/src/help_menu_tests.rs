@@ -154,7 +154,8 @@ const ELSEWHERE: &[(&str, &str)] = &[
 fn seen(h: &Sheet) -> String {
     let (app, ..) = h.state();
     let d = app.session.active().expect("a workbook");
-    let asked = [crate::notes::COMMENT_REQUEST, crate::notes::REQUEST].map(|k| h.ctx.data(|m| m.get_temp::<bool>(egui::Id::unique(k))).is_some());
+    let asked = [crate::notes::COMMENT_REQUEST, crate::notes::REQUEST, crate::print::REQUEST]
+        .map(|k| h.ctx.data(|m| m.get_temp::<bool>(egui::Id::unique(k))).is_some());
     let file = h.ctx.data(|m| m.get_temp::<String>(egui::Id::unique("starsheets_files_request")));
     let compact = h.ctx.data(|m| m.get_temp::<bool>(egui::Id::unique(crate::shell::COMPACT_STATE)));
     let windows = (app.dialog.as_ref().map(|d| d.name.clone()), app.message.is_some(), app.editor.is_some(), open(h));

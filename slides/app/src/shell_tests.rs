@@ -462,15 +462,6 @@ fn the_text_toolbar_sets_size_and_colour_and_they_survive_a_pptx() {
     assert!(shapes.contains("255, g: 0") || shapes.to_uppercase().contains("FF0000"), "the red fill reopened");
 }
 
-#[test]
-fn leave_page_guard_only_while_something_is_unsaved() {
-    use crate::shell::should_guard_unload as g;
-    // (a presentation is dirty, not yet on the server)
-    for (d, s, want) in [(false, false, false), (true, false, true), (false, true, true), (true, true, true)] {
-        assert_eq!(g(d, s), want, "dirty={d} server={s}");
-    }
-}
-
 /// A 1x1 PNG.
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
