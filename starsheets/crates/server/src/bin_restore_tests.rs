@@ -365,11 +365,14 @@ async fn a_job_keeps_to_the_bins_that_were_said() {
     let w = shelves("said").await;
     let ids = w.ids(&["cem/Pics/p0.jpg", "ann/ZZSECRETup/Trip/p0.jpg", "cem/Pics/p1.jpg"]);
     w.ok("cem", "POST", "/api/photos/locked/add", json!({"files": [ids[2]]})).await;
-    let g = w.ask("bob", "POST", "/api/files/batch", json!({"op": "bin", "ids": ids, "bins": ["cem"]})).await;
+    let g = w.ask("bob", "POST", "/api/files/batch", json!({"op": "bin", "ids": ids, "bins": ["cem"], "mark": "m1"})).await;
     assert_eq!(g.status, 202, "{}", g.json);
     let v = w.ended("bob", g.json["job"].as_str().unwrap()).await;
     assert_eq!((&v["binned"], v["failed"].as_array().unwrap().len()), (&json!(1), 2), "{v}");
     assert!(v.to_string().contains("moved to another person's folder") && !v.to_string().contains(SECRET), "{v}");
+    // The page that got no answer to its start finds the job by its own mark.
+    let mine = w.ok("bob", "GET", "/api/files/batch", Value::Null).await;
+    assert_eq!((&mine[0]["mark"], mine.as_array().unwrap().len()), (&json!("m1"), 1), "{mine}");
     assert_eq!(w.in_bins_of(&ids[0]), ["cem"]);
     assert!(w.at(&ids[1]).is_some() && w.at(&ids[2]).is_some());
 }
