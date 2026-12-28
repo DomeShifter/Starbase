@@ -312,7 +312,7 @@ def main():
         p.reload(); wait(lambda: state(p).get("home"))
         check(wait(lambda: "unless you close this" in ended(p).get("detail", ""), 20), "a stopped copy says what closing does", copies(p))
         shot("17-stopped"); click(p, "copied-bar:close")
-        check(wait(lambda: cancels == ["POST"] and not bars(p, "ended"), 10), "closing it cancels it", (cancels, copies(p)))
+        check(wait(lambda: not bars(p, "ended") and cancels == ["POST"], 10), "closing it cancels it", (cancels, copies(p)))
         p.unroute_all()
 
         # A long way to a folder: Drive's Move window names the one it is in.
