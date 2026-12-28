@@ -1,10 +1,12 @@
 //! Card 528: the cell being typed in while somebody else changes the sheet. It stays open where it
 //! is as long as that is the same place. When it can't be told that it is, it is parked: typing goes
-//! on, but Enter writes nothing and a box shows what was typed. Native, so that tests reach it.
+//! on, but Enter writes nothing and a message shows what was typed. Native, so that tests reach it.
 //! Card 533: a formula is also parked when what it points to moved, although its own cell did not.
+//! Card 706: the message waits in the bar, which takes no keys, and Enter goes on to the next cell.
 //!
 //! Parked is `sheet_uid` 0, which GridCraft never enters anywhere (`dropped_draft` hands it back).
-//! A cell whose sheet is gone keeps its sheet's number, so the box can say which it was.
+//! A cell whose sheet is gone has another number: then a box says so, and Enter stays where it is,
+//! because the sheet in view is not the one that was typed in.
 use crate::messages::NOT_ENTERED;
 use gridcraft_engine::DocState;
 use gridcraft_engine::core::CellRef;
@@ -31,12 +33,21 @@ pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Cha
 }
 
 fn follow(e: &mut EditState, d: &DocState, shown: &Workbook, change: Option<&Change>, heard: &Heard) {
+    if e.sheet_uid == 0 {
+        // Parked before: its own sheet stays in view after Enter, wherever that sheet is now.
+        let own = shown.sheet(e.sheet).and_then(|sh| d.wb.sheets.iter().position(|s| s.uid.get() == sh.uid.get()));
+        match own.or_else(|| same_sheet(shown, e.sheet, &d.wb)) {
+            Some(i) => (e.sheet, e.sheet_order) = (i, sheet_order(&d.wb)),
+            None => (e.sheet, e.sheet_uid, e.sheet_order) = (d.wb.active_sheet(), GONE, sheet_order(&d.wb)),
+        }
+        return;
+    }
     // `act` may have put it back on its sheet already: then by name.
     let named = || d.wb.sheet(e.sheet_in(&d.wb)?).and_then(|sh| shown.sheets.iter().position(|s| s.name == sh.name));
     let was = e.sheet_in(shown).or_else(named);
     let now = was.and_then(|i| e.sheet_in(&d.wb).or_else(|| same_sheet(shown, i, &d.wb)));
     let (Some(was), Some(i)) = (was.and_then(|i| shown.sheet(i)), now) else {
-        // Its sheet is gone, or it was parked before: typing goes on, on the sheet in view.
+        // Its sheet is gone: typing goes on, on the sheet in view.
         e.sheet = d.wb.active_sheet();
         e.sheet_order = sheet_order(&d.wb);
         return;
@@ -50,9 +61,12 @@ fn follow(e: &mut EditState, d: &DocState, shown: &Workbook, change: Option<&Cha
             (e.sheet, e.sheet_uid, e.sheet_order) = (i, sheet.uid.get(), sheet_order(&d.wb));
         }
     } else {
-        (e.sheet, e.sheet_uid) = (i, 0);
+        (e.sheet, e.sheet_uid, e.sheet_order) = (i, 0, sheet_order(&d.wb));
     }
 }
+
+/// The number of a parked cell whose sheet was deleted after that: no sheet has it.
+const GONE: u64 = u64::MAX;
 
 /// Joined again: the sheet `was`, now `sheet`, as others changed it, without a value of our own
 /// that turned out not to be in the file. Both or neither.
@@ -115,14 +129,17 @@ pub fn same_sheet(shown: &Workbook, i: usize, now: &Workbook) -> Option<usize> {
     now.sheets.iter().position(|sh| sh.name == *name).or_else(|| renamed().then_some(i))
 }
 
-/// What was typed in a cell that GridCraft could not enter anywhere: the box says so in our words.
+/// What was typed in a cell that GridCraft could not enter anywhere: said in our words, not its own.
+/// In the bar when the cell may have moved: typing goes on below it. In a box when the sheet was
+/// deleted: another one is in view, where nothing may be typed unseen.
 pub fn say(app: &mut SheetApp) {
-    if let Some(e) = app.dropped_draft.take() {
-        match words(&e) {
-            Some(text) => app.message = Some((NOT_ENTERED.into(), text)),
-            // Nothing typed: GridCraft's own words about it go, another box that waits stays.
-            None => drop(app.message.take_if(|(title, _)| title == "GridCraft")),
-        }
+    let Some(e) = app.dropped_draft.take() else { return };
+    // GridCraft's own words about it go; another box that waits stays.
+    drop(app.message.take_if(|(title, _)| title == "GridCraft"));
+    match words(&e) {
+        Some(text) if e.sheet_uid == 0 => crate::arrived::say(app, NOT_ENTERED, text, Some(e.cell.a1())),
+        Some(text) => app.message = Some((NOT_ENTERED.into(), text)),
+        None => {}
     }
 }
 

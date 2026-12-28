@@ -13,6 +13,7 @@ use gridcraft_engine::model::{Cell, Workbook};
 use gridcraft_ui_egui::SheetApp;
 
 use crate::house;
+use crate::messages::NOT_ENTERED;
 
 struct Arrived {
     title: String,
@@ -93,7 +94,12 @@ pub fn refused(app: &SheetApp, why: &str, text: String, place: Option<String>) {
 }
 
 /// Titles of messages about something typed that is not in the file.
-const LOST: [&str; 2] = [NOT_SAVED, starsheets_sync::queue::CHECK_LAST];
+const LOST: [&str; 3] = [NOT_SAVED, NOT_ENTERED, starsheets_sync::queue::CHECK_LAST];
+
+/// What was typed, in a message about one text that was not entered: below its first empty line.
+fn typed<'a>(title: &str, text: &'a str) -> Option<&'a str> {
+    text.split_once("\n\n").map(|(_, typed)| typed).filter(|_| title == NOT_ENTERED)
+}
 
 fn count_refusal(title: &str) {
     if LOST.contains(&title) {
@@ -208,8 +214,9 @@ impl Bar {
         };
         let top = cells.and_then(low).unwrap_or(false);
         let inside = cells.or(inside).unwrap_or(ctx.content_rect());
-        let out = starbase_design::ui::message_bar::notice_bar(ctx, crate::theme::look(), [&title, &text, &foot], inside, top);
-        for (name, rect) in [("arrived", out.bar), ("arrived:close", out.close)] {
+        let typed = typed(&title, &text);
+        let out = starbase_design::ui::message_bar::notice_bar(ctx, crate::theme::look(), [&title, &text, &foot], typed.map(|_| "Copy text"), inside, top);
+        for (name, rect) in [("arrived", out.bar), ("arrived:close", out.close), ("arrived:copy", out.action)] {
             if let Some(rect) = rect {
                 house::target(ctx, name, rect);
             }
@@ -228,6 +235,9 @@ impl Bar {
                 }
             }
             _ => (self.focus, self.name_box) = (now, app.name_box.clone()),
+        }
+        if let Some(typed) = typed.filter(|_| out.action_clicked) {
+            ctx.copy_text(typed.to_string());
         }
         if out.closed {
             WAITING.with_borrow_mut(|all| all.remove(0));

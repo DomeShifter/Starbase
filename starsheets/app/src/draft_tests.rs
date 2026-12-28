@@ -149,7 +149,7 @@ fn being_typed(app: &SheetApp) -> Option<(usize, String, String)> {
 
 fn joins(tab: &Tab, app: &mut SheetApp) {
     if let Some(text) = restore(tab, &account("a1"), "f1", app) {
-        crate::arrived::say(app, BOX, text, None);
+        app.message = Some((BOX.into(), text));
     }
 }
 
@@ -233,11 +233,10 @@ fn a_draft_opens_in_no_cell_but_its_own() {
     assert_eq!((being_typed(&app), kept(&tab).as_deref()), (None, Some("far")), "no such sheet");
 }
 
-/// A box can hold what was typed and could not be entered: a draft doesn't take its place. What the kept
-/// draft itself says goes to the bar.
+/// The box holds what was typed and could not be entered: neither a draft nor GridCraft's own words
+/// take its place.
 #[test]
 fn a_box_with_words_is_not_replaced() {
-    crate::arrived::empty();
     let (tab, mut app) = locked_meanwhile();
     let mut lost = cell("=A1+");
     lost["lost"] = "This was not entered: =A1+".into();
@@ -252,11 +251,10 @@ fn a_box_with_words_is_not_replaced() {
         assert_eq!(app.message.as_ref().map(|m| m.1.as_str()), Some("typed before"));
         assert_eq!(kept(&tab), was);
     }
-    assert_eq!(bar(), "");
     app.message = None;
     joins(&tab, &mut app);
-    assert_eq!((app.message.as_ref(), bar().as_str()), (None, "This was not entered: =A1+"));
-    assert_eq!(kept(&tab), None, "the bar has it");
+    assert_eq!(app.message.as_ref().map(|m| m.1.as_str()), Some("This was not entered: =A1+"));
+    assert_eq!(kept(&tab), None, "the box has it");
 }
 
 /// Fixed-seed random numbers (xorshift).

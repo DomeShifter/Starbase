@@ -254,7 +254,9 @@ impl Room {
         self.ada.event(egui::Event::Text(last.into()));
         self.ada.key_press(egui::Key::Enter);
         self.ada.run_steps(3);
-        assert!(self.ada.state().editor.is_none(), "Enter ended the typing");
+        let app = self.ada.state();
+        let open = app.editor.as_ref().map(|e| (e.sheet, e.sheet_uid, e.cell.a1(), e.text.clone()));
+        assert_eq!(open, None, "Enter ended the typing, on {:?}", self.at());
         self.sends();
     }
 
@@ -610,13 +612,15 @@ fn typing_goes_on_after_a_cell_that_may_have_moved() {
                 let mut want = cells(&wb(&room.server));
                 let modifiers = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
                 let press = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
-                room.ada.event(press(true));
+                // `event` would draw a frame for each of them.
+                room.ada.input_mut().events.extend([egui::Event::ModifiersChanged(modifiers), press(true)]);
                 if !one_frame {
                     room.ada.run_steps(1);
                 }
-                room.ada.event(egui::Event::Text("n".into()));
+                room.ada.input_mut().events.push(egui::Event::Text("n".into()));
                 room.ada.run_steps(1);
-                room.ada.event(press(false));
+                room.ada.input_mut().events.extend([press(false), egui::Event::ModifiersChanged(Modifiers::NONE)]);
+                room.ada.run_steps(1);
                 room.keys("ext");
                 room.ada.key_press(Key::Enter);
                 room.ada.run_steps(3);

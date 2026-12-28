@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Card 528 slice A: two people in one spreadsheet. Ada types in a cell (real keyboard); before she presses Enter, Ben changes
-the sheet. Enter then enters her text in her own cell or, when that cell's place changed, writes nothing and shows a box with
-her whole text, which can be copied. One line per case; both screens hold the same at the end.
+the sheet. Enter then enters her text in her own cell or, when that cell's place changed, writes nothing and says so with her
+whole text, which can be copied. One line per case; both screens hold the same at the end.
+Card 706: it says so in the bar, which takes no keys. `NEXT`: nothing really moved (Ben filled a cell beside hers while she was
+cut off), and the value she types right after Enter is in the cell below.
 `reconnect` cuts Ada's connection while Ben works; `whole file again` keeps his change from her and then asks the server for
 the file, as the app does when its copy differs.
 Card 533: the same for a formula whose cells moved while her own cell did not, and for a day picked in a cell's calendar
 (`CAL`: the day is clicked where it stood, so a calendar that closed leaves nothing to write).
-When her whole sheet is deleted the page itself looks different: that case takes the corner anew (`GONE`). A box that came too
+When her whole sheet is deleted a box says it, and the page itself looks different: that case takes the corner anew (`GONE`). A box that came too
 early would be closed by her own Enter and then miss, so it still fails.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card528-open-cell-two-people-input.py
 Exit 1 on any FAIL, 3 when the test itself is broken (a control that fails, no live connection)."""
@@ -50,7 +52,7 @@ def cells(p):
 ROWS = [["Name", "Price", "Qty", "Note"]] + [[f"r{i}", f"Price r{i}", str(99 + i), f"Note r{i}"] for i in range(1, 10)]
 SORT = {"range": "A1:D10", "header": True, "keys": [{"column": "A", "order": "desc"}]}
 # name, before anybody types, what Ada types, what Ben does, who Ben is, whether Enter enters it (GONE: her sheet is deleted)
-GONE = None
+GONE, NEXT = None, 0
 KEYS_PASTE = [("KEYS", ["D8", "Control+c", "D15", "Control+v"])]
 TWO = [("home.insertSheet", {"name": "Two"}), ("sheet.activate", {"sheet": 0})]
 DATES = [("data.validation", {"range": "B5", "type": "date", "operator": "between", "formula1": "1", "formula2": "2958465"})]
@@ -77,6 +79,9 @@ CASES = [
     ("keys: undo of a row inserted above", [], "hers", [("BEFORE", ("home.insertRows", {"rows": "2:2"})), ("KEYS", ["Control+z"])], "bob", False),
     ("reconnect after a row inserted above", [], "hers", [("DOWN", None), ("home.insertRows", {"rows": "2:2"}), ("UP", None)], "bob", False),
     ("reconnect, nothing moved", [], "hers", [("DOWN", None), ("cell.set", {"cell": "D15", "input": "ben"}), ("UP", None)], "bob", True),
+    ("reconnect after Ben filled a cell in her row", [], "hers", [("DOWN", None), ("cell.set", {"cell": "F5", "input": "ben"}), ("UP", None)], "bob", NEXT),
+    ("reconnect after Ben filled a cell in her column", [], "hers", [("DOWN", None), ("cell.set", {"cell": "B14", "input": "ben"}), ("UP", None)], "bob", NEXT),
+    ("whole file again after Ben filled a cell in her row", [], "hers", [("DEAF", None), ("cell.set", {"cell": "F5", "input": "ben"}), ("AGAIN", None)], "bob", NEXT),
     ("whole file again after a row inserted above", [], "hers", [("DEAF", None), ("home.insertRows", {"rows": "2:2"}), ("AGAIN", None)], "bob", False),
     ("whole file again, nothing moved", [], "hers", [("DEAF", None), ("cell.set", {"cell": "D15", "input": "ben"}), ("AGAIN", None)], "bob", True),
 ]
@@ -108,14 +113,20 @@ def main():
 
         def corner(p): p.bring_to_front(); return p.screenshot(clip={"x": 1040, "y": 694, "width": 8, "height": 6})
 
-        def copied(p):
-            """The words in the box, selected with the mouse and copied, as another page gets them with Ctrl+V."""
+        def copied(p, button):
+            """The words in the box, selected with the mouse and copied, or what the bar's Copy text button (`button`) copies, as
+            another page gets them with Ctrl+V."""
             q = p.context.new_page(); q.set_content("<textarea id=t>nothing copied</textarea>"); q.bring_to_front()
             q.click("#t"); q.keyboard.press("Control+a"); q.keyboard.press("Control+c"); p.bring_to_front(); time.sleep(0.4)
-            p.mouse.move(394, 373); time.sleep(0.2); p.mouse.down(); p.mouse.move(500, 400, steps=6); p.mouse.move(700, 424, steps=6); p.mouse.up(); time.sleep(0.4)
-            p.keyboard.press("Control+c"); time.sleep(0.8)
+            if button: p.mouse.click(*button)
+            else: marks(p)
+            time.sleep(0.8)
             q.bring_to_front(); q.click("#t"); q.keyboard.press("Control+a"); q.keyboard.press("Control+v"); time.sleep(0.4)
             got = q.input_value("#t"); q.close(); p.bring_to_front(); time.sleep(0.3); return got
+
+        def marks(p):
+            p.mouse.move(394, 373); time.sleep(0.2); p.mouse.down(); p.mouse.move(500, 400, steps=6); p.mouse.move(700, 424, steps=6); p.mouse.up(); time.sleep(0.4)
+            p.keyboard.press("Control+c")
 
         only = [a[5:] for a in sys.argv[1:] if a.startswith("only=")]
         for n, (name, setup, typed, ops, who, enters) in enumerate(CASES):
@@ -170,7 +181,7 @@ def main():
             if not wait(lambda: (pa.wait_for_timeout(100), pa.applied > heard)[1], 20): invalid(f"{name}: Ada's tab never heard of it")
             time.sleep(1.5); before = cells(pb)
             pa.bring_to_front(); time.sleep(0.6); clear = corner(pa) if enters is GONE else clear
-            early = corner(pa) != clear
+            early = corner(pa) != clear or bool(state(pa).get("arrived"))
             pa.screenshot(path=os.path.join(s.shots, shot + "-0heard.png"))
             if typed == "CAL":
                 still = bool(state(pa).get("datePicker")); pa.mouse.click(*day); time.sleep(2); pa.keyboard.press("Escape"); time.sleep(0.8)
@@ -187,21 +198,27 @@ def main():
             pa.keyboard.type("12"); time.sleep(0.5)
             whole += "12"
             pa.screenshot(path=os.path.join(s.shots, shot + "-1typing-on.png"))
-            pa.keyboard.press("Enter"); time.sleep(2)
+            pa.keyboard.press("Enter")
+            if enters is NEXT: pa.keyboard.type("next"); pa.keyboard.press("Enter")
+            time.sleep(2)
             pa.screenshot(path=os.path.join(s.shots, shot + "-2entered.png")); box = not early and corner(pa) != clear
             after = cells(pb)
-            clip = None
-            if box: clip = copied(pa); pa.keyboard.press("Escape"); time.sleep(0.8)
+            clip = None; bar = state(pa).get("arrived") or {}
+            if box: clip = copied(pa, None); pa.keyboard.press("Escape"); time.sleep(0.8)
+            elif bar:
+                button = (state(pa).get("targets") or {}).get("arrived:copy")
+                clip = bar["text"] + "\n" + (copied(pa, button) if button else "no Copy text button")
             same = wait(lambda: cells(pa) == cells(pb), 15)
             moved = {k: (before.get(k), after.get(k)) for k in sorted({*before, *after}) if before.get(k) != after.get(k)}
-            want = {hers: ("Price r4", whole)} if enters else {}
+            want = {hers: ("Price r4", whole)} if enters else {"B6": ("Price r5", "next")} if enters is NEXT else {}
             text = clip is not None and "so this was not entered" in clip and clip.rstrip().endswith("\n" + whole)
-            ok = moved == want and same and (text if not enters else clip is None) and not early
+            if enters in (False, NEXT): text = clip == f"{bar.get('text')}\n{whole}" and bar["title"] == "Not entered" and bar["text"].endswith("not entered:\n\n" + whole) and f"{hers} " in bar["foot"] and bar["count"] == 1
+            ok = moved == want and same and (text if not enters else clip is None) and not early and box == (enters is GONE)
             wrong = {k: v for k, v in moved.items() if k not in want}; lost = not text and hers not in moved
             if wrong: WRONG.append(name)
             if lost: LOST.append(name)
             if not ok: FAILS.append(name)
-            print(f"{'PASS' if ok else 'FAIL'} {B} | {name} | Enter changed {moved} | box at once {early}, after Enter {box} | copied from it: {clip!r} | same screens {bool(same)}", flush=True)
+            print(f"{'PASS' if ok else 'FAIL'} {B} | {name} | Enter changed {moved} | box at once {early}, after Enter {box} | in the bar {bool(bar)} | its words and what was copied: {clip!r} | same screens {bool(same)}", flush=True)
             if name.startswith("control") and not ok: invalid(f"the control went wrong: {moved}")
             for p in (pa, pb): p.close()
     print(f"DONE {B}: failed {FAILS}; values in a wrong place {len(WRONG)} {WRONG}; values lost {len(LOST)} {LOST}", flush=True)

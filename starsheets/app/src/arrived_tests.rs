@@ -1000,13 +1000,14 @@ fn boxes(source: &str) -> Vec<String> {
 
 /// live.rs and files.rs run only in a browser, so their source is read. Can't find this file (card 640), Moved to the bin
 /// and No access stop the work, and "Saved as a copy" must be read before this page can load again: they
-/// stay boxes until the next slice of card 516. The "Not entered" here is No access with changes that were still waiting
-/// (card 580); what was typed in a cell that lost its place waits in the bar (card 706).
+/// stay boxes until the next slice of card 516. "Not entered" is No access with changes that were still waiting (card
+/// 580), and what was typed before the page was loaded again; what was typed in a cell that lost its place while the
+/// page was open waits in the bar (card 706).
 #[test]
 fn what_arrives_by_itself_is_never_a_box() {
     let control = "app.message = Some((title.into(), text)); app.message = Some((\"A\".into(), t)); app.message = other;";
     assert_eq!(boxes(control), ["title", "A", "?"], "control: all are found");
-    let live = ["Can't find this file", "Moved to the bin", "No access", "crate::messages::NOT_ENTERED"];
+    let live = ["Can't find this file", "Moved to the bin", "No access", "crate::messages::NOT_ENTERED", "crate::messages::NOT_ENTERED"];
     assert_eq!(boxes(include_str!("live.rs")), live);
     assert_eq!(boxes(include_str!("files.rs")), ["Version history", "Move to bin", "Saved as a copy"]);
 }
