@@ -124,6 +124,7 @@ class Doc:
         self.save_delay = 0                 # seconds before a save goes on
         self.hold, self.held, self.puts = False, [], []
         self.restore, self.restores = None, []  # "done" / "fails" / "cut": a Restore's answer waits in `restores`
+        self.refusals = []                  # the words in each save that was answered 403
         self.cut_answer = False             # the next save is stored, but its answer is cut off
         self.times = {"save": [], "copy": []}  # when each save, and each refused try to make a copy, reached the network
         self.codes = []                     # what the server really answered to saves
@@ -204,6 +205,7 @@ class Doc:
             self.restores.append((route, None if self.restore == "fails" else route.fetch()))
             return None
         if self.refuse and saves:
+            self.refusals.append(words(r.post_data_buffer))
             return route.fulfill(status=403, body='{"error":"not allowed just now"}', headers=J)
         # restoremoved: the copy gets through at once, before the page reads the file (and its folder) again.
         if self.save_error and (saves or (copies and self.case != "restoremoved")):
@@ -860,25 +862,22 @@ def leaving(d):
                 assert s.pg.is_closed()
         return asked[n:] == ["beforeunload"]
 
-    def answered(code, word):
-        """The save of `word` has that answer, and the page has heard it."""
-        d.codes = []
-        d.typed(word)
-        s.need(s.wait_for(lambda: code in d.codes, 20, 0.1), f"a save was answered {code}", d.codes)
-        s.pg.wait_for_timeout(500)
-
     with s.setup():
         s.pg.on("dialog", answer)
         d.typed_and_saved("BEFORE")
         d.save_error = True
-        answered(500, "ONE")
+        d.typed("ONE")
+        s.need(s.wait_for(lambda: 500 in d.codes, 20, 0.1), "a save failed", d.codes)
+        s.pg.wait_for_timeout(500)
     d.res["asks with a failed save"] = close() and not s.pg.is_closed()
     d.save_error, d.refuse = False, True
     with s.setup():
-        answered(403, "TWO")
-        n = len(d.puts)
+        d.typed("TWO")
+        # The failed save of before may be tried, and refused, once more first.
+        s.need(s.wait_for(lambda: any("TWO" in w for w in d.refusals), 20, 0.1), "her newest words were refused", d.refusals)
         s.pg.wait_for_timeout(5000)
-        s.need(len(d.puts) == n, "a refused save is not sent again by itself")
+        print(f"  refused: {d.refusals}", flush=True)
+        s.need(sum("TWO" in w for w in d.refusals) == 1, "a refused save is not sent again by itself", d.refusals)
     d.res["asks with a refused save"] = close() and not s.pg.is_closed()
     s.shot("leaving")
     d.refuse = False
