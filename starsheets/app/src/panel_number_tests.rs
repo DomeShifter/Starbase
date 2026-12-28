@@ -11,6 +11,8 @@ fn a_pivot_filter_reads_a_typed_number_like_a_cell() {
     // The items are written with the Locale's marks too.
     assert!(passes(10, "2,5", "2,5"));
     assert!(passes(6, "1.234,5", "1000") && !passes(6, "1,2", "2"));
+    // Typed in a cell "1.234" isn't a thousand; as an item it is one.
+    assert!(passes(6, "1.234", "1000"));
     // Dates among the items are never read as numbers.
     assert!(!passes(6, "3.4.2026", "1"));
 }

@@ -104,7 +104,7 @@ with session(browser=b, verify_theme=False) as s:
     snap(s, p, "us-2-coloured")
     x, y = wait_target(p, "cf:bin:0", 10)[:2]
     p.mouse.click(x - 150, y); time.sleep(1.5)
-    check("cf:value1" in targets(p), "US: the saved rule opens again as a date rule")
+    check("cf:value1" in targets(p), "US: the saved rule opens again (the picture shows how)")
     snap(s, p, "us-3-reopened")
     click_target(p, "Done"); time.sleep(1.5)
     again = json.dumps(hook(p, "home.manageRules", {}))
