@@ -6,7 +6,17 @@ The Print page is the engine's canvas and has no named targets, so its few fixed
 import os, re, sys, time
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
+import playwright.sync_api as P  # noqa: E402
 from starbase_ui import Session  # noqa: E402
+
+# Playwright's Firefox has the PDF viewer off, unlike Firefox itself. Print then opens a tab (that way is
+# card648-print-input.py's); with the viewer on, a PDF that is saved opens in a tab as well and no download is told.
+VIEWER = [True]
+launch = P.BrowserType.launch
+def as_people_have_it(self, **k):  # noqa: E302
+    if self.name == "firefox" and VIEWER[0]: k["firefox_user_prefs"] = {"pdfjs.disabled": False}
+    return launch(self, **k)
+P.BrowserType.launch = as_people_have_it  # noqa: E305
 
 BACK, PRINT, SAVE_PDF = (60, 36), (200, 150), (200, 236)
 
@@ -58,6 +68,7 @@ def main():
         for k in ("alt+f", "alt+F2"):
             s.key(k, settle=1.2); now = s.snapshot("shell.filePage"); res[f"{k} opens no File page"] = now is None
             print(f"  {k}: {now!r}", flush=True); s.key("Escape", settle=0.6)
+    VIEWER[0] = False
     # Card 648: "Save these pages as PDF" has the text from before the open suggestions.
     with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
         s.sign_in(); s.open("docs"); time.sleep(3)

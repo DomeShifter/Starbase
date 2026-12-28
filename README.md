@@ -343,8 +343,12 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   something meanwhile, or if your connection dropped: it may still point at the old cells.
 - **Docs, suggestions:** a PDF or print has the text as it was before the open suggestions; every other format, and
   the small picture in Drive, has it as if they were accepted. Some things done while suggesting are not marked as
-  suggestions and are in the PDF as well: page setup, merged cells, a contents list, and a table row, column, table or
-  footnote that was put in and left empty. The other way round, a table, row or footnote that was empty before and
-  only holds suggested words is left out. A new paragraph before a table can leave an empty line.
+  suggestions and are in the PDF as well. In the layout: page setup, a section break, merged cells, a new column,
+  and a row, table or footnote put in and left empty. In the text: a contents list, a checklist box or its tick, a
+  link on words that were there, the paragraph break where a table was put into a paragraph, and the style old text
+  takes when several paragraphs are pasted into it. A total (`=SUM`) updated after a suggestion keeps that sum, and
+  a contents list changed by hand or made for a part of the document stays as it stands. The other way round, a
+  table, row or footnote that was empty before, without an automatic number either, and only holds suggested words is
+  left out. A new paragraph before a table can leave an empty line.
 - **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
   "(conflicted copy)" beside it, also when the other person only added a comment.
