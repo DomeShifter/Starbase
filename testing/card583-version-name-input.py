@@ -38,13 +38,14 @@ with U.Session(br, base=base, outdir="shots") as s:
     fid = re.search(r"[?&#/](?:id=|file=)?([0-9a-zA-Z_-]{8,})(?:$|[&#?])", s.pg.url)
     s.need(fid, "the file's number is in the address", s.pg.url)
     versions = lambda: s.ctx.request.get(f"{base}/api/files/{fid.group(1)}/versions")  # noqa: E731
-    s.need(versions().status == 200, "the server lists its versions", versions().status)
+    s.need(s.wait_for(lambda: versions().status == 200 and versions().json(), 40), "the server has an older version", versions().text())
     s.click_text("save-icon")
-    menus = lambda: sorted(t for t in targets() if re.match(r"history:menu-", t))  # noqa: E731
-    s.need(s.wait_for(menus, 20), "Version history is open")
+    # An older version, the lowest row: the server's list doesn't have the current one.
+    menus = lambda: sorted((at[1], t) for t, at in targets().items() if t.startswith("history:menu-"))  # noqa: E731
+    s.need(s.wait_for(lambda: len(menus()) > 1, 20), "Version history is open, with an older version")
 
     def name_it(words):
-        s.click_text(menus()[-1])
+        s.click_text(menus()[-1][1])
         s.need(s.wait_for(lambda: "history:menu:name" in targets(), 10), "the version's menu")
         s.click_text("history:menu:name")
         s.need(s.wait_for(lambda: "history:name-field" in targets(), 10), "the box for the name")
@@ -58,7 +59,7 @@ with U.Session(br, base=base, outdir="shots") as s:
     s.pg.keyboard.press("Escape"); s.pg.wait_for_timeout(1500)
     check("Escape: the box is gone", "history:name-field" not in targets())
     check("Escape: Version history stays, on the same page", "history:close" in targets() and history().get("page") == page, history())
-    check("Escape: no name is sent", "Half a na" not in versions().text())
+    check("Escape: no name is sent", "Half a na" not in versions().text(), versions().text())
     name_it("Before the trip")
     s.pg.keyboard.press("Enter"); s.pg.wait_for_timeout(1000)
     check("Enter: the server has the name", s.wait_for(lambda: "Before the trip" in versions().text(), 15), versions().text())
