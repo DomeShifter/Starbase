@@ -23,8 +23,6 @@ mod cursor;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
-mod cursor_tests;
-#[cfg(test)]
 mod delete_book_tests;
 #[cfg(test)]
 mod leave_tests;
