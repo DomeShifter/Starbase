@@ -619,7 +619,7 @@ fn renew_sso() {
     if let Some(s) = session_storage() {
         let _ = s.set_item(RENEWING, &now_ms().to_string());
     }
-    crate::files::clear_unsaved_flag();
+    crate::unload_guard::set_saving(false);
     let _ = w.location().set_href(&format!("api/oidc/login?silent=1&next={}", crate::files::enc(&here)));
 }
 
@@ -634,7 +634,7 @@ const AFTER_FRESH: &str = starbase_design::drive::ACCOUNT_PARAM;
 fn go_fresh_login() {
     let Some(w) = web_sys::window() else { return };
     let here = starbase_design::drive::account_link(&here(), "profile");
-    crate::files::clear_unsaved_flag();
+    crate::unload_guard::set_saving(false);
     let _ = w.location().set_href(&format!("api/oidc/login?fresh=1&next={}", crate::files::enc(&here)));
 }
 
@@ -692,7 +692,7 @@ fn go_sso_login() {
     let Some(w) = web_sys::window() else { return };
     let here = crate::continueto::from_address()
         .unwrap_or_else(|| format!("{}{}", w.location().pathname().unwrap_or_default(), w.location().search().unwrap_or_default()));
-    crate::files::clear_unsaved_flag();
+    crate::unload_guard::set_saving(false);
     let _ = w.location().set_href(&format!("api/oidc/login?next={}", crate::files::enc(&here)));
 }
 
@@ -981,7 +981,7 @@ fn signup_reply(v: Json) -> Reply {
 }
 
 fn reload() {
-    crate::files::clear_unsaved_flag();
+    crate::unload_guard::set_saving(false);
     if let Some(w) = web_sys::window() {
         let _ = w.location().reload();
     }
@@ -1196,7 +1196,7 @@ impl Account {
                 Reply::SignedIn => match crate::continueto::from_address() {
                     Some(next) => {
                         if let Some(w) = web_sys::window() {
-                            crate::files::clear_unsaved_flag();
+                            crate::unload_guard::set_saving(false);
                             let _ = w.location().replace(&next);
                         }
                     }
@@ -1224,7 +1224,7 @@ impl Account {
                 }
                 Reply::Go(url) => {
                     if let Some(w) = web_sys::window() {
-                        crate::files::clear_unsaved_flag();
+                        crate::unload_guard::set_saving(false);
                         let _ = w.location().set_href(&url);
                     }
                 }
@@ -1591,8 +1591,7 @@ impl Account {
             SIGN_IN.with(|s| *s.borrow_mut() = false);
         }
         let since = *self.renew_waiting.get_or_insert(now);
-        let unsaved =
-            web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"__ssUnsaved".into()).ok()).is_some_and(|v| v.is_truthy()) || holds_unsaved();
+        let unsaved = holds_unsaved();
         let typing = TYPING.with(|t| *t.borrow());
         // Any text field with focus (share, rename, new folder ...) or any dialog open: the
         // renewal leaves the page, so what was typed there would be lost.
@@ -1699,7 +1698,7 @@ impl Account {
         }
         let unsaved = crate::unload_guard::unsaved() || HOLDS.with(std::cell::Cell::get);
         if let Some(agreed) = self.sign_out.ui(ctx, theme::look(), crate::unload_guard::engine(), unsaved, house::target) {
-            starbase_design::browser_file::sign_out_from(ctx, agreed, "", crate::files::clear_unsaved_flag);
+            starbase_design::browser_file::sign_out_from(ctx, agreed, "", || crate::unload_guard::set_saving(false));
         }
         self.app_part_ended(ctx);
         self.sign_in_dom(ctx);

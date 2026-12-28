@@ -1109,7 +1109,10 @@ impl PhotoMode {
                     ui.label(
                         RichText::new(if self.alb.ask == Ask::New { "Album name" } else { "New name" }).size(house::BODY).color(theme::text_dim()),
                     );
-                    let r = ui.add_sized([220.0, house::FIELD_HEIGHT], house::field(&mut self.alb.text, house::BODY));
+                    let r = ui.add_sized(
+                        [220.0, house::FIELD_HEIGHT],
+                        house::field(&mut starbase_design::half_written::WindowField(&mut self.alb.text), house::BODY),
+                    );
                     if !r.lost_focus() && ui.memory(|m| m.focused().is_none()) {
                         r.request_focus(); // typing works straight away, without a second click
                     }

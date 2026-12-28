@@ -306,7 +306,7 @@ impl Bottom {
         if let Some((i, draft)) = &mut self.renaming
             && *i == tab.index
         {
-            let r = ui.add(egui::TextEdit::singleline(draft).desired_width(110.0));
+            let r = ui.add(starbase_design::half_written::edit_line(&mut starbase_design::half_written::WindowField(draft)).desired_width(110.0));
             self.tab_rects.push((tab.index, r.rect));
             let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
             // Enter keeps the name, Esc cancels, a click elsewhere keeps it (as in Sheets). Focus is
