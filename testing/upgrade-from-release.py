@@ -22,6 +22,10 @@ What it does, per scenario:
  2. Records what each account sees (listings, content hashes, every version and its hash, who has
     access, notes, cards, albums, link answers), then stops OLD: `clean` = the guide's `docker stop -t
     30`; `kill` = `docker kill` (power cut).
+ Right after the first recording it checks the recording itself: every address answered 200 (except
+    the refusals that are meant, listed in the script with reasons) and nothing is empty that the
+    seeding made (files, versions, Bin, drives, notes, notes' Bin, albums, 12 photos (11 listed with thumbnails, 1 Locked),
+    users, settings); otherwise "unchanged" would prove nothing. A FAIL names the address.
  3. Starts NEW on the same folder and records again. Every difference is matched against EXPECTED
     (each with the reason); anything else is a FAULT. Also: the old browser sessions still work, every
     account signs in again (two-step too, and a backup code), every file opens and saves once, reads
@@ -187,6 +191,9 @@ def q(s):
     return urllib.parse.quote(s, safe="")
 
 
+SEEN = None  # while record() runs: every (method, address, status) it asked, for audit()
+
+
 class Api:
     def __init__(self, base):
         self.base = base
@@ -205,6 +212,8 @@ class Api:
                 code, b, hd = r.status, r.read(), {k.lower(): v for k, v in r.headers.items()}
         except urllib.error.HTTPError as e:
             code, b, hd = e.code, e.read(), {k.lower(): v for k, v in e.headers.items()}
+        if SEEN is not None:
+            SEEN.append((m, re.sub(r"(?<=/)(?=[^/]*\d)[^/]{6,}", "{id}", path.split("?")[0]), code))
         try:
             v = b if m == "GET" and re.fullmatch(r"api/files/[^/]+(/raw|/versions/[^/]+)?", path.split("?")[0]) else json.loads(b)
         except Exception:
@@ -424,6 +433,8 @@ def drop(d, *keys):
 
 def record(person, facts, links=None):
     """Everything this person sees, as plain data."""
+    global SEEN
+    SEEN = []
     api = person.login()
     S = {}
     c, fl, _ = api.call("GET", "api/files")
@@ -448,7 +459,7 @@ def record(person, facts, links=None):
     S["drives"] = dl
     for d in (dl.get("drives") if isinstance(dl, dict) else []) or []:
         S[f"drive[{d['name']}]"] = api.call("GET", f"api/drives/{d['id']}")[:2]
-    c, nl, _ = api.call("GET", "api/notes")
+    c, nl, _ = api.call("GET", "api/notess" if os.environ.get("STARBASE_UPGRADE_SEE_BAD") else "api/notes")
     S["notes.list"] = nl
     for r in (nl.get("rows") if isinstance(nl, dict) else []) or []:
         c, body, _ = api.call("GET", f"api/notes/{r['id']}")
@@ -462,7 +473,7 @@ def record(person, facts, links=None):
         S["photos.status"] = c
         for p in (ph.get("photos") if isinstance(ph, dict) else []) or []:
             S[f"photo[{p['name']}]"] = p
-            S[f"photo[{p['name']}].thumb"] = sha(api.call("GET", f"api/photos/thumb/{p['id']}/{p['v']}")[1])
+            S[f"photo[{p['name']}].thumb"] = sha(api.call("GET", f"api/photos/thumb/{p['id']}/256")[1])
         S["photos.enabled"] = ph.get("enabled") if isinstance(ph, dict) else None
         api.call("POST", "api/photos/locked/unlock", {"password": person.password})
         S["locked"] = api.call("GET", "api/photos/locked")[:2]
@@ -483,7 +494,60 @@ def record(person, facts, links=None):
         S["users"] = us
     c, st, _ = api.call("GET", "api/me/settings")
     S["settings"] = drop(st, "now")
+    RECORDED[person.username] = SEEN
+    SEEN = None
     return S
+
+
+RECORDED = {}  # username -> (method, address, status) of the latest record()
+# Answers that are meant to be refused (address pattern, status, why). Anything else not 200 is a FAIL.
+REFUSED_BY_DESIGN = [  # (method address, status, how often, why)
+    ("POST api/public/{id}", 401, 1, "wrong password for the password-protected link"),
+    ("GET api/public/{id}/meta", 401, 1, "the password-protected link asked before unlocking"),
+    ("GET api/public/{id}/content", 401, 1, "the password-protected link's viewer asked before unlocking"),
+    ("GET api/public/{id}/content", 404, 1, "the viewer address of the .csv link: only office files have a viewer"),
+]
+
+
+def audit(people, S):
+    """After the FIRST recording: the recording itself must be sound, or 'unchanged' proves nothing.
+    Every address answered 200 (except the refusals above) and nothing important is empty."""
+    refused, bad = {}, []
+    for u, seen in RECORDED.items():
+        for m, path, code in seen:
+            if code in (200, 201):
+                continue
+            if any(f"{m} {path}" == a and code == c for a, c, _, _ in REFUSED_BY_DESIGN):
+                refused[(f"{m} {path}", code)] = refused.get((f"{m} {path}", code), 0) + 1
+            else:
+                bad.append(f"{u}: {m} {path} -> {code}")
+    for a, c, n, why in REFUSED_BY_DESIGN:
+        got = refused.get((a, c), 0)
+        info(f"refused as meant: {a} -> {c} {got}x ({why})")
+        if got != n:
+            bad.append(f"{a} -> {c} expected {n}x, seen {got}x")
+    check(not bad, "every recorded address answered 200 or a refusal that is meant" + ("" if not bad else ": " + "; ".join(sorted(set(bad))[:8])))
+    own = S["uptest-owner"]
+    keys = list(own)
+    files = [k for k in keys if re.fullmatch(r"file\[.*\]\.row", k)]
+    need = {
+        "owner files": len(files) >= 8,
+        "owner: a file with 2 or more versions": any(len([k for k in keys if k.startswith(f[:-4] + ".versions[")]) >= 2 for f in files),
+        "owner bin": bool(flat(own["bin"][1])),
+        "drives": bool((own["drives"] or {}).get("drives")),
+        "notes": bool((own["notes.list"] or {}).get("rows")),
+        "notes bin": bool(flat(own["notes.bin"][1])),
+        "albums": bool(flat(own["albums"][1])),
+        "11 photos with a thumbnail": len([k for k in keys if re.fullmatch(r"photo\[.*\]\.thumb", k)]) == 11,
+        "the 1 Locked picture (12 in all)": any("[0]" in k for k in flat(own["locked"][1])),
+        "users": bool(own.get("users")),
+        "settings": bool(own["settings"]),
+    }
+    for who, st in S.items():
+        need[f"{who}: something to see"] = bool(st["listing.files"] if "listing.files" in st else [k for k in st if k.startswith("file[")]) or bool(st.get("listing.shared") or st.get("drives"))
+        need[f"{who}: settings"] = bool(st["settings"])
+    for what, ok in need.items():
+        check(ok, f"first recording is not empty: {what}")
 
 
 def flat(v, path="", out=None):
@@ -661,6 +725,7 @@ def scenario(kind, old, new, back, ph_dir):
         people, facts = seed(box, pw, ph_dir)
         S0 = {p.username: record(p, facts, facts["links"]) for p in people}
         info(f"recorded with {old}: " + ", ".join(f"{u} {len(flat(s))} values" for u, s in S0.items()))
+        audit(people, S0)
         if kind == "kill":  # a save right before the power goes
             fid = facts["files"]["data é.csv"]
             people[0].api.ok("PUT", f"api/files/{fid}", b"last,words\n1,2\n", "text/csv", {"If-Match": "*"})
