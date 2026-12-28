@@ -407,10 +407,13 @@ connect the disk or copy `.starsheets` too, and start it again.
 list. The list of accounts, `.starsheets/users.json` in the data folder, is missing or damaged. If your
 files were copied or moved here, stop Starbase, keep a copy of `.starsheets`, and copy `.starsheets` again
 from the old place (`cp -a`). If not, take `users.json` out of a backup, as below. You need the
-[recovery key](#backups) for that, and the app can't show it while you are locked out, so use the copy
-you kept somewhere else. Use your own paths:
+[recovery key](#backups) for that. The app can't show it while you are locked out, so use the copy you
+kept somewhere else; without one, it is also in the file `.starsheets-backup.json` in the folder you gave
+Docker as `/data`, in the field `key` (`sudo cat` it). The commands are for bash (Linux, macOS, WSL), and
+you use your own paths:
 
-1. Say where things are, and stop Starbase:
+1. Say where things are, and stop Starbase. If you chose another folder for the files in Settings, that
+   folder is `DATA`: `.starsheets` lies there.
 
    ```sh
    DATA=~/starbase/data                        # the data folder
@@ -424,14 +427,23 @@ you kept somewhere else. Use your own paths:
    sudo cp -a "$DATA/.starsheets" ~/starsheets-copy
    ```
 
-3. Take only `users.json` out of the newest backup. Docker runs restic for you, so you install nothing.
-   It asks for the recovery key: type it as shown, dashes included (you don't see it as you type):
+3. List the backups, and choose one from before the trouble. Backups go on every day, so the newest may
+   already hold the damaged list. Docker runs restic for you, so you install nothing. It asks for the
+   recovery key: type it as shown, dashes included (you don't see it as you type):
 
    ```sh
-   mkdir -p ~/users-back
    read -rsp "Recovery key: " RESTIC_PASSWORD; export RESTIC_PASSWORD; echo
+   docker run --rm -e RESTIC_PASSWORD -v "$BACKUPS":/repo:ro restic/restic -r /repo --no-lock snapshots
+   ```
+
+   Take the ID of the backup (first column) and take only `users.json` out of it. If it doesn't help,
+   come back and choose the one before it:
+
+   ```sh
+   ID=0123abcd                                 # the ID you chose
+   mkdir -p ~/users-back
    docker run --rm -e RESTIC_PASSWORD -v "$BACKUPS":/repo:ro -v ~/users-back:/out \
-     restic/restic -r /repo --no-lock restore latest --target /out --include /starbase/.starsheets/users.json
+     restic/restic -r /repo --no-lock restore "$ID" --target /out --include /starbase/.starsheets/users.json
    ```
 
 4. Put it in place, owned by the same user as the other files of `.starsheets`, and readable only by that user (it holds password hashes):
@@ -450,16 +462,25 @@ you kept somewhere else. Use your own paths:
    sudo rm -rf ~/users-back
    ```
 
-Everyone signs in with the password they had when the backup was made. Accounts made after that backup
-are not in it: make them again (their files are still in the data folder). With Compose, use
-`docker compose stop`, `docker compose start` and the container name that `docker ps` shows.
+Everyone signs in with the password they had when that backup was made. Accounts made after it are not
+in it, and Starbase refuses their old username, as more of their data is still there. Make such a person
+again with a new username. Their old files stay in their folder in the data folder, and you move them by
+hand into the new person's folder, for example `sudo mv "$DATA/carol/Sums.txt" "$DATA/carol2/"`. With
+Compose, use `docker compose stop`, `docker compose start` and the container name that `docker ps` shows.
 
-**The browser asks for a first account (no warning), but this server had accounts?** Then `.starsheets`
-is missing completely, and Starbase can't tell that from a new server. You can recognise it:
-`ls -a "$DATA"` shows the folders of your people but no `.starsheets`, and `docker logs starbase` says
-`No accounts yet`. Make no account: stop Starbase, copy `.starsheets` from the old place
-(`cp -a old/.starsheets "$DATA"/`), and start it again; with only a backup, [rebuild the server from
-it](#server-lost-rebuild-from-a-backup).
+**The browser asks for a first account (no warning), but this server had accounts?** Then the whole
+`.starsheets` folder was lost, and Starbase made an empty one at its start, so it can't tell this from a
+new server. You can recognise it: `ls -a "$DATA/.starsheets"` has no `users.json` and no `layout.json`,
+while `ls "$DATA"` still shows the folders of your people. Make no account: stop Starbase, move the empty
+folder away, copy the old one in, and start it again (with only a backup, [rebuild the server from
+it](#server-lost-rebuild-from-a-backup)):
+
+```sh
+docker stop starbase
+sudo mv "$DATA/.starsheets" ~/starsheets-empty
+sudo cp -a /old/place/.starsheets "$DATA/.starsheets"
+docker start starbase
+```
 
 ## From outside your home
 
