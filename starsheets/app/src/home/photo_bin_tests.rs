@@ -146,7 +146,11 @@ impl T {
         self.d.home().photos.pics.iter().map(|p| p.id.clone()).collect()
     }
     fn asked(&self) -> usize {
-        self.s.sent(Method::Post, "api/files/batch").iter().filter(|r| r.body.as_deref().is_some_and(|b| b.windows(7).any(|w| w == b"ask_bin"))).count()
+        self.s
+            .sent(Method::Post, "api/files/batch")
+            .iter()
+            .filter(|r| r.body.as_deref().is_some_and(|b| b.windows(7).any(|w| w == b"ask_bin")))
+            .count()
     }
     fn jobs(&self) -> Vec<Json> {
         self.w.jobs.borrow().clone()

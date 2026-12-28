@@ -1650,8 +1650,20 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut home = photos_home();
         home.seed_bin(vec![
-            crate::home::BinRow { name: "IMG_1.jpg".into(), original: "me/Pictures/IMG_1.jpg".into(), deleted: 1, folder: false, ..Default::default() },
-            crate::home::BinRow { name: "IMG_2.jpg".into(), original: "me/Pictures/IMG_2.jpg".into(), deleted: 2, folder: false, ..Default::default() },
+            crate::home::BinRow {
+                name: "IMG_1.jpg".into(),
+                original: "me/Pictures/IMG_1.jpg".into(),
+                deleted: 1,
+                folder: false,
+                ..Default::default()
+            },
+            crate::home::BinRow {
+                name: "IMG_2.jpg".into(),
+                original: "me/Pictures/IMG_2.jpg".into(),
+                deleted: 2,
+                folder: false,
+                ..Default::default()
+            },
         ]);
         let mut h = photos_menu(home);
         let t = house::targets(&h.ctx);

@@ -624,10 +624,7 @@ mod tests {
         assert_eq!(bar.detail.as_deref(), Some("10 items are in the Bin. 20 stayed where they were."));
         assert_eq!((bar.action.as_deref(), j.back.len()), (Some("Undo"), 10));
         assert_eq!(bin_body(&["a".into(), "b".into()]), br#"{"ids":["a","b"],"op":"bin"}"#.to_vec());
-        assert_eq!(
-            restore_body(&[Back::mine("a.jpg", "me/a.jpg")]),
-            br#"{"items":[{"bin":"a.jpg","original":"me/a.jpg"}],"op":"restore"}"#.to_vec()
-        );
+        assert_eq!(restore_body(&[Back::mine("a.jpg", "me/a.jpg")]), br#"{"items":[{"bin":"a.jpg","original":"me/a.jpg"}],"op":"restore"}"#.to_vec());
     }
 
     #[test]

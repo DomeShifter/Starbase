@@ -97,7 +97,13 @@ fn kittest_card303_editor_new_is_live() {
 
 fn bin_page(mut home: Home, id: &str) -> egui_kittest::Harness<'static, Home> {
     home.view = Some(View::DriveBin(id.into()));
-    home.seed_bin(vec![BinRow { name: "trip.pdf".into(), original: format!("+{id}/Trips/trip.pdf"), deleted: 0, folder: false, ..Default::default() }]);
+    home.seed_bin(vec![BinRow {
+        name: "trip.pdf".into(),
+        original: format!("+{id}/Trips/trip.pdf"),
+        deleted: 0,
+        folder: false,
+        ..Default::default()
+    }]);
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
         |ui, h: &mut Home| {
             h.frame_for_test_with(ui, |h, ui| {
@@ -253,7 +259,13 @@ fn kittest_card303_drives_load_once_the_first_files_reply_sets_accounts() {
 fn main_page(mut home: Home, view: View) -> egui_kittest::Harness<'static, Home> {
     home.view = Some(view);
     if home.bin_view() {
-        home.seed_bin(vec![BinRow { name: "trip.pdf".into(), original: "+ks03/Trips/trip.pdf".into(), deleted: 0, folder: false, ..Default::default() }]);
+        home.seed_bin(vec![BinRow {
+            name: "trip.pdf".into(),
+            original: "+ks03/Trips/trip.pdf".into(),
+            deleted: 0,
+            folder: false,
+            ..Default::default()
+        }]);
     }
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
         |ui, h: &mut Home| {

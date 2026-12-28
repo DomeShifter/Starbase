@@ -1175,7 +1175,9 @@ pub(in crate::home) mod tests {
         let mut home = seeded();
         // Card 250: the count and Empty bin sit in the page's top section (main_ui).
         home.view = Some(View::Bin);
-        home.seed_bin(["x", "y"].map(|n| BinRow { name: n.into(), original: format!("a/{n}.txt"), deleted: 0, folder: false, ..Default::default() }).into());
+        home.seed_bin(
+            ["x", "y"].map(|n| BinRow { name: n.into(), original: format!("a/{n}.txt"), deleted: 0, folder: false, ..Default::default() }).into(),
+        );
         let mut h = egui_kittest::Harness::builder().build_ui_state(
             |ui, h: &mut Home| {
                 ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);

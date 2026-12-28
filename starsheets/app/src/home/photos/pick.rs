@@ -408,8 +408,9 @@ impl PhotoMode {
         if act == Act::CopyToMine {
             return self.copy_offer;
         }
-        self.guest().is_none_or(|edit| guest_may(act, edit) || (self.shared_page().is_some() && (act == Act::Download || (act == Act::Delete && self.bin_asks))))
-            && !(self.drive_view_only() && matches!(act, Act::Delete | Act::Share | Act::RotateLeft | Act::RotateRight))
+        self.guest().is_none_or(|edit| {
+            guest_may(act, edit) || (self.shared_page().is_some() && (act == Act::Download || (act == Act::Delete && self.bin_asks)))
+        }) && !(self.drive_view_only() && matches!(act, Act::Delete | Act::Share | Act::RotateLeft | Act::RotateRight))
     }
 
     /// Whether `act` can do something with the ticked pictures: nothing of a shared album is downloaded or copied (card 586).
