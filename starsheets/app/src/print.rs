@@ -406,7 +406,7 @@ fn tick(ui: &mut Ui, look: &Look, name: &str, own: &Result<bool, String>, set: &
     let own = own.as_ref().ok().copied();
     let mut on = set.or(own).unwrap_or(true);
     if print_tick(ui, look, name, &mut on).changed() {
-        *set = Some(on).filter(|_| own != Some(on));
+        *set = (own != Some(on)).then_some(on);
     }
 }
 
