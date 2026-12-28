@@ -5,7 +5,7 @@ use egui_kittest::Harness;
 use serde_json::{Value, json};
 use starbase_design::menus;
 
-use crate::shell::MENUS;
+use crate::shell::{Item, MENUS};
 use crate::shell_tests::{Win, body_text, keys, menu, steps, type_text, window};
 
 fn open(h: &mut Harness<'static, Win>) -> bool {
