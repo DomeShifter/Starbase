@@ -146,8 +146,27 @@ fn move_item(old: &Path, name: &str, new: &Path, as_: &str) -> io::Result<()> {
         return Ok(());
     }
     let done = fs::create_dir_all(new.join(".sidecars")).and_then(|()| fs::rename(&side, &to));
-    if done.is_err() && there(&dst) {
-        fs::rename(&dst, &src)?;
+    if done.is_err()
+        && there(&dst)
+        && let Err(e) = back(&dst, &src)
+    {
+        // It is in the new Bin, so that is where its record belongs.
+        eprintln!("bin: something went into the Bin of the new owner without its .xmp, and can't go back: {e}");
+        return Ok(());
     }
     done
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Nothing can go back, for what this thread moves.
+    pub(crate) static NO_WAY_BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn back(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if NO_WAY_BACK.get() {
+        return Err(io::Error::other("no way back (test)"));
+    }
+    fs::rename(from, to)
 }

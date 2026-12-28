@@ -3791,7 +3791,11 @@ impl Account {
                 let url = format!("api/users?username={}", crate::files::enc(who));
                 let who = who.clone();
                 self.remove_ask = None;
-                call(&self.inbox, ctx, Method::Delete, &url, None, move |_| Reply::Done(format!("Removed {who}.")));
+                call(&self.inbox, ctx, Method::Delete, &url, None, move |v| {
+                    // Something the owner has to know about it.
+                    let more = v["message"].as_str().map(|m| format!(" {m}")).unwrap_or_default();
+                    Reply::Done(format!("Removed {who}.{more}"))
+                });
             }
         }
     }
