@@ -257,11 +257,12 @@ def run(case):
             s.pg.keyboard.type("x", delay=30)
             s.pg.wait_for_timeout(300)
             s.pg.keyboard.press("Backspace")
+            s.pg.wait_for_timeout(300)
             # The first Esc leaves the field, the next one closes the note.
             s.pg.keyboard.press("Escape")
             s.pg.wait_for_timeout(300)
             s.pg.keyboard.press("Escape")
-            rec("closed: the same rows, nothing unsaved", s.wait_for(lambda: idle() and not nt().get("noteDialog"), 12) and rows() == ["bread", "eggs", "milk", "one"], (nt(), stored(nb)))
+            rec("closed: the same rows, nothing unsaved", s.wait_for(lambda: idle() and not nt().get("noteDialog"), 12) and rows() == ["bread", "eggs", "milk", "one"], (rows(), nt()))
             return
 
         if case == "hidden":
