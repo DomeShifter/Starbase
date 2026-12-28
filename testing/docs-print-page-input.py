@@ -3,12 +3,12 @@
 Kit form, one browser and one theme per run (SBK_BASE / SBK_BROWSER / SBK_LIGHT). It reads which page is
 open from the test state (`shell.filePage`), which came with the card: an older build answers nothing, so its run says nothing.
 The Print page is the engine's canvas and has no named targets, so its few fixed controls are clicked by place."""
-import os, sys, time
+import os, re, sys, time
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 from starbase_ui import Session  # noqa: E402
 
-BACK, PRINT = (60, 36), (200, 150)
+BACK, PRINT, SAVE_PDF = (60, 36), (200, 150), (200, 236)
 
 
 def main():
@@ -58,6 +58,26 @@ def main():
         for k in ("alt+f", "alt+F2"):
             s.key(k, settle=1.2); now = s.snapshot("shell.filePage"); res[f"{k} opens no File page"] = now is None
             print(f"  {k}: {now!r}", flush=True); s.key("Escape", settle=0.6)
+    # Card 648: "Save these pages as PDF" has the text from before the open suggestions.
+    with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
+        s.sign_in(); s.open("docs"); time.sleep(3)
+        s.pg.evaluate("() => { window.showSaveFilePicker = undefined; }")
+
+        def saved():
+            s.key("ctrl+p", settle=1.5); s.wait_for(lambda: s.snapshot("shell.filePage") == "print", secs=8)
+            with s.pg.expect_download(timeout=15000) as d: s.click_xy(*SAVE_PDF, name="Save these pages as PDF")
+            b = open(d.value.path(), "rb").read()
+            s.key("Escape", settle=1.0); s.wait_for(lambda: s.snapshot("shell.filePage") is None, secs=8)
+            return re.sub(rb"/(CreationDate|ModDate) ?\([^)]*\)|/ID ?\[[^\]]*\]|<xmp:\w+Date>[^<]*|<xmpMM:\w+>[^<]*", b"", b)
+
+        s.pg.keyboard.type("The agreed words"); time.sleep(1); before = saved()
+        s.hook("review.trackChanges", value=True); time.sleep(0.5)
+        s.pg.keyboard.type(" and suggested ones"); time.sleep(1)
+        res["the suggestion is in the document"] = "suggested ones" in (s.snapshot("text") or "")
+        res["the PDF leaves the suggestion out"] = saved() == before
+        res["and the document keeps it"] = "suggested ones" in (s.snapshot("text") or "")
+        s.hook("review.acceptAll"); time.sleep(1)
+        res["accepted, it is in the PDF"] = saved() != before
     ok = bool(res) and all(res.values())
     print(f"{'PASS' if ok else 'FAIL'} [{tag}] {res}", flush=True)
     sys.exit(0 if ok else 1)
