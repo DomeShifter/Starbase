@@ -115,29 +115,31 @@ fn the_header_holds_nobody_one_and_nine_people() {
         let people = some(n);
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))), ..Default::default() };
         let mut drawn = ctx.run_ui(input, |ui| {
-            egui::Panel::top("h").show_separator_line(false).frame(frame(egui::Color32::WHITE, 0)).show(ui, |ui| place(ui, |ui| {
-                let info = Info::new(Kind::Saved);
-                let bar = Bar {
-                    save: &info,
-                    dark: false,
-                    page: egui::Color32::WHITE,
-                    comments: Some(false),
-                    share: Some(Share { enabled: true, shared_with: None }),
-                    search: true,
-                    app: "sheets",
-                    me: Some(crate::account::Me { name: "Zoe", username: "zoe", colour: "#3366cc", ..Default::default() }),
-                    place: None,
-                };
-                two_line(ui, &Look::LIGHT, &bar, &["File", "Edit"], &mut |ui, part| {
-                    match part {
-                        Part::Name(room) => drop(name_box(ui, "Budget", &mut None, room, true, egui::Color32::BLACK)),
-                        Part::Menu(_) => drop(ui.label("File")),
-                        Part::Extras => at = people_here(ui, &Look::LIGHT, &people, |_, _| None),
-                        _ => {}
-                    }
-                    None
-                });
-            }));
+            egui::Panel::top("h").show_separator_line(false).frame(frame(egui::Color32::WHITE, 0)).show(ui, |ui| {
+                place(ui, |ui| {
+                    let info = Info::new(Kind::Saved);
+                    let bar = Bar {
+                        save: &info,
+                        dark: false,
+                        page: egui::Color32::WHITE,
+                        comments: Some(false),
+                        share: Some(Share { enabled: true, shared_with: None }),
+                        search: true,
+                        app: "sheets",
+                        me: Some(crate::account::Me { name: "Zoe", username: "zoe", colour: "#3366cc", ..Default::default() }),
+                        place: None,
+                    };
+                    two_line(ui, &Look::LIGHT, &bar, &["File", "Edit"], &mut |ui, part| {
+                        match part {
+                            Part::Name(room) => drop(name_box(ui, "Budget", &mut None, room, true, egui::Color32::BLACK)),
+                            Part::Menu(_) => drop(ui.label("File")),
+                            Part::Extras => at = people_here(ui, &Look::LIGHT, &people, |_, _| None),
+                            _ => {}
+                        }
+                        None
+                    });
+                })
+            });
         });
         drawn.textures_delta.clear();
         assert_eq!(check_app(&ctx, 1200.0), Vec::<String>::new(), "{n} people");

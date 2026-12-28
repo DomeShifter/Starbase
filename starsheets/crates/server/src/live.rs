@@ -2026,7 +2026,9 @@ impl Room {
         }
         let gone = matches!(place, Place::At(None)) && self.last_place.is_some() && !self.app.store.in_bin(&self.file);
         let held = self.held.take();
+        // Somebody left, or may do something else now: the others are told (card 661).
         let mut left = false;
+        let mut changed = false;
         for (k, role) in roles {
             if role == crate::sharing::Role::None {
                 if let Some(c) = self.clients.remove(&k) {
@@ -2050,13 +2052,17 @@ impl Room {
                 let welcome = self.welcome(None, can_edit, &k, mark.as_deref(), user.as_ref());
                 if let Some(c) = self.clients.get_mut(&k) {
                     c.can_edit = can_edit;
+                    c.person.can = can_word(can_edit);
                     c.blocked = None;
                     c.out.send(text(&welcome));
                 }
+                changed = true;
             }
         }
-        if left {
+        if left || changed {
             self.people();
+        }
+        if left {
             if self.clients.is_empty() {
                 self.empty_since = Some(Instant::now());
                 self.save_if_due(true);

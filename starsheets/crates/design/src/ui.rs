@@ -129,12 +129,12 @@ mod move_file_tests;
 pub mod new_dialog;
 #[cfg(test)]
 mod new_dialog_tests;
-pub mod people_picker;
-#[cfg(test)]
-mod people_picker_tests;
 pub mod people_here;
 #[cfg(test)]
 mod people_here_tests;
+pub mod people_picker;
+#[cfg(test)]
+mod people_picker_tests;
 pub use people_here::{CIRCLES, Here, others_here, people_here};
 pub mod person_name;
 #[cfg(test)]
