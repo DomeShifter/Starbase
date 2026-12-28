@@ -74,7 +74,8 @@ impl<'a> Rights<'a> {
             let user = users.iter().find(|u| u.username == who).cloned().or_else(|| (who == from).then(gone))?;
             Some(Access::new(store, true, Some(&user)))
         });
-        acc.as_ref().is_some_and(|acc| acc.may_pass_on(file))
+        // One on a shared drive they aren't in isn't in their view at all.
+        acc.as_ref().is_some_and(|acc| acc.file_paths.contains_key(file) && acc.may_pass_on(file))
     }
 
     /// Whether `file`, put in by `adder` (none: by `from`), stays in one of `from`'s albums: their own that
