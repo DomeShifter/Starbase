@@ -1,6 +1,6 @@
 //! Starting and stopping the server: `serve` (reads the settings, finishes what a stop cut off,
 //! starts the background jobs, listens, and saves at a stop), the jobs that run on a clock, and
-//! the program's two small commands (`healthcheck`, `photos-decisions`).
+//! the program's small commands (`healthcheck`, `photos-decisions`, `way-in`).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::store::Store;
-use crate::{App, Shared, env, router, setting};
+use crate::{App, Shared, chosen_root, env, router, setting};
 use crate::{
     auth, backup, changesource, drives, folderlive, imports, kanbanbin, listcache, live, log, mounts, notes, oidc, photos, spaces, start_check,
     store, storemove,
@@ -183,6 +183,55 @@ fn own_folders(store: &Store) -> Vec<PathBuf> {
     set.chain([photos::cache_root(store)]).collect()
 }
 
+const HELP: &str = "usage: starsheets-server [command]
+
+without a command      starts the server
+way-in [username]      makes a one-time code for an owner who can't sign in (docs/install/docker.md)
+healthcheck            says by its exit code whether the server here answers
+photos-decisions       checks a copy of the photo index";
+
+/// A first word that is no command: the help, and nothing is started.
+pub(crate) fn help(word: &str) -> ! {
+    if matches!(word, "help" | "--help" | "-h") {
+        println!("{HELP}");
+        std::process::exit(0)
+    }
+    eprintln!("starsheets-server has no command {word:?}. Nothing was started.\n\n{HELP}");
+    std::process::exit(2)
+}
+
+/// Whether people sign in here (STARBASE_AUTH).
+fn sign_in_on() -> bool {
+    !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no")
+}
+
+/// The folder the files are in: `base`, or the one chosen inside it (`.starsheets-root`).
+fn root_in(base: &std::path::Path) -> PathBuf {
+    match chosen_root(base) {
+        Some(sub) if !sub.is_empty() => base.join(sub),
+        _ => base.to_path_buf(),
+    }
+}
+
+/// `starsheets-server way-in [username]` (way_in.rs), beside the running server: it only looks at
+/// the server's files and leaves the code's own file there.
+pub(crate) fn way_in() -> ! {
+    let names: Vec<String> = std::env::args().skip(2).collect();
+    if names.len() > 1 || names.iter().any(|n| n.starts_with('-')) {
+        eprintln!("usage: starsheets-server way-in [username]");
+        std::process::exit(2)
+    }
+    let store = Store { root: root_in(&PathBuf::from(env("STORE", "/data"))), keep: 0, spaces: sign_in_on() };
+    match crate::way_in::command(&store, names.first().map(String::as_str)) {
+        Ok(said) => println!("{said}"),
+        Err(why) => {
+            eprintln!("{why}");
+            std::process::exit(1)
+        }
+    }
+    std::process::exit(0)
+}
+
 #[tokio::main]
 pub(crate) async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
@@ -194,7 +243,7 @@ pub(crate) async fn serve() {
     if let Some(said) = storemove::recover(&base) {
         println!("{said}");
     }
-    let auth = !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no");
+    let auth = sign_in_on();
     // Card 702: before anything is read or written there.
     let mut said = Vec::new();
     let checked = start_check::check(&base, auth, &mut said);

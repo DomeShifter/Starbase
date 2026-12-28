@@ -283,6 +283,16 @@ pub(crate) fn try_mine(store: &Store, me: &str) -> io::Result<(Vec<Mine>, bool)>
     Ok((out, lost))
 }
 
+/// Whether I'm in the drive `id`. The error: its record is there but can't be read or is damaged (card 586).
+pub(crate) fn am_in(store: &Store, id: &str, me: &str) -> io::Result<bool> {
+    let retired = retired(store).ok_or_else(|| io::Error::other("the list of removed accounts can't be read"))?;
+    match try_load(store, id)? {
+        Some(rec) => Ok(role_in(&rec, &retired, &crate::sharing::server_owner(store), me).is_some()),
+        None if fs::symlink_metadata(record_path(store, id)).is_ok() => Err(io::Error::other("a drive's record is damaged")),
+        None => Ok(false),
+    }
+}
+
 /// Space (`+<id>`) → my access there, for `sharing::Access` (D11).
 pub(crate) fn access_roles(store: &Store, me: &str) -> HashMap<String, crate::sharing::Role> {
     mine(store, me).into_iter().map(|(id, _, r)| (format!("+{id}"), r.access())).collect()

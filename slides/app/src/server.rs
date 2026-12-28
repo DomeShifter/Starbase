@@ -28,7 +28,7 @@ use crate::savequeue::{
     Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step, saves,
     typed_too_early,
 };
-pub(crate) use starbase_design::browser_file::{api, fetch, sign_out};
+pub(crate) use starbase_design::browser_file::{api, fetch};
 use starbase_design::browser_file::{
     enc, go_home, header, home_address, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
 };

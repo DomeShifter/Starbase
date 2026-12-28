@@ -5,6 +5,7 @@
 use egui::{Context, RichText, Ui, vec2};
 use serde_json::{Value, json};
 use starbase_design::current::{space, text};
+use starbase_design::half_written::WindowField;
 use starbase_design::ui::{self, Dropdown, Look, MenuChoice, PageShape, list_below};
 use wordcraft_doc::section::{PageVAlign, SectionProps};
 use wordcraft_engine::cmd::page::apply::{self, Info, Patch, Piece, Target};
@@ -860,7 +861,7 @@ impl Open {
     fn length(&self, ui: &mut Ui, look: &Look, units: &Units, f: Len, name: &str, width: f32, value: Option<f32>, acts: &mut Vec<Act>) {
         field(ui, look, name, width, true, |ui, _| {
             let mut words = self.typed[f as usize].clone().unwrap_or_else(|| value.map_or(String::new(), |v| units.show(v)));
-            let r = ui::text_field(ui, look, &format!("page_{f:?}"), &mut words, "Mixed");
+            let r = ui::text_field(ui, look, &format!("page_{f:?}"), &mut WindowField(&mut words), "Mixed");
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
             target(ui.ctx(), &format!("page:{f:?}"), r.rect);
             if r.gained_focus() {

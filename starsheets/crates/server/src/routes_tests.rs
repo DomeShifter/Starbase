@@ -36,7 +36,10 @@ fn legacy_takes_a_file(m: &str, p: &[String]) -> bool {
     )
 }
 fn legacy_before_sign_in(p: &[String]) -> bool {
-    matches!(p.first().map(String::as_str), Some("info" | "setup" | "signup" | "login" | "logout" | "me" | "users" | "storage" | "oidc" | "devices"))
+    matches!(
+        p.first().map(String::as_str),
+        Some("info" | "setup" | "way-in" | "signup" | "login" | "logout" | "me" | "users" | "storage" | "oidc" | "devices")
+    )
 }
 fn legacy_body_kind(m: &str, p: &[String]) -> Kind {
     if !legacy_before_sign_in(p) && legacy_takes_a_file(m, p) {
@@ -442,7 +445,8 @@ fn session_rows() {
     let owner = |m: &str, p: &[&str]| routes::lookup(m, &words(p)).map(|r| format!("{:?}", r.owner));
     let session = Some("Session".to_string());
     let family = Some("Accounts".to_string());
-    for (m, p) in [("GET", "info"), ("POST", "setup"), ("POST", "signup"), ("POST", "login"), ("POST", "logout"), ("POST", "me")] {
+    for (m, p) in [("GET", "info"), ("POST", "setup"), ("POST", "way-in"), ("POST", "signup"), ("POST", "login"), ("POST", "logout"), ("POST", "me")]
+    {
         assert_eq!(owner(m, &[p]), session, "{m} /api/{p}: its own row");
         let r = routes::lookup(m, &words(&[p])).unwrap();
         assert_eq!((r.sign_in, r.body), (SignIn::Before, Kind::Small), "{m} /api/{p}");

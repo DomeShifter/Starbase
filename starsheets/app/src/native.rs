@@ -935,6 +935,7 @@ impl eframe::App for NativeShell {
         if let Some(home) = &mut self.home {
             let ctx = ui.ctx().clone();
             home.ui(ui);
+            home.ask_before_closing(&ctx);
             crate::house::style_tooltips(&ctx);
             return;
         }
