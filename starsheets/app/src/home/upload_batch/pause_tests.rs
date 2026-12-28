@@ -119,16 +119,110 @@ fn a_big_file_whose_last_answer_was_lost_is_saved_once() {
     assert_eq!((b.done(), b.busy()), (1, false));
 }
 
+/// The Wi-Fi's own sign-in page: 200, and not the server's.
+fn hotel() -> Answer {
+    Ok((200, b"<html>Welcome to our hotel</html>".to_vec()))
+}
+
 #[test]
 fn saved_needs_the_files_id() {
+    // The server's list does answer in between: after ten times the file is named.
+    let mut b = batch(1, false);
+    let mut asked = 0;
+    for t in 0..400 {
+        for s in b.next_to_send(f64::from(t)) {
+            asked += u32::from(s.id != LIST);
+            b.answer(s.id, if s.id == LIST { none_waiting() } else { hotel() }, f64::from(t));
+            assert_eq!(b.done(), 0);
+        }
+    }
+    assert_eq!((asked, status(&b, "p0.txt")), (BREAKS_IN_ALL, Status::Failed("the server's answer was not understood".into())));
+    // Words of a server that say nothing about the file.
     let mut b = batch(1, false);
     for r in 0..3 {
         let t = 100.0 * f64::from(r);
         let s = b.next_to_send(t);
-        b.answer(s[0].id, Ok((200, b"<html>Welcome to our hotel</html>".to_vec())), t);
+        b.answer(s[0].id, reply(200, json!({"ok": true})), t);
         assert_eq!(b.done(), 0);
     }
     assert_eq!(status(&b, "p0.txt"), Status::Failed("the server's answer was not understood".into()));
+}
+const BREAKS_IN_ALL: u32 = 10;
+
+/// One rule for the list, a small file, a start and a piece: an answer that isn't the server's is none.
+#[test]
+fn a_sign_in_page_of_the_wifi_is_no_answer() {
+    let mut b = batch(1, true);
+    let s = b.next_to_send(0.0);
+    b.answer(s.iter().find(|s| s.url.contains("name=big.bin")).unwrap().id, reply(200, json!({"upload": "u1", "offset": 0, "size": 10})), 0.0);
+    b.answer(s.iter().find(|s| s.url.contains("name=p0.txt")).unwrap().id, hotel(), 0.0);
+    let mut t = 0.0;
+    for _ in 0..200 {
+        t += 10.0;
+        for s in b.next_to_send(t) {
+            assert_eq!(s.id, LIST, "nothing is sent to a sign-in page: {}", s.url);
+            b.answer(s.id, hotel(), t);
+        }
+    }
+    assert_eq!((b.failed(), b.held(), b.pause_words()), (0, 2, " · waiting for the connection, goes on by itself"));
+    for hotel in [hotel(), reply(511, json!({})), reply(522, json!({})), Ok((201, vec![])), Ok((200, b"[]".to_vec()))] {
+        for piece in [false, true] {
+            let mut b = batch(usize::from(!piece), piece);
+            let mut s = b.next_to_send(0.0);
+            if piece {
+                b.answer(s[0].id, reply(200, json!({"upload": "u1", "offset": 0, "size": 10})), 0.0);
+                s = b.next_to_send(0.0);
+                assert!(s[0].url.contains("/u1?offset=0"));
+            }
+            b.answer(s[0].id, hotel.clone(), 0.0);
+            assert!(b.paused() && b.failed() == 0, "piece {piece}: {hotel:?}");
+        }
+    }
+}
+
+/// Signed out with nothing of its own to send, the page asks for the list at times, not all the time.
+#[test]
+fn a_list_refused_signed_out_is_not_asked_for_all_the_time() {
+    let mut b = UploadBatch { tab: "t1".into(), ..Default::default() };
+    b.next_to_send(0.0);
+    b.answer(LIST, listed(&[("u1", "ann/Trip/old.bin:10:7~t0.1")]), 0.0);
+    b.link = pause::Link::Lost(0.0);
+    let mut asked = 0;
+    for tenth in 0..600 {
+        let t = f64::from(tenth) / 10.0;
+        for s in b.next_to_send(t) {
+            asked += 1;
+            b.answer(s.id, reply(401, json!({"error": "sign in"})), t);
+        }
+    }
+    assert!((2..=5).contains(&asked), "{asked} times in a minute");
+}
+
+/// A cancelled upload's part is still to be deleted when the sign-in ends: it goes after signing in,
+/// however often that takes.
+#[test]
+fn a_delete_waits_for_the_sign_in() {
+    let out = || reply(401, json!({"error": "sign in"}));
+    let mut b = UploadBatch { tab: "t1".into(), ..Default::default() };
+    b.next_to_send(0.0);
+    b.answer(LIST, listed(&[("u1", "ann/Trip/old.bin:10:7~t0.1")]), 0.0);
+    b.cancel_waiting_to_resume();
+    b.list_at = None;
+    let mut t = 1.0;
+    for n in 1..=8 {
+        let s = b.next_to_send(t);
+        assert_eq!(urls(&s), ["api/files/uploads/u1?tab=t1"], "after sign-in {n}");
+        b.answer(s[0].id, out(), t);
+        assert!(b.waits_for_sign_in() && b.next_to_send(t + 50.0).iter().all(|s| s.id == LIST));
+        t += 100.0;
+        b.signed_in(n);
+    }
+    assert!(!b.drop_failed);
+    // The list says it first.
+    b.link = pause::Link::Lost(0.0);
+    b.next_to_send(t);
+    b.answer(LIST, out(), t);
+    assert!(b.waits_for_sign_in(), "the part that must go asks for the sign-in too");
 }
 
 #[test]

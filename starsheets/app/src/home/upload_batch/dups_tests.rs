@@ -92,12 +92,20 @@ fn only_the_same_content_in_my_own_library_is_a_duplicate() {
 
 #[test]
 fn an_error_or_an_odd_answer_uploads_everything() {
-    for a in [Ok((500, b"{}".to_vec())), Ok((200, b"not json".to_vec())), ok_json(json!({"have": "x"})), Ok((404, vec![]))] {
+    for a in [Ok((500, b"{}".to_vec())), ok_json(json!({"have": "x"})), Ok((404, vec![]))] {
         let (mut b, q) = asked_batch(&[("a.jpg", b"abc"), ("b.jpg", b"hello")]);
         b.answer(q, a, 0.0);
         assert_eq!(b.items.iter().filter(|u| u.status == Status::Waiting).count(), 2);
         assert_eq!(b.items.iter().filter(|u| u.status == Status::Duplicate).count(), 0);
     }
+}
+
+/// A Wi-Fi sign-in page says nothing about copies: the question is asked again (else both copies would be sent).
+#[test]
+fn an_answer_that_is_not_the_servers_is_asked_again() {
+    let (mut b, q) = asked_batch(&[("a.jpg", b"abc")]);
+    b.answer(q, Ok((200, b"<html>Welcome to our hotel</html>".to_vec())), 0.0);
+    assert_eq!((status_of(&b, "a.jpg"), b.paused()), (Status::Checking, true));
 }
 
 fn harness(b: UploadBatch) -> egui_kittest::Harness<'static, UploadBatch> {

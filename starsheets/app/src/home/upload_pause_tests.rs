@@ -12,7 +12,7 @@ use crate::store::{Method, PickedFile};
 /// What a server that knows its tokens made: (token, "folder/name").
 type Made = Rc<RefCell<Vec<(String, String)>>>;
 
-/// Makes the thing asked for, once per token. `lose` says, by the number of the request, whether its
+/// Makes the thing asked for, once per token and path (as the real server). `lose` says, by the number of the request, whether its
 /// answer is lost (the thing is made all the same).
 fn making(s: &FakeServer, path: &str, parent: &'static str, lose: impl Fn(usize) -> bool + 'static) -> Made {
     let made = Made::default();
@@ -21,7 +21,7 @@ fn making(s: &FakeServer, path: &str, parent: &'static str, lose: impl Fn(usize)
         n.set(n.get() + 1);
         let q = |k: &str| r.query(k).unwrap_or_default().replace("%2F", "/");
         let (token, path) = (q("once"), format!("{}/{}", q(parent), q("name")));
-        if token.is_empty() || !m.borrow().iter().any(|(t, _)| *t == token) {
+        if token.is_empty() || !m.borrow().contains(&(token.clone(), path.clone())) {
             m.borrow_mut().push((token, path.clone()));
         }
         if lose(n.get()) { Reply::Fail("no connection".into()) } else { Reply::Json(201, json!({"id": "f1", "path": path})) }
@@ -135,4 +135,51 @@ fn a_folder_whose_answer_never_comes_is_named_in_the_end() {
     d.expect_text("Uploaded 80 of 100 · 20 left out");
     d.expect_text("the folder P/0 couldn't be made: the server answered 502");
     assert_eq!(files.borrow().len(), 80);
+}
+
+/// The answer about P/b is lost, and before it is asked for again a file of P/a is read, whose turn is
+/// first. Each folder keeps the token it was first asked for with: a second "b" would hold b's files.
+#[test]
+fn a_folder_asked_for_again_after_another_one_is_made_once() {
+    let s = server();
+    let (files, folders) = (making(&s, "api/files", "folder", |_| false), making(&s, "api/folders", "path", |n| n == 2));
+    let mut d = Driver::at_folder(&s, "ada");
+    let ctx = d.h.ctx.clone();
+    d.home().upload_folder_to(&ctx, "ada");
+    let late: Rc<RefCell<Option<crate::store::GotRead>>> = Rc::default();
+    let l = late.clone();
+    let slow = PickedFile::new("P/a/slow.txt".into(), 4, 7, Box::new(move |got| *l.borrow_mut() = Some(got)));
+    d.server.picker.borrow().as_ref().expect("a file picker is open")(vec![slow, PickedFile::here("P/b/quick.txt".into(), Some(vec![1; 4]), 7)]);
+    for _ in 0..200 {
+        if folders.borrow().len() < 2 {
+            d.frames(1);
+        }
+    }
+    assert_eq!(paths(&folders), ["ada/P", "ada/P/b"]);
+    late.borrow_mut().take().expect("the slow file is being read")(Some(vec![2; 4]));
+    d.frames(600);
+    assert_eq!(paths(&folders), ["ada/P", "ada/P/a", "ada/P/b"]);
+    assert_eq!(paths(&files), ["ada/P/a/slow.txt", "ada/P/b/quick.txt"]);
+    d.expect_text("Uploaded 2 of 2");
+}
+
+/// A Wi-Fi sign-in page answers everything: no folder is given up and nothing is called saved.
+#[test]
+fn a_sign_in_page_of_the_wifi_leaves_no_folder_out() {
+    let s = server();
+    let page = |s: &FakeServer| {
+        for (m, path) in [(Method::Get, "api/files/uploads"), (Method::Post, "api/folders"), (Method::Post, "api/files")] {
+            s.on_fn(m, path, |_| Reply::Bytes(200, b"<html>Welcome to our hotel</html>".to_vec()));
+        }
+    };
+    page(&s);
+    let mut d = Driver::at_folder(&s, "ada");
+    pick_100(&mut d);
+    d.frames(600);
+    d.expect_text("Uploading 0 of 100 · waiting for the connection, goes on by itself");
+    s.on(Method::Get, "api/files/uploads", json!({"uploads": []}));
+    let (files, folders) = (making(&s, "api/files", "folder", |_| false), making(&s, "api/folders", "path", |_| false));
+    d.frames(1500);
+    all_there_once(&files, &folders);
+    d.expect_text("Uploaded 100 of 100");
 }

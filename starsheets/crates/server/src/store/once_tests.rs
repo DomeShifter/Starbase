@@ -165,6 +165,50 @@ fn a_long_path_uploads_and_goes_on() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// What an answer names is gone by now (deleted meanwhile): giving that answer again would call a file
+/// saved that isn't there. It is stored anew.
+#[test]
+fn an_answer_whose_file_or_folder_is_gone_is_not_given_again() {
+    let (dir, s) = store();
+    let first = file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one");
+    let id = first.1["id"].as_str().unwrap();
+    // Moved or renamed it is still there.
+    fs::rename(s.root.join("ann/Up/a.txt"), s.root.join("ann/Other/b.txt")).unwrap();
+    assert_eq!(file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one"), first);
+    assert_eq!(names(&s, "ann/Up").len(), 0);
+    let gone = ask(&s, "DELETE", &["files", id], &[("who", "ann")], b"");
+    assert_eq!(gone.0, 200, "{gone:?}");
+    let anew = file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one");
+    assert!(anew.0 == 201 && anew.1["id"] != first.1["id"], "{anew:?}");
+    assert_eq!(names(&s, "ann/Up"), ["a.txt"]);
+    assert_eq!(file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one"), anew, "the new one counts from now on");
+
+    folder(&s, "ann", "tab.2", "Trip");
+    fs::remove_dir(s.root.join("ann/Trip")).unwrap();
+    assert_eq!(folder(&s, "ann", "tab.2", "Trip").0, 201);
+    assert_eq!(names(&s, "ann"), ["Other", "Trip", "Up"]);
+
+    let up = start(&s, "tab.3", "film.mkv", 4);
+    let done = put(&s, up.1["upload"].as_str().unwrap(), b"film");
+    ask(&s, "DELETE", &["files", done.1["id"].as_str().unwrap()], &[("who", "ann")], b"");
+    let again = start(&s, "tab.3", "film.mkv", 4);
+    assert!(again.0 == 200 && again.1["id"].is_null() && again.1["offset"] == 0, "{again:?}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// "I already have it" is no answer either once that copy is gone.
+#[test]
+fn a_copy_that_is_gone_is_no_copy() {
+    let (dir, s) = store();
+    let old = file(&s, "ann", "", "ann/Up", "a.txt", b"one");
+    let q = [("folder", "ann/Up"), ("name", "a.txt"), ("as_is", "1"), ("skip_dup", "1"), ("once", "tab.1"), ("who", "ann")];
+    assert_eq!(ask(&s, "POST", &["files"], &q, b"one").1["duplicate"], true);
+    ask(&s, "DELETE", &["files", old.1["id"].as_str().unwrap()], &[("who", "ann")], b"");
+    assert_eq!(ask(&s, "POST", &["files"], &q, b"one").0, 201);
+    assert_eq!(names(&s, "ann/Up"), ["a.txt"]);
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
 fn only_the_newest_answers_are_kept() {
     let (dir, s) = store();
