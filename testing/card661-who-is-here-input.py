@@ -37,7 +37,7 @@ def wait(fn, secs=30):
 def state(p): return json.loads(p.evaluate("async () => await starsheets.wait(starsheets.state())")).get("ok") or {}
 
 
-def others(p): return [(o["name"], o.get("can")) for o in state(p).get("others") or []]
+def others(p): return [(o["name"], o.get("can")) for o in state(p).get("people") or []]
 
 
 def circles(p):
@@ -47,7 +47,8 @@ def circles(p):
 
 
 def main():
-    with session(browser=B, verify_theme=False) as s:
+    # Chromium without a window: with one, the pointer of the screen itself takes the script's away and no hint opens at all.
+    with session(headless=B == "chromium", browser=B, verify_theme=False) as s:
         def ctx(user, pw):
             c = s.browser.new_context(color_scheme="light", viewport={"width": 1200, "height": 800})
             c.add_init_script(_store_js(False)); _login(c, s.base, user, pw); return c
