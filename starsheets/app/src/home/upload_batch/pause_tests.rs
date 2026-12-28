@@ -248,6 +248,45 @@ fn a_refusal_ends_in_the_servers_words() {
     }
 }
 
+/// What no later try changes is said at once; "not now" and "somebody else sends it" are tried again.
+#[test]
+fn a_small_file_or_a_start_is_refused_once() {
+    for big in [false, true] {
+        for code in 400..=451 {
+            let mut b = batch(usize::from(!big), big);
+            let s = b.next_to_send(0.0);
+            b.answer(s[0].id, reply(code, json!({"error": "not like this"})), 0.0);
+            let again = matches!(code, 401 | 408 | 409 | 422 | 423 | 425 | 429);
+            let want = if again { Status::Waiting } else { Status::Failed("not like this".into()) };
+            assert_eq!(b.items[0].status, want, "{code}, big {big}");
+            assert!(b.items[0].bytes.is_some(), "Retry can send it");
+        }
+    }
+}
+
+/// A piece: the part may have gone, or a proxy was in a bad mood. Three times, then its reason stands.
+#[test]
+fn a_piece_is_refused_three_times() {
+    for (code, times) in [(400, 3), (413, 1), (403, 1)] {
+        let mut b = batch(0, true);
+        let mut pieces = 0;
+        for t in 0..600 {
+            for s in b.next_to_send(f64::from(t)) {
+                let a = if s.id == LIST {
+                    none_waiting()
+                } else if s.method == Method::Put {
+                    pieces += 1;
+                    reply(code, json!({"error": "not like this"}))
+                } else {
+                    reply(200, json!({"upload": "u1", "offset": 0, "size": 10}))
+                };
+                b.answer(s.id, a, f64::from(t));
+            }
+        }
+        assert_eq!((pieces, status(&b, "big.bin")), (times, Status::Failed("not like this".into())), "{code}");
+    }
+}
+
 #[test]
 fn too_large_is_said_in_the_servers_words_or_names_a_proxy() {
     for (body, words) in [
