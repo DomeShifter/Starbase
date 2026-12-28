@@ -234,7 +234,9 @@ impl Job {
         if rows.peek().is_none() && r["state"] != "running" {
             return false;
         }
-        r["op"] == self.op.as_str() && r["total"].as_u64() == Some(self.total as u64) && rows.all(|x| x["id"].as_str().is_some_and(|i| self.ids.contains(i)))
+        r["op"] == self.op.as_str()
+            && r["total"].as_u64() == Some(self.total as u64)
+            && rows.all(|x| x["id"].as_str().is_some_and(|i| self.ids.contains(i)))
     }
 
     /// Takes in a status answer (`GET api/files/batch/<job>`); `mine` is the caller's own space
