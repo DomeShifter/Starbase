@@ -26,7 +26,8 @@ use std::rc::Rc;
 use egui::text::CharIndex;
 use egui::{Event, TextBuffer};
 
-use crate::ui::{Confirm, Look, confirm_dialog_at};
+use crate::ui::{Confirm, Look, confirm_dialog_at, message_bar, question_dialog_later};
+use crate::unsent::{Browser, Left, Me, Store, delete, left, listed};
 
 thread_local! {
     /// The half-written ones, the last one changed at the end.
@@ -39,6 +40,8 @@ thread_local! {
     static GIVEN_UP: Cell<Option<Agreed>> = const { Cell::new(None) };
     /// The browser asked again after Sign out's yes, for what came after it.
     static ASKED_AGAIN: Cell<bool> = const { Cell::new(false) };
+    /// The last yes, until it is used or taken back ([`withdraw`]): the server's answer can come late.
+    static AGREED: RefCell<Option<Agreed>> = const { RefCell::new(None) };
 }
 
 struct Words {
@@ -212,7 +215,61 @@ pub struct Agreed {
     before: u64,
     /// The question was also about something that isn't on the list.
     rest: bool,
+    /// What was shown and may be deleted from this browser; `None`: nothing was.
+    shown: Option<Left>,
+    me: Me,
+    /// This page's own keys ([`crate::unsent::Kept::keys`]).
+    own: Vec<String>,
 }
+
+/// The owner of the message bar's words about signing out.
+pub(crate) const BAR: &str = "sign out";
+
+/// Signing out was asked for anew, or they chose to stay: a yes given before counts no more.
+fn withdraw() {
+    AGREED.take();
+}
+
+/// The yes that counts now, for an answer of the server that may come late.
+pub(crate) fn agreed_to(agreed: Agreed) {
+    AGREED.set(Some(agreed));
+}
+
+/// Something may be deleted when the server's answer comes: until then the browser asks before the page is left.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
+pub(crate) fn deletes() -> bool {
+    AGREED.with(|a| a.borrow().as_ref().is_some_and(|a| a.shown.is_some()))
+}
+
+/// Said when signing out didn't work. An answer can be lost too, so it doesn't say "still signed in".
+pub(crate) fn could_not(store: &dyn Store, me: &Me) -> String {
+    let kept = if left(store, me, &[]) == Left::default() { "" } else { " Your unsent changes are still in this browser." };
+    format!("Could not sign out. Check the connection and try again.{kept}")
+}
+
+/// The server ended the session of `me`: deletes what was agreed to, unless that was taken back or somebody else is
+/// signed in (`other`), and looks what is left. The page may go (`Ok`), or stays and says why.
+pub(crate) fn signed_out(store: &dyn Store, me: &Me, other: bool, mark: &str) -> Result<Agreed, String> {
+    let agreed = AGREED.take().filter(|_| !other);
+    let left = match &agreed {
+        Some(Agreed { before, shown: Some(shown), me, own, .. }) => {
+            // Words typed after the yes weren't asked about.
+            let own = if TOUCHED.get() < *before { &own[..] } else { &[] };
+            delete(store, me, shown, own, mark)
+        }
+        _ => left(store, me, &[]),
+    };
+    let names = listed(&left.names(None, &[]));
+    match agreed {
+        Some(agreed) if names.is_empty() => Ok(agreed),
+        Some(Agreed { shown: Some(_), .. }) => Err(format!("You are signed out, but changes to {names} are still in this browser.")),
+        _ if left != Left::default() => Err("You are signed out. Your unsent changes are still in this browser.".into()),
+        _ => Err(ONLY_HERE.into()),
+    }
+}
+
+/// They are signed out and still on the page.
+pub(crate) const ONLY_HERE: &str = "You are signed out. What you typed is only on this page.";
 
 impl Agreed {
     /// The browser needn't ask again about what was given up. Only just before the page goes to another address.
@@ -226,12 +283,46 @@ impl Agreed {
 #[derive(Default)]
 pub struct SignOutQuestion {
     open: bool,
+    /// What this browser keeps, as the window shows it. Read when it opens and at the press: it can be megabytes.
+    shown: Option<Left>,
+    /// The page's document had something unsent when that was read.
+    unsent: bool,
+    stayed: bool,
+}
+
+/// The page's own document, for [`SignOutQuestion::ui_with`].
+#[derive(Clone, Debug, Default)]
+pub struct ThisDocument {
+    pub name: String,
+    /// [`crate::unsent::Kept::keys`].
+    pub keys: Vec<String>,
+    /// Something in it may not be on the server.
+    pub unsent: bool,
+    /// Words that can't be saved any more, in the page's own sentence.
+    pub lost: Option<String>,
+}
+
+/// Where the question looks, and for whom.
+pub(crate) struct Here<'a> {
+    pub store: &'a dyn Store,
+    pub me: Me,
+    /// Somebody else is signed in by now ([`crate::page_person::somebody_else`]).
+    pub other: Option<String>,
+}
+
+/// Whose page this is.
+pub(crate) fn me() -> Me {
+    #[cfg(target_arch = "wasm32")]
+    return Me { account: crate::page_person::account(), name: crate::page_person::current() };
+    #[cfg(not(target_arch = "wasm32"))]
+    Me::default()
 }
 
 impl SignOutQuestion {
     /// The row in the account menu. [`Self::ui`] does the rest.
     pub fn chosen(&mut self, ctx: &egui::Context) {
-        self.open = true;
+        withdraw();
+        (self.open, self.shown, self.stayed) = (true, None, false);
         ctx.request_repaint();
     }
 
@@ -247,6 +338,40 @@ impl SignOutQuestion {
         look: &Look,
         engine: Option<&'static str>,
         unsaved: bool,
+        target: impl Fn(&egui::Context, &str, egui::Rect),
+    ) -> Option<Agreed> {
+        self.ui_with(ctx, look, engine, unsaved, &ThisDocument::default(), target)
+    }
+
+    /// Whether "Stay and send it" was pressed: once.
+    pub fn stayed(&mut self) -> bool {
+        std::mem::take(&mut self.stayed)
+    }
+
+    /// [`Self::ui`] for a page whose document's changes are kept in this browser. `unsaved` is then about anything
+    /// but the document.
+    pub fn ui_with(
+        &mut self,
+        ctx: &egui::Context,
+        look: &Look,
+        engine: Option<&'static str>,
+        unsaved: bool,
+        this: &ThisDocument,
+        target: impl Fn(&egui::Context, &str, egui::Rect),
+    ) -> Option<Agreed> {
+        let here = Here { store: &Browser, me: me(), other: self.open.then(crate::page_person::somebody_else).flatten() };
+        self.ui_in(ctx, look, engine, unsaved, this, &here, target)
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "`ui_with` and the place to look")]
+    pub(crate) fn ui_in(
+        &mut self,
+        ctx: &egui::Context,
+        look: &Look,
+        engine: Option<&'static str>,
+        unsaved: bool,
+        this: &ThisDocument,
+        here: &Here<'_>,
         target: impl Fn(&egui::Context, &str, egui::Rect),
     ) -> Option<Agreed> {
         // Before the answer is made: the press that says yes is no change after it.
@@ -265,6 +390,56 @@ impl SignOutQuestion {
         if !self.open {
             return None;
         }
+        // Signing out now would end the other one's session.
+        if let Some(words) = &here.other {
+            self.open = false;
+            message_bar::say_until_closed(ctx, BAR, words);
+            return None;
+        }
+        if self.unsent && !this.unsent {
+            // Just sent: its copy is gone.
+            self.shown = None;
+        }
+        self.unsent = this.unsent;
+        let shown = self.shown.take().unwrap_or_else(|| left(here.store, &here.me, &this.keys));
+        let agreed = |shown: Option<Left>| Agreed {
+            before: next(),
+            rest: unsaved || engine.is_some() || this.unsent || this.lost.is_some(),
+            shown,
+            me: here.me.clone(),
+            own: if this.unsent { this.keys.clone() } else { Vec::new() },
+        };
+        if this.unsent || this.lost.is_some() || shown != Left::default() {
+            let (picked, closed) = unsent_window(ctx, look, half_written().or(engine), unsaved, this, &shown, target);
+            if closed || picked == Some(STAY) {
+                self.open = false;
+                self.stayed = picked == Some(STAY);
+                let others: Vec<String> = Left { copies: shown.copies.iter().filter(|c| c.name.is_some()).cloned().collect(), others: 0 }
+                    .names(this.unsent.then_some(""), &this.keys);
+                let others = &others[usize::from(this.unsent)..];
+                if self.stayed && !others.is_empty() {
+                    let their = if others.len() == 1 { "its" } else { "their" };
+                    message_bar::say_until_closed(ctx, BAR, &format!("Open {} to send {their} changes.", listed(others)));
+                }
+                ctx.request_repaint();
+                return None;
+            }
+            if picked.is_none() {
+                self.shown = Some(shown);
+                return None;
+            }
+            let now = left(here.store, &here.me, &this.keys);
+            // Its own copy may have come or grown since: that is the document the window named.
+            let of_others = |l: &Left| l.copies.iter().filter(|c| !this.unsent || !this.keys.contains(&c.key)).cloned().collect::<Vec<_>>();
+            if now.others != shown.others || of_others(&now) != of_others(&shown) {
+                self.shown = Some(now);
+                ctx.request_repaint();
+                return None;
+            }
+            self.open = false;
+            ctx.request_repaint();
+            return Some(agreed((this.unsent || !now.copies.is_empty()).then_some(now)));
+        }
         let line = match (half_written().or(engine), unsaved) {
             (None, false) => None,
             (Some(what), false) => Some(format!("You are still writing {what}. Sign out and lose it?")),
@@ -278,10 +453,77 @@ impl SignOutQuestion {
             }
             answer
         });
+        self.shown = match answer {
+            Confirm::Open => Some(shown),
+            // Something may have been kept since it asked.
+            Confirm::Yes => Some(left(here.store, &here.me, &this.keys)).filter(|now| *now != Left::default()),
+            Confirm::Cancel => None,
+        };
+        if answer == Confirm::Yes && self.shown.is_some() {
+            ctx.request_repaint();
+            return None;
+        }
         if answer != Confirm::Open {
             self.open = false;
             ctx.request_repaint();
         }
-        (answer == Confirm::Yes).then(|| Agreed { before: next(), rest: unsaved || engine.is_some() })
+        (answer == Confirm::Yes).then(|| agreed(None))
     }
+}
+
+/// Which button of [`unsent_window`] stays.
+const STAY: usize = 1;
+
+/// "Some changes aren't sent yet": which button was pressed, and whether it was closed without one.
+fn unsent_window(
+    ctx: &egui::Context,
+    look: &Look,
+    writing: Option<&'static str>,
+    unsaved: bool,
+    this: &ThisDocument,
+    shown: &Left,
+    target: impl Fn(&egui::Context, &str, egui::Rect),
+) -> (Option<usize>, bool) {
+    let names = shown.names(this.unsent.then_some(this.name.as_str()), &this.keys);
+    let mut lines = Vec::new();
+    if !names.is_empty() {
+        lines.push(format!("Your last changes to {} may not be on the server. If you sign out, they are deleted from this browser.", listed(&names)));
+    }
+    lines.extend(this.lost.as_ref().cloned());
+    match (writing, unsaved) {
+        (Some(what), true) => {
+            lines.push(format!("You are still writing {what}, and other changes on this page aren't saved yet: both would be lost."))
+        }
+        (Some(what), false) => lines.push(format!("You are still writing {what}: it would be lost.")),
+        (None, true) => lines.push("Other changes on this page aren't saved yet: they would be lost.".into()),
+        (None, false) => {}
+    }
+    if shown.others > 0 {
+        let (n, are, they) = if shown.others == 1 {
+            ("1 unsent copy".into(), "is", "It stays")
+        } else {
+            (format!("{} unsent copies", shown.others), "are", "They stay")
+        };
+        lines.push(format!("{n} in this browser {are} kept only under your username. {they} here until you open the document."));
+    }
+    let buttons = match (names.is_empty(), this.unsent || shown.copies.iter().any(|c| c.name.is_some())) {
+        (true, _) => ["Sign out", "Stay"],
+        (false, false) => ["Sign out and delete it here", "Stay"],
+        (false, true) => ["Sign out and delete it here", "Stay and send it"],
+    };
+    let mut lines = lines.into_iter();
+    let first = lines.next().unwrap_or_default();
+    let mut says = first.clone();
+    let (picked, rects, closed) =
+        question_dialog_later(ctx, look, "sign out unsent", "Some changes aren't sent yet", &first, buttons[0], buttons[1], |ui| {
+            for line in lines {
+                ui.add_space(crate::ui::space::M);
+                crate::ui::dim_sentence(ui, look, &line);
+                says = format!("{says} {line}");
+            }
+        });
+    for (name, r) in ["signout:Sign out", "signout:Cancel", &format!("signout:says:{says}")].into_iter().zip(rects.iter().chain(rects.first())) {
+        target(ctx, name, *r);
+    }
+    (picked, closed)
 }

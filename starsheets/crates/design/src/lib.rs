@@ -764,6 +764,8 @@ pub mod rich_note;
 pub mod share_rule;
 #[cfg(all(feature = "egui", not(target_arch = "wasm32")))]
 pub mod shot;
+#[cfg(all(test, feature = "egui"))]
+mod sign_out_unsent_tests;
 /// The details bar at the bottom of a document app (card #238).
 #[cfg(feature = "egui")]
 pub mod status_bar;

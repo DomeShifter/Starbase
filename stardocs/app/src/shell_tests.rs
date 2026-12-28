@@ -1411,10 +1411,11 @@ fn sign_out_asks_before_a_change_is_lost() {
     let ctx = h.ctx.clone();
     h.state_mut().shell.sign_out.chosen(&ctx);
     steps(&mut h, 3);
-    assert!(h.query_by_label("Your last changes aren't saved yet. Sign out and lose them?").is_some() && !out(&h));
+    let line = "Your last changes to this document may not be on the server. If you sign out, they are deleted from this browser.";
+    assert!(h.query_by_label(line).is_some() && h.query_by_label("Stay and send it").is_some() && !out(&h));
     h.state_mut().app.session.dirty = false;
     steps(&mut h, 3);
-    assert!(h.query_by_label("Sign out?").is_none() && out(&h), "saved while it asked");
+    assert!(h.query_by_label("Some changes aren't sent yet").is_none() && out(&h), "saved while it asked");
 }
 
 #[test]

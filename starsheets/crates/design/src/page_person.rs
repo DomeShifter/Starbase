@@ -65,7 +65,13 @@ pub(crate) fn marks(method: &str, url: &str, origin: &str) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{account, answered_other, current, install, other};
+pub use web::{account, answered_other, current, install, other, somebody_else};
+
+/// Off the browser no reply names anybody.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn somebody_else() -> Option<String> {
+    None
+}
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -75,6 +81,8 @@ mod web {
 
     thread_local! {
         static PAGE: RefCell<Option<super::Person>> = const { RefCell::new(None) };
+        /// Whom the last reply that names a person answered.
+        static LAST: RefCell<Option<super::Person>> = const { RefCell::new(None) };
     }
 
     fn page() -> Option<super::Person> {
@@ -104,7 +112,16 @@ mod web {
 
     /// What is said when a reply answered somebody else than the page's person; `None`: it is their own.
     pub fn other(headers: &web_sys::Headers) -> Option<String> {
-        let (said, page) = (said(headers)?, page()?);
+        words(said(headers)?)
+    }
+
+    /// The same for the last reply that named a person: somebody else is signed in now.
+    pub fn somebody_else() -> Option<String> {
+        words(LAST.with(|l| l.borrow().clone())?)
+    }
+
+    fn words(said: super::Person) -> Option<String> {
+        let page = page()?;
         let named = Some(page.username.as_str()).filter(|n| *n != said.username);
         super::for_other(Some(&said), Some(&page)).then(|| super::refused(&said.username, named, false))
     }
@@ -125,6 +142,7 @@ mod web {
             if let Some(r) = reply.dyn_ref::<web_sys::Response>()
                 && let Some(person) = said(&r.headers())
             {
+                LAST.with(|l| l.replace(Some(person.clone())));
                 PAGE.with(|p| super::learn(&mut p.borrow_mut(), person));
             }
             reply

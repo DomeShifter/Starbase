@@ -1251,6 +1251,23 @@ impl Link {
         s.saves.kept().is_some() && !s.saves.refused() && !s.view_only && !matches!(s.page, Page::Returning { .. })
     }
 
+    /// For Sign out's question: the document's name, this page's keys in the browser's store, and what is said of
+    /// words that can't be saved any more.
+    pub fn for_sign_out(&self) -> (String, Vec<String>, Option<String>) {
+        let s = self.state.borrow();
+        (s.name.clone(), s.kept.keys(s.whose().as_ref()), s.lost.clone())
+    }
+
+    /// "Stay and send it": what failed is sent now. What can't be sent says why again: its message may be closed.
+    pub fn send_or_say_why(&self) {
+        if self.can_retry() {
+            return self.retry_save();
+        }
+        if let Saved::Failed(why) = self.saved() {
+            starbase_design::ui::message_bar::say_until_closed(&self.ctx, SAVE_BAR, &why);
+        }
+    }
+
     /// Retry beside "Can't save": the kept save is sent now.
     pub fn retry_save(&self) {
         let save = {

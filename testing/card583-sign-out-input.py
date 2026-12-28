@@ -17,7 +17,7 @@ requests the page sends and the browser's own question, so that it also runs aga
 14  the server can't sign out, that message is closed, and the yes comes late: closing it isn't typing, the browser doesn't ask
 15  Sheets, a file that is not on the server yet: it is saved at once when the page is hidden, and when it is left
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,5]. Needs starbase_ui.py (~/.claude/tools)."""
-import os, sys, time
+import io, json, os, sys, time, zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
@@ -349,10 +349,248 @@ def fifteen(p, s):
         p.watch(4)
 
 
-for n, case in enumerate((one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen), 1):
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
+TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
+OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+MAIN = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+
+
+def word_file():
+    parts = {
+        "[Content_Types].xml": f'<Types xmlns="{TYPES}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                               f'<Override PartName="/word/document.xml" ContentType="{MAIN}"/></Types>',
+        "_rels/.rels": f'<Relationships xmlns="{RELS}"><Relationship Id="rId1" Type="{OFFICE}" Target="word/document.xml"/></Relationships>',
+        "word/document.xml": f'<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>start</w:t></w:r></w:p></w:body></w:document>',
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for name, xml in parts.items():
+            z.writestr(name, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + xml)
+    return out.getvalue()
+
+
+class Docs(Page):
+    """Ada's documents, each in a tab of the same browser."""
+
+    def __init__(self, s):
+        self.s, self.seen, self.stay, self.made = s, [], False, {}
+        s.base = base
+        s.sign_in("ada")
+        s.ctx.on("request", lambda r: self.seen.append("logout") if r.url.endswith("/api/logout") else None)
+
+    def make(self, name):
+        r = self.s.ctx.request.post(f"{base}/api/files?folder=&name={name}-{int(time.time() * 1000)}.docx", data=word_file())
+        self.s.need(r.status in (200, 201), "document made", r.status)
+        self.made[name] = r.json()["id"]
+        return self.made[name]
+
+    def tab(self, path, app="docs"):
+        self.s.pg = pg = self.s.ctx.new_page()
+        pg.bring_to_front()
+        pg.on("dialog", self.dialog)
+        self.s.open(app, path=path)
+        if app == "docs":
+            self.s.need(self.s.wait_for(lambda: self.shell().get("page") == "live" and self.shell().get("title"), 60), "opened")
+        pg.wait_for_timeout(2500)
+        return pg
+
+    def doc(self, name): return self.tab(f"/docs/?file={self.made[name]}&test")
+
+    def on(self, pg):
+        self.s.pg = pg
+        pg.bring_to_front(); pg.wait_for_timeout(500)
+
+    def type(self, words):
+        r = (self.s.snapshot("pageRects") or [[200, 150, 800, 400]])[0]
+        self.s.click_xy(r[0] + r[2] / 2, r[1] + 105)
+        self.s.pg.keyboard.type(words + " ", delay=25)
+
+    def offline(self, words, pg=None):
+        """This tab's documents can't be sent: typed, and kept in the browser."""
+        no_files(self.s.pg)
+        self.type(words)
+        self.s.need(self.s.wait_for(lambda: self.shell().get("saved") == "offline", 60), "offline")
+        self.s.pg.wait_for_timeout(1500)
+        self.seen.clear()
+
+    def copies(self):
+        """Files with a copy in the browser; asked from any page of the site."""
+        keys = self.s.pg.evaluate("Object.keys(localStorage).filter(k => k.startsWith('starbase.unsent.'))")
+        return sorted(n for n, i in self.made.items() if any(i in k for k in keys))
+
+    def window(self):
+        """The question's words (the page says them as the name of a target)."""
+        return next((t[len("signout:says:"):] for t in self.targets() if t.startswith("signout:says:")), "")
+
+    def press(self, which, seconds=4):
+        if f"signout:{which}" not in self.targets():
+            return print(f"  no button {which}", flush=True)
+        self.s.click_text(f"signout:{which}"); self.watch(seconds)
+
+
+def no_files(pg):
+    pg.route("**/api/files/**", lambda r: r.abort() if r.request.method in ("PUT", "POST") else r.fallback())
+
+
+def sixteen(p, s):
+    p.make("Letter")
+    p.doc("Letter")
+    p.sign_out(); p.watch(3)
+    check("16 all sent: signed out at once", p.seen == ["logout"] and not p.signed_in(), p.seen)
+    s.sign_in("ada")
+    pg = p.doc("Letter")
+    p.offline("not sent")
+    s.need(p.copies() == ["Letter"], "kept in this browser", p.copies())
+    p.sign_out()
+    s.shot(f"{br}-16-one-document")
+    check("16 it names the document, nothing is sent", '"Letter' in p.window() and p.seen == [], (p.window(), p.seen))
+    p.press("Cancel")
+    check("16 Stay: signed in, still kept", p.signed_in() and p.seen == [] and p.copies() == ["Letter"], (p.seen, p.copies()))
+    answers = {"no answer": lambda r: r.abort(), "an error": lambda r: r.fulfill(status=502, body="no"),
+               "the Wi-Fi's own page": lambda r: r.fulfill(status=200, content_type="text/html", body="<h1>Welcome to our Wi-Fi</h1>")}
+    for how, answer in answers.items():
+        pg.route("**/api/logout", answer)
+        p.seen.clear()
+        p.sign_out(); p.press("Sign out")
+        check(f"16 {how}: nothing is deleted, the page stays", p.seen == ["logout"] and p.copies() == ["Letter"] and "/docs" in pg.url, (p.seen, p.copies(), pg.url))
+        check(f"16 {how}: it says so", "could not sign out" in p.says().lower() and "still in this browser" in p.says(), p.says())
+        pg.unroute("**/api/logout")
+    s.shot(f"{br}-16-no-answer")
+    p.stay = True
+    p.seen.clear()
+    p.sign_out(); p.press("Sign out", 6)
+    check("16 yes: one request, no question of the browser", p.seen == ["logout"] and not p.signed_in(), p.seen)
+    check("16 yes: deleted here", p.copies() == [] and "/docs" not in pg.url, (p.copies(), pg.url))
+
+
+def two_kept(p, s):
+    p.make("Letter"); p.make("Budget-notes")
+    p.doc("Budget-notes")
+    p.offline("about money")
+    second = s.pg
+    first = p.doc("Letter")
+    p.offline("dear you")
+    s.need(p.copies() == ["Budget-notes", "Letter"], "both are kept", p.copies())
+    return first, second
+
+
+def seventeen(p, s):
+    first, second = two_kept(p, s)
+    second.close()
+    p.on(first)
+    p.sign_out()
+    s.shot(f"{br}-17-two-documents")
+    check("17 both are named", '"Letter' in p.window() and '"Budget-notes' in p.window(), p.window())
+    p.press("Cancel")
+    check("17 Stay: it says which one to open", 'open "budget-notes' in p.says().lower(), p.says())
+    s.shot(f"{br}-17-stay")
+    p.doc("Budget-notes")
+    check("17 that one can be sent", "save:unsent-send" in p.targets(), sorted(p.targets())[:60])
+    p.on(first)
+    p.sign_out(); p.press("Sign out", 6)
+    check("17 yes: both deleted", p.copies() == [] and not p.signed_in(), p.copies())
+
+
+def eighteen(p, s):
+    p.make("Letter")
+    p.doc("Letter")
+    p.offline("not sent")
+    s.pg.close(run_before_unload=False)
+    p.tab("/?test", app="drive")
+    p.seen.clear()
+    p.sign_out()
+    s.shot(f"{br}-18-drive")
+    check("18 Drive asks and names it", '"Letter' in p.window() and p.seen == [], (p.window(), p.seen))
+    s.pg.set_viewport_size({"width": 360, "height": 700}); p.watch(1.5)
+    s.shot(f"{br}-18-phone")
+    at = [p.targets().get(f"signout:{b}") for b in ("Cancel", "Sign out")]
+    check("18 both buttons are on a narrow screen", all(a and 0 < a[0] < 360 for a in at), at)
+    p.press("Sign out", 6)
+    check("18 yes: deleted, signed out", p.copies() == [] and p.seen == ["logout"] and not p.signed_in(), (p.copies(), p.seen))
+
+
+def nineteen(p, s):
+    p.make("Letter")
+    pg, held = p.doc("Letter"), []
+    p.offline("not sent")
+    pg.route("**/api/logout", lambda r: held.append(r))
+    p.stay = True
+    p.sign_out(); p.press("Sign out", 17)
+    s.need(len(held) == 1 and "could not sign out" in p.says().lower(), "no answer: it says so", (len(held), p.says()))
+    p.sign_out(); p.press("Cancel", 1)
+    held[0].continue_(); p.watch(6)
+    check("19 the late yes deletes nothing and the page stays", p.copies() == ["Letter"] and "/docs" in pg.url and not p.signed_in(), (p.copies(), pg.url))
+    check("19 it says what is the case", "you are signed out. your unsent changes are still in this browser" in p.says().lower(), p.says())
+    s.shot(f"{br}-19-late-yes")
+
+
+def twenty(p, s):
+    p.make("Letter")
+    second = p.doc("Letter")
+    first = p.doc("Letter")
+    p.offline("from the first")
+    p.sign_out(); p.press("Sign out", 6)
+    s.need(not p.signed_in(), "signed out")
+    check("20 deleted", p.copies() == [], p.copies())
+    p.on(second)
+    second.route("**/api/**", lambda r: r.abort())
+    p.type("from the second")
+    s.need(s.wait_for(lambda: p.shell().get("saved") == "offline", 60), "the second tab is offline")
+    p.watch(4)
+    check("20 nothing is written again", p.copies() == [], p.copies())
+    check("20 its bar says so", "only in this tab" in (p.shell().get("offlineBar") or ""), p.shell().get("offlineBar"))
+    s.shot(f"{br}-20-second-tab")
+
+
+def twenty_one(p, s):
+    p.make("Letter")
+    p.doc("Letter")
+    p.offline("not sent")
+    s.pg.close(run_before_unload=False)
+    pg, held = p.tab("/?test", app="drive"), []  # nothing of its own to lose: only the deletion can make it ask
+    pg.route("**/api/logout", lambda r: held.append(r))
+    p.stay = True
+    p.sign_out(); p.press("Sign out", 2)
+    s.need(len(held) == 1, "the request is on its way", len(held))
+    p.seen.clear()
+    pg.evaluate("setTimeout(() => location.reload(), 0)"); p.watch(3)
+    check("21 the browser asks", p.seen == ["browser asks"], p.seen)
+    check("21 the copy is there", p.copies() == ["Letter"], p.copies())
+    held[0].continue_(); p.watch(6)
+    check("21 who stayed is signed out after the yes, and it is deleted", p.copies() == [] and not p.signed_in(), p.copies())
+
+
+def twenty_two(p, s):
+    p.make("Letter")
+    pg = p.doc("Letter")
+    p.offline("ada's words")
+    s.ctx.request.post(base + "/api/login", data=json.dumps({"username": "bob", "password": "bobspassword"}), headers={"content-type": "application/json"})
+    pg.unroute("**/api/files/**")
+    p.watch(15)  # the page hears it with its next answer
+    who = s.ctx.request.get(base + "/api/info").json()
+    s.need("bob" in json.dumps(who), "bob is signed in", who)
+    p.seen.clear()
+    p.sign_out()
+    s.shot(f"{br}-22-somebody-else")
+    check("22 no question, no request", p.seen == [] and "signout:Sign out" not in p.targets(), (p.seen, p.window()))
+    check("22 it says whose page it is", "this page belongs to ada" in p.says().lower(), p.says())
+    p.press("Sign out")
+    check("22 bob is still signed in, ada's copy is there", p.signed_in() and p.copies() == ["Letter"], p.copies())
+
+
+CASES = (one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen,
+         sixteen, seventeen, eighteen, nineteen, twenty, twenty_one, twenty_two)
+for n, case in enumerate(CASES, 1):
     if only and str(n) not in only:
         continue
     with U.Session(br, base=base, outdir="shots", theme="dark" if n == 2 else "light") as s:
+        if n > 15:
+            try:
+                case(Docs(s), s)
+            except Exception as e:  # one case that can't go on doesn't hide the next
+                check(f"{n} goes on to its end", False, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}")
+            continue
         case(Page(s, {8: "docs", 11: "sheets", 12: "sheets", 15: "sheets"}.get(n, "slides")), s)
 print(f"{ran} checks, " + ("ALL PASS" if not fails else f"{len(fails)} FAIL: {fails}"), flush=True)
 sys.exit(1 if fails or not ran else 0)
