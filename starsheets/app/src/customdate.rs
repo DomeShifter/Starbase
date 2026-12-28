@@ -122,7 +122,11 @@ impl CustomDate {
                                     }
                                     Part::Sep(s) => {
                                         let w = (s.chars().count().max(1) as f32) * 8.0 + 6.0;
-                                        ui.add(egui::TextEdit::singleline(s).desired_width(w).frame(egui::Frame::NONE));
+                                        ui.add(
+                                            starbase_design::half_written::edit_line(&mut starbase_design::half_written::WindowField(s))
+                                                .desired_width(w)
+                                                .frame(egui::Frame::NONE),
+                                        );
                                     }
                                 }
                             }

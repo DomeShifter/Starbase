@@ -35,6 +35,9 @@ struct Page {
     absent: Option<crate::notopen::Absent>,
     /// A print that waits for a font (as web.rs).
     waits: (crate::pdf_wait::PdfWait, crate::pdf_wait::WebFonts),
+    /// The print screen (as web.rs), and the file's id on the server.
+    print: crate::print::Print,
+    file: Option<String>,
     spell: crate::spelling::Suggest,
     edit_menu: crate::editmenu::EditMenu,
     protect: crate::protectpanel::ProtectPanel,
@@ -70,6 +73,8 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         dialog: None,
         absent: None,
         waits: Default::default(),
+        print: Default::default(),
+        file: None,
         spell: Default::default(),
         edit_menu: Default::default(),
         protect: Default::default(),
@@ -78,9 +83,19 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         Harness::builder().with_size(vec2(w, h)).with_step_dt(1.0 / 60.0).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
             |ui, p: &mut Page| {
                 let ctx = ui.ctx().clone();
+                let mut events = ctx.input_mut(|i| std::mem::take(&mut i.events));
+                p.print.keep_from_the_sheet(&mut events);
+                ctx.input_mut(|i| i.events = events);
                 let (wait, fonts) = p.waits.clone();
                 wait.tick(&mut p.app, &fonts, &ctx);
                 p.app.logic(&ctx);
+                p.print.come(&mut p.app, &ctx, p.file.clone());
+                if p.print.is_open() {
+                    p.print.ui(&mut p.app, &ctx, false, p.file.clone(), &fonts);
+                    p.messages.ui(&mut p.app, &ctx);
+                    p.arrived.ui(&mut p.app, &ctx, Some(ctx.content_rect()));
+                    return;
+                }
                 let focus = ctx.memory(|m| m.focused());
                 p.shell.ui(&mut p.app, ui);
                 let focus = p.find.ui(&mut p.app, ui, focus);
@@ -250,7 +265,8 @@ fn a_text_field_keeps_its_keys() {
     type_text(&mut h, "cd");
     assert_eq!(h.state().field.as_deref(), Some("abcd"));
     arrives(&h, "Another one.");
-    h.run_steps(2);
+    // Read: a press just as it comes in was meant for the message before it.
+    h.run_steps(60);
     close(&mut h);
     type_text(&mut h, "ef");
     assert_eq!(h.state().field.as_deref(), Some("abcdef"), "after a click on Close too");
@@ -339,8 +355,8 @@ fn close_is_on_screen_however_long_the_text_is() {
     for at in ["E2", "E9", "E10", "E14"] {
         let mut h = page_sized(1200.0, 600.0);
         select(&mut h, at);
-        arrived::say(&h.state().app, "Change not saved", longest(), None);
         arrives(&h, "Another one.");
+        arrived::say(&h.state().app, "Change not saved", longest(), None);
         type_text(&mut h, "ty");
         h.run_steps(2);
         let (bar, button) = (spot(&h, "arrived").expect("the bar"), spot(&h, "arrived:close").expect("its Close"));
@@ -372,8 +388,8 @@ fn close_is_on_screen_however_long_the_text_is() {
         assert_eq!(h.state().app.editor.as_ref().map(|e| e.text.as_str()), Some("typing"), "{at}: typing went on");
         // The same words about another cell start at their first line.
         arrived::empty();
-        arrived::say(&h.state().app, "Change not saved", longest(), Some("D3".into()));
         arrived::say(&h.state().app, "Change not saved", longest(), Some("D4".into()));
+        arrived::say(&h.state().app, "Change not saved", longest(), Some("D3".into()));
         h.run_steps(2);
         close(&mut h);
         h.run_steps(3);
@@ -729,38 +745,94 @@ fn a_box_and_the_bar_at_once() {
     assert_eq!(waiting(&h), 1);
 }
 
-/// Card 528: the cell being typed in lost its place, so its Enter writes nothing and a box shows the
-/// whole text. A message that arrived meanwhile waits under it.
+/// Card 706: the cell being typed in may have lost its place, so its Enter writes nothing. The message
+/// with the whole text waits in the bar and takes no keys: the values typed after it are in their own
+/// cells. Copy text puts the words, and only those, on the clipboard. (Card 528 had a box here, which
+/// swallowed the next value and was closed by its Enter.)
 #[test]
-fn a_text_that_could_not_be_entered_and_the_bar() {
+fn a_text_that_could_not_be_entered_waits_in_the_bar() {
     let mut h = page();
     select(&mut h, "B1");
     type_text(&mut h, "ab");
     h.state_mut().app.editor.as_mut().unwrap().sheet_uid = 0;
-    arrives(&h, LATE);
     type_text(&mut h, "cd");
     press(&mut h, Key::Enter);
+    type_text(&mut h, "second");
+    press(&mut h, Key::Enter);
+    type_text(&mut h, "third");
+    press(&mut h, Key::Enter);
+    let text = "Somebody may have changed the rows or columns while you were typing, so this was not entered:\n\nabcd";
+    assert_eq!((column(&h, 4), waiting(&h)), (["", "second", "third", ""].map(String::from).to_vec(), 1));
+    assert!(h.query_by_label("Not entered").is_some() && h.query_by_label(text).is_some(), "the bar has the whole text");
+    assert!(foot(&h).starts_with("B1 "), "and where it was: {}", foot(&h));
+    assert!(arrived::unread_changes(), "leaving the page asks first");
+    assert!(!crate::shell::settle_for_bin(&mut h.state_mut().app), "nor does the file go to the bin");
+    h.state_mut().app.message = None;
+    type_text(&mut h, "open");
+    let at = spot(&h, "arrived:copy").expect("a button that copies the words").center();
+    let mut copied = Vec::new();
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(at),
+            Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+        ]);
+        h.step();
+        copied.extend(h.output().platform_output.commands.iter().filter_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        }));
+    }
+    assert_eq!(copied, ["abcd"]);
+    type_text(&mut h, "ed");
+    press(&mut h, Key::Enter);
+    assert_eq!((cell(&h, "B4").as_str(), waiting(&h)), ("opened", 1), "the open cell stayed open, and so did the message");
+    close(&mut h);
+    assert!(!arrived::unread_changes(), "closed");
+}
+
+/// Only a message about one text that was not entered has something to copy.
+#[test]
+fn other_messages_have_no_copy_button() {
+    let mut h = page();
+    arrives(&h, LATE);
+    h.run_steps(2);
+    assert!(spot(&h, "arrived:close").is_some() && spot(&h, "arrived:copy").is_none());
+}
+
+/// Her sheet was deleted: another one is in view, so a box takes the keys. In the bar it would let the
+/// next value land on that other sheet unseen.
+#[test]
+fn a_text_whose_sheet_was_deleted_stays_a_box() {
+    let mut h = page();
+    select(&mut h, "B1");
+    type_text(&mut h, "ab");
+    h.state_mut().app.editor.as_mut().unwrap().sheet_uid = u64::MAX;
+    arrives(&h, LATE);
+    press(&mut h, Key::Enter);
     h.run_steps(3);
-    let text = "Somebody changed the rows or columns while you were typing, so this was not entered:\n\nabcd";
+    let text = "The sheet was deleted while you were typing, so this was not entered:\n\nab";
     assert!(h.query_by_label(text).is_some(), "the box has the whole text");
-    assert_eq!((column(&h, 2), waiting(&h)), (vec![String::new(); 2], 1));
+    type_text(&mut h, "next");
+    assert_eq!((column(&h, 3), waiting(&h)), (vec![String::new(); 3], 1));
     press(&mut h, Key::Enter);
     h.run_steps(3);
     assert!(h.query_by_label(text).is_none(), "Enter closed the box");
     assert_eq!(waiting(&h), 1, "and not the message under it");
 }
 
-/// A cell that lost its place with nothing typed in it says nothing, and takes no other box away.
+/// A cell that lost its place with nothing typed in it says nothing; no case takes another box away.
 #[test]
-fn a_dropped_cell_without_words_leaves_the_box_that_waits() {
+fn a_dropped_cell_leaves_the_box_that_waits() {
     let mut h = page();
     let app = &mut h.state_mut().app;
-    for (typed, title) in [("", "No access"), ("x", "Not entered")] {
+    for (typed, bar) in [("", 0), ("x", 1)] {
         app.begin_edit(Some(typed.into()), false);
+        app.editor.as_mut().unwrap().sheet_uid = 0;
         app.dropped_draft = app.editor.take();
         app.message = Some(("No access".into(), "You no longer have access.".into()));
         crate::opencell::say(app);
-        assert_eq!(app.message.as_ref().map(|(t, _)| t.as_str()), Some(title), "typed {typed:?}");
+        assert_eq!(app.message.as_ref().map(|(t, _)| t.as_str()), Some("No access"), "typed {typed:?}");
+        assert_eq!(arrived::texts().len(), bar, "typed {typed:?}");
         assert!(app.dropped_draft.is_none());
     }
 }
@@ -768,11 +840,11 @@ fn a_dropped_cell_without_words_leaves_the_box_that_waits() {
 // ---- several, and (e) ones that are over ----
 
 #[test]
-fn several_messages_wait_for_each_other() {
+fn several_messages_wait_for_each_other_the_newest_first() {
     let mut h = page();
-    arrived::say(&h.state().app, "Change not saved", LATE.into(), Some("D3".into()));
-    arrived::say(&h.state().app, "Change not saved", LATE.into(), Some("D4".into()));
     arrives(&h, "Something else.");
+    arrived::say(&h.state().app, "Change not saved", LATE.into(), Some("D4".into()));
+    arrived::say(&h.state().app, "Change not saved", LATE.into(), Some("D3".into()));
     h.run_steps(2);
     assert!(foot(&h).starts_with("D3 \u{00B7} ") && foot(&h).ends_with(" \u{00B7} 1 of 3"), "{}", foot(&h));
     let time = foot(&h).split(" \u{00B7} ").nth(1).unwrap().to_string();
@@ -788,6 +860,30 @@ fn several_messages_wait_for_each_other() {
     close(&mut h);
     h.run_steps(2);
     assert!(h.query_by_label("Close").is_none(), "the bar is gone");
+}
+
+/// Card 706: a second value that was not entered is seen without closing the first message. A press on
+/// Close just as it comes in was meant for the first, and closes neither.
+#[test]
+fn a_second_refused_value_is_seen_at_once() {
+    let mut h = page();
+    let refused = |h: &Sheets, typed: &str| arrived::say(&h.state().app, crate::messages::NOT_ENTERED, format!("Not entered:\n\n{typed}"), None);
+    refused(&h, "one");
+    h.run_steps(60);
+    refused(&h, "two");
+    h.run_steps(2);
+    assert!(h.query_by_label("Not entered:\n\ntwo").is_some() && foot(&h).ends_with("1 of 2"), "{}", foot(&h));
+    close(&mut h);
+    assert_eq!(waiting(&h), 2, "she read the first one");
+    h.run_steps(60);
+    close(&mut h);
+    h.run_steps(2);
+    assert!(waiting(&h) == 1 && h.query_by_label("Not entered:\n\none").is_some(), "the first waits still");
+    // The first one again: it is the news now.
+    refused(&h, "two");
+    refused(&h, "one");
+    h.run_steps(2);
+    assert!(h.query_by_label("Not entered:\n\none").is_some() && foot(&h).starts_with("2 times"), "{}", foot(&h));
 }
 
 #[test]
@@ -945,8 +1041,9 @@ fn boxes(source: &str) -> Vec<String> {
 
 /// live.rs and files.rs run only in a browser, so their source is read. Can't find this file (card 640), Moved to the bin
 /// and No access stop the work, and "Saved as a copy" must be read before this page can load again: they
-/// stay boxes until the next slice of card 516. "Not entered" is card 528's: it holds what was typed. So does the first of
-/// the two here, No access with changes that were still waiting (card 580).
+/// stay boxes until the next slice of card 516. "Not entered" is No access with changes that were still waiting (card
+/// 580), and what was typed before the page was loaded again; what was typed in a cell that lost its place while the
+/// page was open waits in the bar (card 706).
 #[test]
 fn what_arrives_by_itself_is_never_a_box() {
     let control = "app.message = Some((title.into(), text)); app.message = Some((\"A\".into(), t)); app.message = other;";
@@ -1049,6 +1146,10 @@ mod find_strip;
 /// Ctrl+P on the same page (card 648).
 #[path = "print_key_tests.rs"]
 mod print_key;
+
+/// The print screen on the same page (card 648).
+#[path = "print_tests.rs"]
+mod print_screen;
 
 /// Menus, buttons and headers while a cell is open, on the same page (card 674).
 #[path = "open_cell_commands_tests.rs"]

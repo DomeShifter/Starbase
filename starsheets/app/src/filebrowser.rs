@@ -250,7 +250,7 @@ impl Browser {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
+                    starbase_design::half_written::edit_line(&mut starbase_design::half_written::Search(&mut self.search))
                         .id(egui::Id::unique("starsheets_files_search"))
                         .hint_text("🔍  Search all folders")
                         .desired_width(240.0)
@@ -490,7 +490,10 @@ impl Browser {
         let mut cancel = false;
         let Some((_, text, focus)) = self.renaming.as_mut() else { return };
         crate::house::dialog(ctx, "starsheets_files_rename", 380.0, "Rename", Some(&mut close), |ui| {
-            let te = ui.add_sized(vec2(ui.available_width(), 36.0), crate::house::field(text, crate::house::BODY).text_color(theme::text()));
+            let te = ui.add_sized(
+                vec2(ui.available_width(), 36.0),
+                crate::house::field(&mut starbase_design::half_written::WindowField(text), crate::house::BODY).text_color(theme::text()),
+            );
             if *focus {
                 te.request_focus();
                 *focus = false;

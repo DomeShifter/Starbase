@@ -435,7 +435,7 @@ impl Page {
     pub(crate) async fn all_taken(&mut self) {
         while !self.q.is_empty() {
             match self.hear().await.expect("still joined") {
-                ToClient::Applied { seq, client, cseq, change } => {
+                ToClient::Applied { seq, client, cseq, change, .. } => {
                     let mine = client == self.you;
                     self.q.applied(&mut self.s, seq, mine, cseq, &change);
                 }

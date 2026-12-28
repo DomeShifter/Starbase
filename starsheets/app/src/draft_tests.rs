@@ -113,6 +113,11 @@ fn a_draft_goes_only_after_its_cell_is_open() {
 
 const BOX: &str = "Not entered";
 
+/// What waits in the bar (card 706).
+fn bar() -> String {
+    crate::arrived::texts().join("\n")
+}
+
 /// A spreadsheet with the sheets 0 and 1, the first in view.
 fn book() -> SheetApp {
     let mut app = SheetApp::new(Session::new(), Services::default());
@@ -296,7 +301,7 @@ fn is_locked(app: &SheetApp, sheet: usize, at: CellRef) -> bool {
 
 /// Card 647: cells opened, typed in, closed, locked and unlocked, the connection lost and the page loaded
 /// again, in a random order (fixed seeds). After every step each typed word is in a cell, in the open one,
-/// in a box or still kept, unless the person themselves typed over it or pressed Escape.
+/// in a box, in the bar or still kept, unless the person themselves typed over it or pressed Escape.
 #[test]
 fn typed_words_are_never_lost_in_any_order() {
     // How often a draft waited for an open cell, opened, was locked out; a page stayed as it was.
@@ -304,6 +309,7 @@ fn typed_words_are_never_lost_in_any_order() {
     for seed in 1..=600u64 {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let (tab, mut app, me) = (Tab::default(), book(), account("a1"));
+        crate::arrived::empty();
         let (mut typed, mut n, mut did): (Vec<String>, usize, Vec<&str>) = (Vec::new(), 0, Vec::new());
         let mut word = |typed: &mut Vec<String>| {
             n += 1;
@@ -371,15 +377,16 @@ fn typed_words_are_never_lost_in_any_order() {
                     }
                 }
                 "box read" => {
-                    if let Some((_, text)) = app.message.take() {
-                        typed.retain(|w| !text.contains(w));
-                    }
+                    let text = app.message.take().map(|(_, text)| text).unwrap_or_default() + &bar();
+                    crate::arrived::empty();
+                    typed.retain(|w| !text.contains(w));
                 }
                 _ => {}
             }
             let mut all: String = tab.keys().iter().filter_map(|k| tab.get(k)).collect();
             all += &app.editor.as_ref().map(|e| e.text.clone()).unwrap_or_default();
             all += &app.message.as_ref().map(|m| m.1.clone()).unwrap_or_default();
+            all += &bar();
             for (sheet, at) in (0..2).flat_map(|s| CELLS.map(|c| (s, CellRef::parse(c).unwrap()))) {
                 all += &in_cell(&app, sheet, at);
             }
@@ -427,9 +434,25 @@ fn move_to_bin_waits_for_what_is_half_written() {
     stays(&mut app, "locked");
     let mut app = book();
     let made = app.session.execute("insert.textBox", json!({"text": "was"})).unwrap();
-    assert!(app.begin_text_box_edit(u32::try_from(made["shape"].as_u64().unwrap()).unwrap()));
+    let shape = u32::try_from(made["shape"].as_u64().unwrap()).unwrap();
+    assert!(app.begin_text_box_edit(shape));
+    assert!(crate::shell::settle_for_bin(&mut app), "a text box that was only opened");
+    assert!(app.begin_text_box_edit(shape));
+    app.text_box_editor.as_mut().unwrap().text.push('x');
     stays(&mut app, "in a text box");
     assert!(app.text_box_editor.is_some());
+}
+
+/// A cell that may have moved can't be entered before Move to bin: it stays open, and the file stays.
+#[test]
+fn move_to_bin_waits_for_a_cell_that_may_have_moved() {
+    crate::arrived::empty();
+    let mut app = book();
+    types(&mut app, 0, "B2", "mine");
+    app.editor.as_mut().unwrap().sheet_uid = 0;
+    assert!(!crate::shell::settle_for_bin(&mut app));
+    assert_eq!(being_typed(&app), Some((0, "B2".into(), "mine".into())));
+    assert!(app.message.take().is_some_and(|m| m.1.ends_with("The file was not moved to the bin.")), "it says why");
 }
 
 /// Card 583: the page asks about a letter in a cell or a text box, not about one that was only opened.
@@ -459,5 +482,6 @@ fn a_refused_change_is_counted_for_move_to_bin() {
     assert_eq!(crate::arrived::refusals(), before);
     crate::arrived::say(&app, "Change not saved", "B2 is locked".into(), None);
     crate::arrived::refused(&app, "it is locked", "B3".into(), None);
-    assert_eq!(crate::arrived::refusals(), before + 2);
+    crate::arrived::say(&app, BOX, "Not entered: v".into(), None);
+    assert_eq!(crate::arrived::refusals(), before + 3);
 }
