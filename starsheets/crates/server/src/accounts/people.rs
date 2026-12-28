@@ -172,6 +172,7 @@ pub(crate) async fn route(
             send_json(&Value::Array(list), 200)
         }
         (["users", "removal"], "GET") => removal::preview(app, me, q).await,
+        (["users", "removal"], "POST") => removal::put_away(app, me, q).await,
         (["users", "sso"], "DELETE") => {
             if me.as_ref().is_none_or(|u| !u.owner) {
                 return Some(error(403, "Only the owner can do that."));

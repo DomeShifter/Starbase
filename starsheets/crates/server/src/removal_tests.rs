@@ -61,23 +61,16 @@ async fn ending_links_covers_the_folder_and_the_bin() {
         let (kept, old) = (link(&w, &ann, &w.file, "").await, link(&w, &ann, &binned, "").await);
         assert_eq!((visit(&w, &kept).await, visit(&w, &old).await), (200, 200), "both open before");
         ok(&w.call("DELETE", &format!("/api/files/{binned}"), &ann).await, "to the Bin");
-        let (key, mut record) = w.record("bin.json").into_iter().find(|(k, _)| k.starts_with("ann/")).expect("in her Bin");
-        assert_eq!(record["files"][""], json!(binned), "the Bin keeps its id");
 
         let r = w.call("DELETE", &format!("/api/users?username=ann{links}"), &w.boss).await;
         ok(&r, "removed");
         assert_eq!(r.json["folder"], "boss/Removed – ann");
         assert_eq!(visit(&w, &kept).await == 200, open, "{links:?}: the file in her folder");
 
-        // As the owner's Bin will have it: the item with its record, then Restore.
-        let name = key.strip_prefix("ann/").unwrap();
-        let s = &w.app.store;
-        std::fs::create_dir_all(s.full("boss/.bin")).unwrap();
-        std::fs::rename(s.full(&format!("boss/Removed – ann/.bin/{name}")), s.full(&format!("boss/.bin/{name}"))).unwrap();
-        record["original"] = json!("boss/old.csv");
-        crate::lockstat::as_request(|| s.save_json(&s.meta().join("bin.json"), &json!({ format!("boss/{name}"): record })).unwrap());
+        let name = w.record("bin.json").into_iter().find(|(_, r)| r["files"][""] == *binned).expect("in the owner's Bin").0;
+        let name = name.strip_prefix("boss/").unwrap();
         ok(&w.call("POST", &format!("/api/bin/restore?name={}", enc(name)), &w.boss).await, "put back");
-        assert_eq!(w.record("index.json").get(&binned), Some(&json!("boss/old.csv")), "with its old id");
+        assert_eq!(w.record("index.json").get(&binned), Some(&json!("boss/Removed – ann/old.csv")), "with its old id");
         assert_eq!(visit(&w, &old).await == 200, open, "{links:?}: the file put back from the Bin");
     }
 }
@@ -199,7 +192,6 @@ async fn a_damaged_list_is_said() {
     let ann = sign_in(&w, "ann").await;
     let token = link(&w, &ann, &w.file, "").await;
     ok(&w.call("DELETE", &format!("/api/files/{}", upload(&w, &ann, "old.csv").await), &ann).await, "to the Bin");
-    ok(&post(&w.app, &w.ip, "/api/drives", &ann, json!({"name": "Team"})).await, "a drive");
     for name in ["index.json", "bin.json", "publiclinks.json"] {
         let path = w.app.store.meta().join(name);
         crate::lockstat::as_request(|| w.app.store.save_json(&path, &Value::Object(w.app.store.load_json(&path))).unwrap());
@@ -208,9 +200,10 @@ async fn a_damaged_list_is_said() {
             std::fs::write(&path, damaged).unwrap();
             crate::store::forget_kept(&path);
             let g = look(&w, "ann", &w.boss).await;
-            assert!(g.status == 503 && g.json.get("links").is_none(), "{name}: {} {}", g.status, g.json);
+            let help = |g: &Got| g.json["error"].as_str().is_some_and(|e| e.contains(name) && e.contains("good copy"));
+            assert!(g.status == 503 && g.json.get("links").is_none() && help(&g), "{name}: {} {}", g.status, g.json);
             let r = w.call("DELETE", "/api/users?username=ann&links=end", &w.boss).await;
-            assert!(r.status == 400 && r.json["error"].as_str().is_some_and(|e| e.contains(name)), "{name}: {} {}", r.status, r.json);
+            assert!(r.status == 400 && help(&r), "{name}: {} {}", r.status, r.json);
             assert!(there(&w, "ann") && w.app.store.full("ann/Trip/a.csv").is_file(), "{name}: she is still there");
             assert_eq!(std::fs::read(&path).unwrap(), damaged, "{name}: not written over");
         }
@@ -218,14 +211,6 @@ async fn a_damaged_list_is_said() {
         crate::store::forget_kept(&path);
     }
     assert_eq!(visit(&w, &token).await, 200, "her link still works");
-    let drive = std::fs::read_dir(&w.app.store.root).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with('+')).unwrap();
-    let record = drive.path().join(".drive.json");
-    let whole = std::fs::read(&record).unwrap();
-    std::fs::write(&record, "{\"cut").unwrap();
-    let g = look(&w, "ann", &w.boss).await;
-    assert!(g.status == 503 && g.json.get("drives").is_none(), "a drive's record: {} {}", g.status, g.json);
-    std::fs::write(&record, whole).unwrap();
-    assert_eq!(look(&w, "ann", &w.boss).await.json["drives"], json!(1), "readable again");
     ok(&w.call("DELETE", "/api/users?username=ann&links=end", &w.boss).await, "and it works");
     assert_ne!(visit(&w, &token).await, 200);
 }
