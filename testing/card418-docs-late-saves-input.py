@@ -50,6 +50,12 @@ ada types in a real browser; bob saves through the API; failed and held requests
       folder can be picked, and the folder she picks gets the .docx with her words; the .rtf is untouched.
   copyof : (card 349) "Make a copy" of an older version after the document was moved and its old folder deleted.
       WANTED: the copy is made, in her own files, and she is told its name.
+  waits : (card 349) nobody touches the page while a save keeps failing, and after a Restore the copy does.
+      WANTED: the save is tried again after 2, 4, 8, 16, 30 and 30 s, the copy every 15 s, never sooner.
+  leaving : (card 349) closing the tab. WANTED: the browser asks first with a failed save and with a refused one
+      (403), and does not ask once everything is saved.
+  cutsave : (card 349) a save is stored but its answer never comes. WANTED: Docs knows its own words again: no copy,
+      saved in the same file, and nothing is offered when it is opened again.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
@@ -58,7 +64,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title", "alone", "beside", "moved", "restoremoved", "inflight", "undone", "lostanswer", "undotyped", "undofails", "firstsave", "copyof"]
+CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title", "alone", "beside", "moved", "restoremoved", "inflight", "undone", "lostanswer", "undotyped", "undofails", "firstsave", "copyof", "waits", "leaving", "cutsave"]
 COMMENTERS = ("commenter", "earlycommenter")
 GUESTS = ("guest", "guestback", "alone", *COMMENTERS)  # bob has the page, on ada's file
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
@@ -118,6 +124,8 @@ class Doc:
         self.save_delay = 0                 # seconds before a save goes on
         self.hold, self.held, self.puts = False, [], []
         self.restore, self.restores = None, []  # "done" / "fails" / "cut": a Restore's answer waits in `restores`
+        self.cut_answer = False             # the next save is stored, but its answer is cut off
+        self.times = {"save": [], "copy": []}  # when each save, and each refused try to make a copy, reached the network
         self.codes = []                     # what the server really answered to saves
         self.slow_read, self.reads = False, []  # the reading of the file waits in `reads`
         self.stem = f"c418-{case}-{secrets.token_hex(3)}"
@@ -178,6 +186,11 @@ class Doc:
         saves = r.method == "PUT" and re.search(r"/api/files/[0-9a-f]+$", r.url)
         if saves:
             self.puts.append((self.save_error, r.headers.get("if-match", "")))
+            self.times["save"].append(time.monotonic())
+            if self.cut_answer:
+                self.cut_answer = False
+                self.codes.append(route.fetch().status)
+                return route.abort()
             if self.hold:
                 self.held.append(route)
                 self.hold = False
@@ -194,6 +207,8 @@ class Doc:
             return route.fulfill(status=403, body='{"error":"not allowed just now"}', headers=J)
         # restoremoved: the copy gets through at once, before the page reads the file (and its folder) again.
         if self.save_error and (saves or (copies and self.case != "restoremoved")):
+            if copies:
+                self.times["copy"].append(time.monotonic())
             return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
         return route.continue_()
 
@@ -796,6 +811,106 @@ def unreadable(d):
     d.res["it still says why"] = d.notice_has("Couldn't open the document", why, secs=2)
 
 
+def waited(times, wanted):
+    """Each try came `wanted` seconds after the one before: never sooner, and at most 3 s late."""
+    gaps = [round(b - a, 1) for a, b in zip(times, times[1:])]
+    print(f"  between tries: {gaps}, wanted {wanted}", flush=True)
+    return len(gaps) >= len(wanted) and all(w - 0.2 <= g <= w + 3 for g, w in zip(gaps, wanted))
+
+
+def waits(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.save_error, d.times["save"] = True, []
+        d.typed("ADATWO")
+        s.need(s.wait_for(lambda: d.times["save"], 20, 0.1), "a save failed")
+    s.wait_for(lambda: len(d.times["save"]) >= 7, 110, 0.2)
+    d.res["a failed save is tried again, each time later"] = waited(d.times["save"], [2, 4, 8, 16, 30, 30])
+    d.res["still unsaved"] = d.shell().get("saved") != "saved" and "ADATWO" not in d.server()
+    d.pick_oldest("ADATWO")
+    s.click_text("history:restore")
+    assert s.wait_for(lambda: d.times["copy"], 20, 0.1), "no copy was tried after the Restore"
+    n = len(d.times["save"])
+    s.wait_for(lambda: len(d.times["copy"]) >= 4, 60, 0.2)
+    d.res["a failed copy is tried again every 15 s"] = waited(d.times["copy"], [15, 15, 15])
+    d.res["the old work is never sent as a save again"] = len(d.times["save"]) == n
+    d.save_error = False
+    d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1 and d.saved(), 25)) and "ADATWO" in d.server(d.copies()[0])
+    d.res["the restored file stays"] = "ADATWO" not in d.server() and "ADATWO" not in d.text()
+
+
+def leaving(d):
+    s, asked = d.s, []
+
+    def answer(dialog):  # stay on the page
+        asked.append(dialog.type)
+        dialog.dismiss()
+
+    def close():
+        """Closes the tab as a person does; whether the browser asked first."""
+        n = len(asked)
+        s.pg.close(run_before_unload=True)
+        for _ in range(20):
+            if len(asked) > n or s.pg.is_closed():
+                break
+            try:
+                s.pg.wait_for_timeout(200)
+            except Exception:  # it closed while we waited
+                assert s.pg.is_closed()
+        return asked[n:] == ["beforeunload"]
+
+    def answered(code, word):
+        """The save of `word` has that answer, and the page has heard it."""
+        d.codes = []
+        d.typed(word)
+        s.need(s.wait_for(lambda: code in d.codes, 20, 0.1), f"a save was answered {code}", d.codes)
+        s.pg.wait_for_timeout(500)
+
+    with s.setup():
+        s.pg.on("dialog", answer)
+        d.typed_and_saved("BEFORE")
+        d.save_error = True
+        answered(500, "ONE")
+    d.res["asks with a failed save"] = close() and not s.pg.is_closed()
+    d.save_error, d.refuse = False, True
+    with s.setup():
+        answered(403, "TWO")
+        n = len(d.puts)
+        s.pg.wait_for_timeout(5000)
+        s.need(len(d.puts) == n, "a refused save is not sent again by itself")
+    d.res["asks with a refused save"] = close() and not s.pg.is_closed()
+    s.shot("leaving")
+    d.refuse = False
+    d.typed("THREE")
+    d.res["all of it saved"] = bool(s.wait_for(lambda: all(w in d.server() for w in ("ONE", "TWO", "THREE")) and d.saved(), 40))
+    d.res["no copy"] = d.copies() == []
+    d.res["does not ask when all is saved"] = not close() and s.pg.is_closed()
+
+
+def cutsave(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.codes, d.cut_answer = [], True
+        d.typed("ADATWO")
+        s.need(s.wait_for(lambda: d.codes, 20, 0.1) and d.codes[0] == 200, "the save was stored, its answer cut", d.codes)
+        s.need("ADATWO" in d.server(), "her words are in the file")
+    d.res["said that it is offline"] = bool(s.wait_for(lambda: d.shell().get("saved") == "offline", 3, 0.1))
+    d.res["tried again: changed elsewhere"] = bool(s.wait_for(lambda: 409 in d.codes, 20, 0.2))
+    d.res["then saved"] = bool(s.wait_for(d.saved, 20))
+    s.shot("cutsave")
+    d.res["nobody is blamed"] = "Someone else" not in (d.shell().get("notice") or "")
+    d.typed_and_saved("AFTER")
+    s.pg.wait_for_timeout(5000)
+    d.res["no copy, all of it in the file"] = d.copies() == [] and all(w in d.server() for w in ("ADAONE", "ADATWO", "AFTER"))
+    d.open(d.fid)
+    assert s.wait_for(lambda: d.page() == "live" and "AFTER" in d.text(), 30), "the file did not open again"
+    s.pg.wait_for_timeout(3000)
+    d.res["nothing is offered"] = not d.shell().get("unsent")
+    print(f"  answers={d.codes}", flush=True)
+
+
 def fast(d):
     s = d.s
     with s.setup():
@@ -831,7 +946,7 @@ def main():
                     s.sign_in(*(("bob", PASSWORDS["bob"]) if case in GUESTS else ("ada",)))
                     d = Doc(s, case)
                 res = d.res
-                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title, "alone": first_come, "beside": first_come, "moved": first_come, "inflight": during_restore, "undone": during_restore, "lostanswer": during_restore, "undotyped": undo, "undofails": undo, "firstsave": firstsave, "copyof": copyof}.get(case, failed_save)(d)
+                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title, "alone": first_come, "beside": first_come, "moved": first_come, "inflight": during_restore, "undone": during_restore, "lostanswer": during_restore, "undotyped": undo, "undofails": undo, "firstsave": firstsave, "copyof": copyof, "waits": waits, "leaving": leaving, "cutsave": cutsave}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False
