@@ -221,7 +221,7 @@ fn folder_sharing_covers_whats_inside() {
 #[test]
 fn external_content_is_own_files_only_until_allowed() {
     let s = store();
-    let ann = User { username: "ann".into(), name: "Ann".into(), colour: String::new(), owner: false };
+    let ann = User { username: "ann".into(), name: "Ann".into(), colour: String::new(), owner: false, id: String::new() };
     assert!(external_allowed(&s, &ann, "f1", true), "own file: as before");
     assert!(!external_allowed(&s, &ann, "f2", false), "someone else's: blocked");
     set_external(&s, &ann, "f2", true).unwrap();
@@ -233,7 +233,7 @@ fn external_content_is_own_files_only_until_allowed() {
 // ------------------------------------------------ card 142 slice 0: one writer per person's file
 
 fn person(name: &str) -> User {
-    User { username: name.into(), name: name.into(), colour: String::new(), owner: false }
+    User { username: name.into(), name: name.into(), colour: String::new(), owner: false, id: String::new() }
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn only_update_prefs_writes_the_persons_file() {
         if name == "spaces_tests.rs" {
             continue; // this file is spaces.rs's own test code, which the old cut-off skipped
         }
-        let code = if name == "spaces.rs" { text.split("#[cfg(test)]").next().unwrap_or("") } else { &text };
+        let code = if name == "spaces.rs" { text.split("\n#[cfg(test)]").next().unwrap_or("") } else { &text };
         for (n, line) in code.lines().enumerate() {
             if line.contains(&path_fn) || line.contains(&old_save) || line.contains(&people) {
                 found.push(format!("{name}:{}: {}", n + 1, line.trim()));
