@@ -1,5 +1,6 @@
 //! Messages that arrive by themselves (card 516): a change the server refused, "Couldn't save",
-//! something another person did. They wait here, oldest first, and show in a bar inside the cells.
+//! something another person did. They wait here and show in a bar inside the cells, the newest first:
+//! what was just refused is never hidden under what came before.
 //! The bar takes no keys, so what is being typed goes on into its cell and Enter never closes a
 //! message unread: only its Close does. Escape has nothing to do with it.
 //!
@@ -58,8 +59,9 @@ fn add(app: &SheetApp, title: &str, text: String, place: Option<String>, not_sav
         // The same words about the same cells, or saving that still fails: one message, counted.
         let same =
             |m: &&mut Arrived| m.doc == doc && m.not_saved == not_saved && (not_saved || (m.title == title && m.text == text && m.place == place));
-        if let Some(m) = all.iter_mut().find(same) {
-            (m.text, m.at, m.times) = (text, clock(), m.times + 1);
+        if let Some(i) = all.iter_mut().position(|mut m| same(&mut m)) {
+            let m = all.remove(i);
+            all.push(Arrived { text, at: clock(), times: m.times + 1, ..m });
         } else {
             all.push(Arrived { title: title.into(), text, doc, file, place, at: clock(), times: 1, not_saved });
         }
@@ -78,12 +80,11 @@ pub fn refused(app: &SheetApp, why: &str, text: String, place: Option<String>) {
     let doc = file(app).0;
     let lines = text.strip_prefix(why).filter(|rest| rest.starts_with('\n'));
     let added = WAITING.with_borrow_mut(|all| {
-        let m = all.iter_mut().rfind(|m| m.doc == doc && m.title == NOT_SAVED && m.text.starts_with(why) && m.text.contains('\n'));
-        let Some((m, lines)) = m.zip(lines) else { return false };
-        m.text += lines;
-        m.at = clock();
+        let at = all.iter().rposition(|m| m.doc == doc && m.title == NOT_SAVED && m.text.starts_with(why) && m.text.contains('\n'));
+        let Some((at, lines)) = at.zip(lines) else { return false };
+        let m = all.remove(at);
         // The list names the cells.
-        m.place = None;
+        all.push(Arrived { text: m.text + lines, at: clock(), place: None, ..m });
         true
     });
     if added {
@@ -177,11 +178,11 @@ fn foot(m: &Arrived, open: Option<u64>, of: usize) -> String {
     [file, m.place.clone(), Some(at), count].into_iter().flatten().collect::<Vec<_>>().join(" \u{00B7} ")
 }
 
-/// What waits, for the test hook: the oldest one's words, and how many there are.
+/// What waits, for the test hook: the newest one's words, and how many there are.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn state(app: &SheetApp) -> serde_json::Value {
     WAITING.with_borrow(|all| {
-        all.first().map_or(
+        all.last().map_or(
             serde_json::Value::Null,
             |m| serde_json::json!({ "title": m.title, "text": m.text, "foot": foot(m, file(app).0, all.len()), "count": all.len() }),
         )
@@ -194,18 +195,31 @@ pub struct Bar {
     focus: Option<egui::Id>,
     /// What was typed in GridCraft's Name Box then: it forgets that when it loses the keyboard.
     name_box: Option<String>,
+    /// The words on screen, and when they took the place of others that were being read.
+    shown: Option<(String, String)>,
+    since: Option<f64>,
 }
 
+/// A press on Close so soon (seconds) after a newer message came in its place was meant for the one
+/// before.
+const MEANT: f64 = 0.5;
+
 impl Bar {
-    /// The oldest message, inside the sheet's cells and never over the cell in use. `inside`: where,
+    /// The newest message, inside the sheet's cells and never over the cell in use. `inside`: where,
     /// when no cells are on screen.
     pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context, inside: Option<egui::Rect>) {
         let doc = file(app).0;
-        let Some((title, text, foot)) = WAITING.with_borrow(|all| all.first().map(|m| (m.title.clone(), m.text.clone(), foot(m, doc, all.len()))))
+        let Some((title, text, foot)) = WAITING.with_borrow(|all| all.last().map(|m| (m.title.clone(), m.text.clone(), foot(m, doc, all.len()))))
         else {
-            self.focus = None;
+            (self.focus, self.shown) = (None, None);
             return;
         };
+        let words = (title, text);
+        if self.shown.as_ref().is_some_and(|shown| *shown != words) {
+            self.since = Some(ctx.input(|i| i.time));
+        }
+        self.shown = Some(words.clone());
+        let (title, text) = words;
         let cells = app.grid.cells_rect.filter(|_| inside.is_none());
         // By the cell itself, not by what is typed in it: the bar never jumps while someone types.
         let low = |cells: egui::Rect| {
@@ -240,8 +254,10 @@ impl Bar {
         if let Some(typed) = typed.filter(|_| out.action_clicked) {
             ctx.copy_text(typed.to_string());
         }
-        if out.closed {
-            WAITING.with_borrow_mut(|all| all.remove(0));
+        if out.closed && self.since.is_none_or(|since| ctx.input(|i| i.time) - since >= MEANT) {
+            WAITING.with_borrow_mut(Vec::pop);
+            // What comes to light now was not put in its place just as she pressed.
+            (self.shown, self.since) = (None, None);
             ctx.request_repaint();
         }
     }

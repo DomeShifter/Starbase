@@ -123,7 +123,7 @@ impl At {
         let find =
             |wb: &Workbook| wb.sheets.iter().position(|sh| sh.uid.get() == own.uid).or_else(|| wb.sheets.iter().position(|sh| sh.name == own.name));
         let Some(was) = find(shown) else { return };
-        let now = d.wb.sheets.iter().position(|sh| sh.uid.get() == own.uid).or_else(|| crate::opencell::same_sheet(shown, was, &d.wb));
+        let now = d.wb.sheets.iter().position(|sh| sh.uid.get() == own.uid).or_else(|| sync::same_sheet(shown, was, &d.wb));
         let (Some(was), Some(now)) = (shown.sheet(was), now.and_then(|i| d.wb.sheet(i))) else { return };
         let (before, after) = crate::opencell::by_others(heard, was, now);
         let before = before.as_deref().unwrap_or(was);

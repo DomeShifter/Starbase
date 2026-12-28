@@ -8,13 +8,13 @@
 //! A cell whose sheet is gone has another number: then a box says so, and Enter stays where it is,
 //! because the sheet in view is not the one that was typed in.
 use crate::messages::NOT_ENTERED;
-use gridcraft_engine::DocState;
-use gridcraft_engine::core::CellRef;
+use crate::place::{Step, Went, as_reference};
 use gridcraft_engine::core::addr::letters_to_col;
 use gridcraft_engine::formula::adjust::{Edit, adjust};
 use gridcraft_engine::formula::lexer::{Tok, tokenize};
-use gridcraft_engine::formula::{Anchor, Expr, RefKind, Reference, SheetSel};
+use gridcraft_engine::formula::{Expr, RefKind, Reference, SheetSel};
 use gridcraft_engine::model::{Sheet, Workbook};
+use gridcraft_engine::{DocState, Selection};
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::editor::{EditState, formula_refs, sheet_order};
 use starsheets_sync::queue::Heard;
@@ -25,19 +25,23 @@ use std::sync::Arc;
 /// what it was, None for the whole file again; `heard`: what the queue made of it. Before
 /// `after_engine`, which would throw the typing away when its sheet came as a new one.
 pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Change>, heard: &Heard) {
-    let (Some(d), Some(shown)) = (app.session.active(), shown) else { return };
+    let Some(shown) = shown else { return };
+    let view = crate::place::follow(app, shown, change, heard);
+    let Some(d) = app.session.active() else { return };
     // The draft that "Heads up!" asks about goes with its cell too.
     for e in [app.editor.as_mut(), app.held_editor.as_mut()].into_iter().flatten().filter(|e| e.doc == d.uid) {
-        follow(e, d, shown, change, heard);
+        follow(e, d, shown, change, heard, view.as_ref());
     }
 }
 
-fn follow(e: &mut EditState, d: &DocState, shown: &Workbook, change: Option<&Change>, heard: &Heard) {
+fn follow(e: &mut EditState, d: &DocState, shown: &Workbook, change: Option<&Change>, heard: &Heard, view: Option<&Went>) {
     if e.sheet_uid == 0 {
         // Parked before: its own sheet stays in view after Enter, wherever that sheet is now.
-        let own = shown.sheet(e.sheet).and_then(|sh| d.wb.sheets.iter().position(|s| s.uid.get() == sh.uid.get()));
-        match own.or_else(|| same_sheet(shown, e.sheet, &d.wb)) {
-            Some(i) => (e.sheet, e.sheet_order) = (i, sheet_order(&d.wb)),
+        match sync::same_sheet(shown, e.sheet, &d.wb) {
+            Some(i) => {
+                go_along(e, &Step::new(&shown.sheets[e.sheet], &d.wb.sheets[i], change, heard), view.filter(|v| v.sheet == e.sheet));
+                (e.sheet, e.sheet_order) = (i, sheet_order(&d.wb));
+            }
             None => (e.sheet, e.sheet_uid, e.sheet_order) = (d.wb.active_sheet(), GONE, sheet_order(&d.wb)),
         }
         return;
@@ -45,28 +49,39 @@ fn follow(e: &mut EditState, d: &DocState, shown: &Workbook, change: Option<&Cha
     // `act` may have put it back on its sheet already: then by name.
     let named = || d.wb.sheet(e.sheet_in(&d.wb)?).and_then(|sh| shown.sheets.iter().position(|s| s.name == sh.name));
     let was = e.sheet_in(shown).or_else(named);
-    let now = was.and_then(|i| e.sheet_in(&d.wb).or_else(|| same_sheet(shown, i, &d.wb)));
-    let (Some(was), Some(i)) = (was.and_then(|i| shown.sheet(i)), now) else {
+    let now = was.and_then(|i| e.sheet_in(&d.wb).or_else(|| sync::same_sheet(shown, i, &d.wb)));
+    let (Some(was_at), Some(i)) = (was, now) else {
         // Its sheet is gone: typing goes on, on the sheet in view.
         e.sheet = d.wb.active_sheet();
         e.sheet_order = sheet_order(&d.wb);
         return;
     };
-    let Some(sheet) = d.wb.sheet(i) else { return };
+    let (Some(was), Some(sheet)) = (shown.sheets.get(was_at), d.wb.sheets.get(i)) else { return };
     let (before, after) = by_others(heard, was, sheet);
-    let (before, after) = (before.as_deref().unwrap_or(was), after.as_deref().unwrap_or(sheet));
+    let (before, after) = (before.as_ref().unwrap_or(was), after.as_ref().unwrap_or(sheet));
     let same_place = !heard.own_waits && sync::cell_still_there(before, after, e.cell, change, &heard.edits);
     if same_place && !points_elsewhere(e, &was.name, &heard.edits) {
         if e.sheet_uid != sheet.uid.get() {
             (e.sheet, e.sheet_uid, e.sheet_order) = (i, sheet.uid.get(), sheet_order(&d.wb));
         }
     } else {
+        go_along(e, &Step::new(was, sheet, change, heard), view.filter(|v| v.sheet == was_at));
         (e.sheet, e.sheet_uid, e.sheet_order) = (i, 0, sheet_order(&d.wb));
     }
 }
 
+/// A parked cell goes where its row and column went, with the selection when it is there (`view`), so
+/// that Enter goes on from there and the message names the place as it is now.
+fn go_along(e: &mut EditState, step: &Step, view: Option<&Went>) {
+    let to = match view.filter(|v| v.from == e.cell) {
+        Some(v) => Some((v.to, v.out)),
+        None => step.moved(&Selection::at(e.cell), e.taken_out).map(|(sel, out)| (sel.active, out)),
+    };
+    (e.cell, e.taken_out) = to.unwrap_or((e.cell, e.taken_out));
+}
+
 /// The number of a parked cell whose sheet was deleted after that: no sheet has it.
-const GONE: u64 = u64::MAX;
+pub const GONE: u64 = u64::MAX;
 
 /// Joined again: the sheet `was`, now `sheet`, as others changed it, without a value of our own
 /// that turned out not to be in the file. Both or neither.
@@ -81,20 +96,12 @@ fn points_elsewhere(e: &EditState, sheet: &str, edits: &[(String, Edit)]) -> boo
     if !e.is_formula() {
         return false;
     }
-    let anchor = |c: CellRef| Anchor { row: c.row, col: c.col, row_abs: false, col_abs: false };
     let text = readable(&e.text);
     formula_refs(text).into_iter().any(|(_, end, r, on, _)| {
         let on = on.as_deref().unwrap_or(sheet);
-        let kind = if r.is_full_cols() {
-            RefKind::Cols(r.start.col, false, r.end.col, false)
-        } else if r.is_full_rows() {
-            RefKind::Rows(r.start.row, false, r.end.row, false)
-        } else {
-            RefKind::Range(anchor(r.start), anchor(r.end))
-        };
         // Of `C2:E`, `formula_refs` gives only C2.
         let down_to = open_column(&text[end..]).map(|c| RefKind::Cols(c.min(r.start.col), false, c.max(r.start.col), false));
-        [Some(kind), down_to].into_iter().flatten().any(|kind| {
+        [Some(as_reference(r)), down_to].into_iter().flatten().any(|kind| {
             let was = Expr::Ref(Reference { sheet: SheetSel::Current, kind });
             edits.iter().fold(was.clone(), |now, (target, edit)| adjust(now, on, target, edit)) != was
         })
@@ -121,14 +128,6 @@ fn readable(mut text: &str) -> &str {
     text
 }
 
-/// Which sheet of `now` is sheet `i` of `shown`, come again as a new one: the one with its name or,
-/// renamed by the same change, the one in its place. None: it was deleted.
-pub fn same_sheet(shown: &Workbook, i: usize, now: &Workbook) -> Option<usize> {
-    let name = &shown.sheet(i)?.name;
-    let renamed = || now.sheet(i).is_some_and(|sh| !shown.sheets.iter().any(|s| s.name == sh.name));
-    now.sheets.iter().position(|sh| sh.name == *name).or_else(|| renamed().then_some(i))
-}
-
 /// What was typed in a cell that GridCraft could not enter anywhere: said in our words, not its own.
 /// In the bar when the cell may have moved: typing goes on below it. In a box when the sheet was
 /// deleted: another one is in view, where nothing may be typed unseen.
@@ -137,7 +136,12 @@ pub fn say(app: &mut SheetApp) {
     // GridCraft's own words about it go; another box that waits stays.
     drop(app.message.take_if(|(title, _)| title == "GridCraft"));
     match words(&e) {
-        Some(text) if e.sheet_uid == 0 => crate::arrived::say(app, NOT_ENTERED, text, Some(e.cell.a1())),
+        Some(text) if e.sheet_uid == 0 => {
+            // On another sheet than the one in view, with that one's name.
+            let elsewhere = app.session.active().filter(|d| d.wb.active_sheet() != e.sheet).and_then(|d| d.wb.sheet(e.sheet));
+            let place = elsewhere.map_or_else(|| e.cell.a1(), |sh| format!("{} on {}", e.cell.a1(), sh.name));
+            crate::arrived::say(app, NOT_ENTERED, text, Some(place));
+        }
         Some(text) => app.message = Some((NOT_ENTERED.into(), text)),
         None => {}
     }

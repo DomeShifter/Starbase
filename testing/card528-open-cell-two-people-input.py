@@ -3,7 +3,8 @@
 the sheet. Enter then enters her text in her own cell or, when that cell's place changed, writes nothing and says so with her
 whole text, which can be copied. One line per case; both screens hold the same at the end.
 Card 706: it says so in the bar, which takes no keys. `NEXT`: nothing really moved (Ben filled a cell beside hers while she was
-cut off), and the value she types right after Enter is in the cell below.
+cut off), and the value she types right after Enter is in the cell below. The line under the message names the cell where it is now.
+`both`: both fill the list for a while, Ben puts filled rows in above, Ada types on, now and then with a cell open: every value is in the row she meant.
 `reconnect` cuts Ada's connection while Ben works; `whole file again` keeps his change from her and then asks the server for
 the file, as the app does when its copy differs.
 Card 533: the same for a formula whose cells moved while her own cell did not, and for a day picked in a cell's calendar
@@ -128,14 +129,47 @@ def main():
             p.mouse.move(394, 373); time.sleep(0.2); p.mouse.down(); p.mouse.move(500, 400, steps=6); p.mouse.move(700, 424, steps=6); p.mouse.up(); time.sleep(0.4)
             p.keyboard.press("Control+c")
 
-        only = [a[5:] for a in sys.argv[1:] if a.startswith("only=")]
-        for n, (name, setup, typed, ops, who, enters) in enumerate(CASES):
-            if only and not any(name.startswith(o) for o in only): continue
+        def new():
             r = ca.request.post(s.base + f"/api/new?kind=sheet&name={quote(s.unique('c528'))}&folder=&token=r{secrets.token_hex(5)}")
             if not r.ok: invalid(f"new {r.status}")
             fid = r.json()["id"]
             r = ca.request.post(s.base + f"/api/files/{fid}/sharing", headers=J, data=json.dumps({"people": {"bob": "edit"}}))
             if not r.ok: invalid(f"share {r.status}")
+            return fid
+
+        def both(name):
+            fid = new(); pa = openp(ca, fid); run(pa, "range.setValues", range="A1:D10", values=ROWS, parse=True)
+            pb = openp(cb, fid)
+            if not wait(lambda: cells(pb).get("B5") == "Price r4", 20): invalid(f"{name}: Ben does not see the values")
+            run(pa, "selection.set", range="B2"); time.sleep(0.4); pa.bring_to_front(); refused = []
+
+            def ben(n):
+                heard = pa.applied
+                run(pb, "home.insertRows", rows="2:2"); run(pb, "cell.set", cell="A2", input=f"ben{n}")
+                if not wait(lambda: (pa.wait_for_timeout(100), pa.applied >= heard + 2)[1], 20): invalid(f"{name}: Ada's tab never heard of it")
+                pa.wait_for_timeout(400); pa.bring_to_front()
+            for n in range(1, 10):
+                if n % 3 == 1: ben(n)
+                pa.keyboard.type(f"v{n}")
+                if n % 3 == 2: ben(n); refused.append(n)
+                pa.keyboard.press("Enter"); pa.wait_for_timeout(300)
+            time.sleep(1.5); bar = state(pa).get("arrived") or {}
+            pa.screenshot(path=os.path.join(s.shots, f"{B}-both.png"))
+            now = cells(pb); same = wait(lambda: cells(pa) == cells(pb), 15)
+            row = {v: a[1:] for a, v in now.items() if a[0] == "A"}
+            got = {i: now.get("B" + row[f"r{i}"]) for i in range(1, 10)}
+            want = {i: f"Price r{i}" if i in refused else f"v{i}" for i in range(1, 10)}
+            others = [a for a, v in now.items() if re.fullmatch(r"v\d", v) and got.get(int(v[1:])) != v]
+            ok = got == want and not others and same and bar.get("count") == len(refused) and bar["text"].endswith(f"not entered:\n\nv{refused[-1]}")
+            if not ok: FAILS.append(name)
+            if others: WRONG.append(name)
+            print(f"{'PASS' if ok else 'FAIL'} {B} | {name} | the list {got} | elsewhere {others} | the bar {bar} | same screens {bool(same)}", flush=True)
+            for p in (pa, pb): p.close()
+
+        only = [a[5:] for a in sys.argv[1:] if a.startswith("only=")]
+        for n, (name, setup, typed, ops, who, enters) in enumerate(CASES):
+            if only and not any(name.startswith(o) for o in only): continue
+            fid = new()
             pa = openp(ca, fid)
             run(pa, "range.setValues", range="A1:D10", values=ROWS, parse=True)
             for i, p in setup: run(pa, i, **p)
@@ -211,8 +245,9 @@ def main():
             same = wait(lambda: cells(pa) == cells(pb), 15)
             moved = {k: (before.get(k), after.get(k)) for k in sorted({*before, *after}) if before.get(k) != after.get(k)}
             want = {hers: ("Price r4", whole)} if enters else {"B6": ("Price r5", "next")} if enters is NEXT else {}
+            at = next((a for a, t in before.items() if t == "Price r4"), hers)
             text = clip is not None and "so this was not entered" in clip and clip.rstrip().endswith("\n" + whole)
-            if enters in (False, NEXT): text = clip == f"{bar.get('text')}\n{whole}" and bar["title"] == "Not entered" and bar["text"].endswith("not entered:\n\n" + whole) and f"{hers} " in bar["foot"] and bar["count"] == 1
+            if enters in (False, NEXT): text = clip == f"{bar.get('text')}\n{whole}" and bar["title"] == "Not entered" and bar["text"].endswith("not entered:\n\n" + whole) and bar["foot"].startswith(f"{at} ") and bar["count"] == 1
             ok = moved == want and same and (text if not enters else clip is None) and not early and box == (enters is GONE)
             wrong = {k: v for k, v in moved.items() if k not in want}; lost = not text and hers not in moved
             if wrong: WRONG.append(name)
@@ -221,6 +256,7 @@ def main():
             print(f"{'PASS' if ok else 'FAIL'} {B} | {name} | Enter changed {moved} | box at once {early}, after Enter {box} | in the bar {bool(bar)} | its words and what was copied: {clip!r} | same screens {bool(same)}", flush=True)
             if name.startswith("control") and not ok: invalid(f"the control went wrong: {moved}")
             for p in (pa, pb): p.close()
+        if not only or "both" in only: both("both fill the list")
     print(f"DONE {B}: failed {FAILS}; values in a wrong place {len(WRONG)} {WRONG}; values lost {len(LOST)} {LOST}", flush=True)
     sys.exit(1 if FAILS else 0)
 

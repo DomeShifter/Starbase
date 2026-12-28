@@ -606,6 +606,11 @@ impl Live {
                 // A cell being typed in comes back after the reload with its text. Where that can't be
                 // kept, the page stays as it is.
                 let mut stays = tried || !self.queue.is_empty();
+                if !stays && arrived::unread_changes() {
+                    // What was typed is only in that message any more.
+                    stays = true;
+                    arrived::say(app, NOT_RELOADED, NOT_RELOADED_UNREAD.into(), None);
+                }
                 if !stays && !draft::keep_cell(&TabStore, draft_owner().as_ref(), self.file.as_ref().map_or("", |(_, id)| id.as_str()), app) {
                     stays = true;
                     arrived::say(app, NOT_RELOADED, NOT_RELOADED_WHY.into(), None);
@@ -901,6 +906,7 @@ pub fn draft_owner() -> Option<Owner> {
 }
 
 const NOT_RELOADED: &str = "Reload when you're ready";
+const NOT_RELOADED_UNREAD: &str = "Starbase was updated. Something you typed is not in the file and only stands in a message here, so the page did not reload by itself. Read that message and copy what you need, then reload the page.";
 const NOT_RELOADED_WHY: &str = "Starbase was updated. The cell you're typing in could not be kept for after a reload, so the page did not reload by itself. Finish the cell, then reload the page.";
 
 /// Opens the kept cell again with its text, after the file has loaded.

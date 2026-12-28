@@ -99,6 +99,8 @@ pub struct Heard {
     /// what waited here: a value of this tab's that is not in the file after all is no change by
     /// somebody else. None before there was one, or when a change that `could_move` cells waited.
     pub server: Option<(Arc<Workbook>, Arc<Workbook>)>,
+    /// The answer to this tab's own undo or redo: nobody else moved anything.
+    pub own_undo: bool,
     /// Deletes of ours that are in the file now, but left notes or comments that others changed.
     pub kept: Vec<KeptComments>,
 }
@@ -471,6 +473,7 @@ impl Queue {
     /// meant for that one, and would reach the step before.
     pub fn welcome(&mut self, s: &mut Session, seq: u64, wb: Arc<Workbook>, done: &Done) -> Heard {
         self.welcomed = true;
+        let view = View::of(s);
         let mut unsent: Vec<u64> = self.pending.iter().filter(|p| !p.sent).map(|p| p.cseq).collect();
         unsent.extend(self.asked.iter().filter(|a| !a.sent).map(|a| a.cseq));
         unsent.sort_unstable();
@@ -531,6 +534,7 @@ impl Queue {
         let from = lost.iter().find(|(p, why)| !typing(p) || why.is_some()).map(|(p, _)| p.cseq);
         let moved = lost.iter().any(|(p, _)| crate::could_move(&p.change));
         let (mut heard, given_up, moved) = self.rebuild_without(s, None, from.map(|n| (n, moved)));
+        view.back(s);
         let unsure: Vec<&Pending> = lost.iter().filter(|(p, why)| why.is_none() && !crate::is_recalculation(&p.id)).map(|(p, _)| p).collect();
         if !unsure.is_empty() {
             heard.unsure = Some(format!("{}{}", unsure_text(&unsure), given_up_text(&given_up.iter().collect::<Vec<_>>())));
@@ -568,6 +572,7 @@ impl Queue {
     /// The server applied a change: from this tab (`mine`, with its `cseq`) or someone else's.
     pub fn applied(&mut self, s: &mut Session, seq: u64, mine: bool, cseq: u64, change: &Change) -> Heard {
         self.seq = seq;
+        let undo = mine && matches!(change, Change::State { .. });
         // Ours, unless it was given up here with a refused one and the server took it after all:
         // then it comes as news, like someone else's.
         if mine && self.pending.front().is_some_and(|p| p.cseq == cseq) {
@@ -584,7 +589,7 @@ impl Queue {
             }
             Heard { kept, ..Heard::default() }
         } else if self.pending.is_empty() && self.acked.is_empty() {
-            let mut heard = Heard { changed: true, ..Heard::default() };
+            let mut heard = Heard { changed: true, own_undo: undo, ..Heard::default() };
             if let Err(e) = heard.apply(s, change) {
                 heard.problem = Some(e);
                 heard.send.push(ToServer::Resync);
@@ -592,7 +597,7 @@ impl Queue {
             self.confirmed = s.active().map(|d| d.wb.clone());
             heard
         } else {
-            self.rebuild(s, Some(change))
+            Heard { own_undo: undo, ..self.rebuild(s, Some(change)) }
         }
     }
 
@@ -659,6 +664,7 @@ impl Queue {
         let Some(confirmed) = self.confirmed.clone() else { return (heard, Vec::new(), moved) };
         let mut given_up = Vec::new();
         heard.rebuilt = true;
+        let view = View::of(s);
         crate::restore_workbook(s, &confirmed);
         for c in std::mem::take(&mut self.acked) {
             let _ = crate::apply(s, &c);
@@ -708,8 +714,26 @@ impl Queue {
             kept.push_back(p);
         }
         self.pending = kept;
+        view.back(s);
         heard.own_waits = remote.is_some() && self.pending.iter().any(|p| crate::could_move(&p.change));
         (heard, given_up, moved)
+    }
+}
+
+/// The sheet in view: a new one of this tab's own is not in the server's copy, and comes back on top
+/// of it.
+struct View(Option<(Arc<Workbook>, usize)>);
+
+impl View {
+    fn of(s: &Session) -> View {
+        View(s.active().map(|d| (d.wb.clone(), d.wb.active_sheet())))
+    }
+
+    fn back(self, s: &Session) {
+        let Some((d, (shown, view))) = s.active().zip(self.0) else { return };
+        if let Some(i) = crate::same_sheet(&shown, view, &d.wb) {
+            d.wb.set_active_sheet(i);
+        }
     }
 }
 

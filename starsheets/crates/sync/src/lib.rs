@@ -459,11 +459,25 @@ fn put(s: &mut Session, change: &Change) -> Result<(), String> {
     }
 }
 
+/// Which sheet of `now` is sheet `i` of `shown`: the same one or, come again as a new one, the one with
+/// its name or, renamed by the same change, the one in its place. None: it was deleted.
+pub fn same_sheet(shown: &Workbook, i: usize, now: &Workbook) -> Option<usize> {
+    let was = shown.sheet(i)?;
+    let renamed = || now.sheet(i).is_some_and(|sh| !shown.sheets.iter().any(|s| s.name == sh.name));
+    let itself = now.sheets.iter().position(|sh| sh.uid.get() == was.uid.get());
+    itself.or_else(|| now.sheets.iter().position(|sh| sh.name == was.name)).or_else(|| renamed().then_some(i))
+}
+
+/// The sheet of `wb` to show where `shown` was in view: the same one, or the one in its place.
+fn view_in(shown: &Workbook, wb: &Workbook) -> usize {
+    let view = shown.active_sheet();
+    same_sheet(shown, view, wb).unwrap_or(view).min(wb.sheets.len().saturating_sub(1))
+}
+
 /// Puts `wb` in place of the active workbook, keeping this tab's sheet and selection.
 pub fn set_workbook(s: &mut Session, wb: Workbook) {
     if let Some(d) = s.active_mut() {
-        let sheet = d.wb.active_sheet().min(wb.sheets.len().saturating_sub(1));
-        wb.set_active_sheet(sheet);
+        wb.set_active_sheet(view_in(&d.wb, &wb));
         d.wb = Arc::new(wb);
         d.calc.rebuild(&d.wb);
     }
@@ -472,8 +486,7 @@ pub fn set_workbook(s: &mut Session, wb: Workbook) {
 /// Puts an `Arc` workbook back (a copy this side already had), keeping sheet and selection.
 pub fn restore_workbook(s: &mut Session, wb: &Arc<Workbook>) {
     if let Some(d) = s.active_mut() {
-        let sheet = d.wb.active_sheet().min(wb.sheets.len().saturating_sub(1));
-        wb.set_active_sheet(sheet);
+        wb.set_active_sheet(view_in(&d.wb, wb));
         d.wb = wb.clone();
         d.calc.rebuild(&d.wb);
     }
@@ -1197,7 +1210,7 @@ pub fn cell_still_there(was: &Sheet, now: &Sheet, at: CellRef, change: Option<&C
 
 /// Whether a note or comment of `was` stands further along its row or column in `now`; the one on
 /// `own`, anywhere else (cut and pasted).
-fn comments_moved(was: &Sheet, now: &Sheet, own: CellRef) -> bool {
+pub fn comments_moved(was: &Sheet, now: &Sheet, own: CellRef) -> bool {
     let has = |sh: &Sheet, at: &CellRef, c: &Comment| {
         // A thread by its id; a note has none.
         sh.comments.get(at).is_some_and(|o| o.id == c.id && (!c.id.is_empty() || (&o.author, &o.text) == (&c.author, &c.text)))

@@ -338,8 +338,8 @@ fn close_is_on_screen_however_long_the_text_is() {
     for at in ["E2", "E9", "E10", "E14"] {
         let mut h = page_sized(1200.0, 600.0);
         select(&mut h, at);
-        arrived::say(&h.state().app, "Change not saved", longest(), None);
         arrives(&h, "Another one.");
+        arrived::say(&h.state().app, "Change not saved", longest(), None);
         type_text(&mut h, "ty");
         h.run_steps(2);
         let (bar, button) = (spot(&h, "arrived").expect("the bar"), spot(&h, "arrived:close").expect("its Close"));
@@ -371,8 +371,8 @@ fn close_is_on_screen_however_long_the_text_is() {
         assert_eq!(h.state().app.editor.as_ref().map(|e| e.text.as_str()), Some("typing"), "{at}: typing went on");
         // The same words about another cell start at their first line.
         arrived::empty();
-        arrived::say(&h.state().app, "Change not saved", longest(), Some("D3".into()));
         arrived::say(&h.state().app, "Change not saved", longest(), Some("D4".into()));
+        arrived::say(&h.state().app, "Change not saved", longest(), Some("D3".into()));
         h.run_steps(2);
         close(&mut h);
         h.run_steps(3);
@@ -823,11 +823,11 @@ fn a_dropped_cell_leaves_the_box_that_waits() {
 // ---- several, and (e) ones that are over ----
 
 #[test]
-fn several_messages_wait_for_each_other() {
+fn several_messages_wait_for_each_other_the_newest_first() {
     let mut h = page();
-    arrived::say(&h.state().app, "Change not saved", LATE.into(), Some("D3".into()));
-    arrived::say(&h.state().app, "Change not saved", LATE.into(), Some("D4".into()));
     arrives(&h, "Something else.");
+    arrived::say(&h.state().app, "Change not saved", LATE.into(), Some("D4".into()));
+    arrived::say(&h.state().app, "Change not saved", LATE.into(), Some("D3".into()));
     h.run_steps(2);
     assert!(foot(&h).starts_with("D3 \u{00B7} ") && foot(&h).ends_with(" \u{00B7} 1 of 3"), "{}", foot(&h));
     let time = foot(&h).split(" \u{00B7} ").nth(1).unwrap().to_string();
@@ -843,6 +843,30 @@ fn several_messages_wait_for_each_other() {
     close(&mut h);
     h.run_steps(2);
     assert!(h.query_by_label("Close").is_none(), "the bar is gone");
+}
+
+/// Card 706: a second value that was not entered is seen without closing the first message. A press on
+/// Close just as it comes in was meant for the first, and closes neither.
+#[test]
+fn a_second_refused_value_is_seen_at_once() {
+    let mut h = page();
+    let refused = |h: &Sheets, typed: &str| arrived::say(&h.state().app, crate::messages::NOT_ENTERED, format!("Not entered:\n\n{typed}"), None);
+    refused(&h, "one");
+    h.run_steps(60);
+    refused(&h, "two");
+    h.run_steps(2);
+    assert!(h.query_by_label("Not entered:\n\ntwo").is_some() && foot(&h).ends_with("1 of 2"), "{}", foot(&h));
+    close(&mut h);
+    assert_eq!(waiting(&h), 2, "she read the first one");
+    h.run_steps(60);
+    close(&mut h);
+    h.run_steps(2);
+    assert!(waiting(&h) == 1 && h.query_by_label("Not entered:\n\none").is_some(), "the first waits still");
+    // The first one again: it is the news now.
+    refused(&h, "two");
+    refused(&h, "one");
+    h.run_steps(2);
+    assert!(h.query_by_label("Not entered:\n\none").is_some() && foot(&h).starts_with("2 times"), "{}", foot(&h));
 }
 
 #[test]
