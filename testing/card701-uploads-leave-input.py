@@ -59,9 +59,10 @@ def main(browser, theme):
             return s.snapshot("home.uploads") or {}
 
         def load_again():
-            """What the browser asked when the page is loaded again."""
+            """What the browser asked when the page goes to another address. Not location.reload(): after one
+            "stay" Firefox ignores the next, though the page lets go (measured 28 Dec)."""
             asked.clear()
-            s.pg.evaluate("() => { window.__same = true; setTimeout(() => location.reload(), 50); }")
+            s.pg.evaluate("() => { window.__same = true; setTimeout(() => { location.href = location.pathname + location.search + '&again=' + Date.now(); }, 50); }")
             s.pg.wait_for_timeout(4000)  # not time.sleep: the browser's question is only heard while Playwright runs
             return list(asked)
 
@@ -126,7 +127,7 @@ def main(browser, theme):
         check("Trip/deep/film.txt" in listing(box), f"{tag} 2: sent again, it is saved", listing(box))
         time.sleep(2)
         got = load_again()
-        check(got == [], f"{tag} 2: then nothing is asked", got)
+        check(got == [] and not same_page(), f"{tag} 2: then nothing is asked", got)
 
         # 3
         s.pg.unroute("**/api/files?*")
