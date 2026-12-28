@@ -98,6 +98,9 @@ impl Place {
         if root() {
             fs::set_permissions(top, Permissions::from_mode(0o755)).unwrap();
             give(top);
+            if top.join("others").exists() {
+                std::os::unix::fs::chown(top.join("data"), Some(99), Some(99)).unwrap();
+            }
             c.uid(SOMEBODY).gid(SOMEBODY);
         }
         let end = Instant::now() + Duration::from_secs(60);
@@ -206,7 +209,7 @@ fn records_that_cant_be_written_still_show_the_files() {
     p.rights(".starsheets", 0o555);
     let (ended, said, server) = p.run("on");
     assert_eq!(ended, None, "it must start: {said}");
-    for w in ["can't write in", at.to_str().unwrap(), "chmod -R u+rwX", "nobody new can sign in", "saving can fail"] {
+    for w in ["can't write in", at.to_str().unwrap(), "chmod -R u+rwX", "nobody new can sign in", "saving can fail", "often still"] {
         assert!(said.contains(w), "{w:?} is missing: {said}");
     }
     {
@@ -233,8 +236,23 @@ fn a_folder_nothing_can_be_made_in_stops_it() {
         let p = Place::new();
         p.rights("", 0o555);
         let at = p.at("");
-        p.stops(auth, &["can't write in", at.to_str().unwrap().trim_end_matches('/'), "isn't connected", "Starbase doesn't start"]);
+        p.stops(
+            auth,
+            &["can't write in", at.to_str().unwrap().trim_end_matches('/'), "Did this server have accounts before?", "Starbase doesn't start"],
+        );
     }
+}
+
+/// The data folder is somebody else's: the accounts are there, and nothing is said of a missing disk.
+#[test]
+fn a_data_folder_that_cant_be_looked_into_stops_it() {
+    let p = Place::used();
+    fs::write(p.dir.path().join("others"), "").unwrap();
+    // Without root nothing can be given away: closed to its owner is refused in the same way.
+    p.rights("", if root() { 0o700 } else { 0o600 });
+    let said = p.stops("on", &["can't write in", if root() { "chown -R" } else { "chmod -R" }]);
+    p.rights("", 0o755);
+    assert!(!said.contains("accounts before") && !said.contains("isn't connected"), "{said}");
 }
 
 #[test]
@@ -294,7 +312,7 @@ fn a_note_that_cant_be_understood_stops_it() {
 #[test]
 fn what_is_only_unusual_still_starts() {
     let quiet = |said: &str| assert!(!said.contains("can't"), "{said}");
-    quiet(&Place::new().starts("on", &["No accounts yet.", "isn't connected", "make no account"]));
+    quiet(&Place::new().starts("on", &["No accounts yet.", "Did this server have accounts before?", "make no account"]));
     quiet(&Place::new().starts("off", &[]));
     quiet(&Place::used().starts("on", &["Sign-in is on (1 accounts)."]));
     // The top folder chosen again (an empty line).

@@ -338,7 +338,7 @@ pub(crate) async fn serve() {
         } else {
             println!("No accounts yet. Open Starbase and create the owner account with this setup code: {}", auth::setup_code(&app.store));
         }
-        println!("{}: make no account, connect or copy it first.", start_check::HERE_ALREADY);
+        println!("{}: make no account, connect or copy it first.", start_check::HAD_ACCOUNTS);
     } else {
         println!("Sign-in is on ({} accounts).", auth::users(&app.store).len());
         let moved = {

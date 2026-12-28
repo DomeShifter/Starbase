@@ -1,9 +1,9 @@
 //! Card 702: at every start, before anything is read or written: can Starbase use its folders? After
 //! a move to another machine, a copy or a restore they are often somebody else's, or not connected;
 //! the server then looked healthy, or new. It stops where the folder chosen in Settings isn't there
-//! (it would start as a new server), where a list everybody needs may not be read, and where its own
+//! (it would start as a new server), where its lists of accounts or files may not be read, and where its own
 //! folder can't be made. It changes nothing then and says what to do. Everything else is a line in
-//! the log: with records that can't be written, people still signed in and public links go on.
+//! the log: with records that can't be written, people still signed in and public links mostly go on.
 
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
@@ -14,10 +14,9 @@ use crate::storage_api::{ROOT_NOTE, read_root};
 use crate::store::Store;
 
 /// A data folder that isn't connected looks like a new server's: only the person can tell.
-pub(crate) const HERE_ALREADY: &str =
-    "Should your files be here already? Then their disk isn't connected, or the folder .starsheets wasn't copied with them (cp with * leaves it out)";
+pub(crate) const HAD_ACCOUNTS: &str = "Did this server have accounts before? Then its disk isn't connected, or the folder .starsheets wasn't copied with the files (cp with * leaves it out)";
 
-/// Lists everybody needs; the first three only where people sign in.
+/// The lists of accounts and of files; the first three only where people sign in.
 const SIGN_IN: [&str; 3] = ["users.json", "sessions.json", "layout.json"];
 const NEEDED: [&str; 2] = ["index.json", "folders.json"];
 
@@ -25,14 +24,15 @@ const NEEDED: [&str; 2] = ["index.json", "folders.json"];
 pub(crate) fn check(base: &Path, auth: bool, said: &mut Vec<String>) -> Result<PathBuf, String> {
     let stop =
         |why: String| format!("Starbase can't start: {why} Then start Starbase again. The Docker guide has more under \"Starbase doesn't start\".");
-    let root = chosen(base, auth, said).map_err(stop)?;
-    records(&root, auth, said).map_err(stop)?;
+    let (root, unseen) = chosen(base, auth, said).map_err(stop)?;
+    records(&root, unseen, auth, said).map_err(stop)?;
     readable(base, &root, auth, said).map_err(stop)?;
     Ok(root)
 }
 
-/// The folder chosen in Settings, never made here: made anew it would look like a new server.
-fn chosen(base: &Path, auth: bool, said: &mut Vec<String>) -> Result<PathBuf, String> {
+/// The folder chosen in Settings, never made here: made anew it would look like a new server. With
+/// it the disk's error, when that kept `.starsheets` from being seen.
+fn chosen(base: &Path, auth: bool, said: &mut Vec<String>) -> Result<(PathBuf, Option<io::Error>), String> {
     let note = base.join(ROOT_NOTE);
     let sub = match read_root(base) {
         Ok(sub) => sub.unwrap_or_default(),
@@ -47,20 +47,20 @@ fn chosen(base: &Path, auth: bool, said: &mut Vec<String>) -> Result<PathBuf, St
             let going = if auth { base.join(".starsheets/users.json").is_file() } else { base.join(".starsheets").is_dir() || holds_files(base) };
             if going {
                 said.push(format!("{why} Until then Starbase uses {}.", base.display()));
-                return Ok(base.to_path_buf());
+                return Ok((base.to_path_buf(), None));
             }
             return Err(why);
         }
     };
     if sub.is_empty() {
-        return Ok(base.to_path_buf());
+        return Ok((base.to_path_buf(), None));
     }
     let dir = base.join(&sub);
     match fs::metadata(dir.join(".starsheets")) {
-        Ok(_) => return Ok(dir),
+        Ok(_) => return Ok((dir, None)),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
         // A disk that hiccups may be back in a moment; `records` stops if it isn't.
-        Err(e) if e.kind() != ErrorKind::PermissionDenied => return Ok(dir),
+        Err(e) if e.kind() != ErrorKind::PermissionDenied => return Ok((dir, Some(e))),
         Err(e) => return Err(format!("your files are kept in {}, and it can't be looked into ({e}).{}", dir.display(), mend(&dir, &dir, &e))),
     }
     let here = dir.display();
@@ -77,7 +77,7 @@ fn chosen(base: &Path, auth: bool, said: &mut Vec<String>) -> Result<PathBuf, St
     said.push(format!(
         "{here} has no .starsheets: earlier versions, shares and the bin aren't there. Were the files copied? cp with * leaves it out."
     ));
-    Ok(dir)
+    Ok((dir, None))
 }
 
 /// Whether anything is in there that isn't the disk's or a NAS's own. One that can't be looked into
@@ -94,12 +94,22 @@ fn holds_files(dir: &Path) -> bool {
 }
 
 /// Starbase's own records. Only a folder for them that can't be made stops the start, as it always did.
-fn records(root: &Path, auth: bool, said: &mut Vec<String>) -> Result<(), String> {
+/// `unseen`: a disk's error hid it a moment ago. It is never made then: the disk may have dropped off.
+fn records(root: &Path, unseen: Option<io::Error>, auth: bool, said: &mut Vec<String>) -> Result<(), String> {
     let meta = root.join(".starsheets");
     if !meta.is_dir() {
+        if let Some(e) = unseen {
+            return Err(format!(
+                "your files are kept in {}, and its disk gives an error ({e}). Look at the disk and its connection.",
+                root.display()
+            ));
+        }
+        // There, and only not to be seen: nothing is missing.
+        let hidden = fs::metadata(&meta).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied);
+        let before = if hidden { String::new() } else { format!(" {HAD_ACCOUNTS}: see to that first.") };
         return fs::create_dir_all(&meta).map_err(|e| {
             let near = meta.ancestors().skip(1).find(|a| a.try_exists().unwrap_or(true)).unwrap_or(root);
-            format!("it {} {HERE_ALREADY}: see to that first.", cant("write in", near, near, &e))
+            format!("it {}{before}", cant("write in", near, near, &e))
         });
     }
     match try_out(&meta) {
@@ -109,7 +119,7 @@ fn records(root: &Path, auth: bool, said: &mut Vec<String>) -> Result<(), String
         }
         Err(e) => {
             let new = if auth { "nobody new can sign in, and " } else { "" };
-            said.push(format!("Starbase {} Until then {new}saving can fail; files can still be looked at.", cant("write in", &meta, root, &e)));
+            said.push(format!("Starbase {} Until then {new}saving can fail; files can often still be looked at.", cant("write in", &meta, root, &e)));
         }
     }
     Ok(())
@@ -196,6 +206,17 @@ pub(crate) fn people(store: &Store) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The disk of the chosen folder dropped off after an error: its empty place is no new server.
+    #[test]
+    fn records_a_disk_error_hid_are_never_made() {
+        let root = crate::testapp::temp_folder("start-unseen");
+        let why = records(&root, Some(io::Error::from_raw_os_error(libc::EIO)), true, &mut Vec::new()).unwrap_err();
+        assert!(why.contains("disk gives an error (Input/output error") && !root.join(".starsheets").exists(), "{why}");
+        records(&root, None, true, &mut Vec::new()).unwrap();
+        // The disk is back.
+        records(&root, Some(io::Error::from_raw_os_error(libc::EIO)), true, &mut Vec::new()).unwrap();
+    }
 
     #[test]
     fn trying_leaves_nothing_behind() {

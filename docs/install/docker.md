@@ -371,7 +371,7 @@ steps with the older tag. Going back from 0.5.0 to 0.4.0 keeps accounts, files, 
 ## Starbase doesn't start
 
 Starbase stops at the start when the folder chosen for your files in Settings isn't there, when it
-can't read a list everybody needs (the accounts, for one), or when it can't make its own folder
+can't read its lists of accounts or files, or when it can't make its own folder
 `.starsheets`. It changes nothing then, and the last lines of its log say which folder is wrong and
 what to do: `docker logs --tail 20 starbase`, or
 `docker compose logs --tail 20 starbase` with Compose. Mend it, then `docker start starbase` or
@@ -396,10 +396,10 @@ needs other numbers there, 100000 more: `chown -R 101000:101000`. The log names 
 
 Everything else is named in the log, and Starbase starts. With a full disk: sign in and make room.
 When it can't write its own records (`:ro`, or files that are somebody else's) nobody new can sign
-in and saving can fail, but whoever is still signed in, and public links, can look at files.
+in and saving can fail, but whoever is still signed in, and public links, can often still look at files.
 
-**It starts as if it were new** (`No accounts yet` in the log), and your files should be there? Make
-no account. When the disk behind `/data` isn't connected, or the files were copied without
+**It starts as if it were new** (`No accounts yet` in the log), and this server had accounts
+before? Make no account. When the disk behind `/data` isn't connected, or the files were copied without
 `.starsheets` (`cp data/*` leaves it out), Starbase can't tell that from a new server. Stop it,
 connect the disk or copy `.starsheets` too, and start it again.
 
