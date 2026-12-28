@@ -4,7 +4,7 @@
 1 New > Upload file with three files whose saving is held up on its way. The page is loaded again: the browser asks. Stay:
   nothing is lost, the files are saved once they go on. Loaded again then: nothing is asked.
 2 New > Upload folder with a file the server has no room for. It is named with its folder and the reason, and leaving
-  asks. "Retry all" with room again: it is saved, and leaving asks nothing.
+  asks. "Retry" with room again: it is saved, and leaving asks nothing.
 3 Cancel in the middle of an upload names what was dropped; "Clear" puts that away.
 The clicks, the picked files, the browser's question and the saving are real; the hold-up and "no room" are put in between."""
 import json, os, sys, time
