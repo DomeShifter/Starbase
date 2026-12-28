@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::albums::{self, files_of};
-use super::shared_albums::{drop_adder, drop_member, edited, is_shared, save_lists};
+use super::shared_albums::{drop_adder, drop_member, edited, is_shared, save_lists, shows};
 use crate::photolink::Handed;
 use crate::sharing::Access;
 use crate::store::{Store, failed_reads};
@@ -58,8 +58,8 @@ impl<'a> Rights<'a> {
         self.deleted.get(file) == Some(&true) || self.paths.get(file).is_some_and(|p| self.theirs_at(p))
     }
 
-    /// Whether `who` may open `file`, and whether they may pass it on to everyone in an album.
-    fn may(&mut self, who: &str, file: &str) -> (bool, bool) {
+    /// Whether `who` may pass `file` on to everyone in an album.
+    fn may_pass_on(&mut self, who: &str, file: &str) -> bool {
         let (store, users, from) = (self.store, self.users, self.from);
         let acc = self.accs.entry(who.to_string()).or_insert_with(|| {
             let gone = || auth::User { username: who.into(), name: String::new(), colour: String::new(), owner: false, id: String::new() };
@@ -67,40 +67,34 @@ impl<'a> Rights<'a> {
             let user = users.iter().find(|u| u.username == who).cloned().or_else(|| (who == from).then(gone))?;
             Some(Access::new(store, true, Some(&user)))
         });
-        let Some(acc) = acc else { return (false, false) };
-        (albums::openable(store, acc, file).is_some(), acc.may_pass_on(file))
+        acc.as_ref().is_some_and(|acc| acc.may_pass_on(file))
     }
 
     /// Whether `file`, put in by `adder` (none: by `from`), stays in one of `from`'s albums: their own, or one
-    /// that somebody passed on to the whole album until now, and somebody still does. If not: whether it showed.
-    fn stays(&mut self, adder: Option<&str>, file: &str) -> Result<(), bool> {
+    /// that somebody passed on to the whole album until now, and somebody still does.
+    fn stays(&mut self, adder: Option<&str>, file: &str) -> bool {
         if self.own(file) {
-            return Ok(());
+            return true;
         }
         // Somebody else's, in a Bin or in a Locked: nobody can tell who will see it when it comes back.
         if self.deleted.contains_key(file) || self.locked.contains_key(file) {
-            return Err(false);
+            return false;
         }
         // Not there at all, as on a server folder that is detached: it shows to nobody, and isn't lost unsaid.
         if !self.paths.contains_key(file) {
-            return Ok(());
+            return true;
         }
-        let by = adder.filter(|w| *w != self.from).map_or((false, false), |who| self.may(who, file));
-        let theirs = self.may(self.from, file);
-        if by.1 || theirs.1 && self.may(self.to, file).1 { Ok(()) } else { Err(by.0 || theirs.0) }
+        adder.is_some_and(|who| who != self.from && self.may_pass_on(who, file))
+            || self.may_pass_on(self.from, file) && self.may_pass_on(self.to, file)
     }
 
     /// `from`'s albums `all` as `to` gets them.
     fn theirs(&mut self, mut all: Vec<Value>) -> (Vec<Value>, Handed) {
         let mut handed = Handed { albums: all.len(), ..Handed::default() };
         for al in &mut all {
-            let mut out = HashSet::new();
-            for f in files_of(al) {
-                if let Err(showed) = self.stays(al["added"][&f].as_str(), &f) {
-                    handed.left_out += usize::from(showed);
-                    out.insert(f);
-                }
-            }
+            let out: HashSet<String> = files_of(al).into_iter().filter(|f| !self.stays(al["added"][f].as_str(), f)).collect();
+            // Each one is counted, whether it showed or not: nobody is told why.
+            handed.left_out += out.len();
             if let Some(files) = al["files"].as_array_mut() {
                 files.retain(|f| !f.as_str().is_some_and(|f| out.contains(f)));
             }
@@ -109,12 +103,13 @@ impl<'a> Rights<'a> {
             }
             // What was taken out can be put back for a day: by the same rule.
             if let Some(removed) = al.get_mut("removed").and_then(Value::as_object_mut) {
-                removed.retain(|f, r| self.stays(r[1].as_str(), f).is_ok());
+                removed.retain(|f, r| self.stays(r[1].as_str(), f));
             }
             drop_adder(al, self.from);
             drop_member(al, self.to);
             if is_shared(al) {
                 // The names on faces are the new owner's now: these people see them when he says so.
+                handed.names_off += usize::from(shows(al, "show_names"));
                 al["show_names"] = json!(false);
             }
         }

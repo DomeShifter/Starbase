@@ -1211,9 +1211,10 @@ pub(crate) fn count(store: &Store, username: &str) -> io::Result<usize> {
 /// "nothing to hand over". Their own store is left untouched. Safe to run again.
 /// Callers hold the store lock.
 /// `who` = the name of `from`, for the notebooks' new names and the messages.
-pub fn hand_over(store: &Store, from: &str, who: &str, to: &str) -> Result<(), String> {
+/// Returns how many notebooks came, without those in the Bin.
+pub fn hand_over(store: &Store, from: &str, who: &str, to: &str) -> Result<usize, String> {
     if !store.spaces || from.is_empty() || to.is_empty() || from == to {
-        return Ok(());
+        return Ok(0);
     }
     let refuse = |why: &str| format!("{who}'s notebooks couldn't be handed over: {why}. Nothing was changed.");
     // The store root first: a root that isn't there (an unmounted share) stops here instead of
@@ -1223,11 +1224,11 @@ pub fn hand_over(store: &Store, from: &str, who: &str, to: &str) -> Result<(), S
         return Err(refuse("the owner's notebook folder can't be read"));
     }
     match fs::symlink_metadata(store.root.join(from)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
         _ => {}
     }
     match fs::symlink_metadata(store.root.join(from).join(DIR)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
         Ok(m) if m.is_dir() => {}
         _ => return Err(refuse("their notebook folder can't be read")),
     }
@@ -1271,7 +1272,8 @@ pub fn hand_over(store: &Store, from: &str, who: &str, to: &str) -> Result<(), S
             let _ = fs::remove_file(p);
         }
     }
-    done
+    let live = |e: &Value| sfiles.iter().any(|f| e["file"] == **f);
+    done.map(|()| six.notebooks.values().filter(|e| live(e)).count())
 }
 
 /// Copies every notebook of `spl` (live, then its Bin) into `opl`'s folders and checks each copy,

@@ -113,6 +113,7 @@ async fn what_cant_move_is_named_and_waits() {
         assert_eq!((is(&w, &stays), of(&w, &stuck).is_some()), (!mended, mended), "in the folder, or in the owner's Bin");
         assert_eq!(r.json["stayed"], if mended { json!([]) } else { json!([stays]) }, "and that is said");
         let said = r.json["message"].as_str().unwrap_or_default();
+        assert!(r.json.get("albums_message").is_none(), "nothing about albums: {}", r.json);
         assert_eq!(
             said.contains("stuck.jpg") && said.contains("hidden folder .bin in \u{201c}boss/Removed – ann\u{201d}"),
             !mended,
@@ -175,6 +176,73 @@ async fn a_name_that_is_not_free_yet_is_listed() {
     assert_eq!(waiting(&w).await, json!([]));
     w.landed("boss/Removed – ann/Trip");
     new_ann(&w).await;
+}
+
+/// The folder came, the rest waits: wherever the owner puts the folder meanwhile, the note of it follows, and
+/// a rename that can't be noted is refused with everything as it was.
+#[tokio::test]
+async fn the_note_follows_the_folder() {
+    let w = world().await;
+    let path = w.app.store.meta().join("commenting.json");
+    std::fs::write(&path, "{\"cut").unwrap();
+    crate::store::forget_kept(&path);
+    assert!(remove(&w).await.status >= 400);
+    let noted = |at: &str| {
+        let is = w.record("unfinished-removals.json")["ann"].clone();
+        assert_eq!(is, at);
+        w.landed(&format!("{at}/Trip"));
+    };
+    noted("boss/Removed – ann");
+    let go = async |call: &str| w.call("POST", &format!("/api/{call}"), &w.boss).await;
+    for name in ["Kept", "Other"] {
+        ok(&go(&format!("folders?path=boss&name={name}")).await, "a folder");
+    }
+    let before = w.picture();
+    w.block("unfinished-removals.json");
+    assert!(go(&format!("folders/rename?path={}&name=Old", enc("boss/Removed – ann"))).await.status >= 400);
+    w.unblock("unfinished-removals.json");
+    assert!(before == w.picture(), "as it was");
+    noted("boss/Removed – ann");
+    ok(&go(&format!("folders/rename?path={}&name=Old", enc("boss/Removed – ann"))).await, "a rename");
+    noted("boss/Old");
+    ok(&go("folders/move?path=boss%2FOld&to=boss%2FKept").await, "a move");
+    noted("boss/Kept/Old");
+    ok(&go("folders/rename?path=boss%2FKept&name=Safe").await, "the folder around it");
+    noted("boss/Safe/Old");
+    ok(&go("folders/move?path=boss%2FSafe%2FOld&to=boss").await, "back");
+    noted("boss/Old");
+    // From the Bin: under its own name, under another one, and with many others.
+    for (round, taken) in [false, true, true].into_iter().enumerate() {
+        let at = w.record("unfinished-removals.json")["ann"].as_str().unwrap().to_string();
+        ok(&w.call("DELETE", &format!("/api/folders?path={}", enc(&at)), &w.boss).await, "to the Bin");
+        let key = w.record("bin.json").iter().find(|(_, rec)| rec["original"] == *at).unwrap().0.clone();
+        let name = key.strip_prefix("boss/").unwrap();
+        if taken {
+            ok(&go(&format!("folders?path=boss&name={}", at.strip_prefix("boss/").unwrap().replace(' ', "%20"))).await, "another one there");
+        }
+        if round < 2 {
+            ok(&go(&format!("bin/restore?name={}", enc(name))).await, "put back");
+        } else {
+            let job = post(&w.app, &w.ip, "/api/files/batch", &w.boss, json!({"op": "restore", "items": [name]})).await;
+            let uri = format!("/api/files/batch/{}", job.json["job"].as_str().unwrap());
+            for _ in 0..500 {
+                if w.call("GET", &uri, &w.boss).await.json["state"] != "running" {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+        let now = w.record("folders.json").values().find(|p| p.as_str().is_some_and(|p| p.ends_with("/Trip"))).unwrap().clone();
+        let now = now.as_str().unwrap().strip_suffix("/Trip").unwrap().to_string();
+        assert_eq!(now != at, taken, "round {round}: {at} is at {now}");
+        noted(&now);
+    }
+    // A damaged note stops nobody's rename.
+    let note = w.app.store.meta().join("unfinished-removals.json");
+    std::fs::write(&note, "{\"cut").unwrap();
+    crate::store::forget_kept(&note);
+    ok(&go("folders/rename?path=boss%2FOther&name=New").await, "a rename");
+    assert_eq!(std::fs::read(&note).unwrap(), b"{\"cut", "kept as it is");
 }
 
 /// The server stops after each step in turn. Pressing again (Remove while the account is there,

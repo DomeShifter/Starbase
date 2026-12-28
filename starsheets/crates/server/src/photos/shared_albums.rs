@@ -86,7 +86,7 @@ pub(crate) fn member_view(store: &crate::store::Store, me: &str, key: &str) -> O
 
 /// Whether guests see where the album's pictures were taken (`show_places`) or the names of the
 /// people in them (`show_names`): shown unless the owner turned it off.
-fn shows(al: &Value, key: &str) -> bool {
+pub(super) fn shows(al: &Value, key: &str) -> bool {
     al[key].as_bool().unwrap_or(true)
 }
 

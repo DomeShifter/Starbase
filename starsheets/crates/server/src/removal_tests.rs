@@ -106,12 +106,36 @@ async fn what_they_had_goes_to_the_owner_who_removes_them() {
     let r = w.call("DELETE", "/api/users?username=ann", &bea).await;
     ok(&r, "removed");
     assert_eq!(r.json["folder"], "bea/Removed – ann");
+    assert_eq!((&r.json["notebooks"], &r.json["albums"], &r.json["drives_left"], &r.json["bin_to"]), (&json!(1), &json!(0), &json!(1), &json!([])));
+    assert_eq!(r.json["drives_to"], json!({"username": "boss", "name": "Boss"}), "who has the drive now");
     assert!(w.app.store.full("bea/Removed – ann/Trip/a.csv").is_file());
     let names = |g: Got| g.json.to_string();
     assert!(names(w.call("GET", "/api/notes", &bea).await).contains("Diary (from ann)"));
     assert!(!names(w.call("GET", "/api/notes", &w.boss).await).contains("Diary"));
     let role = |who: &str| crate::lockstat::as_request(|| crate::drives::has_member(&w.app.store, &drive, who).unwrap());
     assert_eq!((role("boss"), role("bea")), (true, false), "the drive is the first owner's");
+}
+
+/// A folder of the server that is still attached stops it with words that help: doing what they say lets it through.
+#[tokio::test]
+async fn an_attached_server_folder_is_said() {
+    let w = world().await;
+    crate::lockstat::as_request(|| {
+        let mut all = auth::load(&w.app.store);
+        all.iter_mut().find(|u| u["username"] == "ann").unwrap().insert("name".into(), json!("Ann Lee"));
+        auth::save(&w.app.store, &all).unwrap();
+    });
+    let folder = w.app.store.full("ann/starbase-mounts");
+    std::fs::create_dir(&folder).unwrap();
+    let before = w.picture();
+    let words = "A server folder is still connected inside Ann Lee's folder. Take it out of the server's Docker settings, delete the \
+                 empty folder “starbase-mounts” in Ann Lee's folder on the server, then try again.";
+    assert_eq!(look(&w, "ann", &w.boss).await.json["why"], words);
+    let r = w.call("DELETE", "/api/users?username=ann", &w.boss).await;
+    assert_eq!((r.status, &r.json["error"]), (400, &json!(words)));
+    assert!(before == w.picture(), "nothing changed");
+    std::fs::remove_dir(&folder).unwrap();
+    ok(&w.call("DELETE", "/api/users?username=ann", &w.boss).await, "as it says");
 }
 
 /// Only an owner removes, as the accounts are at that moment.

@@ -5064,7 +5064,12 @@ impl Store {
         let moved = fs::rename(self.full(path), self.full(new));
         *placed = moved.is_ok() || free_place::went(self.lstat(path), self.lstat(new));
         moved?;
-        if let Err(e) = self.moved_prefix(index, path, new).and_then(|()| crate::sharing::after_move_landed(self, path, new)) {
+        if let Err(e) = self
+            .moved_prefix(index, path, new)
+            .and_then(|()| crate::sharing::after_move_landed(self, path, new))
+            // The last: when it can't be saved, it needs no taking back.
+            .and_then(|()| crate::spaces::away_moved(self, path, new))
+        {
             let back = back_to(&self.full(new), &self.full(path));
             *placed = back.is_err();
             #[cfg(test)]
@@ -5558,6 +5563,7 @@ impl Store {
         } else {
             self.at_claimed(index, &target, put)?
         }
+        crate::spaces::away_put_back(self, original, &target);
         let shown = match (foreign, access) {
             (true, Some(a)) => crate::hidepath::shown_for_bin(self, a.me(), &target),
             _ => target,
@@ -5798,6 +5804,7 @@ impl Store {
         let _ = fs::remove_file(&job.side);
         bins.remove(&job.key);
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        crate::spaces::away_put_back(self, job.info["original"].as_str().unwrap_or_default(), &target);
         Ok(aside)
     }
 
