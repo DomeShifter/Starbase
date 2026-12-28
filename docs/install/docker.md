@@ -409,7 +409,7 @@ files were copied or moved here, stop Starbase, keep a copy of `.starsheets`, an
 from the old place (`cp -a`). If not, take `users.json` out of a backup, as below. You need the
 [recovery key](#backups) for that. The app can't show it while you are locked out, so use the copy you
 kept somewhere else; without one, it is also in the file `.starsheets-backup.json` in the folder you gave
-Docker as `/data`, in the field `key` (`sudo cat` it). The commands are for bash (Linux, macOS, WSL), and
+Docker as `/data`, in the field `key` (`sudo cat` it). The commands are for bash (Linux, also WSL), and
 you use your own paths:
 
 1. Say where things are, and stop Starbase. If you chose another folder for the files in Settings, that
@@ -436,8 +436,8 @@ you use your own paths:
    docker run --rm -e RESTIC_PASSWORD -v "$BACKUPS":/repo:ro restic/restic -r /repo --no-lock snapshots
    ```
 
-   Take the ID of the backup (first column) and take only `users.json` out of it. If it doesn't help,
-   come back and choose the one before it:
+   Take the ID of the backup (first column) and take only `users.json` out of it. If it doesn't help:
+   stop Starbase, type the key again (first line of this step), and choose the backup before it:
 
    ```sh
    ID=0123abcd                                 # the ID you chose
@@ -476,6 +476,7 @@ folder away, copy the old one in, and start it again (with only a backup, [rebui
 it](#server-lost-rebuild-from-a-backup)):
 
 ```sh
+DATA=~/starbase/data                        # the data folder
 docker stop starbase
 sudo mv "$DATA/.starsheets" ~/starsheets-empty
 sudo cp -a /old/place/.starsheets "$DATA/.starsheets"
