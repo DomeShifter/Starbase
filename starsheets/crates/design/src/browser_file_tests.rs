@@ -1,6 +1,6 @@
 //! The words and addresses Docs and Slides share, as each app had them before the move (card 349).
 
-use crate::browser_file::{Kept, api, home_address, kept, reason, restored_words, sign_in_address, title};
+use crate::browser_file::{MadeCopy, api, home_address, kept, reason, restored_words, sign_in_address, title};
 use std::future::Future as _;
 use std::task::{Context, Poll, Waker};
 
@@ -47,7 +47,7 @@ fn s349g_addresses_lead_to_the_home_page_beside_the_app() {
 
 /// What the server answers to each try for a copy of "Plan.docx" in `folder`: what came of it, and the
 /// folders that were asked. Nothing waits, so one look at the future is enough.
-fn copy_made(folder: &str, answers: &[Result<(u16, &str), &str>]) -> (Result<Result<Kept, String>, String>, Vec<String>) {
+fn copy_made(folder: &str, answers: &[Result<(u16, &str), &str>]) -> (Result<Result<MadeCopy, String>, String>, Vec<String>) {
     let asked = std::cell::RefCell::new(Vec::new());
     let post = async |folder: &str| {
         let answer = answers[asked.borrow().len()];
@@ -63,7 +63,7 @@ fn copy_made(folder: &str, answers: &[Result<(u16, &str), &str>]) -> (Result<Res
 #[test]
 fn s349g_copy_goes_beside_the_file_or_to_own_files() {
     let (there, own) = (r#"{"id":"c1","name":"Plan (2).docx","folder":"ada/Team"}"#, r#"{"id":"c2","name":"Plan.docx","folder":"bob"}"#);
-    let is = |id: &str, name: &str, words: &str, body: &str| Kept { id: id.into(), name: name.into(), words: words.into(), body: body.into() };
+    let is = |id: &str, name: &str, words: &str, body: &str| MadeCopy { id: id.into(), name: name.into(), words: words.into(), body: body.into() };
     for code in [200, 201] {
         let want = is("c1", "Plan (2).docx", "\"Plan (2).docx\"", there);
         assert_eq!(copy_made("ada/Team", &[Ok((code, there))]), (Ok(Ok(want)), vec!["ada/Team".into()]), "{code}: beside it");

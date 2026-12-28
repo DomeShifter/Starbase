@@ -50,7 +50,7 @@ pub fn restored_words(name: &str, copy: &str) -> String {
 
 /// A copy the server made.
 #[derive(Debug, PartialEq)]
-pub struct Kept {
+pub struct MadeCopy {
     pub id: String,
     /// The free name it got.
     pub name: String,
@@ -61,7 +61,7 @@ pub struct Kept {
 
 /// Has a copy called `name` made in `folder`, or in the person's own files when that is closed or gone.
 /// `post` asks for it in a folder: status and body. `Err`: no answer; `Ok(Err)`: the server's reason.
-pub async fn kept(folder: &str, name: &str, post: impl AsyncFn(&str) -> Result<(u16, Vec<u8>), String>) -> Result<Result<Kept, String>, String> {
+pub async fn kept(folder: &str, name: &str, post: impl AsyncFn(&str) -> Result<(u16, Vec<u8>), String>) -> Result<Result<MadeCopy, String>, String> {
     let (mut code, mut body) = post(folder).await?;
     let refused = copy_in_own_files(code, folder);
     if refused {
@@ -74,12 +74,12 @@ pub async fn kept(folder: &str, name: &str, post: impl AsyncFn(&str) -> Result<(
     let id = v["id"].as_str().unwrap_or_default().to_string();
     let name = v["name"].as_str().unwrap_or(name).to_string();
     let words = copy_words(&name, refused, folder, v["folder"].as_str());
-    Ok(Ok(Kept { id, name, words, body }))
+    Ok(Ok(MadeCopy { id, name, words, body }))
 }
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{Kept, api, enc, home_address, kept, sign_in_address, title};
+    use super::{MadeCopy, api, enc, home_address, kept, sign_in_address, title};
     use std::future::Future;
     use std::task::Poll;
     use wasm_bindgen::JsCast as _;
@@ -158,7 +158,7 @@ mod web {
     }
 
     /// The one way Docs and Slides make a copy of what is on the page ([`kept`]).
-    pub async fn keep_copy(folder: &str, name: &str, bytes: &[u8]) -> Result<Result<Kept, String>, String> {
+    pub async fn keep_copy(folder: &str, name: &str, bytes: &[u8]) -> Result<Result<MadeCopy, String>, String> {
         let url = |folder: &str| api(&format!("api/files?folder={}&name={}", enc(folder), enc(name)));
         kept(folder, name, async |folder: &str| fetch("POST", &url(folder), None, Some(bytes)).await.map(|(code, _, body)| (code, body))).await
     }

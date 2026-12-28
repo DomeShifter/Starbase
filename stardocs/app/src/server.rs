@@ -60,7 +60,7 @@ use crate::template::Want;
 use crate::versions::Req;
 pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with};
 use starbase_design::browser_file::{
-    Kept, enc, go_home, header, home_address, keep_copy, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
+    MadeCopy, enc, go_home, header, home_address, keep_copy, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
 };
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
@@ -2009,7 +2009,7 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             let name = link.name();
             let made = match link.keep_copy(&name, &bytes).await {
-                Ok(Kept { words: copy, .. }) => {
+                Ok(MadeCopy { words: copy, .. }) => {
                     link.news(if restored { restored_words(&name, &copy) } else { format!("Made {copy}") });
                     let made = link.state.borrow().saves.aside_made().unwrap_or_default();
                     link.kept_beside(made.turn);
@@ -2026,7 +2026,7 @@ impl Link {
     }
 
     /// Makes "<name> (conflicted copy)" ([`keep_copy`]) where the file is now.
-    async fn keep_copy(&self, name: &str, bytes: &[u8]) -> Result<Kept, String> {
+    async fn keep_copy(&self, name: &str, bytes: &[u8]) -> Result<MadeCopy, String> {
         let folder = self.state.borrow().folder.clone();
         let (stem, ext) = split_or(name, ".docx");
         keep_copy(&folder, &conflicted_copy(&stem, &ext), bytes).await?
@@ -2096,7 +2096,7 @@ impl Link {
     async fn conflicted(&self, save: &Save) -> Answer {
         let name = self.name();
         match self.keep_copy(&name, &save.bytes).await {
-            Ok(Kept { body, words: copy, .. }) => {
+            Ok(MadeCopy { body, words: copy, .. }) => {
                 let sent = self.state.borrow().kept.sending();
                 let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
                 let how = {

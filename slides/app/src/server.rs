@@ -30,7 +30,7 @@ use crate::savequeue::{
 };
 pub(crate) use starbase_design::browser_file::{api, fetch};
 use starbase_design::browser_file::{
-    enc, go_home, header, home_address, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
+    MadeCopy, enc, go_home, header, home_address, keep_copy, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
 };
 use starbase_design::save::Reply;
 use starbase_design::save_rules::{conflicted_copy, restored_place, split_or, take_place};
@@ -904,7 +904,7 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             let name = link.name();
             let made = match link.keep_copy(&bytes).await {
-                Ok(Kept { words: copy, .. }) => {
+                Ok(MadeCopy { words: copy, .. }) => {
                     link.news(if restored { restored_words(&name, &copy) } else { format!("Made {copy}") });
                     link.kept();
                     true
@@ -920,7 +920,7 @@ impl Link {
     }
 
     /// Makes "<name> (conflicted copy)" ([`keep_copy`]) where the file is now.
-    async fn keep_copy(&self, bytes: &[u8]) -> Result<Kept, String> {
+    async fn keep_copy(&self, bytes: &[u8]) -> Result<MadeCopy, String> {
         let (folder, (stem, ext)) = {
             let s = self.state.borrow();
             (s.folder.clone(), split_or(&s.name, ".pptx"))
@@ -974,7 +974,7 @@ impl Link {
             Next::Saved => return Answer::Stored(self.took(&body)),
             Next::AwaitRestore => return Answer::TryAgain(Reply::Changed),
             Next::KeepCopy => match self.keep_copy(bytes).await {
-                Ok(Kept { body, words: copy, .. }) => {
+                Ok(MadeCopy { body, words: copy, .. }) => {
                     let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
                     let how = copied(self.state.borrow().page, self.restoring());
                     // The page goes on with the copy only if that content is what is on it.
