@@ -185,6 +185,8 @@ impl T {
     fn copy(&mut self) {
         self.pick_all();
         self.hit(COPY);
+        let h = self.d.home();
+        assert!(h.copies.window_open(), "no window: {} head {} ticked {} error {:?}", self.state(), h.head_shown, h.photos.alb.selected.len(), h.error);
         self.press("Copy here");
     }
 
