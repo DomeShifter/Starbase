@@ -9,9 +9,10 @@ use starbase_design::to_bin::Saves;
 use crate::shell::SaveState;
 
 /// Whether the open file is a text file with more in it than a sheet can hold (card 668). Only its first part is here,
-/// so it is there to read only, with live editing or without.
-pub(crate) fn cut_on_opening(session: &gridcraft_engine::Session) -> bool {
-    session.active().is_some_and(|d| d.wb.csv_cut)
+/// so it is there to read only, with live editing or without. `name` is the file's on the server: a text file dropped
+/// into an empty tab has none yet and gets one as an .xlsx, which holds all that is shown.
+pub(crate) fn cut_on_opening(session: &gridcraft_engine::Session, name: Option<&str>) -> bool {
+    name.is_some_and(starbase_templates::kinds::holds_one_sheet) && session.active().is_some_and(|d| d.wb.csv_cut)
 }
 
 /// What the title row says of a file this tab saves by itself: one that was `cut` on opening is never saved, so it is to

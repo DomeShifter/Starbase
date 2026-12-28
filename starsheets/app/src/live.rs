@@ -191,7 +191,7 @@ impl Live {
         let target = files.linked().filter(|(doc, _)| app.session.document_index(*doc).is_some());
         if target != self.file {
             self.disconnect();
-            app.session.read_only = crate::liveline::cut_on_opening(&app.session);
+            app.session.read_only = crate::liveline::cut_on_opening(&app.session, files.linked_name());
             *self = Live { client: self.client.clone(), unsupported: self.unsupported, ..Live::default() };
             self.file = target.clone();
             self.have = files.linked_version();
