@@ -264,6 +264,48 @@ fn a_small_file_or_a_start_is_refused_once() {
     }
 }
 
+/// A page of a proxy (no words of the server) may be a mood of that proxy: tried again, then named.
+#[test]
+fn a_proxys_own_refusal_is_tried_again() {
+    let page = |code: u16| Ok((code, b"<html>Forbidden</html>".to_vec()));
+    for (big, code) in [400, 403, 404, 405, 507].into_iter().flat_map(|c| [(false, c), (true, c)]) {
+        let mut b = batch(usize::from(!big), big);
+        let mut asked = 0;
+        for t in 0..60 {
+            for s in b.next_to_send(f64::from(t)) {
+                asked += u32::from(s.id != LIST);
+                b.answer(s.id, if s.id == LIST { none_waiting() } else { page(code) }, f64::from(t));
+            }
+            assert!(asked != 1 || b.failed() == 0, "{code}, big {big}: failed at the first");
+        }
+        assert_eq!(asked, 3, "{code}, big {big}");
+        assert!(b.failed() == 1 || b.resumable() == 1, "{code}, big {big}: {:?}", b.items[0].status);
+    }
+    // The start passes and every piece gets the page: three times, not without end.
+    for code in [403, 404, 410] {
+        let mut b = batch(0, true);
+        let mut pieces = 0;
+        for t in 0..600 {
+            for s in b.next_to_send(f64::from(t)) {
+                pieces += u32::from(s.method == Method::Put);
+                let start = reply(200, json!({"upload": "u1", "offset": 0, "size": 10}));
+                b.answer(
+                    s.id,
+                    if s.id == LIST {
+                        none_waiting()
+                    } else if s.method == Method::Put {
+                        page(code)
+                    } else {
+                        start
+                    },
+                    f64::from(t),
+                );
+            }
+        }
+        assert_eq!((pieces, status(&b, "big.bin")), (3, Status::Failed(format!("the server said {code}"))));
+    }
+}
+
 /// A piece: the part may have gone, or a proxy was in a bad mood. Three times, then its reason stands.
 #[test]
 fn a_piece_is_refused_three_times() {
@@ -478,6 +520,38 @@ impl Pretend {
         }
         let (_, token, name, _, bytes) = self.parts.remove(&up).unwrap();
         self.made(&name, bytes, &token)
+    }
+}
+
+/// The film is there, its answer was lost, and the server restarted: it knows the token no more and begins
+/// a new part. A Cancel then must not say that the file was never sent.
+#[test]
+fn a_cancel_after_a_restart_of_the_server_says_it_may_be_there() {
+    for lose_one_more in [false, true] {
+        let mut server = Pretend::default();
+        let mut b = batch(0, true);
+        let (mut t, mut again) = (0.0, 0);
+        while again < 2 {
+            t += 1.0;
+            assert!(t < 200.0, "stuck");
+            for s in b.next_to_send(t) {
+                let there = server.files.len();
+                let mut a = server.does(&s);
+                if server.files.len() > there {
+                    a = lost();
+                    server.kept.clear();
+                } else if there == 1 && s.method == Method::Put {
+                    again += 1;
+                    if lose_one_more && again == 1 {
+                        a = lost();
+                    }
+                }
+                b.answer(s.id, a, t);
+            }
+        }
+        b.cancel();
+        assert_eq!(server.files.len(), 1);
+        assert_eq!(b.refused[0].why, "you cancelled; it may be there already", "one more lost: {lose_one_more}");
     }
 }
 
