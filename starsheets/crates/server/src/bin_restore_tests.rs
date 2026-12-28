@@ -338,19 +338,15 @@ async fn the_question_before_says_what_may_go_and_whose_bin() {
     not.push("0123456789abcdef".into());
     let all: Vec<String> = may.iter().chain(&not).chain([&single, &may[0]]).cloned().collect();
     let v = w.ok("bob", "POST", "/api/files/batch", json!({"op": "ask_bin", "ids": all})).await;
-    let has = |id: &String| v["may"].as_array().unwrap().contains(&json!(id));
+    let has = |id: &String| v["may"].get(id).is_some();
     assert!(may.iter().all(has) && !not.iter().any(has), "{v}");
-    let mut bins: Vec<(&str, &Value, bool, u64)> = v["bins"].as_array().unwrap().iter()
-        .map(|b| (b["space"].as_str().unwrap(), &b["name"], b["mine"].as_bool().unwrap(), b["n"].as_u64().unwrap())).collect();
-    bins.sort_by_key(|b| b.0.to_string());
-    let anns = 2 + u64::from(has(&single));
-    assert_eq!(bins, [("ann", &json!("ann"), false, anns), ("bob", &json!("bob"), true, 1), ("cem", &json!("cem"), false, 1)], "{v}");
+    let whose: Vec<&str> = may.iter().map(|id| v["may"][id].as_str().unwrap()).collect();
+    assert_eq!(whose, ["ann", "ann", "cem", "bob"], "{v}");
     assert!(!v.to_string().contains(SECRET) && not.iter().all(|id| !v.to_string().contains(id)), "{v}");
     assert!(w.bins().is_empty() && may.iter().all(|id| w.at(id).is_some()), "asking changed something");
     // What it says may go does go, and all of it comes back.
-    let go: Vec<String> = v["may"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_string()).collect();
-    let spaces: Vec<&str> = bins.iter().map(|b| b.0).collect();
-    let g = w.ask("bob", "POST", "/api/files/batch", json!({"op": "bin", "ids": go, "bins": spaces})).await;
+    let go: Vec<String> = v["may"].as_object().unwrap().keys().cloned().collect();
+    let g = w.ask("bob", "POST", "/api/files/batch", json!({"op": "bin", "ids": go, "bins": ["ann", "bob", "cem"]})).await;
     let v = w.ended("bob", g.json["job"].as_str().unwrap()).await;
     assert_eq!((&v["binned"], &v["failed"]), (&json!(go.len()), &json!([])), "{v}");
     let mut rows = v["results"].as_array().unwrap().clone();
@@ -384,10 +380,9 @@ async fn the_question_before_in_a_shared_drive() {
     let (drive, id) = w.drive_picture().await;
     let ask = json!({"op": "ask_bin", "ids": [id]});
     let v = w.ok("cem", "POST", "/api/files/batch", ask.clone()).await;
-    assert_eq!((&v["may"], &v["bins"]), (&json!([]), &json!([])), "a Viewer: {v}");
+    assert_eq!(v, json!({"may": {}}), "a Viewer");
     let v = w.ok("bob", "POST", "/api/files/batch", ask).await;
-    assert_eq!(v["may"], json!([id]), "an Editor: {v}");
-    assert_eq!(v["bins"], json!([{"space": format!("+{drive}"), "name": null, "mine": false, "n": 1}]), "{v}");
+    assert_eq!(v["may"][&id], json!(format!("+{drive}")), "an Editor: {v}");
 }
 
 impl World {

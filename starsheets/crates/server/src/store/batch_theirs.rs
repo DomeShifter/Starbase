@@ -24,7 +24,7 @@ impl Store {
         if ids_of(rec, "bins").iter().any(|b| b == space_of(path)) { Ok(()) } else { Err(Bad::new(409, OTHER_BIN)) }
     }
 
-    /// Which of `ids` may go, and into whose Bins. Of the others only that they are not among them.
+    /// Which of `ids` may go, each with whose Bin it goes to. Of the others only that they are not among them.
     pub(super) fn ask_bin(&self, by: &Caller, ids: &[String]) -> R<Reply> {
         let refused = by.checked()?;
         let mut who = json!({"who": by.who});
@@ -32,24 +32,16 @@ impl Store {
         let starter = crate::starter::Starter::of(self, &who);
         let index = self.load_index();
         self.records_read()?;
-        let (mut may, mut bins) = (BTreeSet::new(), BTreeMap::<String, usize>::new());
+        let mut may = Map::new();
         for id in ids.iter().filter(|id| !refused.contains_key(*id)) {
             let Some(path) = index.get(id).filter(|p| !self.held('f', id) && self.full(p).symlink_metadata().is_ok()) else { continue };
             match starter.may_bin(id, path).and_then(|()| starter.may_bring_back(id, path)) {
-                Ok(true) if may.insert(id) => *bins.entry(space_of(path).to_string()).or_default() += 1,
+                Ok(true) => drop(may.insert(id.clone(), json!(space_of(path)))),
                 // "You may not" would be a guess.
                 Err(no) if !no.sure => return Err(Bad::new(503, no.why)),
                 _ => {}
             }
         }
-        let users = crate::auth::users(self);
-        let bins: Vec<Value> = bins
-            .into_iter()
-            .map(|(space, n)| {
-                let name = users.iter().find(|u| u.username == space).map(|u| u.name.as_str());
-                json!({"space": space, "name": name, "mine": space == by.who, "n": n})
-            })
-            .collect();
-        ok(json!({"may": may, "bins": bins}))
+        ok(json!({"may": may}))
     }
 }

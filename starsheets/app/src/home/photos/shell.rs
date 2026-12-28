@@ -905,6 +905,10 @@ impl Home {
             if may_copy {
                 v.insert(0, (SelAct::CopyToMine, some, why));
             }
+            if self.photos.may(Act::Delete) {
+                let some = self.photos.offers(Act::Delete);
+                v.push((SelAct::Bin, some, (!some).then_some(crate::home::photo_bin::ONLY_LOOK)));
+            }
             return v;
         }
         let may = |act: Act| self.photos.may(act);
@@ -1646,8 +1650,8 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut home = photos_home();
         home.seed_bin(vec![
-            crate::home::BinRow { name: "IMG_1.jpg".into(), original: "me/Pictures/IMG_1.jpg".into(), deleted: 1, folder: false },
-            crate::home::BinRow { name: "IMG_2.jpg".into(), original: "me/Pictures/IMG_2.jpg".into(), deleted: 2, folder: false },
+            crate::home::BinRow { name: "IMG_1.jpg".into(), original: "me/Pictures/IMG_1.jpg".into(), deleted: 1, folder: false, ..Default::default() },
+            crate::home::BinRow { name: "IMG_2.jpg".into(), original: "me/Pictures/IMG_2.jpg".into(), deleted: 2, folder: false, ..Default::default() },
         ]);
         let mut h = photos_menu(home);
         let t = house::targets(&h.ctx);

@@ -108,6 +108,17 @@ pub fn refusal_words(why: &str) -> String {
     if why.contains("only view") { "You can only view it".into() } else { why.trim_end_matches('.').to_string() }
 }
 
+/// "1 picture" / "5,000 pictures"; without a noun just the number.
+fn count(n: usize, noun: &str) -> String {
+    let noun = if n == 1 { noun.strip_suffix('s').unwrap_or(noun) } else { noun };
+    format!("{} {noun}", thousands(n)).trim_end().to_string()
+}
+
+/// [`count`] with "is" or "are".
+fn are(n: usize, noun: &str) -> String {
+    format!("{} {}", count(n, noun), if n == 1 { "is" } else { "are" })
+}
+
 /// The bar for a job: `kind`, `total` items, `done` handled so far (moved or refused), `moved`
 /// actually moved, `refused` (name, server reason), `noun` ("items" / "pictures"), `app` ("Drive" /
 /// "Photos"), `reloaded` (the page was reloaded while it ran).
@@ -156,10 +167,11 @@ pub fn job_words(
         }
         JobState::Cancelled => {
             let stayed = total.saturating_sub(moved);
+            let stay = format!("{} stayed where {}.", thousands(stayed), if stayed == 1 { "it was" } else { "they were" });
             let detail = match kind {
-                JobKind::Bin => format!("{} {noun} are in the Bin. {} stayed where they were.", thousands(moved), thousands(stayed)),
-                JobKind::Move(f) => format!("{} {noun} are in {f}. {} stayed where they were.", thousands(moved), thousands(stayed)),
-                JobKind::Restore => format!("{} {noun} are back. {} are still in the Bin.", thousands(moved), thousands(stayed)),
+                JobKind::Bin => format!("{} in the Bin. {stay}", are(moved, noun)),
+                JobKind::Move(f) => format!("{} in {f}. {stay}", are(moved, noun)),
+                JobKind::Restore => format!("{} back. {} still in the Bin.", are(moved, noun), are(stayed, "")),
             };
             let undo = (moved > 0 && *kind != JobKind::Restore).then(|| "Undo".to_string());
             JobBar {
@@ -177,8 +189,8 @@ pub fn job_words(
         }
         JobState::Finished => {
             let title = match kind {
-                JobKind::Restore => format!("{} {noun} are back", thousands(moved)),
-                _ => format!("{} {noun} moved {to}", thousands(moved)),
+                JobKind::Restore => format!("{} back", are(moved, noun)),
+                _ => format!("{} moved {to}", count(moved, noun)),
             };
             let n = refused_rows.len();
             let detail = (n > 0).then(|| {
@@ -610,6 +622,10 @@ mod tests {
         assert_eq!(moved.title, "40 items moved to Recipes");
         let back = job_words(&JobKind::Restore, JobState::Finished, 40, 40, 40, &[], "items", "Drive", false);
         assert_eq!((back.title.as_str(), back.action), ("40 items are back", None));
+        let one = job_words(&JobKind::Restore, JobState::Finished, 1, 1, 1, &[], "pictures", "Photos", false);
+        assert_eq!(one.title, "1 picture is back");
+        let one = job_words(&JobKind::Move("Ann\u{2019}s Bin".into()), JobState::Cancelled, 2, 1, 1, &[], "pictures", "Photos", false);
+        assert_eq!(one.detail.as_deref(), Some("1 picture is in Ann\u{2019}s Bin. 1 stayed where it was."));
     }
 
     #[test]

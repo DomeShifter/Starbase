@@ -98,6 +98,7 @@ mod kanban_spell;
 #[cfg(test)]
 mod kanban_tags_tests;
 mod kanban_tags_ui;
+mod photo_bin;
 mod photo_copy;
 pub(crate) use kanban_tags_ui::TAG_LIST;
 mod leave;
@@ -261,12 +262,14 @@ struct FolderRow {
     own_date: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct BinRow {
     name: String,
     original: String,
     deleted: i64,
     folder: bool,
+    /// Who put it there (their sign-in name); "" when the server doesn't say.
+    by: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -374,6 +377,8 @@ enum Reply {
     Batch(batch::BatchAsk, Result<Json, String>),
     /// A big move between server folders (bigmove.rs): its status, or the answer that started it.
     Big(bigmove::BigAsk, Result<Json, String>),
+    /// Which of others' pictures may go to whose Bin (card 586).
+    AskBin(Result<Json, String>),
     /// Copies of others' pictures into my own files (photo_copy.rs).
     Copies(photo_copy::CopyAsk, Result<Json, (u16, String)>),
     Moving(bigmove::BigStart, Json),
@@ -552,6 +557,7 @@ pub struct Home {
     big: bigmove::BigMoves,
     /// "Copy to my files" in Photos: its window, its question and the copies' bars.
     copies: photo_copy::Copies,
+    bin_asking: photo_bin::Asking,
     /// Card 177 B2: big moves running now (server `moving`): what is moving -> the folder it goes to.
     /// Those items (and all inside) show greyed, "Moving to ...", read-only for everyone.
     moving: HashMap<String, String>,
@@ -1334,6 +1340,7 @@ impl Home {
         self.shared_roles =
             v["shared"]["roles"].as_object().into_iter().flatten().filter_map(|(k, r)| Some((k.clone(), r.as_str()?.to_string()))).collect();
         self.shared_files = list("files");
+        self.photos.view_files = self.files.iter().filter(|f| f.role == "view").map(|f| f.id.clone()).collect();
         self.people = v["people"].as_array().into_iter().flatten().map(|p| (s(p, "username"), Person { name: s(p, "name") })).collect();
         self.first_view();
         // Without an address of its own: the folder the file just binned was in, when it is one of mine.
@@ -2642,6 +2649,7 @@ impl Home {
                 }
                 Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
                 Reply::Big(ask, r) => self.big_reply(ctx, ask, r),
+                Reply::AskBin(r) => self.ask_bin_reply(ctx, r),
                 Reply::Copies(ask, r) => self.copies_reply(ctx, ask, r),
                 Reply::Moving(start, v) => {
                     // The move is done when its job is (big_ui); an Undo is on its way.
@@ -2945,7 +2953,7 @@ impl Home {
         self.job_ui(&ctx, page);
         self.big_ui(&ctx, page);
         // The photo viewer covers everything and takes the keys while it's open.
-        let dialog = self.photos.pick_busy() || self.copies.window_open();
+        let dialog = self.photos.pick_busy() || self.copies.window_open() || matches!(self.bin_asking, photo_bin::Asking::Person(..));
         let editing = self.photos.editor.is_some();
         let viewer_open = viewer::ui(&mut self.photos, &ctx, &self.store);
         // The photo editor opened or closed this frame (from Drive too): its dark look follows at once (card 178).
@@ -2965,6 +2973,7 @@ impl Home {
         // Photos' Add to album, Add photos and its note: over the grid and the viewer.
         self.photos.overlays(&ctx, &self.store);
         self.copies_ui(&ctx, page);
+        self.bin_question_ui(&ctx);
         // Connected to a server, or disconnected: the Drive starts again over the new files.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = self.connect.ui(&ctx) {

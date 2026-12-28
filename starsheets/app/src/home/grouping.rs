@@ -231,7 +231,7 @@ impl Home {
 
     /// The name an owner's group stands under: a person as everywhere in Drive, a shared drive by its
     /// own name.
-    fn owner_name(&self, who: &str) -> String {
+    pub(super) fn owner_name(&self, who: &str) -> String {
         match who.strip_prefix('+') {
             Some(id) => self.drive_info(id).map_or_else(|| "Shared drive".to_string(), |d| d.name.clone()),
             None => self.person(who),

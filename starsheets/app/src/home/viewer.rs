@@ -951,6 +951,13 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         if moving {
             keys.retain(|k| *k != "edit");
         }
+        // On the shared pages and in others' folders: only for what I may do more with than look (card 586).
+        if pm.bin_asks {
+            keys.retain(|k| *k != "bin");
+            if pm.may(super::photos::Act::Delete) && !pm.only_look(&id) {
+                keys.push("bin");
+            }
+        }
         keys.retain(|k| !look_only || !matches!(*k, "edit" | "share" | "bin"));
         let slots = bar_slots(bar, &keys, words);
         let back = bar_back(bar);

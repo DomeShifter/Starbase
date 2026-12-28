@@ -257,7 +257,11 @@ fn kittest_card586_nothing_here_changes_a_picture() {
         d.h.key_press_modifiers(egui::Modifiers::COMMAND, key);
         d.frames(2);
     }
-    for a in [Act::Delete, Act::Copy, Act::Favourite, Act::Share, Act::RotateLeft, Act::AddTo, Act::Lock] {
+    // Move to bin is there for what I may change (photo_bin_tests.rs): none of these.
+    act(&mut d, Act::Delete, &["a"]);
+    d.home_mut().photos.alb.selected = ["a".to_string()].into();
+    assert!(!d.home().photos.offers(Act::Delete));
+    for a in [Act::Copy, Act::Favourite, Act::Share, Act::RotateLeft, Act::AddTo, Act::Lock] {
         assert!(!d.home().photos.may(a), "{a:?}");
         act(&mut d, a, &["a"]);
     }
