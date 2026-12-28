@@ -41,9 +41,11 @@ async fn every_people_arm_is_answered_for_the_owner_and_refused_signed_out() {
         // for who is asking).
         let ok = send(&app, &ip, m, path, &boss, &[], b()).await;
         assert!(!matches!(ok.status, 401 | 403 | 404), "{m} {path} as the owner: {} {:?}", ok.status, ok.json);
-        // Signed out: refused (owner-only arms say 403, the person's own arms say sign in).
+        // Signed out: refused (owner-only arms say 403; the person's own arms and, card 689, the new
+        // password, whose window asks to sign in again, say sign in).
+        let forbidden = *owner_only && !path.starts_with("/api/users/password");
         let out = send(&app, &ip, m, path, "", &[], b()).await;
-        assert_eq!(out.status, if *owner_only { 403 } else { 401 }, "{m} {path} signed out: {:?}", out.json);
+        assert_eq!(out.status, if forbidden { 403 } else { 401 }, "{m} {path} signed out: {:?}", out.json);
         // Another person: refused where the arm is the owner's, answered where it is their own.
         let other = send(&app, &ip, m, path, &sam, &[], b()).await;
         if *owner_only {
