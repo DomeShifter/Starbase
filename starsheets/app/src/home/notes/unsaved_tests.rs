@@ -824,18 +824,18 @@ fn random_pages(first_seed: u64) {
             }
         }
         for (who, n) in pages.iter().enumerate() {
-            assert!(n.problem().is_none() && !n.unsaved_work(), "round {round}, page {who}: {:?} {log:?}", n.problem());
+            assert!(n.problem().is_none() && !n.unsaved_work(), "seed {first_seed}, round {round}, page {who}: {:?} {log:?}", n.problem());
         }
         let notes = s.notes();
         let all: Vec<_> = notes.iter().map(|x| format!("{} {}", x["text"], x["items"])).collect();
         let there = |w: &str| all.iter().any(|x| x.contains(w));
         for w in &words {
-            assert!(there(w), "round {round}: {w} is lost {log:?} {notes:?}");
+            assert!(there(w), "seed {first_seed}, round {round}: {w} is lost {log:?} {notes:?}");
         }
         let mut ids: Vec<_> = notes.iter().map(|x| x["id"].to_string()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), notes.len(), "round {round}: one id, one note");
+        assert_eq!(ids.len(), notes.len(), "seed {first_seed}, round {round}: one id, one note");
         copies += notes.iter().filter(|x| x["title"].as_str().unwrap().contains("(copy)")).count();
         stayed += notes.iter().filter(|x| x["state"] == "binned").count();
     }

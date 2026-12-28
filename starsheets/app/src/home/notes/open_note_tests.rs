@@ -2,7 +2,7 @@
 //! measured against the note as it was when it was typed: Done finds their words, and both are kept.
 
 use super::book::{Item, MAX_TEXT, Notebook, State};
-use super::state::{Closing, Editor, Notes, Response};
+use super::state::{Closing, Editor, ItemOp, Notes, Response, Words};
 use super::unsaved_tests::{Line, Server, all_well, answer, delete, done, forget, frame, is, look, open_note, page, settle, stored, type_in, undo};
 
 /// Theirs reaches this page: its tab is shown again, or a save of it is refused.
@@ -270,4 +270,25 @@ fn notes_open_a_delete_for_good_that_is_dropped_leaves_nothing_waiting() {
     assert!(n.said.take().is_some_and(|w| w.contains("still in the Bin")));
     assert_eq!((n.problem(), n.unsaved_work()), (None, false));
     assert_eq!(stored(&s, "a"), is("binned", "theirs"));
+}
+
+/// Deleted here while its delete still waits for a save, and by somebody else: Undo then takes it out of the Bin on the
+/// server too, and what is typed in it afterwards is saved.
+#[test]
+fn notes_open_undone_after_somebody_else_deleted_it_too() {
+    for wrote in [false, true] {
+        let (mut n, mut s) = page();
+        type_in(&mut n, if wrote { "a" } else { "b" }, "typed");
+        delete(&mut n, "a");
+        s.op(&ItemOp { note: "a".into(), what: "bin", binned: None, words: Words::Saved });
+        look(&mut n, &s);
+        undo(&mut n, "a");
+        settle(&mut n, &mut s);
+        type_in(&mut n, "a", "typed after");
+        settle(&mut n, &mut s);
+        assert_eq!(stored(&s, "a"), is("active", "typed after"), "{wrote}");
+        assert!(n.problem().is_none() && !n.unsaved_work());
+        let all: String = s.notes().iter().map(|x| x["text"].to_string()).collect();
+        assert!(all.contains("\"typed\""), "{all}");
+    }
 }
