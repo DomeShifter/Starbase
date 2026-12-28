@@ -102,6 +102,8 @@ mod photo_copy;
 pub(crate) use kanban_tags_ui::TAG_LIST;
 mod leave;
 #[cfg(test)]
+mod kinds_tests;
+#[cfg(test)]
 mod legacy_docs_tests;
 mod listing;
 #[cfg(test)]
@@ -195,6 +197,8 @@ mod upload_leave_tests;
 mod upload_pause_tests;
 mod video;
 mod viewer;
+#[cfg(test)]
+mod today_tests;
 mod viewopts;
 
 const LEFT: f32 = 256.0;

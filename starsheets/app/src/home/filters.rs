@@ -49,6 +49,10 @@ pub(super) fn kind_of(name: &str) -> &'static str {
 }
 
 pub(super) fn now_unix() -> i64 {
+    #[cfg(test)]
+    if let Some(now) = grouping::TEST_NOW.get() {
+        return now;
+    }
     #[cfg(target_arch = "wasm32")]
     {
         (js_sys::Date::now() / 1000.0) as i64

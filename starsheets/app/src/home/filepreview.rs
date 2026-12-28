@@ -445,18 +445,22 @@ impl FilePreview {
         }
     }
 
+    /// The rows of the Details panel.
+    pub(super) fn details(&self) -> [(&'static str, String); 4] {
+        [
+            ("Type", super::items::file_kind(&self.name).to_string()),
+            ("Size", super::size_text(self.size)),
+            ("Modified", chrono_like(self.modified)),
+            ("Owner", self.owner.clone()),
+        ]
+    }
+
     fn info_ui(&self, ui: &mut egui::Ui, r: Rect) {
         ui.painter().rect_filled(r, 0, Color32::from_gray(32));
         let mut p = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(20.0)).layout(egui::Layout::top_down(egui::Align::Min)));
         p.label(RichText::new("Details").size(16.0).color(Color32::WHITE));
         p.add_space(12.0);
-        let date = chrono_like(self.modified);
-        for (k, v) in [
-            ("Type", super::items::file_kind(&self.name).to_string()),
-            ("Size", super::size_text(self.size)),
-            ("Modified", date),
-            ("Owner", self.owner.clone()),
-        ] {
+        for (k, v) in self.details() {
             p.label(RichText::new(k).size(12.0).color(Color32::from_gray(170)));
             p.add(starbase_design::ui::copyable(RichText::new(v).size(14.0).color(Color32::WHITE)));
             p.add_space(8.0);

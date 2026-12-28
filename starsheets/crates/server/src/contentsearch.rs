@@ -254,6 +254,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Card 340: every ending the apps open (the one table) is searched, or named here as not read.
+    #[test]
+    fn every_ending_the_apps_open_is_searched_or_named_as_not_read() {
+        use starbase_templates::kinds::{FileKind, TABLE};
+        // The old binary Office formats and Rich Text have no reader here, and boards are not read.
+        const NOT_READ: [&str; 4] = [".doc", ".rtf", ".xls", ".kanban"];
+        let dir = crate::testapp::temp_folder("starsheets-cs-kinds");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut wrong = Vec::new();
+        for (ending, kind) in TABLE {
+            for name in [format!("Plan{ending}"), format!("PLAN{}", ending.to_uppercase())] {
+                let read = !NOT_READ.contains(&ending);
+                if searchable(&name) != read {
+                    wrong.push(format!("{name}: searched {}, wanted {read}", !read));
+                    continue;
+                }
+                if !read {
+                    continue;
+                }
+                let full = dir.join(&name);
+                match (ending, kind) {
+                    (".csv", _) => std::fs::write(&full, "a,kangaroo").unwrap(),
+                    (".odt" | ".ods", _) => zipped(&full, &[("content.xml", r#"<o xmlns:t="t"><t:p>a kangaroo</t:p></o>"#)]),
+                    (_, FileKind::Doc) => docx(&full, &["a kan", "garoo"]),
+                    (_, FileKind::Sheet) => zipped(&full, &[("xl/sharedStrings.xml", r#"<sst xmlns="x"><si><t>a kangaroo</t></si></sst>"#)]),
+                    (_, FileKind::Slides) => zipped(
+                        &full,
+                        &[("ppt/slides/slide1.xml", r#"<p:sld xmlns:p="p" xmlns:a="a"><a:p><a:r><a:t>a kangaroo</a:t></a:r></a:p></p:sld>"#)],
+                    ),
+                    (_, FileKind::Board | FileKind::Legacy) => unreachable!("{ending} is read: write one here"),
+                }
+                let text = extract(&full, &ext_of(&name)).unwrap_or_default();
+                if !text.contains("kangaroo") {
+                    wrong.push(format!("{name}: read as {text:?}"));
+                }
+            }
+        }
+        // No app opens these, but their words are found.
+        for name in ["a.odp", "a.txt", "a.md", "a.tsv", "a.json"] {
+            assert!(searchable(name), "{name}");
+        }
+        for name in ["a.png", "a.zip", "docx", ".hidden/a.docx"] {
+            assert!(!searchable(name), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     #[test]
     fn snippets_are_short_and_marked_where_cut() {
         let long = format!("{} Kangaroo {}", "a".repeat(200), "b".repeat(200));
@@ -302,6 +350,13 @@ mod tests {
         sharing::set(&app.store, sharing::Item::File(&id), &share).unwrap();
         assert_eq!(hit(&ask(&bob, "kangaroo").await), vec![id.clone()]);
         assert_eq!(hit(&ask(&cy, "kangaroo").await), Vec::<String>::new());
+        // A template is found the same way: by its owner, not by the others.
+        docx(&app.store.full("ann/Form.dotx"), &["A platypus in the template"]);
+        let index: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+        assert_eq!(hit(&ask(&ann, "platypus").await), vec![index["ann/Form.dotx"].clone()]);
+        for other in [&bob, &cy] {
+            assert_eq!(hit(&ask(other, "platypus").await), Vec::<String>::new());
+        }
         // Signed out, a word too short, and a save is picked up.
         assert_eq!(ask("", "kangaroo").await.status, 401);
         assert_eq!(hit(&ask(&ann, "k").await), Vec::<String>::new());

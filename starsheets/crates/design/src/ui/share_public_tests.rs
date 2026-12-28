@@ -65,3 +65,26 @@ fn a_file_shared_from_drive_gets_the_words_of_what_it_is() {
         assert_eq!(public_warning(Kind::File, name), public_warning(kind, ""), "{name}");
     }
 }
+
+/// Card 340: every ending the apps open (the one table) gets the warning of its kind. A .csv is plain text:
+/// it has no comments, hidden sheets or names to warn about, so it keeps the words for a file.
+#[test]
+fn every_ending_the_apps_open_has_the_warning_of_its_kind() {
+    use starbase_templates::kinds::{FileKind, TABLE};
+    let mut wrong = Vec::new();
+    for (ending, kind) in TABLE {
+        let want = match kind {
+            _ if ending == ".csv" => Kind::File,
+            FileKind::Sheet => Kind::Sheet,
+            FileKind::Doc | FileKind::Legacy => Kind::Doc,
+            FileKind::Slides => Kind::Slides,
+            FileKind::Board => Kind::File,
+        };
+        for name in [format!("Plan{ending}"), format!("PLAN{}", ending.to_uppercase())] {
+            if public_warning(Kind::File, &name) != public_warning(want, "") {
+                wrong.push(format!("{name}: not the words of {want:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
