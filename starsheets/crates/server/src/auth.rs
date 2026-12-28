@@ -183,8 +183,7 @@ pub fn any_users(store: &Store) -> bool {
 /// leaves behind counts: not files put there first, not a server used with sign-in off, and not a
 /// first account that couldn't be made. False also when a data folder isn't connected and so is empty.
 pub(crate) fn had_accounts(store: &Store) -> bool {
-    crate::spaces::try_json_strict(store, &users_path(store)).is_err()
-        || ["sessions.json", "layout.json"].iter().any(|f| store.meta().join(f).exists())
+    crate::spaces::try_json_strict(store, &users_path(store)).is_err() || sessions_path(store).exists() || crate::spaces::layout_path(store).exists()
 }
 
 // ---------------------------------------------------------------- passwords

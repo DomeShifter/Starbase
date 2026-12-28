@@ -16,7 +16,7 @@ fn window(had: bool) -> Harness<'static> {
 }
 
 fn says(h: &Harness, words: &str) -> bool {
-    h.query_by_label_contains(words).is_some()
+    h.query_all_by_label_contains(words).next().is_some()
 }
 
 #[test]

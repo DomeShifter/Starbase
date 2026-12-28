@@ -23,7 +23,7 @@ mod turn_on;
 pub use turn_on::migrate;
 pub(crate) use turn_on::{first_owner, left_behind, put_back, system};
 
-fn layout_path(store: &Store) -> std::path::PathBuf {
+pub(crate) fn layout_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("layout.json")
 }
 
