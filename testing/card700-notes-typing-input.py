@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Card 700: what is typed in an open note is saved while somebody types.
+
+Real keyboard, in SBK_BROWSER (chromium or firefox), each case with new people of its own:
+ pause   words are typed in a note and left: saved without Done, the note stays open, Ctrl+Z works. The page ends without a
+         word, and a new one shows them.
+ slip    everything selected and one letter typed: that waits for Done.
+ hidden  the tab is hidden right after a key, while somebody else changed another note: both are saved without a frame being
+         drawn. (Every page of a scripted browser counts as visible, so the script says it is hidden.)
+Args: [CASES comma].  Run by starbase-browser-kit."""
+import json, os, re, secrets, sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path.home() / ".claude/tools"))
+from starbase_ui import Session, dig
+
+NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
+H = {"content-type": "application/json"}
+ALL = ("pause", "slip", "hidden")
+CASES = next((a.split(",") for a in sys.argv[1:] if set(a.split(",")) <= set(ALL)), ALL)
+BR = os.environ.get("SBK_BROWSER") or "chromium"
+T = "2026-12-24T06:00:00.000Z"
+res = []
+
+
+def js(r):
+    assert r.status in (200, 201), (r.url, r.status, r.text()[:200])
+    return r.json()
+
+
+def note(nid, title, text, **more):
+    return {"id": nid, "title": title, "text": text, "state": "active", "created": T, "modified": T, **more}
+
+
+def run(case):
+    with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
+        rq = s.ctx.request
+
+        def rec(what, ok, d=""):
+            res.append(bool(ok))
+            print(("PASS " if ok else "FAIL ") + f"[{BR}] {case}: {what}", "" if ok else str(d)[:500], flush=True)
+
+        nt = lambda: dig(s.snapshot(), "home", "notes") or {}
+        idle = lambda: nt().get("open") and not any(nt().get(k) for k in ("dirty", "pending", "error", "waiting", "itemOps"))
+
+        def person(name):
+            u, p = name + secrets.token_hex(3), "pw-" + secrets.token_hex(8)
+            admin = s.b.new_context()
+            js(admin.request.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers=H))
+            js(admin.request.post(s.base + "/api/users", data=json.dumps({"username": u, "name": name.title(), "password": p}), headers=H))
+            admin.close()
+            return u, p
+
+        def notebook(name, notes, labels=()):
+            nb = js(rq.post(s.base + "/api/notes", data=json.dumps({"name": name}), headers=H))["id"]
+            r = rq.get(f"{s.base}/api/notes/{nb}")
+            body = {**r.json(), "notes": notes, "labels": list(labels)}
+            js(rq.put(f"{s.base}/api/notes/{nb}", data=json.dumps(body), headers={**H, "If-Match": r.headers["etag"].strip('"')}))
+            return nb
+
+        stored = lambda nb: js(rq.get(f"{s.base}/api/notes/{nb}"))
+        of = lambda nb, nid: next((n for n in stored(nb)["notes"] if n["id"] == nid), None)
+
+        def show(nb):
+            s.open("drive", path=f"/?test=&notes={nb}")
+            assert s.wait_for(lambda: nt().get("id") == nb and idle(), 40), f"the notebook shows: {nt()}"
+
+        with s.setup():
+            me = person("nia")
+            s.sign_in(*me)
+
+        def type_in(nid, words, done=True):
+            s.click_text(f"notes:card:{[n['id'] for n in nt()['notes']].index(nid)}")
+            assert s.wait_for(lambda: nt().get("noteDialog") == nid, 10), nt()
+            s.click_text("notes:note-text")
+            s.pg.keyboard.press("Control+End")
+            s.pg.keyboard.type(words, delay=30)
+            if done:
+                s.pg.wait_for_timeout(300)
+                s.click_text("notes:note-done")
+
+        texts = lambda: sorted(n["text"] for n in stored(nb)["notes"] if n["state"] == "active")
+
+        if case == "pause":
+            with s.setup():
+                nb = notebook("Pause", [note("n1", "Eggs", "six"), note("n2", "Milk", "oat")])
+                show(nb)
+            type_in("n1", " brown ones", done=False)
+            rec("saved without Done, the note still open", s.wait_for(lambda: of(nb, "n1")["text"] == "six brown ones", 12) and nt().get("noteDialog") == "n1", (stored(nb), nt()))
+            s.pg.keyboard.type(" and more", delay=30)
+            s.pg.keyboard.press("Control+z")
+            s.pg.wait_for_timeout(500)
+            rec("Ctrl+Z still works", s.wait_for(lambda: of(nb, "n1")["text"].startswith("six") and not of(nb, "n1")["text"].endswith("more"), 12), stored(nb))
+            s.pg.keyboard.type("!", delay=30)
+            assert s.wait_for(lambda: of(nb, "n1")["text"].endswith("!"), 12), stored(nb)
+            last = of(nb, "n1")["text"]
+            s.shot(f"{BR}-pause")
+            dead, s.pg = s.pg, s.ctx.new_page()
+            dead.close(run_before_unload=False)
+            show(nb)
+            rec("the page ended: the words are there", last in [n["text"] for n in nt()["notes"]] and len(nt()["notes"]) == 2, nt())
+            return
+
+        if case == "slip":
+            with s.setup():
+                nb = notebook("Slip", [note("n1", "Eggs", "six brown ones and a box of milk")])
+                show(nb)
+            type_in("n1", "", done=False)
+            s.pg.keyboard.press("Control+a")
+            s.pg.keyboard.type("x", delay=30)
+            s.pg.wait_for_timeout(4000)
+            rec("not saved by itself", of(nb, "n1")["text"].startswith("six brown"), stored(nb))
+            s.click_text("notes:note-done")
+            rec("Done saves it", s.wait_for(lambda: of(nb, "n1")["text"] == "x", 12), stored(nb))
+            return
+
+        if case == "hidden":
+            with s.setup():
+                nb = notebook("Hidden", [note("n1", "Eggs", "six"), note("n2", "Milk", "oat")])
+                show(nb)
+                # Changed by another page meanwhile: the save of the hidden tab is refused first.
+                r = rq.get(f"{s.base}/api/notes/{nb}")
+                body = r.json()
+                next(n for n in body["notes"] if n["id"] == "n2")["text"] = "oat barista"
+                js(rq.put(f"{s.base}/api/notes/{nb}", data=json.dumps(body), headers={**H, "If-Match": r.headers["etag"].strip('"')}))
+            hide = lambda on: s.pg.evaluate(
+                """on => { for (const [k, v] of [["hidden", on], ["visibilityState", on ? "hidden" : "visible"]])
+                Object.defineProperty(document, k, { configurable: true, get: () => v }); document.dispatchEvent(new Event("visibilitychange")); }""", on)
+            type_in("n1", " brown", done=False)
+            s.pg.wait_for_timeout(200)
+            before = of(nb, "n1")["text"]
+            hide(True)
+            t = s.pg.evaluate("performance.now()")
+            both = lambda: texts() == ["oat barista", "six brown"]
+            ok = False
+            while not (ok := both()) and s.pg.evaluate("performance.now()") - t < 8000:
+                s.pg.wait_for_timeout(100)
+            rec("the tab is hidden: saved, with what somebody else changed", ok and before == "six", (before, stored(nb)))
+            hide(False)
+            rec("shown again: the note is open, nothing unsaved", s.wait_for(lambda: idle() and nt().get("noteDialog") == "n1", 12), nt())
+            s.pg.keyboard.type(" ones", delay=30)
+            rec("and typing goes on there", s.wait_for(lambda: texts() == ["oat barista", "six brown ones"], 12), stored(nb))
+            return
+
+
+broken = None
+for c in CASES:
+    try:
+        run(c)
+    except Exception as e:  # the other cases still run; the first fault ends the script
+        print(f"STOPPED [{BR}] {c}: {type(e).__name__}: {str(e)[:400]}", flush=True)
+        broken = broken or e
+    Session._open = False
+if broken:
+    raise broken
+print(f"{sum(res)}/{len(res)} passed")
+sys.exit(0 if res and all(res) else 1)
