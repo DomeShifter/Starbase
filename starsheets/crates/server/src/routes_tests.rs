@@ -569,8 +569,9 @@ fn people_rows() {
         (&["me", "settings"], &["GET", "POST"]),
         (&["me", "appearance"], &["POST"]),
         (&["users"], &["GET", "POST", "DELETE"]),
+        (&["users", "removal"], &["GET", "POST"]),
         (&["users", "sso"], &["DELETE"]),
-        (&["users", "password"], &["POST", "DELETE"]),
+        (&["users", "password"], &["POST"]),
     ];
     for (p, takes) in old_arms {
         for m in METHODS {
@@ -591,6 +592,7 @@ fn people_rows() {
         &["signup", "settings", "x"],
         &["users", "x"],
         &["users", "2fa", "x"],
+        &["users", "removal", "x"],
         &["users", "sso", "x"],
         &["users", "password", "x"],
     ] {

@@ -453,6 +453,11 @@ fn text(m: &ToClient) -> String {
     serde_json::to_string(m).unwrap_or_default()
 }
 
+/// `sync::Person::can`. A commenter only views a spreadsheet (`Role::Comment`).
+fn can_word(can_edit: bool) -> String {
+    if can_edit { "edit" } else { "view" }.into()
+}
+
 /// A person for the log: their username, or "a guest" with sign-in off.
 fn who(user: &Option<crate::auth::User>) -> String {
     user.as_ref().map_or_else(|| "a guest".to_string(), |u| u.username.clone())
@@ -1258,13 +1263,14 @@ impl Room {
                 out.send(text(&welcome));
                 let answered = mark.as_deref().map_or(0, |m| self.marks.last(m));
                 // Without sign-in (STARBASE_AUTH=off) people are guests, numbered as they come.
+                let can = can_word(can_edit);
                 let person = match user.clone() {
-                    Some(u) => sync::Person { client: client.clone(), username: u.username, name: u.name, colour: u.colour },
+                    Some(u) => sync::Person { client: client.clone(), username: u.username, name: u.name, colour: u.colour, can },
                     None => {
                         self.guests += 1;
                         let name = format!("Guest {}", self.guests);
                         let colour = starbase_design::people::css(starbase_design::people::person_colour(&name));
-                        sync::Person { client: client.clone(), username: String::new(), name, colour }
+                        sync::Person { client: client.clone(), username: String::new(), name, colour, can }
                     }
                 };
                 for (other, c) in &self.clients {
@@ -2020,7 +2026,9 @@ impl Room {
         }
         let gone = matches!(place, Place::At(None)) && self.last_place.is_some() && !self.app.store.in_bin(&self.file);
         let held = self.held.take();
+        // Somebody left, or may do something else now: the others are told (card 661).
         let mut left = false;
+        let mut changed = false;
         for (k, role) in roles {
             if role == crate::sharing::Role::None {
                 if let Some(c) = self.clients.remove(&k) {
@@ -2044,17 +2052,19 @@ impl Room {
                 let welcome = self.welcome(None, can_edit, &k, mark.as_deref(), user.as_ref());
                 if let Some(c) = self.clients.get_mut(&k) {
                     c.can_edit = can_edit;
+                    c.person.can = can_word(can_edit);
                     c.blocked = None;
                     c.out.send(text(&welcome));
                 }
+                changed = true;
             }
         }
-        if left {
+        if left || changed {
             self.people();
-            if self.clients.is_empty() {
-                self.empty_since = Some(Instant::now());
-                self.save_if_due(true);
-            }
+        }
+        if left && self.clients.is_empty() {
+            self.empty_since = Some(Instant::now());
+            self.save_if_due(true);
         }
         for msg in held.into_iter().flatten() {
             self.handle(msg);

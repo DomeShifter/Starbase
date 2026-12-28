@@ -11,9 +11,10 @@
 use egui::{RichText, Ui};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
+use starsheets_sync::InputLocale;
 
 use crate::workbookmark::WorkbookMark;
-use crate::{house, theme};
+use crate::{house, theme, typed};
 
 const PANEL_W: f32 = 320.0;
 
@@ -55,8 +56,9 @@ pub const CONDITIONS: &[&str] = &[
 /// Whether `item` passes condition `op` (an index into [`CONDITIONS`]) with `value`.
 pub fn passes(op: usize, item: &str, value: &str) -> bool {
     let (i, v) = (item.to_lowercase(), value.trim().to_lowercase());
-    let num = |s: &str| s.trim().replace(',', "").parse::<f64>().ok();
-    let cmp = || num(item).zip(num(value)).map(|(a, b)| a.partial_cmp(&b));
+    let cmp = || typed::label_number(item).zip(typed::number(value)).map(|(a, b)| a.partial_cmp(&b));
+    // The text first: an item listed as "1.000" (a thousand) is what "1.000" in the box means.
+    let equal = || i == v || cmp().flatten().is_some_and(|o| o.is_eq());
     match op {
         1 => i.contains(&v),
         2 => !i.contains(&v),
@@ -67,8 +69,8 @@ pub fn passes(op: usize, item: &str, value: &str) -> bool {
         7 => cmp().flatten().is_some_and(|o| o.is_ge()),
         8 => cmp().flatten().is_some_and(|o| o.is_lt()),
         9 => cmp().flatten().is_some_and(|o| o.is_le()),
-        10 => cmp().flatten().map_or(i == v, |o| o.is_eq()),
-        11 => !cmp().flatten().map_or(i == v, |o| o.is_eq()),
+        10 => equal(),
+        11 => !equal(),
         _ => true,
     }
 }
@@ -88,8 +90,8 @@ pub struct PivotPanel {
     /// Closed with ✕ while in this pivot (it opens again in another one).
     closed_for: Option<String>,
     /// What `pivot.fields` said, for (workbook, sheet, pivot): two sheets may each have a pivot
-    /// table of that name, and the open one's is meant.
-    info: Option<(WorkbookMark, usize, String, Json)>,
+    /// table of that name, and the open one's is meant. The items are written in the Locale.
+    info: Option<(WorkbookMark, usize, String, InputLocale, Json)>,
     /// A calculated field being added or changed: (old name, name, formula).
     calc: Option<(Option<String>, String, String)>,
     condition: Condition,
@@ -130,16 +132,18 @@ impl PivotPanel {
     fn info(&mut self, app: &mut SheetApp, name: &str) -> Option<Json> {
         let d = app.session.active()?;
         let sheet = d.wb.active_sheet();
-        if let Some((from, on, pivot, v)) = &self.info
+        let locale = InputLocale::current();
+        if let Some((from, on, pivot, of, v)) = &self.info
             && from.matches(d)
             && *on == sheet
             && pivot == name
+            && *of == locale
         {
             return Some(v.clone());
         }
         let from = WorkbookMark::of(d);
         let v = app.session.run("pivot.fields", json!({ "pivot": name, "items": true })).ok()?;
-        self.info = Some((from, sheet, name.to_string(), v.clone()));
+        self.info = Some((from, sheet, name.to_string(), locale, v.clone()));
         Some(v)
     }
 

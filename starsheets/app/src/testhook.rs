@@ -360,7 +360,7 @@ fn with_settings(mut v: Value) -> Value {
 }
 
 fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
-    let others: Vec<Value> = crate::live::others().iter().map(|o| json!({ "username": o.username, "name": o.name })).collect();
+    let others: Vec<Value> = crate::live::others().iter().map(|o| json!({ "username": o.username, "name": o.name, "can": o.can })).collect();
     if crate::house::gallery_shown() {
         return json!({ "screen": "gallery", "gallery": crate::house::gallery_state(), "snackbar": crate::house::snackbar_state(), "targets": crate::house::targets(ctx), "label_clashes": crate::label_targets::clashes(ctx) });
     }

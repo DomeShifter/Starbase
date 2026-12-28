@@ -416,14 +416,8 @@ fn address_request() -> Option<String> {
 
 /// The other people with this file open.
 pub fn others_ui(ui: &mut Ui) {
-    let others = crate::live::others();
-    for p in others.iter().rev().take(5) {
-        crate::avatar::show(ui, &p.username, &p.name, &p.colour, 30.0).on_hover_text(format!("{} is here", p.name));
-        ui.add_space(2.0);
-    }
-    if others.len() > 5 {
-        ui.label(RichText::new(format!("+{}", others.len() - 5)).size(house::NOTE).color(theme::text_dim()))
-            .on_hover_text(others[5..].iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("\n"));
+    for (name, rect) in starbase_design::ui::people_here(ui, theme::look(), &crate::live::others(), crate::avatar::picture) {
+        house::target(ui.ctx(), &name, rect);
     }
 }
 
@@ -3780,9 +3774,7 @@ impl Account {
     fn remove_ask_ui(&mut self, ctx: &egui::Context) {
         use starbase_design::ui::Confirm;
         let Some((who, name)) = &self.remove_ask else { return };
-        let me = me().unwrap_or_default();
-        let heir = set_password::heir(&me.username, self.people.iter().map(|p| (p.me.username.as_str(), p.me.name.as_str(), p.me.owner)));
-        match set_password::ask_remove(ctx, who, name, &heir) {
+        match set_password::ask_remove(ctx, who, name) {
             Confirm::Open => {}
             Confirm::Cancel => self.remove_ask = None,
             Confirm::Yes => {
