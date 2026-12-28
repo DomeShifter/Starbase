@@ -508,7 +508,7 @@ impl Link {
 
     /// What is typed goes nowhere: the page is on its way back to the file ([`typed_too_early`]).
     pub fn holds_keys(&self) -> bool {
-        let in_a_box = starbase_design::typing::is_typing(&self.ctx);
+        let in_a_box = crate::waiting::in_own_box(&self.ctx);
         let s = self.state.borrow();
         typed_too_early(s.page, s.view_only, in_a_box)
     }
@@ -532,6 +532,7 @@ impl Link {
             return false;
         }
         self.state.borrow_mut().own = own;
+        crate::waiting::let_go(&self.ctx);
         let new = crate::own::shown(app);
         let at = |app: &SlideApp, uid| app.session.documents().iter().position(|d| Some(d.uid) == uid);
         if let Some((uid, dirty)) = old
@@ -572,6 +573,8 @@ impl Link {
                 if self.save_typing(app) && self.swap(app, &name, &bytes) {
                     let older = self.state.borrow().page.look();
                     self.set_page(older);
+                } else {
+                    self.dialogs.borrow_mut().1.not_shown();
                 }
             }
             Show::Restored(file, folder) if self.restored(&file, folder.as_deref()) => {
@@ -731,6 +734,10 @@ impl Link {
         let shows = self.dialogs.borrow_mut().1.take_show();
         for show in shows {
             self.show(app, show);
+        }
+        let failed = self.dialogs.borrow_mut().1.take_news();
+        if let Some(e) = failed {
+            self.news(e);
         }
         let opened = std::mem::take(&mut self.state.borrow_mut().opened);
         for o in opened {

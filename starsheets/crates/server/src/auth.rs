@@ -229,6 +229,12 @@ pub fn login_hash(store: &Store, username: &str) -> Option<(User, String)> {
     Some((to_user(u), u.get("hash").and_then(Value::as_str)?.to_string()))
 }
 
+/// The hash of `username`'s password, None without one. A new password always gives another hash:
+/// comparing two tells whether what was checked outside the store lock still holds inside it.
+pub fn password_now(store: &Store, username: &str) -> Option<String> {
+    login_hash(store, username).map(|(_, h)| h).filter(|h| !h.is_empty())
+}
+
 /// Checks a username and password (slow on purpose: Argon2).
 #[cfg(test)]
 pub fn check(store: &Store, username: &str, password: &str) -> Option<User> {
@@ -448,7 +454,7 @@ pub fn note_link_names(store: &Store, username: &str, iss: &str, sub: &str, emai
 
 /// Whether `username` has a password (accounts made through single sign-on have none).
 pub fn has_password(store: &Store, username: &str) -> bool {
-    login_hash(store, username).is_some_and(|(_, h)| !h.is_empty())
+    password_now(store, username).is_some()
 }
 
 /// Removes `username`'s single sign-on link, whatever it is (a new password was set, so the

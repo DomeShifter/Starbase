@@ -11,7 +11,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use starbase_design::ui::Look;
 
-use super::{NOT_OPEN, NoFile, Why, page};
+use super::{NOT_OPEN, NoFile, Why, in_own_box, let_go, page};
+use crate::savequeue::{Page as Shows, typed_too_early};
 use crate::shell::{Drive, Saved, Shell};
 use crate::theme::Mode;
 
@@ -245,4 +246,41 @@ fn the_page_leads_on() {
     h.get_by_label("Try again").click();
     h.run_steps(3);
     assert_eq!((h.state().link.read_again.get(), h.state().link.went_home.get()), (1, 0));
+}
+
+/// Card 676: on the way back from Version history the presentation on the page is about to go, so
+/// nothing may be typed in its notes either; the name's box is the window's own.
+#[test]
+fn on_the_way_back_the_notes_take_no_letters() {
+    let mut h = window(None);
+    let early = |h: &Window| typed_too_early(Shows::Returning { restored: false }, false, in_own_box(&h.ctx));
+    let notes = egui::Id::unique("notes_edit");
+    h.ctx.memory_mut(|m| m.request_focus(notes));
+    h.run_steps(3);
+    assert!(h.ctx.memory(|m| m.has_focus(notes)) && h.ctx.text_edit_focused(), "the notes have the keyboard");
+    assert!(early(&h), "in the notes");
+    let Page { app, shell, link } = h.state_mut();
+    shell.run(app, Some(&*link), "slides.rename", json!({}));
+    h.run_steps(3);
+    assert!(h.ctx.text_edit_focused() && !h.ctx.memory(|m| m.has_focus(notes)), "the name has the keyboard");
+    assert!(!early(&h), "in the name's box");
+}
+
+/// The box under the slide is the same one for every presentation: it does not keep the keyboard
+/// for the next, whose first slide the letters would go to. The name's box does.
+#[test]
+fn another_presentation_takes_the_keyboard_from_the_notes() {
+    let mut h = window(None);
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("notes_edit")));
+    h.run_steps(3);
+    assert!(h.ctx.text_edit_focused());
+    let_go(&h.ctx);
+    h.run_steps(2);
+    assert!(!h.ctx.text_edit_focused(), "the notes let go");
+    let Page { app, shell, link } = h.state_mut();
+    shell.run(app, Some(&*link), "slides.rename", json!({}));
+    h.run_steps(3);
+    let_go(&h.ctx);
+    h.run_steps(2);
+    assert!(h.ctx.text_edit_focused(), "the name keeps it");
 }

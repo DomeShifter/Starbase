@@ -144,13 +144,9 @@ impl Palette {
         }
     }
 
-    /// Recent ids, newest first (an app may save and restore them).
+    /// Recent ids, newest first.
     pub fn recents(&self) -> &[String] {
         &self.recents
-    }
-    pub fn set_recents(&mut self, ids: Vec<String>) {
-        self.recents = ids;
-        self.recents.truncate(KEEP_RECENT);
     }
 
     /// Notes that `id` ran (a command run from a menu counts too).

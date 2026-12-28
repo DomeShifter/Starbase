@@ -156,6 +156,7 @@ pub(crate) async fn route(
             }
             let found = blocking(app, move |app| auth::login_hash(&app.store, &username)).await.flatten();
             let (hash, user) = found.map_or((None, None), |(u, h)| (Some(h), Some(u)));
+            let checked = hash.clone();
             let right = slow(move || auth::verify(&password, hash.as_deref())).await.unwrap_or(false);
             // STARBASE_OIDC_ONLY: passwords only for owners (a way in when the provider is down).
             // A right password for anyone else gets exactly the answer a wrong one gets, so the
@@ -180,7 +181,15 @@ pub(crate) async fn route(
                             return Some(wrong(401, "That code isn't right.").await);
                         }
                     }
-                    blocking(app, move |app| session_reply(app, &user, secure)).await.unwrap_or_else(|| error(500, "server error"))
+                    // The check ran outside the store lock: a password changed meanwhile is a wrong one.
+                    let made = blocking(app, move |app| {
+                        (auth::password_now(&app.store, &user.username) == checked).then(|| session_reply(app, &user, secure))
+                    });
+                    match made.await {
+                        Some(Some(answer)) => answer,
+                        Some(None) => wrong(401, "That username or password isn't right.").await,
+                        None => error(500, "server error"),
+                    }
                 }
                 None => {
                     LIMITS.take(&user_key, guard::LOGIN_USER);
@@ -214,7 +223,7 @@ pub(crate) async fn route(
         }
         (["me"], "POST") => {
             let Some(me) = me else { return Some(please_sign_in(app, headers)) };
-            let mut new_hash = None;
+            let (mut new_hash, mut checked) = (None, None);
             // A save from older name/colour values (If-Match) is refused: the account was changed on another device.
             if let Some(v) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok())
                 && (opt_field(&json, "name").is_some() || opt_field(&json, "colour").is_some())
@@ -229,12 +238,13 @@ pub(crate) async fn route(
                 }
                 let (current, who, token) = (field(&json, "current_password"), me.username.clone(), cookie_token(headers).unwrap_or_default());
                 let found = blocking(app, move |app| {
-                    let stored = auth::login_hash(&app.store, &who).map(|(_, h)| h).filter(|h| !h.is_empty());
+                    let stored = auth::password_now(&app.store, &who);
                     let fresh = auth::fresh_sso_session_made(&app.store, &token).is_some_and(|made| store::now() - made < LINK_FRESH_SECS);
                     (stored, fresh)
                 })
                 .await;
                 let Some((stored, fresh)) = found else { return Some(error(500, "server error")) };
+                checked = stored.clone();
                 if stored.is_none() {
                     // An account made through single sign-on has no password: setting its first
                     // one needs a fresh sign-in at the provider (as linking another sign-in does),
@@ -258,15 +268,20 @@ pub(crate) async fn route(
             let token = cookie_token(headers).unwrap_or_default();
             let r = blocking(app, move |app| {
                 let changed_password = new_hash.is_some();
+                // The check ran outside the store lock.
+                if changed_password && auth::password_now(&app.store, &me.username) != checked {
+                    return Err("Your password was changed somewhere else just now. Sign in again first.".to_string());
+                }
                 // A password changed in a session made through single sign-on keeps the link
                 // (whoever did it can sign in at the provider); otherwise the link goes, so
                 // someone who learned the old password and linked their own sign-in is cut off.
-                let via_sso = auth::sso_session_made(&app.store, &token).is_some();
+                // It also stays where nobody could sign in without it (sso::may_lose_link).
+                let keep_link = auth::sso_session_made(&app.store, &token).is_some() || super::sso::may_lose_link(app, &me, true).is_err();
                 auth::update_hashed(&app.store, &me.username, opt_field(&json, "name").as_deref(), opt_field(&json, "colour").as_deref(), new_hash)
                     .and_then(|u| {
                         if changed_password {
                             // Card 514: this tab gets its new session whatever could not be ended.
-                            let ended = auth::sign_out_after_password(&app.store, &u.username, via_sso);
+                            let ended = auth::sign_out_after_password(&app.store, &u.username, keep_link);
                             match auth::new_session(&app.store, &u.username) {
                                 Ok(t) => Ok((u, Some((t, ended)))),
                                 Err(e) => Err(ended.err().unwrap_or(e.to_string())),

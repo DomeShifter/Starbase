@@ -440,7 +440,14 @@ async fn linking_an_account_and_signing_out_at_the_provider() {
 
 /// Linking through POST /api/oidc/link, then the provider, then the callback.
 async fn link_trip(app: &Shared, f: &Fake, session: &str, password: &str, who: &Person) -> Got {
-    let g = send(app, "POST", "/api/oidc/link", session, json!({"current_password": password, "next": "/"})).await;
+    let (back, pending) = link_started(app, f, session, json!({"current_password": password, "next": "/"}), who).await;
+    send(app, "GET", &back, &format!("{pending}; {session}"), Value::Null).await
+}
+
+/// The first half of it: the provider has signed `who` in, and its answer is on the way (the
+/// callback's address, and the cookie that goes with it).
+async fn link_started(app: &Shared, f: &Fake, session: &str, body: Value, who: &Person) -> (String, String) {
+    let g = send(app, "POST", "/api/oidc/link", session, body).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
     let pending = g.cookie(HOST_COOKIE).expect("the sign-in cookie");
     let url = Url::parse(g.json["url"].as_str().unwrap()).unwrap();
@@ -448,7 +455,52 @@ async fn link_trip(app: &Shared, f: &Fake, session: &str, password: &str, who: &
     assert_eq!(q.get("prompt").map(String::as_str), Some("login"), "linking lets the person pick who to link");
     let code = random_hex(8);
     f.codes.lock().unwrap().insert(code.clone(), (who.clone(), q["nonce"].clone(), q["code_challenge"].clone(), q["redirect_uri"].clone()));
-    send(app, "GET", &format!("/api/oidc/callback?code={code}&state={}", q["state"]), &format!("{pending}; {session}"), Value::Null).await
+    (format!("/api/oidc/callback?code={code}&state={}", q["state"]), pending)
+}
+
+/// Card 689: a single sign-on link belongs to the password it was started with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_belongs_to_the_password_it_was_started_with() {
+    let f = provider().await;
+    let app = server(config(&f.issuer));
+    auth::add(&app.store, "boss", "Boss", "bosspassword").unwrap();
+    let signed_in = async |who: &str, password: &str| {
+        send(&app, "POST", "/api/login", "", json!({"username": who, "password": password})).await.cookie(crate::COOKIE).unwrap()
+    };
+    let boss = signed_in("boss", "bosspassword").await;
+    let old = "the old password";
+    auth::add(&app.store, "lkeve", "Eve", old).unwrap();
+    // Who changes it while the provider's answer is on the way: nobody, the owner, the person.
+    for (who, change) in [("lkann", ""), ("lkben", "owner"), ("lkcat", "own")] {
+        auth::add(&app.store, who, who, old).unwrap();
+        let s = signed_in(who, old).await;
+        let (back, pending) =
+            link_started(&app, &f, &s, json!({"current_password": old, "next": "/"}), &person(&format!("sub-{who}"), who, &[])).await;
+        let changed = match change {
+            "owner" => send(&app, "POST", "/api/users/password", &boss, json!({"username": who, "password": "a brand new one"})).await.status,
+            "own" => send(&app, "POST", "/api/me", &s, json!({"current_password": old, "password": "a brand new one"})).await.status,
+            // Somebody else's new password changes nothing here.
+            _ => send(&app, "POST", "/api/users/password", &boss, json!({"username": "lkeve", "password": "a brand new one"})).await.status,
+        };
+        assert_eq!(changed, 200, "{who}");
+        let g = send(&app, "GET", &back, &pending, Value::Null).await;
+        let made = g.cookie(crate::HOST_COOKIE).filter(|c| !c.ends_with('='));
+        if change.is_empty() {
+            assert!(auth::is_linked(&app.store, who) && made.is_some(), "{who}: linked, {}", g.location);
+        } else {
+            assert!(!auth::is_linked(&app.store, who), "{who}: not linked");
+            assert!(made.is_none() && g.location.ends_with("sso=expired"), "{who}: nobody is signed in, {}", g.location);
+        }
+    }
+    // An account without a password that gets one meanwhile: the same.
+    let dan = person("sub-dan", "lkdan", &[]);
+    let s = session(&trip(&app, &f, "/api/oidc/login?fresh=1", "", &dan, None).await);
+    let (back, pending) = link_started(&app, &f, &s, json!({}), &person("sub-other", "other", &[])).await;
+    assert_eq!(send(&app, "POST", "/api/me", &s, json!({"password": "a brand new one"})).await.status, 200);
+    let g = send(&app, "GET", &back, &pending, Value::Null).await;
+    assert!(g.location.ends_with("sso=expired"), "{}", g.location);
+    assert!(auth::linked(&app.store, &f.issuer, "sub-other").is_none());
+    let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -928,6 +980,82 @@ async fn only_single_sign_on_keeps_everyone_but_owners_linked() {
     assert!(g.json["error"].as_str().unwrap().contains("must stay linked"), "{:?}", g.json);
     assert!(auth::is_linked(&app.store, "ann"));
     let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
+/// Card 689: a new password set by the owner is refused where it couldn't be used, before anything
+/// changes; everywhere else the owner sets it as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_password_is_refused_where_it_could_not_be_used() {
+    for only in [true, false] {
+        let f = provider().await;
+        let mut cfg = config(&f.issuer);
+        cfg.only = only;
+        let app = server(cfg);
+        auth::add(&app.store, "boss", "Boss", "bosspassword").unwrap();
+        for who in ["ann", "olga"] {
+            auth::add(&app.store, who, who, "the old password").unwrap();
+            auth::link(&app.store, who, &f.issuer, &format!("sub-{who}")).unwrap();
+        }
+        auth::set_owner_by_group(&app.store, "olga", true).unwrap();
+        let ann = session(&sign_in(&app, &f, &person("sub-ann", "ann", &[])).await);
+        let boss = send(&app, "POST", "/api/login", "", json!({"username": "boss", "password": "bosspassword"})).await.cookie(crate::COOKIE).unwrap();
+        let hash = |who: &str| auth::login_hash(&app.store, who).map(|(_, h)| h);
+        let before = hash("ann");
+        assert!(before.is_some());
+        let g = send(&app, "POST", "/api/users/password", &boss, json!({"username": "ann", "password": "a brand new one"})).await;
+        if only {
+            assert_eq!(g.status, 400, "{:?}", g.json);
+            assert!(g.json["error"].as_str().unwrap().contains("ann's account must stay linked"), "{:?}", g.json);
+            assert_eq!(hash("ann"), before, "the password is the old one");
+            assert!(auth::is_linked(&app.store, "ann"), "the link stays");
+            assert_eq!(me(&app, &ann).await["user"]["username"], "ann", "and she stays signed in");
+        } else {
+            assert_eq!(g.status, 200, "{:?}", g.json);
+            assert_ne!(hash("ann"), before);
+            assert!(!auth::is_linked(&app.store, "ann"));
+        }
+        // An owner may sign in with a password on both servers.
+        let g = send(&app, "POST", "/api/users/password", &boss, json!({"username": "olga", "password": "a brand new one"})).await;
+        assert_eq!(g.status, 200, "only={only}: {:?}", g.json);
+        let g = send(&app, "POST", "/api/login", "", json!({"username": "olga", "password": "a brand new one"})).await;
+        assert_eq!(g.status, 200, "only={only}: {:?}", g.json);
+        // Nobody of that name: the answer it always had.
+        let g = send(&app, "POST", "/api/users/password", &boss, json!({"username": "nobody", "password": "a brand new one"})).await;
+        assert_eq!((g.status, g.json["error"].as_str()), (400, Some("No such person.")), "only={only}");
+        let _ = std::fs::remove_dir_all(&app.store.root);
+    }
+}
+
+/// Card 689: changing your own password in a session made with the password ends the single sign-on
+/// link, except where the password couldn't be used afterwards; it changes the password everywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn your_own_new_password_ends_the_link_only_where_the_password_can_be_used() {
+    for only in [true, false] {
+        let f = provider().await;
+        let mut cfg = config(&f.issuer);
+        cfg.only = only;
+        let app = server(cfg);
+        auth::add(&app.store, "boss", "Boss", "the old password").unwrap();
+        auth::add(&app.store, "ann", "Ann", "the old password").unwrap();
+        for (who, stays) in [("ann", only), ("boss", false)] {
+            auth::link(&app.store, who, &f.issuer, &format!("sub-{who}")).unwrap();
+            let before = auth::login_hash(&app.store, who).map(|(_, h)| h);
+            // Made with the password, before the server was told "single sign-on only".
+            let made = || format!("{}={}", crate::COOKIE, auth::new_session(&app.store, who).unwrap());
+            let (s, other) = (made(), made());
+            let g = send(&app, "POST", "/api/me", &s, json!({"current_password": "the old password", "password": "a brand new one"})).await;
+            assert_eq!(g.status, 200, "{who}, only={only}: {:?}", g.json);
+            assert_ne!(auth::login_hash(&app.store, who).map(|(_, h)| h), before, "{who}, only={only}: the password is the new one");
+            assert_eq!(auth::is_linked(&app.store, who), stays, "{who}, only={only}: the link");
+            assert!(me(&app, &other).await["user"].is_null(), "{who}, only={only}: signed out elsewhere");
+        }
+        // Ann still gets in with single sign-on, to her own account.
+        if only {
+            let s = session(&sign_in(&app, &f, &person("sub-ann", "ann", &[])).await);
+            assert_eq!(me(&app, &s).await["user"]["username"], "ann");
+        }
+        let _ = std::fs::remove_dir_all(&app.store.root);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

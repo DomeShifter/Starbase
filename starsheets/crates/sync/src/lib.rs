@@ -41,7 +41,9 @@ use serde_json::Value as Json;
 /// 12: notes and comments that meet on one cell become one (card 580: `was`, `new`, `of` and `seen`
 /// in their commands). An older tab would show the merged ones wrongly, which no fingerprint tells
 /// (they leave comments out), and put its own over somebody else's.
-pub const PROTOCOL: u32 = 12;
+/// 13: a number written over a .csv's price keeps all its digits (card 668). An older tab's finished state
+/// (a paste) would have it in the price's format, and the file rounded.
+pub const PROTOCOL: u32 = 13;
 
 /// The code the server closes a connection with after it sent every answer it had: a change of the
 /// tab that is still unanswered then was not taken (card 401). Only on a connection that had its
@@ -1403,6 +1405,8 @@ pub mod thumb;
 /// text (they may show #REF! where those sheets don't exist), as in Sheets. Returns its name.
 pub fn copy_sheet_into(src: &Workbook, index: usize, dst: &mut Workbook) -> Option<String> {
     use gridcraft_engine::model::StyleId;
+    let plain = gridcraft_engine::io::without_text_file_forms(src);
+    let src = plain.as_ref().unwrap_or(src);
     let mut sheet: Sheet = (**src.sheets.get(index)?).clone();
     let mut map: std::collections::HashMap<StyleId, StyleId> = std::collections::HashMap::new();
     let mut remap = |id: StyleId, dst: &mut Workbook| {
