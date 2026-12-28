@@ -386,11 +386,11 @@ fn list_rows(ui: &mut Ui, editor: &mut Editor) {
             ui.painter().hline(rect.x_range(), y, egui::Stroke::new(2.0, house::BLUE));
         }
         if !ui.input(|i| i.pointer.primary_down()) {
-            if let Some((to, _)) = target {
-                if book::move_item(&mut editor.items, from, to) {
-                    let id = editor.row_ids.remove(from);
-                    editor.row_ids.insert(to, id);
-                }
+            if let Some((to, _)) = target
+                && book::move_item(&mut editor.items, from, to)
+            {
+                let id = editor.row_ids.remove(from);
+                editor.row_ids.insert(to, id);
             }
             editor.drag = None;
         }
