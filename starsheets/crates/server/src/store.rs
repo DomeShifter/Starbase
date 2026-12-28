@@ -4140,6 +4140,9 @@ impl Store {
                 continue;
             }
             gone.insert(relpaths[it.i].as_str());
+            if !it.was_file {
+                crate::spaces::away_binned(self, &it.src, &it.bin.join(&it.target));
+            }
             let side = sidecar_of(&it.src);
             out[it.i] = if it.was_file && fs::symlink_metadata(&side).is_ok_and(|m| m.is_file()) {
                 fs::create_dir_all(it.bin.join(".sidecars")).and_then(|()| fs::rename(&side, binned_sidecar(&it.bin, &it.target))).map(|()| it.target)
@@ -5072,7 +5075,12 @@ impl Store {
         let moved = fs::rename(self.full(path), self.full(new));
         *placed = moved.is_ok() || free_place::went(self.lstat(path), self.lstat(new));
         moved?;
-        if let Err(e) = self.moved_prefix(index, path, new).and_then(|()| crate::sharing::after_move_landed(self, path, new)) {
+        if let Err(e) = self
+            .moved_prefix(index, path, new)
+            .and_then(|()| crate::sharing::after_move_landed(self, path, new))
+            // The last: when it can't be saved, it needs no taking back.
+            .and_then(|()| crate::spaces::away_moved(self, path, new))
+        {
             let back = back_to(&self.full(new), &self.full(path));
             *placed = back.is_err();
             #[cfg(test)]
@@ -5578,6 +5586,7 @@ impl Store {
         } else {
             self.at_claimed(index, &target, put)?
         }
+        crate::spaces::away_binned(self, &src, &self.full(&target));
         ok(json!({"path": self.bin_place(foreign, who, &target)}))
     }
 
@@ -5814,6 +5823,7 @@ impl Store {
         let _ = fs::remove_file(&job.side);
         bins.remove(&job.key);
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        crate::spaces::away_binned(self, &job.src, &dst);
         Ok(aside)
     }
 

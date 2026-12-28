@@ -183,7 +183,8 @@ async fn an_album_is_given_once() {
     assert!(w.kept()[0].1["show_names"].is_null(), "nobody else is in it");
 }
 
-/// A picture in their Locked shows to nobody afterwards, and nothing says that there is one.
+/// A picture in their Locked shows to nobody afterwards. One of somebody else's goes out, and is only counted
+/// with the rest: nothing says why.
 #[tokio::test]
 async fn a_locked_picture_in_an_album_stays_hidden() {
     let w = world("handed-locked").await;
@@ -192,14 +193,52 @@ async fn a_locked_picture_in_an_album_stays_hidden() {
     let s = &w.app.store;
     let list = json!({"files": { w.ids["own"].as_str(): "bob", w.ids["work"].as_str(): "ann" }});
     lockstat::as_request(|| s.save_json(&s.meta().join("locked.json"), &list)).unwrap();
-    assert_eq!(w.preview().await, (json!(1), json!(1)), "only the third one is counted");
-    assert_eq!(w.remove_bob().await.status, 200);
+    assert_eq!(w.preview().await, (json!(1), json!(2)), "all but his own");
+    let g = w.remove_bob().await;
+    assert_eq!((g.status, &g.json["album_pictures_left"]), (200, &json!(2)), "{}", g.json);
     assert_eq!(w.kept()[0].1["files"], json!(w.files(&["own"])), "somebody else's can't be judged");
     for who in ["boss", "dan"] {
         let g = get(&w.app, &format!("/api/photos/albums/boss/{id}"), Some(who), &[]).await;
         assert_eq!((g.status, &g.json["photos"]), (200, &json!([])), "{who}: {}", g.json);
         assert!(!["own", "work"].iter().any(|n| g.json.to_string().contains(w.ids[*n].as_str())), "{who}: {}", g.json);
     }
+}
+
+/// The names on faces go off in a shared album, and only those where they were on are counted.
+#[tokio::test]
+async fn names_that_go_off_are_counted() {
+    let w = world("handed-names").await;
+    let mut ids = Vec::new();
+    for (people, names) in [(json!({"dan": "viewer"}), true), (json!({"dan": "viewer"}), false), (json!({}), true), (json!({"boss": "viewer"}), true)]
+    {
+        let id = w.album("bob", &["own"]).await;
+        w.invite(&format!("bob/{id}"), "bob", people).await;
+        if !names {
+            post(&w.app, &format!("/api/photos/albums/bob/{id}/settings"), "bob", json!({"show_names": false})).await;
+        }
+        ids.push(id);
+    }
+    let g = w.remove_bob().await;
+    assert_eq!((g.status, &g.json["albums"], &g.json["albums_names_off"]), (200, &json!(4), &json!(1)), "{}", g.json);
+    let off = w.kept().iter().filter(|(_, al)| al["show_names"] == false).count();
+    assert_eq!((w.kept().len(), off), (ids.len(), 2), "the one nobody else is in now keeps its choice");
+}
+
+/// The folder came, the albums didn't yet, and the owner gives the folder another name: the pictures
+/// are still theirs, so they stay in the album.
+#[tokio::test]
+async fn a_renamed_folder_is_still_theirs() {
+    let w = world("handed-renamed").await;
+    let id = w.album("bob", &["own"]).await;
+    w.invite(&format!("bob/{id}"), "bob", json!({"dan": "viewer"})).await;
+    let blocked = w.block("boss");
+    assert!(w.remove_bob().await.status >= 400);
+    std::fs::remove_dir_all(blocked).unwrap();
+    post(&w.app, "/api/folders/rename?path=boss/Removed%20%E2%80%93%20bob&name=Old", "boss", json!({})).await;
+    assert!(w.app.store.full("boss/Old/Own/own.jpg").is_file());
+    let g = w.put_away().await;
+    assert_eq!((g.status, &g.json["albums"], &g.json["album_pictures_left"]), (200, &json!(1), &json!(0)), "{}", g.json);
+    assert_eq!((w.kept()[0].0, &w.kept()[0].1["files"]), ("boss", &json!(w.files(&["own"]))));
 }
 
 /// A second bob, after the first one's folder came to boss: `own` is boss's now, and bob is given it.
@@ -239,8 +278,9 @@ async fn what_comes_back_later_shows_to_nobody_new() {
         } else {
             lockstat::as_request(|| s.save_json(&locked, &json!({"files": { own.as_str(): "boss" }}))).unwrap();
         }
-        assert_eq!(w.preview().await, (json!(1), json!(0)), "it doesn't show now");
-        assert_eq!(w.remove_bob().await.status, 200);
+        assert_eq!(w.preview().await, (json!(1), json!(1)), "it doesn't show now, but it goes out");
+        let g = w.remove_bob().await;
+        assert_eq!((g.status, &g.json["album_pictures_left"]), (200, &json!(1)), "Bin: {bin}: {}", g.json);
         if bin {
             post(&w.app, "/api/bin/restore?name=own.jpg", "boss", json!({})).await;
             w.look_again().await;
@@ -325,4 +365,17 @@ async fn an_unreadable_album_list_waits_and_a_damaged_one_is_put_aside() {
         assert_eq!(std::fs::read_to_string(w.app.store.meta().join(name)).unwrap_or_default(), damage, "{said}");
         assert!(w.app.store.full("boss/Removed – bob/Own/own.jpg").is_file());
     }
+
+    // Damaged by the time it is put away: said there too, apart from what stayed in the Bin.
+    let w = world("handed-damaged").await;
+    w.album("bob", &["own"]).await;
+    let list = albums::path_for(&w.app.store, "bob");
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
+    assert!(w.remove_bob().await.status >= 400);
+    std::fs::remove_dir(&list).unwrap();
+    std::fs::write(&list, "{").unwrap();
+    let g = w.put_away().await;
+    assert_eq!((g.status, &g.json["stayed"]), (200, &json!([])), "{}", g.json);
+    assert!(g.json["albums_message"].is_string() && g.json["albums_message"] == g.json["message"], "{}", g.json);
 }
