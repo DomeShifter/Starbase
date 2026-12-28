@@ -230,9 +230,10 @@ fn build(app: &crate::App, g: Gathered, sort: &str, desc: bool) -> Option<Result
     let first = g.busy || g.roots.iter().any(|(r, _)| svc.first_look(r));
     let scanning = svc.scan_waits();
     let (queued, working) = svc.queued();
-    let (in_albums, others): (Vec<&Item>, Vec<&Item>) = g.items.iter().partition(|i| g.from[i.from]["album"].is_string());
-    let paths = |of: Vec<&Item>| of.into_iter().map(|i| i.seen.1.as_str()).collect::<Vec<_>>();
-    let read = index_for(&svc, paths(others)).and_then(|r| Ok((r, index_in_album(&svc, paths(in_albums))?)));
+    let of_album = |i: &&Item| g.from[i.from]["album"].is_string();
+    let others = g.items.iter().filter(|i| !of_album(i)).map(|i| i.seen.1.as_str());
+    let in_albums = g.items.iter().filter(of_album).map(|i| i.seen.1.as_str());
+    let read = index_for(&svc, others).and_then(|r| Ok((r, index_in_album(&svc, in_albums)?)));
     let mut rows = match read {
         Ok((mut r, albums)) => {
             r.extend(albums);
