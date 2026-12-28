@@ -54,10 +54,12 @@ pub(crate) const KINDS: &[Kind] = &[
 ];
 
 /// After `username`'s account is removed: every kind goes, whatever becomes of the others; the
-/// first error is returned.
-pub(crate) fn forget(store: &Store, username: &str) -> io::Result<()> {
+/// first error is returned. `albums_wait`: their albums couldn't be handed over yet. Then what was
+/// shared with them, and the server folders they were given (in the settings), stays for the next try:
+/// it says which pictures may stay in the albums. The name stays closed until then.
+pub(crate) fn forget(store: &Store, username: &str, albums_wait: bool) -> io::Result<()> {
     let mut first = Ok(());
-    for kind in KINDS {
+    for kind in KINDS.iter().filter(|k| !(albums_wait && ["shares", "settings"].contains(&k.name))) {
         // Then it is looked at the strict way: `forget` takes a damaged list for an empty one.
         let done = twice(|| (kind.forget)(store, username).and_then(|()| (kind.left)(store, username).map(drop)));
         if let Err(e) = &done {

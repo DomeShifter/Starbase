@@ -585,7 +585,7 @@ async fn what_cant_go_back_keeps_its_new_record() {
     crate::store::bin_handover::NO_WAY_BACK.set(true);
     let done = crate::lockstat::as_request(|| spaces::remove(s, "ann", &ask));
     crate::store::bin_handover::NO_WAY_BACK.set(false);
-    assert_eq!(done.unwrap().as_deref(), Some("boss/Removed – ann"));
+    assert_eq!(done.unwrap().folder.as_deref(), Some("boss/Removed – ann"));
     std::fs::remove_file(s.full("boss/.bin/.sidecars")).unwrap();
     for id in ids {
         let (key, _) = of(&w, &id).expect("its record");

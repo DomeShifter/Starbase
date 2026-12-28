@@ -41,7 +41,7 @@ pub fn ensure_space(store: &Store, username: &str) -> io::Result<()> {
 /// Who they are, whether they are an owner and whether `ask.by` still is one come from that one
 /// read of the accounts; it is never read again. Their files and notebooks go to `ask.by`
 /// (card 694); a shared drive with nobody left goes to the first owner, as drives.rs works it out.
-pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Option<String>, Refused> {
+pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Away, Refused> {
     let no = |why: String| (400, why);
     // Strict: a damaged list is an error that names it.
     let read =
@@ -116,7 +116,7 @@ pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Option<
     }
     // Everybody else, from that one read.
     let left: Vec<User> = users.into_iter().filter(|u| u.username != username).collect();
-    retire_among(store, &left, username, ask.by, false).map(|away| away.folder).map_err(|e| {
+    retire_among(store, &left, username, ask.by, false).map_err(|e| {
         eprintln!("account {username:?} removed, but not all they had is put away: {e}");
         no(format!("The account is removed, but their files and shares may not all be put away yet. {e}"))
     })
@@ -157,7 +157,7 @@ fn retire_among(store: &Store, users: &[User], username: &str, owner: &str, anyw
     if let Err(e) = &albums {
         eprintln!("account {username:?} removed, but not its albums: {e}");
     }
-    let kept = crate::kept_by_name::forget(store, username);
+    let kept = crate::kept_by_name::forget(store, username, albums.is_err());
     let kept = albums.and_then(|handed| kept.map(|()| handed));
     #[cfg(test)]
     crate::store::crash_point();
@@ -172,7 +172,7 @@ fn retire_among(store: &Store, users: &[User], username: &str, owner: &str, anyw
 }
 
 /// Where what somebody had is now.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Away {
     pub folder: Option<String>,
     /// What couldn't leave their Bin and went along in the folder: paths, and how many locked pictures.
@@ -256,6 +256,12 @@ fn unfinished(store: &Store, who: &str, to: Option<&str>) -> io::Result<()> {
     if all == was { Ok(()) } else { store.save_json(&path, &Value::Object(all)) }
 }
 
+/// Where the folder of `who` was moved to, while something of theirs still waits.
+pub(crate) fn moved_to(store: &Store, who: &str) -> io::Result<Option<String>> {
+    let noted = crate::kept_by_name::whole(store, UNFINISHED)?;
+    Ok(noted.get(who).and_then(Value::as_str).filter(|to| !to.is_empty()).map(str::to_string))
+}
+
 /// The names in [`UNFINISHED`] that nobody has now.
 pub(crate) fn unfinished_names(store: &Store) -> io::Result<Vec<String>> {
     let mut names: Vec<String> = crate::kept_by_name::whole(store, UNFINISHED)?.into_iter().map(|(who, _)| who).collect();
@@ -267,9 +273,8 @@ pub(crate) fn unfinished_names(store: &Store) -> io::Result<Vec<String>> {
 /// The folder of `who` moved, and a stop or an error came before the lists said so: they do now.
 /// Not moved after all, or the name is somebody's again: nothing of theirs is touched.
 fn finish_removal(store: &Store, who: &str) -> io::Result<Away> {
-    let noted = crate::kept_by_name::whole(store, UNFINISHED)?;
-    let to = noted.get(who).and_then(Value::as_str).unwrap_or_default();
-    if to.is_empty() || !store.full(to).is_dir() || somebodys(store, who)? {
+    let Some(to) = &moved_to(store, who)? else { return Ok(Away::default()) };
+    if !store.full(to).is_dir() || somebodys(store, who)? {
         return Ok(Away::default());
     }
     for name in ["index.json", "folders.json", "bin.json"] {
@@ -309,7 +314,7 @@ pub(crate) fn finish_removals(store: &Store) {
     let finish = |who: &str| -> io::Result<()> {
         let away = finish_removal(store, who)?;
         if let Some(folder) = away.folder.filter(|_| !away.stayed.is_empty()) {
-            crate::log::note(
+            crate::log::note_once(
                 store,
                 &format!("{:?} of {who:?} couldn't be moved out of their Bin: in the hidden folder .bin in {folder:?}", away.stayed),
             );
@@ -586,7 +591,7 @@ pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
 #[cfg(test)]
 pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, String> {
     let by = sharing::server_owner(store);
-    remove(store, username, &Ask { by: &by, id: None, end_links: false }).map_err(|(_, why)| why)
+    remove(store, username, &Ask { by: &by, id: None, end_links: false }).map(|away| away.folder).map_err(|(_, why)| why)
 }
 
 #[cfg(test)]
