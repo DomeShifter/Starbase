@@ -420,7 +420,8 @@ async fn what_failed_for_the_moment_is_marked_and_goes_back_later() {
     store::UNLISTABLE.lock().unwrap().remove(&bin);
     assert_eq!((&v["state"], &v["restored"]), (&json!("done"), &json!(1)), "{v}");
     let failed = v["failed"].as_array().unwrap();
-    let again: Vec<Value> = rows.iter().filter(|r| failed.iter().any(|f| f["again"] == true && f["bin"] == r["bin"] && f["space"] == r["space"])).cloned().collect();
+    let again: Vec<Value> =
+        rows.iter().filter(|r| failed.iter().any(|f| f["again"] == true && f["bin"] == r["bin"] && f["space"] == r["space"])).cloned().collect();
     assert_eq!((failed.len(), again.iter().map(|r| &r["id"]).collect::<Vec<_>>()), (3, vec![&json!(ids[0]), &json!(ids[2])]), "{v}");
     let v = w.put_back("bob", &again).await;
     assert_eq!((&v["restored"], &v["failed"]), (&json!(2), &json!([])), "{v}");

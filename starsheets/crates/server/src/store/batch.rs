@@ -102,8 +102,11 @@ pub(crate) fn slim(rec: &mut Value) -> bool {
             o.insert("locked_n".into(), json!(locked));
         }
     }
-    let bulky: Vec<String> =
-        o.iter().filter(|(k, v)| !["failed", "marks", "there"].contains(&k.as_str()) && (v.is_array() || v.is_object())).map(|(k, _)| k.clone()).collect();
+    let bulky: Vec<String> = o
+        .iter()
+        .filter(|(k, v)| !["failed", "marks", "there"].contains(&k.as_str()) && (v.is_array() || v.is_object()))
+        .map(|(k, _)| k.clone())
+        .collect();
     for k in &bulky {
         o.remove(k);
     }
