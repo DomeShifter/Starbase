@@ -222,6 +222,7 @@ def main():
         shot("7-all-well")
         click(p, "copied-bar:open")
         check(wait(lambda: head(p).get("title") == "Keepsakes", 10), "Open folder opens it", head(p).get("title"))
+        check(wait(lambda: str(head(p).get("count") or "").startswith("11 "), 15), "and its head counts the copies", head(p).get("count"))
         shot("8-folder")
         check([a for a in sent if "there" not in a[1]][-1][1].endswith("/api/files/batch"), "Open folder sends nothing", sent[-1])
 

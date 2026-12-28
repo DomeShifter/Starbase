@@ -14,6 +14,8 @@ const LAST_FOLDER: &str = "starsheets_home_photos_copy_folder";
 const POLL_EVERY: f64 = 1.0;
 /// How long after a lost answer the server is asked again.
 const ASK_AGAIN: f64 = 5.0;
+/// When, after a copy ended, Photos' numbers are read again (the server reads the new pictures in the background).
+const RECOUNT: [f64; 3] = [0.0, 4.0, 12.0];
 /// What Ctrl+Z says after a copy (there may be work on the copies already).
 pub(super) const NO_UNDO: &str = "Delete the copies instead.";
 
@@ -185,6 +187,8 @@ pub(super) struct Copies {
     next: u64,
     /// A start's answer was lost: when to ask the server which copies it has.
     recheck: Option<f64>,
+    /// When Photos' numbers are to be read again.
+    recount: Vec<f64>,
 }
 
 impl Copies {
@@ -524,6 +528,7 @@ impl Home {
             }
         }
         if !into.is_empty() {
+            self.copies.recount = RECOUNT.map(|s| now + s).to_vec();
             self.refresh(ctx);
             self.reload_access(ctx);
             // Photos lists again only a folder that shows them: anything else would lose its place for nothing (and a
@@ -535,7 +540,13 @@ impl Home {
                 self.photos.list(ctx, &self.store, &f);
             }
         }
-        if self.copies.jobs.iter().any(|j| j.running() || j.until.is_some()) || self.copies.recheck.is_some_and(f64::is_finite) {
+        let due = self.copies.recount.len();
+        self.copies.recount.retain(|t| now < *t);
+        // Numbers that were never read are read when Photos needs them.
+        if self.copies.recount.len() < due && self.photos.counts.is_some() {
+            self.photos.recount(ctx, &self.store);
+        }
+        if !self.copies.recount.is_empty() || self.copies.jobs.iter().any(|j| j.running() || j.until.is_some()) || self.copies.recheck.is_some_and(f64::is_finite) {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
     }

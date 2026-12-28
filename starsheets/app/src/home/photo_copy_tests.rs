@@ -223,9 +223,11 @@ fn kittest_card586_copies_go_where_i_say_and_the_bar_tells_the_end() {
     assert_eq!(t.sent("api/files/batch"), [json!({"op": "copy", "folder": "bob/Keep", "ids": ["a", "b", "raw", "raw2"]})]);
     assert!(t.d.home().photos.alb.selected.is_empty(), "the ticks are gone");
     assert_eq!(t.state()["running"][0]["title"], "Copying 0 of 4 to Keep");
-    let listed = t.s.sent(Method::Get, "api/photos").len();
+    let asked = |t: &T, counts: bool| t.s.sent(Method::Get, "api/photos").iter().filter(|r| r.query("counts").is_some() == counts).count();
+    let (listed, counted) = (asked(&t, false), asked(&t, true));
     t.finish("job1");
-    assert_eq!(t.s.sent(Method::Get, "api/photos").len(), listed, "Shared with me isn't read again: it keeps its place");
+    assert!(asked(&t, true) > counted, "the numbers in the side menu are read again");
+    assert_eq!(asked(&t, false), listed, "Shared with me isn't read again: it keeps its place");
     assert_eq!(t.ended(), ("4 pictures copied to Keep".into(), "1 left out: from a shared album, only to look at.".into()));
     t.d.frames(80);
     assert_eq!(t.ended().0, "4 pictures copied to Keep", "what was left out is said until it is closed");
