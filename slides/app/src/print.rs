@@ -267,8 +267,8 @@ impl PrintSource for Source<'_> {
     }
 }
 
-/// On its way to opening. A note being typed is the file's only once its box has lost the keys and DeckCraft
-/// has drawn again, so the copy that is printed is taken after that.
+/// On its way to opening. The last letters are in the presentation only once DeckCraft has drawn with them,
+/// and a box may write on losing the keys, so the copy that is printed is taken after that.
 struct Coming {
     /// The box has let go of the keys.
     let_go: bool,

@@ -41,10 +41,9 @@ fn open(h: &Deck) -> bool {
     h.state().0.shell.print.is_open()
 }
 
-/// The button of the screen, not the toolbar's under it.
-fn push(h: &mut Deck, name: &str) {
-    let at = crate::shell::targets(&h.ctx);
-    let at = &at[format!("print:{name}")];
+/// A real click in the middle of what was drawn as `target`.
+fn click(h: &mut Deck, target: &str) {
+    let at = crate::shell::targets(&h.ctx)[target].clone();
     let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
     for pressed in [true, false] {
         h.input_mut().events.push(Event::PointerMoved(at));
@@ -52,6 +51,11 @@ fn push(h: &mut Deck, name: &str) {
         steps(h, 1);
     }
     steps(h, 6);
+}
+
+/// The button of the screen, not the toolbar's under it.
+fn push(h: &mut Deck, name: &str) {
+    click(h, &format!("print:{name}"));
 }
 
 fn pick(h: &mut Deck, field: &str, choice: &str) {
@@ -358,8 +362,7 @@ fn a_note_being_typed_is_in_the_print() {
         ("Ctrl+P in the frame of the last letters", |h| at_once(h, " and wave", &["Ctrl+P"])),
         ("the toolbar", |h| {
             type_text(h, " and wave");
-            h.get_by_label("Print").click();
-            steps(h, 6);
+            click(h, "tool:Print (Ctrl+P)");
         }),
         ("the command", |h| {
             type_text(h, " and wave");
@@ -371,6 +374,7 @@ fn a_note_being_typed_is_in_the_print() {
     for page_view in [false, true] {
         for (name, way) in ways {
             let (mut h, _) = deck();
+            h.set_size(egui::vec2(1400.0, 900.0));
             let app = &mut h.state_mut().0.app;
             app.run("slide.go", json!({"index": 0})).unwrap();
             if page_view {
@@ -461,14 +465,7 @@ fn nothing_happens_behind_the_screen() {
         press(&mut h, keys);
         assert!(open(&h) && h.state().0.app.show.is_none() && compact(&h) == menus, "{keys}");
     }
-    let at = crate::shell::targets(&h.ctx)["Slideshow"].clone();
-    let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
-    for pressed in [true, false] {
-        h.input_mut().events.push(Event::PointerMoved(at));
-        h.input_mut().events.push(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-        steps(&mut h, 1);
-    }
-    steps(&mut h, 3);
+    click(&mut h, "Slideshow");
     assert!(open(&h) && h.state().0.app.show.is_none(), "the hidden Slideshow button");
     new(&mut h);
     press(&mut h, "Escape");
