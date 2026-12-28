@@ -5,7 +5,7 @@ on another, acts in the second, and asks the SERVER who has each file. Every "di
 Run: SBK_BROWSER=chromium SLOT=<slot> ~/.claude/tools/starbase-browser-kit run JOB testing/card611-share-own-file-input.py
 Exit 1 = the product is wrong, exit 3 / INVALID = the script could not do its work."""
 import json, os, sys
-from starbase_browser import unique_name
+from starbase_browser import unique_name, RUN_ID
 import starbase_ui as U
 
 NEEDS = {"users": ["ada", "bob"]}
@@ -108,6 +108,9 @@ def main(browser):
 
         def drive():
             u.open("drive")
+            # The list only draws the rows in view: on a server whose folder already holds many files these two can lie
+            # below them, so ask the search for this run's names (both carry RUN_ID) instead of hoping they are in view.
+            U.drive_search(u, RUN_ID)
             listed = u.wait_for(lambda: f"item:{plan}" in U.targets(u) and f"item:{budget}" in U.targets(u), 40)
             setup(listed, "both files are listed", sorted(U.targets(u))[:40])
 
