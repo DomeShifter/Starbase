@@ -952,10 +952,10 @@ fn notes_typed_then_deleted_at_random() {
                 assert_eq!(here, state.map(|_| words), "round {round}, on the page: {id} {log:?}");
             } else {
                 let there = stored(&s, &id).map(|(st, t)| (serde_json::from_value::<State>(st.into()).unwrap(), t));
-                // Deleted forever after a delete of which the answer was lost: it stays in the Bin, and is shown there.
-                let kept = Some((State::Binned, words.clone()));
+                // Deleted forever after a delete of which the answer was lost: it stays in the Bin, and is shown there as
+                // the server has it (words typed right before went with "Delete forever").
                 let shown = n.book.as_ref().unwrap().get(&id).map(|x| (x.state, x.text.clone()));
-                if state.is_none() && there == kept && shown == kept {
+                if state.is_none() && shown.as_ref().is_some_and(|(st, _)| *st == State::Binned) && there == shown {
                     stayed += 1;
                     continue;
                 }
