@@ -340,6 +340,11 @@ impl Drop for Place {
     }
 }
 
+/// Transfer `id` has its thread (waiting for its turn, copying or finishing).
+pub(super) fn runs(id: &str) -> bool {
+    lock(&RUNS).contains_key(id)
+}
+
 /// Cancel: the run `id`, if one copies now, stops in the middle of its file.
 pub(super) fn cancel_run(id: &str) {
     if let Some(run) = lock(&RUNS).get(id) {
