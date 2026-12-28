@@ -95,10 +95,22 @@ fn unpacked(pdf: &[u8]) -> Vec<(String, String)> {
     out
 }
 
-/// Every made-up name in it. (Two letters by themselves also come up in a font's tag or a file's number.)
+/// The file's own number, twice in the trailer and again in its properties: a checksum in base64 over the whole file,
+/// the time included, so its letters differ from second to second. Only what has exactly that form counts as one.
+fn file_numbers(all: &[(String, String)]) -> Vec<&str> {
+    let form =
+        |n: &&str| n.len() == 24 && n.strip_suffix("==").is_some_and(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/')));
+    let trailers = all.iter().filter_map(|(_, text)| text.rsplit_once("/ID")?.1.split_once(']'));
+    trailers.flat_map(|(ids, _)| ids.split(['(', ')'])).filter(form).collect()
+}
+
+/// Every made-up name in it. (Two letters by themselves also come up in a font's tag; the file's number, where a whole
+/// "name" comes up in about one file of two hundred, is left out.)
 pub(crate) fn names_in(all: &[(String, String)]) -> Vec<String> {
+    let numbers = file_numbers(all);
     let mut found = Vec::new();
     for (place, text) in all {
+        let text = numbers.iter().fold(text.clone(), |text, number| text.replace(number, " "));
         for (i, _) in text.match_indices("Zq").chain(text.match_indices("zq")) {
             let word: String = text[i..].chars().take_while(char::is_ascii_alphabetic).collect();
             if word.len() > 4 {
@@ -107,6 +119,26 @@ pub(crate) fn names_in(all: &[(String, String)]) -> Vec<String> {
         }
     }
     found
+}
+
+/// The number that the PDF library gives a file is made of letters by chance: a name's first letters can be among them.
+#[test]
+fn a_file_s_own_number_is_not_taken_for_a_name() {
+    let pdf = pdf_without_names(&Document::from_text("Tea"), &options(false)).unwrap();
+    let mut all = all_of(&pdf);
+    let bytes = all.iter().find(|(n, _)| n == "bytes").unwrap().1.clone();
+    let number = bytes.rsplit_once("/ID").unwrap().1.split(['(', ')']).nth(1).unwrap().to_owned();
+    assert!(number.len() == 24 && number.ends_with("=="), "{number}");
+    assert!(all.iter().map(|(_, text)| text.matches(&number).count()).sum::<usize>() >= 4, "twice in the trailer, and in the properties");
+    for (_, text) in &mut all {
+        *text = text.replace(&number, "a7ZqKmtRwx/9pLzqBvHsEg==");
+    }
+    assert_eq!(names_in(&all), Vec::<String>::new());
+    // A name beside it is still found, and so is one that stands where the number does.
+    for (from, to) in [("/ID", "ZqBeside /ID"), ("a7ZqKmtRwx/9pLzqBvHsEg==", "ZqInstead")] {
+        let named: Vec<_> = all.iter().map(|(n, text)| (n.clone(), text.replace(from, to))).collect();
+        assert!(names_in(&named).iter().any(|f| f.starts_with("ZqBeside") || f.starts_with("ZqInstead")), "{to}");
+    }
 }
 
 fn places(all: &[(String, String)], word: &str) -> Vec<String> {
