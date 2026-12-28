@@ -4,11 +4,14 @@
 //! by GridCraft (`home.conditionalFormat`, `home.manageRules`; colour-scale points: patch 0017).
 
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, vec2};
-use gridcraft_engine::model::{CfOperator, CfRule, CfValueKind, Color, CondFormat, Underline};
+use gridcraft_engine::core::Value;
+use gridcraft_engine::model::{CfOperator, CfRule, CfValueKind, Color, CondFormat, Sheet, Underline, Workbook};
+use gridcraft_engine::numfmt::{FormatKind, NumberFormat};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
+use starsheets_sync::InputLocale;
 
-use crate::theme;
+use crate::{theme, typed};
 
 const PANEL_W: f32 = 312.0;
 
@@ -66,6 +69,8 @@ struct Point {
 
 #[derive(Clone)]
 struct Draft {
+    /// The Locale its boxes are written in.
+    locale: InputLocale,
     /// The rule being edited (its place in the sheet's list), or None for a new one.
     index: Option<usize>,
     scale: bool,
@@ -88,6 +93,7 @@ struct Draft {
 impl Draft {
     fn new(range: String) -> Draft {
         Draft {
+            locale: InputLocale::current(),
             index: None,
             scale: false,
             range,
@@ -106,6 +112,26 @@ impl Draft {
                 Point { kind: 0, value: String::new(), colour: 0xFFD666 },
                 Point { kind: 2, value: String::new(), colour: 0x57BB8A },
             ],
+        }
+    }
+
+    /// The Locale was changed while the rule is open: its boxes mean the same as before.
+    fn follow_locale(&mut self) {
+        let now = InputLocale::current();
+        if now == self.locale {
+            return;
+        }
+        let was = std::mem::replace(&mut self.locale, now);
+        match CONDITIONS[self.condition].1 {
+            "date" => typed::carry_date(&was, &mut self.value1),
+            "cellIs" => {
+                typed::carry_number(&was, &mut self.value1);
+                typed::carry_number(&was, &mut self.value2);
+            }
+            _ => {}
+        }
+        for p in &mut self.points {
+            typed::carry_number(&was, &mut p.value);
         }
     }
 }
@@ -175,6 +201,7 @@ impl CfPanel {
         let closed = crate::panels::framed(ui, "starsheets_cf", "Conditional format rules", "cf", |ui| {
             ui.set_width(PANEL_W);
             if let Some(mut d) = self.draft.take() {
+                d.follow_locale();
                 match self.editor(app, ui, &mut d) {
                     Some(true) => {
                         if self.save(app, &d) {
@@ -212,8 +239,11 @@ impl CfPanel {
 
     /// The rule cards: a swatch, what the rule does and its range; click to edit, bin to delete.
     fn list(&mut self, app: &mut SheetApp, ui: &mut Ui) {
-        let Some((rules, theme_colours)) = app.session.active().and_then(|d| d.wb.active().map(|sh| (sh.cond_formats.clone(), d.wb.theme.clone())))
-        else {
+        let Some((rules, theme_colours)) = app.session.active().and_then(|d| {
+            let sh = d.wb.active()?;
+            let rules: Vec<(CondFormat, Option<(usize, String)>)> = sh.cond_formats.iter().map(|cf| (cf.clone(), date_rule(&d.wb, sh, cf))).collect();
+            Some((rules, d.wb.theme.clone()))
+        }) else {
             return;
         };
         let mut delete = None;
@@ -231,7 +261,7 @@ impl CfPanel {
                     .collect()
             })
             .unwrap_or_default();
-        for (i, cf) in rules.iter().enumerate() {
+        for (i, (cf, day)) in rules.iter().enumerate() {
             // A drop-down item's colour is kept as a rule of this kind, but it belongs to the
             // data validation panel (as in Sheets), so it isn't listed here.
             if hidden.contains(&i) {
@@ -248,7 +278,7 @@ impl CfPanel {
             p.text(
                 sw.right_center() + vec2(12.0, -9.0),
                 egui::Align2::LEFT_CENTER,
-                describe(&cf.rule),
+                day.as_ref().map_or_else(|| describe(&cf.rule), |(condition, day)| format!("{} {day}", CONDITIONS[*condition].0)),
                 egui::FontId::proportional(crate::house::BODY),
                 theme::text(),
             );
@@ -278,6 +308,9 @@ impl CfPanel {
                 d.range = cf.ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(",");
                 d.index = Some(i);
                 read_date_choice(&mut d);
+                if let Some((condition, day)) = day {
+                    (d.condition, d.value1) = (*condition, day.clone());
+                }
                 self.draft = Some(d);
                 self.original = Some(cf.clone());
                 self.shown = Some((i, cf.clone()));
@@ -485,9 +518,9 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
     crate::house::select(ui, "cf_condition", PANEL_W, &mut d.condition, &labels, &[6, 9, 17]);
     let (_, kind, _, boxes) = CONDITIONS[d.condition];
     let hint = match kind {
-        "date" => "Date, e.g. 25/12/2026",
-        "expression" => "Formula, e.g. =A1>10",
-        _ => "Value or formula",
+        "date" => format!("Date, e.g. {}", typed::date_example()),
+        "expression" => "Formula, e.g. =A1>10".to_string(),
+        _ => "Value or formula".to_string(),
     };
     let (_, _, op, _) = CONDITIONS[d.condition];
     if kind == "date" {
@@ -497,7 +530,7 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
         crate::house::select(ui, "cf_when", PANEL_W, &mut d.when, &labels, &[]);
     }
     if boxes >= 1 && !(kind == "date" && d.when > 0) {
-        crate::house::text_box(ui, "cf:value1", &mut d.value1, hint);
+        crate::house::text_box(ui, "cf:value1", &mut d.value1, &hint);
     }
     if boxes >= 2 {
         crate::house::text_box(ui, "cf:value2", &mut d.value2, "and");
@@ -694,7 +727,6 @@ fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
-/// Days since 1899-12-30 (the spreadsheet date number) for "dd/mm/yyyy".
 /// Sheets' choices under "Date is" (op equal) or "Date is before / after": label and the formula
 /// for the date (k = days from today) ; index 0 is a typed exact date.
 fn date_choices(op: &str) -> &'static [(&'static str, &'static str)] {
@@ -790,20 +822,29 @@ pub(crate) fn sheets_rows(formula: &str, top_row: u32) -> String {
         .join("\"")
 }
 
-pub(crate) fn date_number(s: &str) -> Option<i64> {
-    let parts: Vec<i64> = s.trim().split(['/', '-', '.']).map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
-    let [d, m, y] = parts[..] else { return None };
-    if !(1..=31).contains(&d) || !(1..=12).contains(&m) || y < 1900 {
-        return None;
+/// A rule that compares with a day: which "Date is …" condition it is, and the day as written here.
+/// The file keeps only the number (46115), so the cells tell: they hold dates, and no other numbers.
+fn date_rule(wb: &Workbook, sh: &Sheet, cf: &CondFormat) -> Option<(usize, String)> {
+    /// Enough to know a column by; a rule may cover a whole sheet.
+    const LOOKED_AT: usize = 200;
+    let CfRule::CellIs { op, a, b: None, .. } = &cf.rule else { return None };
+    let op = match op {
+        CfOperator::Equal => "equal",
+        CfOperator::Less => "less",
+        CfOperator::Greater => "greater",
+        _ => return None,
+    };
+    let day = typed::date_text(a.parse().ok()?)?;
+    let mut dates = false;
+    for (_, cell) in cf.ranges.iter().flat_map(|r| sh.cells.iter_range(*r)).take(LOOKED_AT) {
+        if NumberFormat::parse_cached(wb.styles.get(cell.style).num_fmt.as_str()).kind() == FormatKind::Date {
+            dates = true;
+        } else if matches!(cell.value, Value::Number(_)) {
+            return None;
+        }
     }
-    // Days from civil (Howard Hinnant), then shift the epoch to 1899-12-30.
-    let y2 = if m <= 2 { y - 1 } else { y };
-    let era = y2.div_euclid(400);
-    let yoe = y2 - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468 + 25_569)
+    let condition = CONDITIONS.iter().position(|(_, kind, o, _)| *kind == "date" && *o == op)?;
+    dates.then_some((condition, day))
 }
 
 fn rule_json(d: &Draft) -> Result<Json, String> {
@@ -860,7 +901,7 @@ fn rule_json(d: &Draft) -> Result<Json, String> {
             json!({ "type": "expression", "formula": date_formula(op, d.when, &tl).unwrap_or_default(), "style": style })
         }
         "date" => {
-            let n = date_number(&v1).ok_or("Enter the date as dd/mm/yyyy.")?;
+            let n = typed::date(&v1).ok_or_else(|| format!("Enter the date as {}.", typed::date_pattern()))?;
             json!({ "type": "cellIs", "operator": op, "value": n.to_string(), "style": style })
         }
         "cellIs" if boxes == 2 => json!({ "type": "cellIs", "operator": op, "value": v1, "value2": d.value2.trim(), "style": style }),
@@ -1014,13 +1055,6 @@ mod region_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dates_become_spreadsheet_numbers() {
-        assert_eq!(date_number("01/01/1900"), Some(2));
-        assert_eq!(date_number("25/12/2026"), Some(46381));
-        assert_eq!(date_number("31/13/2026"), None);
-    }
 
     #[test]
     fn date_choices_round_trip() {

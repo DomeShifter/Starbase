@@ -89,3 +89,15 @@ fn a_saved_rule_keeps_its_meaning() {
         }
     }
 }
+
+#[test]
+fn a_changed_locale_keeps_the_open_rule() {
+    let (uk, us) = (region(UK), region(US));
+    let mut d = {
+        let _l = uk.enter();
+        draft(Crit::Date("between"), "03/04/2026", "05/06/2026")
+    };
+    let _l = us.enter();
+    d.follow_locale();
+    assert_eq!((d.v1.as_str(), d.v2.as_str()), ("4/3/2026", "6/5/2026"));
+}

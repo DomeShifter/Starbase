@@ -15,9 +15,10 @@ use egui::{Color32, RichText, Sense, Stroke, Ui, vec2};
 use gridcraft_engine::model::{CfOperator, CfRule, DropdownDisplay, ErrorStyle, Validation, ValidationKind};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
+use starsheets_sync::InputLocale;
 
-use crate::cfpanel::{c32, date_number, hex, rgb_of};
-use crate::theme;
+use crate::cfpanel::{c32, hex, rgb_of};
+use crate::{theme, typed};
 
 const GREEN: Color32 = crate::house::GREEN;
 const PANEL_W: f32 = 312.0;
@@ -130,6 +131,8 @@ struct Orig {
 
 #[derive(Clone, PartialEq)]
 struct Draft {
+    /// The Locale its boxes are written in.
+    locale: InputLocale,
     orig: Option<Orig>,
     range: String,
     crit: usize,
@@ -155,6 +158,7 @@ const PLAIN: usize = 2;
 impl Draft {
     fn new(range: String) -> Draft {
         Draft {
+            locale: InputLocale::current(),
             orig: None,
             range,
             crit: 0,
@@ -171,6 +175,22 @@ impl Draft {
     }
     fn crit(&self) -> Crit {
         CRITERIA[self.crit].1
+    }
+
+    /// The Locale was changed while the rule is open: its boxes mean the same as before.
+    fn follow_locale(&mut self) {
+        let now = InputLocale::current();
+        if now == self.locale {
+            return;
+        }
+        let was = std::mem::replace(&mut self.locale, now);
+        let carry = match self.crit() {
+            Crit::Date(_) => typed::carry_date,
+            Crit::Number(_) => typed::carry_number,
+            _ => return,
+        };
+        carry(&was, &mut self.v1);
+        carry(&was, &mut self.v2);
     }
 }
 
@@ -252,6 +272,7 @@ impl DvPanel {
         let closed = crate::panels::framed(ui, "starsheets_dv", "Data validation rules", "dv", |ui| {
             ui.set_width(PANEL_W);
             if let Some(mut d) = self.draft.take() {
+                d.follow_locale();
                 match self.editor(ui, &mut d) {
                     // Done: keep what is applied, back to the list.
                     Some(true) => {
@@ -504,10 +525,10 @@ fn criterion_inputs(ui: &mut Ui, d: &mut Draft) {
                 d.when = when;
             }
             if between || d.when == 0 {
-                boxed(ui, &mut d.v1, "dd/mm/yyyy");
+                boxed(ui, &mut d.v1, typed::date_pattern());
             }
             if between {
-                boxed(ui, &mut d.v2, "dd/mm/yyyy");
+                boxed(ui, &mut d.v2, typed::date_pattern());
             }
         }
         Crit::Number(op) => {
@@ -581,13 +602,13 @@ fn text_arg(v: &str) -> String {
     }
 }
 
-/// A date box: dd/mm/yyyy, or a formula.
+/// A date box: a date as a cell reads it, or a formula.
 fn date_arg(v: &str) -> Result<String, String> {
     let v = v.trim();
     if let Some(f) = v.strip_prefix('=') {
         return Ok(f.to_string());
     }
-    date_number(v).map(|n| n.to_string()).ok_or_else(|| "Enter the date as dd/mm/yyyy.".to_string())
+    typed::date(v).map(|n| n.to_string()).ok_or_else(|| format!("Enter the date as {}.", typed::date_pattern()))
 }
 
 /// What the rule checks, for its card and the default help text.
@@ -872,7 +893,7 @@ fn draft_from(
     let f2 = dv.f2.clone().unwrap_or_default();
     let mut coloured = Vec::new();
     let mut tick_box = false;
-    let show_date = |f: &str| f.parse::<i64>().ok().map(date_text).unwrap_or_else(|| format!("={f}"));
+    let show_date = |f: &str| f.parse::<i64>().ok().and_then(typed::date_text).unwrap_or_else(|| format!("={f}"));
     match dv.kind {
         ValidationKind::List if f1.starts_with('"') => {
             d.crit = pos(Crit::Dropdown);
@@ -996,21 +1017,6 @@ fn static_op(op: &str) -> &'static str {
         .unwrap_or("equal")
 }
 
-/// A spreadsheet date number as dd/mm/yyyy.
-fn date_text(n: i64) -> String {
-    // Civil from days (Howard Hinnant), from the 1899-12-30 epoch.
-    let z = n - 25_569 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{day:02}/{month:02}/{year}")
-}
-
 #[cfg(test)]
 #[path = "dvpanel_region_tests.rs"]
 mod region_tests;
@@ -1057,6 +1063,7 @@ mod tests {
 
     #[test]
     fn criteria_check_input_like_sheets() {
+        let _l = crate::testregion::region(crate::testregion::UK).enter();
         let d = draft(Crit::TextContains, "cat", "");
         assert!(accepts(&d, "Concatenate") && !accepts(&d, "dog"));
         let d = draft(Crit::TextNotContains, "cat", "");
@@ -1080,6 +1087,7 @@ mod tests {
 
     #[test]
     fn rules_read_back_into_the_editor() {
+        let _l = crate::testregion::region(crate::testregion::UK).enter();
         let mut cases = vec![
             draft(Crit::TextContains, "cat", ""),
             draft(Crit::TextNotContains, "=C1", ""),
@@ -1247,12 +1255,6 @@ mod tests {
         assert_eq!(got.items[1].colour, Some(0xFFCFC9));
         assert_eq!(got.items[0].colour, None);
         assert!(got.multiple);
-    }
-
-    #[test]
-    fn dates_print_back() {
-        assert_eq!(date_text(date_number("05/03/2026").unwrap()), "05/03/2026");
-        assert_eq!(date_text(date_number("29/02/2024").unwrap()), "29/02/2024");
     }
 }
 

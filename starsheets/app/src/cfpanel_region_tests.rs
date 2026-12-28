@@ -97,3 +97,40 @@ fn a_saved_rule_keeps_its_meaning() {
         }
     }
 }
+
+/// What the panel's list says, and the editor opened from it, for a rule on cells holding `cells`.
+fn shown(value: &str, cells: &[&str]) -> Option<(String, String)> {
+    let mut s = sheet_with(&draft("Is equal to", value, ""));
+    for (i, input) in cells.iter().enumerate() {
+        s.execute("cell.set", json!({ "cell": format!("A{}", i + 1), "input": input })).unwrap();
+    }
+    let wb = &s.active().unwrap().wb;
+    let sh = wb.active().unwrap();
+    date_rule(wb, sh, &sh.cond_formats[0]).map(|(condition, day)| (CONDITIONS[condition].0.to_string(), day))
+}
+
+#[test]
+fn a_date_rule_opens_as_the_date_that_was_typed() {
+    for (at, day) in [(US, "4/3/2026"), (UK, "03/04/2026"), (GERMANY, "03.04.2026")] {
+        let _l = region(at).enter();
+        let (condition, text) = shown("46115", &["When", "2026-01-01", "", "2026-05-02"]).expect("a column of dates under a heading");
+        assert_eq!((condition.as_str(), text.as_str()), ("Date is", day), "in locale {at}");
+        assert_eq!(holds(&condition, &text), "46115", "and is read as the same day");
+        assert_eq!(shown("46115", &["2026-01-01", "12"]), None, "numbers among them: could be a number");
+        assert_eq!(shown("100.5", &["2026-01-01"]), None);
+        assert_eq!(shown("100", &["12"]), None);
+    }
+}
+
+#[test]
+fn a_changed_locale_keeps_the_open_rule() {
+    let _l = region(UK).enter();
+    let mut day = draft("Date is", "03/04/2026", "");
+    let mut number = draft("Is between", "1.5", "2.5");
+    let before = [rule_json(&day), rule_json(&number)];
+    let _l = region(GERMANY).enter();
+    day.follow_locale();
+    number.follow_locale();
+    assert_eq!((day.value1.as_str(), number.value2.as_str()), ("03.04.2026", "2,5"));
+    assert_eq!([rule_json(&day), rule_json(&number)], before);
+}
