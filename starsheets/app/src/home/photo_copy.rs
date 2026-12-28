@@ -560,6 +560,10 @@ impl Home {
                     j.moved_to(Some(to.clone()));
                 }
                 let (folder, in_photos) = now_at.map_or((folder, in_photos), |((f, _), shown)| (f, shown));
+                // Under a name this page hasn't listed yet it opens as soon as the list has it.
+                if self.folder(&folder).is_none() {
+                    self.refresh(ctx);
+                }
                 self.open_copies_folder(ctx, &folder, in_photos);
             }
             // "It has already finished": the next status says how.

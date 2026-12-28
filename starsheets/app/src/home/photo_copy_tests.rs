@@ -132,16 +132,17 @@ fn pic(id: &str) -> Json {
         "v": "0011223344556677", "width": 60, "height": 40, "starred": false, "role": "view", "owner": "sam", "owner_name": "Sam", "album": album, "stack": stack})
 }
 
+/// Drive's list, with a folder `keep` in My files.
+fn drive_list(keep: &str) -> Json {
+    json!({"files": [], "folders": ["bob", format!("bob/{keep}"), "bob/Open", "sam/Trip"], "admin": false, "space": "bob",
+        "folder_info": {"bob/Open": {"shared": true, "sharing": {"people": ["sam"]}}},
+        "shared": {"roles": {"sam/Trip": "viewer"}, "folders": ["sam/Trip"], "files": []}, "people": [], "moving": {}, "extra_folders": []})
+}
+
 /// Bob's page, with `ids` shared with him, all in one grid on "Shared with me".
 fn page(ids: &[&str], w: World) -> T {
     let (s, w) = (FakeServer::new(), Rc::new(RefCell::new(w)));
-    s.on(
-        Method::Get,
-        "api/files",
-        json!({"files": [], "folders": ["bob", "bob/Keep", "bob/Open", "sam/Trip"], "admin": false, "space": "bob",
-            "folder_info": {"bob/Open": {"shared": true, "sharing": {"people": ["sam"]}}},
-            "shared": {"roles": {"sam/Trip": "viewer"}, "folders": ["sam/Trip"], "files": []}, "people": [], "moving": {}, "extra_folders": []}),
-    );
+    s.on(Method::Get, "api/files", drive_list("Keep"));
     s.on(Method::Get, "api/drives", json!({"drives": [], "notices": []}));
     let list: Vec<Json> = ids.iter().map(|i| pic(i)).collect();
     s.on_fn(Method::Get, "api/photos", move |r| {
@@ -463,7 +464,7 @@ fn asked() -> T {
     t
 }
 
-/// Skip after "Copy anyway" in another tab, or after one whose answer was lost: these were copied, not skipped.
+/// Skip after "Copy anyway" in another tab: these were copied, not skipped.
 #[test]
 fn kittest_card586_skip_too_late_never_says_skipped() {
     let mut t = asked();
@@ -479,26 +480,33 @@ fn kittest_card586_skip_too_late_never_says_skipped() {
     t.hit("copy-there:skip");
     assert_eq!(t.d.home().error.as_deref(), Some("That was answered already."));
     assert_eq!(t.state()["ended"], json!([]), "nothing is said to be skipped");
+}
 
-    let mut t = asked();
+/// From now on the server hears what is sent about a copy, and its answer is lost.
+fn lose_answers(t: &T) {
     let w = t.w.clone();
     t.s.on_fn(Method::Post, "api/files/batch/*", move |r| {
         w.borrow_mut().answer(r);
         Reply::Json(502, json!({"error": "no word"}))
     });
+}
+
+#[test]
+fn kittest_card586_a_lost_copy_anyway_is_never_told_as_skipped() {
+    let mut t = asked();
+    lose_answers(&t);
     t.hit("copy-there:again");
     t.d.frames(12);
     assert_eq!(t.state()["running"][0]["title"], "Copying 0 of 2 to My files", "the server had heard it");
     assert_eq!(t.ended(), ("1 picture copied to My files".into(), String::new()));
     assert!(t.d.home().undo.waiting.is_empty());
+}
 
-    // A lost Skip that was heard: the bar asks no more, and says only what it knows.
+/// A lost Skip that was heard: the bar asks no more, and says only what it knows.
+#[test]
+fn kittest_card586_a_lost_skip_asks_no_more() {
     let mut t = asked();
-    let w = t.w.clone();
-    t.s.on_fn(Method::Post, "api/files/batch/*", move |r| {
-        w.borrow_mut().answer(r);
-        Reply::Json(502, json!({"error": "no word"}))
-    });
+    lose_answers(&t);
     t.hit("copy-there:skip");
     assert_eq!(t.state()["ended"][0]["action"], "Choose", "not known yet: it still asks");
     t.d.frames(12);
@@ -576,6 +584,7 @@ fn kittest_card586_the_bar_follows_a_renamed_folder() {
     t.d.frames(4);
     assert_eq!(t.ended().0, "1 picture copied to Later", "Drive's new list: the ended bar asks too");
     named(&t, "Last");
+    t.s.on(Method::Get, "api/files", drive_list("Last"));
     t.hit("copied-bar:open");
     assert_eq!(t.d.home().photo_folder().as_deref(), Some("bob/Last"));
 }
