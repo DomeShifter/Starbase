@@ -144,7 +144,7 @@ impl Server {
         serde_json::from_str::<serde_json::Value>(&self.book).unwrap()["notes"].as_array().unwrap().clone()
     }
 
-    fn put(&mut self, from: &str, bytes: Vec<u8>) -> Response {
+    pub(super) fn put(&mut self, from: &str, bytes: Vec<u8>) -> Response {
         if from != self.book {
             // The browser then asks for the notebook as it is now.
             return match self.says {

@@ -18,6 +18,10 @@ mod app;
 #[cfg(test)]
 mod clicks_tests;
 #[cfg(test)]
+mod cursor_tests;
+#[cfg(test)]
+mod delete_book_tests;
+#[cfg(test)]
 mod leave_tests;
 #[cfg(any(target_arch = "wasm32", test))]
 mod merge;
