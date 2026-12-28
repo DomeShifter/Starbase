@@ -311,13 +311,7 @@ async fn a_bin_that_is_away_is_waited_for() {
 #[tokio::test]
 async fn a_drives_editor_puts_back_what_another_deleted() {
     let w = shelves("drive").await;
-    let drive = w.ok("ann", "POST", "/api/drives", json!({"name": "Team"})).await["id"].as_str().unwrap().to_string();
-    let version = w.ok("ann", "GET", &format!("/api/drives/{drive}"), Value::Null).await["version"].clone();
-    let members = json!([["ann", "manager"], ["bob", "editor"], ["cem", "viewer"]]);
-    w.ok("ann", "PUT", &format!("/api/drives/{drive}/members"), json!({"members": members, "version": version})).await;
-    let folder = format!("+{drive}/Pics");
-    w.put(&format!("{folder}/d.jpg"), &picture(80));
-    let id = w.id(&format!("{folder}/d.jpg"));
+    let (drive, id) = w.drive_picture().await;
     let mut rows = w.binned("ann", std::slice::from_ref(&id)).await;
     rows[0]["space"] = json!(format!("+{drive}"));
     let v = w.put_back("cem", &rows).await;
@@ -327,7 +321,87 @@ async fn a_drives_editor_puts_back_what_another_deleted() {
     assert_eq!(w.put_back_lines(&id), ["bob"]);
 }
 
+/// Before anything goes: which of the pictures may, and into whose Bins. The answer changes nothing, and of
+/// the rest it says only that they are not among them.
+#[tokio::test]
+async fn the_question_before_says_what_may_go_and_whose_bin() {
+    let w = shelves("ask").await;
+    w.put("ann/Seen/look.jpg", &picture(92));
+    w.put("ann/ZZSECRETup/private.jpg", &picture(93));
+    w.scan();
+    w.share_folder("ann/Seen", &[("bob", Role::View)], Role::None);
+    let may = w.ids(&["ann/ZZSECRETup/Trip/p0.jpg", "ann/ZZSECRETup/Trip/p1.jpg", "cem/Pics/p0.jpg", "bob/Own/mine.jpg"]);
+    let mut not = w.ids(&["ann/Seen/look.jpg", "ann/ZZSECRETup/private.jpg", "ann/ZZSECRETup/Trip/p2.jpg"]);
+    w.ok("ann", "POST", "/api/photos/locked/add", json!({"files": [not[2]]})).await;
+    // Shared on its own: the folder it goes back to isn't shared with bob.
+    let single = w.id("ann/One/single.jpg");
+    not.push("0123456789abcdef".into());
+    let all: Vec<String> = may.iter().chain(&not).chain([&single, &may[0]]).cloned().collect();
+    let v = w.ok("bob", "POST", "/api/files/batch", json!({"op": "ask_bin", "ids": all})).await;
+    let has = |id: &String| v["may"].as_array().unwrap().contains(&json!(id));
+    assert!(may.iter().all(has) && !not.iter().any(has), "{v}");
+    let mut bins: Vec<(&str, &Value, bool, u64)> = v["bins"].as_array().unwrap().iter()
+        .map(|b| (b["space"].as_str().unwrap(), &b["name"], b["mine"].as_bool().unwrap(), b["n"].as_u64().unwrap())).collect();
+    bins.sort_by_key(|b| b.0.to_string());
+    let anns = 2 + u64::from(has(&single));
+    assert_eq!(bins, [("ann", &json!("ann"), false, anns), ("bob", &json!("bob"), true, 1), ("cem", &json!("cem"), false, 1)], "{v}");
+    assert!(!v.to_string().contains(SECRET) && not.iter().all(|id| !v.to_string().contains(id)), "{v}");
+    assert!(w.bins().is_empty() && may.iter().all(|id| w.at(id).is_some()), "asking changed something");
+    // What it says may go does go, and all of it comes back.
+    let go: Vec<String> = v["may"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_string()).collect();
+    let spaces: Vec<&str> = bins.iter().map(|b| b.0).collect();
+    let g = w.ask("bob", "POST", "/api/files/batch", json!({"op": "bin", "ids": go, "bins": spaces})).await;
+    let v = w.ended("bob", g.json["job"].as_str().unwrap()).await;
+    assert_eq!((&v["binned"], &v["failed"]), (&json!(go.len()), &json!([])), "{v}");
+    let mut rows = v["results"].as_array().unwrap().clone();
+    for r in rows.iter_mut().filter(|r| !r["space"].is_string()) {
+        r["space"] = json!("bob");
+    }
+    let v = w.put_back("bob", &rows).await;
+    assert_eq!((&v["restored"], &v["failed"]), (&json!(go.len()), &json!([])), "{v}");
+    assert!(go.iter().all(|id| w.at(id).is_some()));
+}
+
+/// The person said yes to cem's Bin. What isn't in cem's folder any more by then, or can't be brought back, stays.
+#[tokio::test]
+async fn a_job_keeps_to_the_bins_that_were_said() {
+    let w = shelves("said").await;
+    let ids = w.ids(&["cem/Pics/p0.jpg", "ann/ZZSECRETup/Trip/p0.jpg", "cem/Pics/p1.jpg"]);
+    w.ok("cem", "POST", "/api/photos/locked/add", json!({"files": [ids[2]]})).await;
+    let g = w.ask("bob", "POST", "/api/files/batch", json!({"op": "bin", "ids": ids, "bins": ["cem"]})).await;
+    assert_eq!(g.status, 202, "{}", g.json);
+    let v = w.ended("bob", g.json["job"].as_str().unwrap()).await;
+    assert_eq!((&v["binned"], v["failed"].as_array().unwrap().len()), (&json!(1), 2), "{v}");
+    assert!(v.to_string().contains("moved to another person's folder") && !v.to_string().contains(SECRET), "{v}");
+    assert_eq!(w.in_bins_of(&ids[0]), ["cem"]);
+    assert!(w.at(&ids[1]).is_some() && w.at(&ids[2]).is_some());
+}
+
+/// In a shared drive an Editor may, a Viewer gets none.
+#[tokio::test]
+async fn the_question_before_in_a_shared_drive() {
+    let w = shelves("ask-drive").await;
+    let (drive, id) = w.drive_picture().await;
+    let ask = json!({"op": "ask_bin", "ids": [id]});
+    let v = w.ok("cem", "POST", "/api/files/batch", ask.clone()).await;
+    assert_eq!((&v["may"], &v["bins"]), (&json!([]), &json!([])), "a Viewer: {v}");
+    let v = w.ok("bob", "POST", "/api/files/batch", ask).await;
+    assert_eq!(v["may"], json!([id]), "an Editor: {v}");
+    assert_eq!(v["bins"], json!([{"space": format!("+{drive}"), "name": null, "mine": false, "n": 1}]), "{v}");
+}
+
 impl World {
+    /// A shared drive of ann's with one picture; bob edits, cem looks.
+    async fn drive_picture(&self) -> (String, String) {
+        let drive = self.ok("ann", "POST", "/api/drives", json!({"name": "Team"})).await["id"].as_str().unwrap().to_string();
+        let version = self.ok("ann", "GET", &format!("/api/drives/{drive}"), Value::Null).await["version"].clone();
+        let members = json!([["ann", "manager"], ["bob", "editor"], ["cem", "viewer"]]);
+        self.ok("ann", "PUT", &format!("/api/drives/{drive}/members"), json!({"members": members, "version": version})).await;
+        let folder = format!("+{drive}/Pics");
+        self.put(&format!("{folder}/d.jpg"), &picture(80));
+        let id = self.id(&format!("{folder}/d.jpg"));
+        (drive, id)
+    }
     /// The job runs to its end, whoever still may ask about it: what is kept of it.
     async fn kept(&self, job: &str) -> Value {
         for _ in 0..1000 {

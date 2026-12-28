@@ -162,6 +162,18 @@ impl<'a> Starter<'a> {
         Access::no_change(self.file_role(acc, id)?).map_or(Ok(()), |why| Err(self.no(acc, &[path], why)))
     }
 
+    /// The file `id`, which lies at `path`: whoever bins it now could bring it back from that Bin.
+    pub(crate) fn may_bring_back(&self, id: &str, path: &str) -> Result<bool, No> {
+        if self.everything_is_theirs() {
+            return Ok(true);
+        }
+        let acc = self.rights()?;
+        if acc.cannot_tell(id) {
+            return Err(No::unread());
+        }
+        Ok(acc.role_if_back(self.store, id, path) >= Role::Edit)
+    }
+
     /// The file `id`, which lies at `path`, may move into `folder`.
     pub(crate) fn may_move(&self, id: &str, path: &str, folder: &str) -> Result<(), No> {
         if self.everything_is_theirs() || (self.own(path) && self.own(folder)) {
