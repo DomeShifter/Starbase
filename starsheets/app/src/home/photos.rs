@@ -1319,7 +1319,9 @@ impl PhotoMode {
                     }
                 }
                 Got::AlbumShared(opening, v) => {
-                    self.alb.share.saved(ctx, opening, &v);
+                    if let Some(words) = self.alb.share.saved(ctx, opening, &v) {
+                        self.say_long(ctx, words, None);
+                    }
                     self.alb.changed(ctx, store, &self.library_inbox);
                 }
                 Got::ShareNew(v) => self.share_new(ctx, store, &v),

@@ -176,7 +176,8 @@ fn kittest_an_album_share_windows_late_accounts_stay_out_of_the_next_window() {
 
 const NOTE: &str = "2 pictures you added are shared with you as view only.";
 
-/// What the server says about the album's pictures comes with "saved", and stays until it is closed.
+/// What the server says about the album's pictures comes with "saved", in Photos' own
+/// note: no message without an end may lie over the next one.
 #[test]
 fn kittest_sharing_an_album_shows_what_the_server_says_about_its_pictures() {
     let (s, mut d) = world();
@@ -186,8 +187,15 @@ fn kittest_sharing_an_album_shows_what_the_server_says_about_its_pictures() {
     d.click("Save");
     d.frames(6);
     assert_eq!(state(&d)["open"], json!(false));
-    let said = starbase_design::ui::message_bar::current(&d.h.ctx).expect("a message");
-    assert!(said.text.ends_with(&format!(". {NOTE}")) && said.until.is_infinite(), "{said:?}");
+    let ctx = d.h.ctx.clone();
+    assert!(starbase_design::ui::message_bar::current(&ctx).is_none(), "nothing lies over Photos' note");
+    let note = d.home().photos.pick.note.clone().expect("a note");
+    let left = note.left(&ctx);
+    assert!(note.text.ends_with(&format!(". {NOTE}")) && left > 8.0 && left < 20.0, "{left} {note:?}");
+    d.home_mut().photos.say(&ctx, "Added 1 to Summer".into(), None);
+    d.frames(2);
+    d.expect_text("Added 1 to Summer");
+    d.expect_no_text(NOTE);
 }
 
 /// The album's page has that line too, and none for whoever the server tells nothing.

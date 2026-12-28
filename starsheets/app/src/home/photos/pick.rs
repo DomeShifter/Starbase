@@ -365,6 +365,14 @@ impl PhotoMode {
         ctx.request_repaint();
     }
 
+    /// [`Self::say`] with what the server said about the pictures in it: more to read, so it stays longer.
+    pub(super) fn say_long(&mut self, ctx: &egui::Context, text: String, album: Option<Card>) {
+        self.say(ctx, text, album);
+        if let Some(note) = &mut self.pick.note {
+            note.until += LONG_NOTE;
+        }
+    }
+
     /// A note with Undo for action `act`.
     pub(in crate::home) fn say_undo(&mut self, ctx: &egui::Context, text: String, act: u64) {
         self.say(ctx, text, None);
@@ -614,20 +622,17 @@ impl PhotoMode {
         ids: Vec<String>,
         more: Option<String>,
     ) {
-        let mut text = added_text(&c.name, n, asked);
-        if let Some(m) = &more {
-            text = super::share::with_note(&text, m);
-        }
+        let text = added_text(&c.name, n, asked);
         self.used(store, &c.id);
         let undo = !ids.is_empty();
         let steps = if undo { vec![crate::home::undo::Step::AlbumAdd { album: c.id.clone(), ids }] } else { Vec::new() };
         self.out.push(Out::Ended(act, format!("Added to {}", c.name), steps));
-        self.say(ctx, text, Some(c));
+        match more {
+            Some(m) => self.say_long(ctx, super::share::with_note(&text, &m), Some(c)),
+            None => self.say(ctx, text, Some(c)),
+        }
         if let Some(note) = &mut self.pick.note {
             note.undo = undo.then_some(act);
-            if more.is_some() {
-                note.until += LONG_NOTE;
-            }
         }
         self.alb.changed(ctx, store, &self.library_inbox);
     }

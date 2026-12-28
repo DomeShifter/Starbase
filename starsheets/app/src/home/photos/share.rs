@@ -132,19 +132,21 @@ impl AlbumShare {
     }
 
     /// The server took the changes: say so and close. What the server adds in `note` (pictures that not
-    /// everyone sees) stays until it is closed: it is too long for a message that goes by itself.
-    pub fn saved(&mut self, ctx: &egui::Context, opening: u64, answer: &Json) {
+    /// everyone sees) is given back with the words, for Photos' own note (`PhotoMode::say_long`): the next
+    /// message of Photos then takes its place.
+    pub fn saved(&mut self, ctx: &egui::Context, opening: u64, answer: &Json) -> Option<String> {
         if opening != self.opening {
-            return;
+            return None;
         }
         if let Some(mut d) = self.dialog.take() {
             let (words, _) = d.saved();
             let words = if words.is_empty() { "Sharing saved" } else { &words };
             match answer["note"].as_str() {
-                Some(note) => starbase_design::ui::message_bar::say_until_closed(ctx, "app", &with_note(words, note)),
+                Some(note) => return Some(with_note(words, note)),
                 None => house::toast(ctx, words),
             }
         }
+        None
     }
 
     /// A request of this window failed (its reads, or its save): said in it. False when that
