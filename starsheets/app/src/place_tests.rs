@@ -611,6 +611,49 @@ fn a_line_of_equal_values_proves_nothing() {
     }
 }
 
+/// The same when Ben takes a line out before hers and puts a new one in behind it, with its box filled:
+/// the line of equal values is just as long as before, and hers is still not where it was.
+#[test]
+fn equal_values_filled_up_again_prove_nothing() {
+    let mut down = vec![("edit.clearContents", json!({"range": "B1:E10"}))];
+    down.extend((1..=20).map(|r| set(&format!("B{r}"), "FALSE")));
+    let mut across = vec![("edit.clearContents", json!({"range": "A1:E10"}))];
+    across.extend(('A'..='H').map(|c| set(&format!("{c}1"), &format!("h{c}"))));
+    across.extend(('A'..='T').map(|c| set(&format!("{c}5"), "FALSE")));
+    for (setup, out, put_in, filled, name, now) in [
+        (&down, ("home.deleteRows", rows("2:2")), ("home.insertRows", rows("15:15")), "B15", "A4", "B4"),
+        (&across, ("home.deleteColumns", cols("A:A")), ("home.insertColumns", cols("O:O")), "O5", "A1", "A5"),
+    ] {
+        for renamed in [false, true] {
+            let mut room = Room::new(setup);
+            room.click(CellRef { row: 4, col: 1 });
+            let mut ops = vec![out.clone(), put_in.clone(), set(filled, "FALSE")];
+            ops.extend(renamed.then(|| set(name, "another name")));
+            room.ben(&ops, Reconnect);
+            let (at, said) = if renamed { ("B5", vec![LOOK.to_string()]) } else { (now, vec![]) };
+            assert_eq!((room.at().1.as_str(), crate::arrived::texts()), (at, said), "{out:?}, renamed {renamed}");
+        }
+    }
+}
+
+/// A known move of a whole row takes her along; one of some cells in it doesn't.
+#[test]
+fn only_a_whole_row_takes_her_along() {
+    use gridcraft_engine::core::{MAX_COLS, RangeRef};
+    use gridcraft_engine::formula::adjust::Edit;
+    let room = Room::new(&[]);
+    let sheet = wb(&room.server).sheets[0].clone();
+    let hers = gridcraft_engine::Selection::at(CellRef { row: 4, col: 1 });
+    for (last, row) in [(MAX_COLS - 1, 13), (4, 4), (1, 4)] {
+        let from = RangeRef::new(CellRef { row: 4, col: 0 }, CellRef { row: 4, col: last });
+        let edits = vec![(sheet.name.clone(), Edit::Move { from, to_row: 13, to_col: 0 })];
+        let heard = Heard { changed: true, edits, ..Heard::default() };
+        let step = crate::place::Step::new(&sheet, &sheet, None, &heard);
+        let (to, _) = step.moved(&hers, (false, false)).unwrap();
+        assert_eq!(to.active, CellRef { row, col: 1 }, "up to column {last}");
+    }
+}
+
 /// Her row is gone, and a new one holds one of the values hers had: that one is not hers.
 #[test]
 fn a_new_row_with_one_of_her_values_is_not_hers() {
