@@ -787,6 +787,9 @@ mod kinds_tests;
 mod list_apply_tests;
 #[cfg(test)]
 mod list_unlocked_tests;
+mod once;
+#[cfg(test)]
+mod once_tests;
 mod origin;
 #[cfg(test)]
 mod path_of_tests;

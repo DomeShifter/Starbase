@@ -131,6 +131,8 @@ mod newfile;
 mod noapp_literal_tests;
 mod notes;
 mod oidc;
+#[cfg(test)]
+mod once_route_tests;
 mod old_previews;
 #[cfg(test)]
 mod own_format_tests;
@@ -216,6 +218,9 @@ const SMALL_BYTES: u64 = 1024 * 1024;
 /// How long reading a request's body may take (a slow upload of a big file gets longer).
 const SMALL_WAIT: Duration = Duration::from_secs(30);
 const BIG_WAIT: Duration = Duration::from_secs(600);
+/// A body that sends nothing for this long is given up: its sender is gone (a phone that left the
+/// network says no goodbye), and it would keep one of the few places below from everyone.
+const QUIET: Duration = Duration::from_secs(30);
 /// Big bodies read at once (each can be MAX_BYTES in memory); more wait their turn.
 static BIG_AT_ONCE: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(3));
 /// Password hashes worked out at once (Argon2 is slow and uses memory on purpose).
@@ -706,6 +711,11 @@ fn template_upload(
 
 /// Reads a request's body: at most `limit` bytes, within `wait`.
 async fn read_body(body: Body, headers: &HeaderMap, limit: u64, wait: Duration) -> Result<Bytes, Response<Body>> {
+    read_body_within(body, headers, limit, wait, QUIET).await
+}
+
+/// [`read_body`] with the longest silence given.
+async fn read_body_within(body: Body, headers: &HeaderMap, limit: u64, wait: Duration, _quiet: Duration) -> Result<Bytes, Response<Body>> {
     let length: u64 = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
     let too_big = || error(413, if limit == MAX_BYTES { "file too large" } else { "request too large" });
     if length > limit {
