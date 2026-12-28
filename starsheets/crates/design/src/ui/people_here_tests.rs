@@ -107,7 +107,8 @@ fn a_person_with_several_tabs_is_one_entry() {
 /// it, and the circles cover nothing.
 #[test]
 fn the_header_holds_nobody_one_and_nine_people() {
-    use crate::header::{Bar, HEIGHT, Info, Kind, Part, Share, check_app, last_targets, two_line};
+    use crate::header::{Bar, HEIGHT, Part, Share, check_app, last_targets, two_line};
+    use crate::saved::{Info, Kind};
     for n in [0, 1, 9] {
         let ctx = egui::Context::default();
         let mut at = Vec::new();
