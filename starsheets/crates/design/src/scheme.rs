@@ -54,23 +54,6 @@ impl Scheme {
             Scheme::Dark => true,
         }
     }
-
-    /// The "Right now" sentence under the switch.
-    pub fn right_now(self, system_dark: bool) -> (String, &'static str) {
-        let computer = if system_dark { "dark" } else { "light" };
-        let now = if self.is_dark(system_dark) { "dark" } else { "light" };
-        match self {
-            Scheme::System => (format!("Your computer is set to {computer}, so Starbase is {now}."), "Pick Light or Dark to keep it that way."),
-            _ => (
-                format!("You picked {now}, so Starbase is {now}."),
-                if self.is_dark(system_dark) == system_dark {
-                    "Your computer is set the same way."
-                } else {
-                    "Your computer is set differently, but your choice wins."
-                },
-            ),
-        }
-    }
 }
 
 /// The browser key; the old Dark switch's key is read once to carry its choice over.
@@ -721,12 +704,6 @@ mod tests {
         fake_system(Some(false));
         assert!(!Scheme::System.is_dark(system_dark()));
         fake_system(None);
-    }
-
-    #[test]
-    fn right_now_names_the_computer_and_the_result() {
-        assert_eq!(Scheme::System.right_now(false).0, "Your computer is set to light, so Starbase is light.");
-        assert!(Scheme::Dark.right_now(false).0.contains("dark"));
     }
 
     /// Review r1 M1: a second Reset (a double-click) while Undo waits keeps the first record, so

@@ -12,7 +12,7 @@
 #![allow(dead_code)]
 
 use crate::{house, theme};
-use egui::{FontId, Rect, RichText, Sense, Ui, vec2};
+use egui::{Rect, RichText, Sense, Ui, vec2};
 use std::collections::BTreeSet;
 
 pub mod sources;
@@ -877,14 +877,6 @@ fn menu_find_ui(ui: &mut Ui, p: &str, tree: &mut Tree, event: &mut Option<MenuEv
     find.id
 }
 
-/// The thin rule between the pages and the folder tree in the left list.
-pub fn list_divider(ui: &mut Ui) {
-    ui.add_space(house::S);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, theme::divider()));
-    ui.add_space(house::S);
-}
-
 fn find_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> egui::Id {
     let find = house::search_box(ui, &format!("{p}:tree:find"), &mut tree.find, "Find a folder");
     house::target(ui.ctx(), &format!("{p}:tree:find"), find.rect);
@@ -1073,13 +1065,6 @@ fn rename_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, r: egui::Rect, dep
     }
     let old = tree.node(&id).map(|n| n.name.clone());
     Some((enter && !name.is_empty() && old.as_deref() != Some(name.as_str())).then_some(Event::Rename(id, name)))
-}
-
-/// A tree row's name: always one line, cut with "…" to `width`.
-pub fn name_galley(painter: &egui::Painter, name: &str, width: f32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), FontId::proportional(house::BODY), theme::text());
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-    painter.layout_job(job)
 }
 
 /// The two-part switch. Returns true when it changed. Targets `<p>:scope:this`, `<p>:scope:all`.
@@ -1736,9 +1721,6 @@ mod tests {
         ys.sort_by(f32::total_cmp);
         assert!(ys.len() >= 2 && ys.windows(2).all(|w| (w[1] - w[0] - ROW_H).abs() < 0.5 || w[1] - w[0] > ROW_H + 5.0), "{ys:?}");
         assert!(ys.windows(2).any(|w| (w[1] - w[0] - ROW_H).abs() < 0.5), "{ys:?}");
-        // The cut name is one line, no taller than the row.
-        let g = name_galley(&h.ctx.layer_painter(egui::LayerId::background()), long, 120.0);
-        assert!(g.elided && g.rows.len() == 1 && g.size().y <= ROW_H, "{:?}", g.size());
     }
 
     fn rows(t: &Tree) -> Vec<String> {
@@ -2333,7 +2315,7 @@ mod tests {
                 assert!(!h.state().cut.contains("me/Tax"), "short row is not cut at {w}");
                 let ctx = h.ctx.clone();
                 let p = ctx.layer_painter(egui::LayerId::background());
-                let (g, cut) = starbase_design::ui::one_line(&p, &long, FontId::proportional(house::BODY), theme::text(), w - 100.0);
+                let (g, cut) = starbase_design::ui::one_line(&p, &long, egui::FontId::proportional(house::BODY), theme::text(), w - 100.0);
                 assert!(cut && g.rows.len() == 1);
                 assert_eq!(starbase_design::ui::last_char(&g), Some('…'));
             }
