@@ -632,6 +632,10 @@ impl Store for LocalStore {
         true
     }
 
+    fn takes_pieces(&self) -> bool {
+        false
+    }
+
     fn has_slides(&self) -> bool {
         program("starslides").is_some() || std::env::var_os("APPIMAGE").is_some()
     }
