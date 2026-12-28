@@ -288,7 +288,8 @@ pub(super) fn merge_extra(base: &Card, mine: &Card, theirs: &Card, fields: &[Val
 }
 
 /// Checklist items lined up by their text: a tick and a rename of another item both stay, and so do a tick and a move
-/// of the same one. When both rewrote the same items: theirs, and any of mine they don't have.
+/// of the same one. When both changed the same place: theirs, and any of mine they don't have, but no item that one side left
+/// as it was and the other took out or rewrote.
 pub(in crate::home) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, String)], theirs: &[(bool, String)]) -> (Vec<(bool, String)>, bool) {
     let only = |items: &[(bool, String)], text: &str| {
         let mut same = items.iter().filter(|x| x.1 == text);
@@ -308,8 +309,9 @@ pub(in crate::home) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, S
         &|a, b| a == b,
         &mut |b, m, t| (if m.0 == b.0 { t.0 } else { m.0 }, m.1.clone()),
         &mut |t, m, out| {
-            out.extend_from_slice(t);
-            out.extend(m.iter().filter(|item| t.iter().all(|x| x.1 != item.1)).cloned());
+            let gone = |item: &(bool, String), other: &[(bool, String)]| base.contains(item) && at(other, &item.1).is_none();
+            out.extend(t.iter().filter(|item| !gone(item, mine)).cloned());
+            out.extend(m.iter().filter(|item| t.iter().all(|x| x.1 != item.1) && !gone(item, theirs)).cloned());
         },
     );
     let mut items: Vec<(bool, String)> = Vec::with_capacity(merged.items.len());
@@ -394,6 +396,23 @@ pub(in crate::home) fn take_back(after: &Card, before: &Card, now: &Card, fields
 #[cfg(test)]
 mod checklist_tests {
     use super::merge_checklist;
+
+    /// One rewrote or took out an item, the other added one next to it: the old one doesn't come back.
+    #[test]
+    fn checklist_an_item_rewritten_beside_a_new_one_is_there_once() {
+        let both = |base: &str, a: &str, b: &str| {
+            [(a, b), (b, a)].map(|(mine, theirs)| {
+                let mut out: Vec<String> = merge_checklist(&rows(base), &rows(mine), &rows(theirs)).0.into_iter().map(|i| i.1).collect();
+                out.sort();
+                out.join(" ")
+            })
+        };
+        assert_eq!(both("one mil", "one milk", "one mil bread"), ["bread milk one"; 2]);
+        assert_eq!(both("one mil", "one", "one mil bread"), ["bread one"; 2]);
+        // Both rewrote it: both are kept. Ticked by one and rewritten by the other: too.
+        assert_eq!(both("one mil", "one milk", "one mill"), ["milk mill one"; 2]);
+        assert_eq!(both("one mil", "one milk", "one +mil"), ["mil milk one"; 2]);
+    }
 
     fn rows(s: &str) -> Vec<(bool, String)> {
         s.split_whitespace().map(|w| (w.starts_with('+'), w.trim_start_matches('+').to_string())).collect()

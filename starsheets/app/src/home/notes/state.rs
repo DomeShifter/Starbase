@@ -300,8 +300,8 @@ impl Editor {
         self.items.iter().cloned().chain(typing).collect()
     }
 
-    /// Most of the words last written are gone, and the note is shorter: perhaps a slip (everything selected, one letter
-    /// typed). Counted in threes of letters, so that moved rows and mended words stay.
+    /// Most of the words last written are gone, and hardly any new ones are there: perhaps a slip (everything selected, one
+    /// letter typed). Counted in threes of letters, so that moved rows and mended words stay.
     fn slipped(&self) -> bool {
         let threes = |letters: &[char]| {
             let mut count = std::collections::HashMap::<[char; 3], usize>::new();
@@ -310,10 +310,11 @@ impl Editor {
             }
             count
         };
-        let (was, now) = (letters(&self.was), letters(&self.content()));
-        let (had, has) = (threes(&was), threes(&now));
+        let (had, has) = (threes(&letters(&self.was)), threes(&letters(&self.content())));
         let still: usize = had.iter().map(|(w, n)| *n.min(has.get(w).unwrap_or(&0))).sum();
-        now.len() < was.len() && still * 2 < had.values().sum()
+        let gone = had.values().sum::<usize>() - still;
+        let new = has.values().sum::<usize>() - still;
+        still < gone && new < gone.min(FEW_NEW)
     }
 
     /// The notebook has the note as it is in `was` now.
@@ -1165,6 +1166,8 @@ const KNOWN_MAX: usize = 75 << 20;
 /// A notebook of more bytes than this isn't sent for each pause in the typing, but after this many seconds.
 const LARGE: usize = 1 << 20;
 const LARGE_SECS: f64 = 30.0;
+/// Fewer new threes of letters than this, and than went away, may be a slip ([`Editor::slipped`]).
+const FEW_NEW: usize = 20;
 
 /// Whether somebody looks at the page.
 #[derive(Clone, Copy, Debug, PartialEq)]

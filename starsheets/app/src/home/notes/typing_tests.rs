@@ -151,6 +151,87 @@ fn notes_typing_a_hidden_tab_does_not_cut_a_row_in_two() {
     assert_eq!((e.new_item.as_str(), e.items.len()), ("mil", 1));
 }
 
+/// A row being typed is one row from its first save on: typed on, with somebody else's save in between or first, entered,
+/// ticked by them, emptied again.
+#[test]
+fn notes_typing_a_row_in_its_field_is_one_row() {
+    let field = |n: &Notes| n.editor.as_ref().unwrap().new_item.clone();
+    for theirs in ["", "look", "refused"] {
+        let (mut n, mut s) = opened_list(&["one"]);
+        n.editor.as_mut().unwrap().new_item = "mil".into();
+        run(&mut n, &mut s, 0.0, 5);
+        assert_eq!(all(&s)[0], "Milk: one|mil");
+        if !theirs.is_empty() {
+            s.other(|b| b.notes[0].items.push(row("bread")));
+        }
+        if theirs == "look" {
+            look(&mut n, &s);
+            assert_eq!(field(&n), "mil");
+        }
+        n.editor.as_mut().unwrap().new_item.push('k');
+        run(&mut n, &mut s, 10.0, 10);
+        assert_eq!(field(&n), "milk");
+        let sorted = |s: &Server| {
+            let mut rows: Vec<String> = all(s)[0]["Milk: ".len()..].split('|').map(String::from).collect();
+            rows.sort();
+            rows
+        };
+        let want: &[&str] = if theirs.is_empty() { &["milk", "one"] } else { &["bread", "milk", "one"] };
+        assert_eq!(sorted(&s), want, "{theirs}");
+        let e = n.editor.as_mut().unwrap();
+        super::wall::keep_new_item(e);
+        e.count_rows();
+        let ids: std::collections::HashSet<u64> = e.row_ids.iter().copied().collect();
+        assert_eq!((e.items.len(), ids.len(), e.new_item.as_str()), (want.len(), want.len(), ""), "{theirs}");
+        run(&mut n, &mut s, 30.0, 5);
+        done(&mut n, &mut s);
+        assert_eq!((sorted(&s).as_slice(), all(&s).len()), (want.iter().map(|w| w.to_string()).collect::<Vec<_>>().as_slice(), 2), "{theirs}");
+    }
+    // Ticked or taken out by somebody else: it isn't in the field any more, and doesn't come back.
+    for ticked in [true, false] {
+        let (mut n, mut s) = opened_list(&["one"]);
+        n.editor.as_mut().unwrap().new_item = "mil".into();
+        run(&mut n, &mut s, 0.0, 5);
+        s.other(|b| if ticked { b.notes[0].items[1].0 = true } else { drop(b.notes[0].items.pop()) });
+        look(&mut n, &s);
+        assert_eq!(field(&n), "", "ticked {ticked}");
+        run(&mut n, &mut s, 10.0, 5);
+        done(&mut n, &mut s);
+        assert_eq!(all(&s)[0], if ticked { "Milk: one|mil" } else { "Milk: one" });
+    }
+    // Emptied again: the saved row goes, at the next pause or when the note is closed (Esc too).
+    for pause in [true, false] {
+        let (mut n, mut s) = opened_list(&["one"]);
+        n.editor.as_mut().unwrap().new_item = "mil".into();
+        run(&mut n, &mut s, 0.0, 5);
+        assert_eq!(all(&s)[0], "Milk: one|mil");
+        n.editor.as_mut().unwrap().new_item.clear();
+        if pause {
+            run(&mut n, &mut s, 10.0, 5);
+            assert_eq!(all(&s)[0], "Milk: one");
+        }
+        done(&mut n, &mut s);
+        assert_eq!(all(&s)[0], "Milk: one");
+    }
+}
+
+/// The limits of a checklist hold for the row being typed: it waits in its field, uncut.
+#[test]
+fn notes_typing_a_row_too_long_or_too_many_is_not_saved() {
+    use super::book::{MAX_ITEM, MAX_ITEMS};
+    let (mut n, mut s) = opened_list(&["one"]);
+    n.editor.as_mut().unwrap().new_item = "é".repeat(MAX_ITEM);
+    run(&mut n, &mut s, 0.0, 5);
+    assert_eq!(all(&s)[0], format!("Milk: one|{}", "é".repeat(MAX_ITEM)));
+    n.editor.as_mut().unwrap().new_item.push('é');
+    assert_eq!(run(&mut n, &mut s, 10.0, 5), [""; 0]);
+    assert!(n.unsaved_work() && n.editor.as_ref().unwrap().new_item.chars().count() == MAX_ITEM + 1);
+    let (mut n, mut s) = opened_list(&vec!["one"; MAX_ITEMS]);
+    n.editor.as_mut().unwrap().new_item = "mil".into();
+    assert_eq!(run(&mut n, &mut s, 0.0, 5), [""; 0]);
+    assert!(n.unsaved_work() && n.editor.as_ref().unwrap().new_item == "mil");
+}
+
 /// M1: their title came in while a row was half typed, so the open note doesn't show it yet. My next words don't undo it.
 #[test]
 fn notes_typing_never_puts_an_old_title_over_theirs() {

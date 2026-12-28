@@ -18,7 +18,7 @@ from starbase_ui import Session, dig
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
-ALL = ("pause", "slip", "hidden", "tab", "killed")
+ALL = ("pause", "slip", "row", "hidden", "tab", "killed")
 CASES = next((a.split(",") for a in sys.argv[1:] if set(a.split(",")) <= set(ALL)), ALL)
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 T = "2026-12-24T06:00:00.000Z"
@@ -219,6 +219,32 @@ def run(case):
             rec("not saved by itself", of(nb, "n1")["text"].startswith("six brown"), stored(nb))
             s.click_text("notes:note-done")
             rec("Done saves it", s.wait_for(lambda: of(nb, "n1")["text"] == "x", 12), stored(nb))
+            return
+
+        if case == "row":
+            with s.setup():
+                nb = notebook("Row", [note("n1", "Shop", "", items=[[False, "one"]])])
+                show(nb)
+            rows = lambda: sorted(i[1] for i in of(nb, "n1").get("items") or [])
+            s.click_text("notes:card:0")
+            assert s.wait_for(lambda: nt().get("noteDialog") == "n1", 10), nt()
+            s.click_text("notes:item-new")
+            s.pg.keyboard.type("mil", delay=30)
+            rec("the row being typed is saved", s.wait_for(lambda: rows() == ["mil", "one"], 12), stored(nb))
+            with s.setup():
+                r = rq.get(f"{s.base}/api/notes/{nb}")
+                body = r.json()
+                body["notes"][0]["items"].append([False, "bread"])
+                js(rq.put(f"{s.base}/api/notes/{nb}", data=json.dumps(body), headers={**H, "If-Match": r.headers["etag"].strip('"')}))
+            s.pg.keyboard.type("k", delay=30)
+            rec("typed on, somebody else saved first: one row", s.wait_for(lambda: rows() == ["bread", "milk", "one"], 12), stored(nb))
+            s.pg.keyboard.press("Enter")
+            s.pg.keyboard.type("x", delay=30)
+            rec("Enter, and the next one", s.wait_for(lambda: rows() == ["bread", "milk", "one", "x"], 12), stored(nb))
+            s.pg.keyboard.press("Backspace")
+            rec("emptied again: that row goes", s.wait_for(lambda: rows() == ["bread", "milk", "one"], 12), stored(nb))
+            s.pg.keyboard.press("Escape")
+            rec("closed: the same rows, nothing unsaved", s.wait_for(lambda: idle() and not nt().get("noteDialog"), 12) and rows() == ["bread", "milk", "one"], (nt(), stored(nb)))
             return
 
         if case == "hidden":
