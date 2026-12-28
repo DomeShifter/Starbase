@@ -181,9 +181,9 @@ async fn a_code_is_for_an_owner_only() {
     assert_eq!(login(&app, &ip, "boss", "bosspassword").await.status, 200, "the other owner keeps theirs");
 }
 
-/// The slow check of the old password began before the code was used: what it was for is over.
+/// The new password stays, whatever else was asked at that moment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_change_under_way_never_replaces_the_new_password() {
+async fn the_new_password_stays() {
     for own_change in [false, true] {
         let (app, ip, boss) = owned().await;
         let code = printed(&app, None);
@@ -204,6 +204,46 @@ async fn a_change_under_way_never_replaces_the_new_password() {
         assert_eq!(got.status, if own_change { 400 } else { 401 }, "own change {own_change}: {:?}", got.json);
         assert_eq!(auth::password_now(&app.store, "boss"), Some(hash), "own change {own_change}: the new password stays");
     }
+}
+
+/// The password is saved, and then the list of sign-ins can't be read or written: the answer says
+/// what didn't happen.
+#[tokio::test]
+async fn sign_ins_that_could_not_be_ended_are_told() {
+    let (app, ip, before) = owned().await;
+    let code = printed(&app, None);
+    let sessions = app.store.meta().join("sessions.json");
+    let whole = std::fs::read(&sessions).unwrap();
+    // A folder in its place, as root may read and write any file.
+    std::fs::remove_file(&sessions).unwrap();
+    std::fs::create_dir(&sessions).unwrap();
+    let got = enter(&app, &ip, &code).await;
+    std::fs::remove_dir(&sessions).unwrap();
+    std::fs::write(&sessions, whole).unwrap();
+    let said = got.json["error"].as_str().unwrap_or_default();
+    assert_eq!(got.status, 500, "{:?}", got.json);
+    assert!(said.contains("Your new password is saved") && said.contains("your other devices couldn't be signed out"), "{said}");
+    assert_eq!(signed_in(&app, &ip, &before).await, true, "it is true: they are still signed in");
+    assert_eq!(login(&app, &ip, "boss", NEW).await.status, 200, "and the new password works");
+}
+
+/// The code's file can't be read (it belongs to another user, say): the page's answer is the usual
+/// one, and the server's log says why, once.
+#[tokio::test]
+async fn a_code_the_server_cannot_read_is_in_the_log_once() {
+    let (app, ip, _) = owned().await;
+    let none = enter(&app, &ip, "ABCD-EFGH-JKLM-NPQR").await;
+    let told = || std::fs::read_to_string(app.store.meta().join("log.txt")).unwrap_or_default().matches("way-in.json can't be read").count();
+    assert_eq!(told(), 0, "no code was made: nothing to tell");
+    let code = printed(&app, None);
+    std::fs::remove_file(path(&app.store)).unwrap();
+    std::fs::create_dir(path(&app.store)).unwrap();
+    for _ in 0..3 {
+        assert_eq!(answer(&enter(&app, &ip, &code).await), answer(&none));
+    }
+    assert_eq!(told(), 1);
+    let log = std::fs::read_to_string(app.store.meta().join("log.txt")).unwrap();
+    assert!(!log.contains(&code) && !log.contains(&devices::clean_code(&code)), "no code in the log");
 }
 
 #[tokio::test]

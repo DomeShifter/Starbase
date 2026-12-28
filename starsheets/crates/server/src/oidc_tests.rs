@@ -504,9 +504,9 @@ async fn a_link_belongs_to_the_password_it_was_started_with() {
 }
 
 /// Card 695: a one-time code keeps the owner's link (it may be their only other way in) and says
-/// whose it is; a link still under way ends.
+/// whose it is. A link belongs to the password it was started with.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_one_time_code_keeps_the_link_shows_it_and_ends_one_under_way() {
+async fn a_one_time_code_keeps_the_link_and_says_whose_it_is() {
     let way_in = async |app: &Shared| {
         let said = crate::way_in::command(&app.store, None).unwrap();
         let code = said.lines().next().unwrap().rsplit(' ').next().unwrap().to_string();
@@ -518,14 +518,14 @@ async fn a_one_time_code_keeps_the_link_shows_it_and_ends_one_under_way() {
         let app = server(Config { only, ..config(&f.issuer) });
         auth::add(&app.store, "boss", "Boss", "bosspassword").unwrap();
         let boss = send(&app, "POST", "/api/login", "", json!({"username": "boss", "password": "bosspassword"})).await.cookie(crate::COOKIE).unwrap();
-        // Somebody at the owner's open tab has begun to link their own sign-in.
+        // A link started with the password before.
         let body = json!({"current_password": "bosspassword", "next": "/"});
         let (back, pending) = link_started(&app, &f, &boss, body, &person("sub-mallory", "mallory", &[])).await;
         let g = way_in(&app).await;
         assert_eq!((g.status, &g.json["link"]), (200, &Value::Null), "no link yet: {:?}", g.json);
         let late = send(&app, "GET", &back, &pending, Value::Null).await;
         assert!(late.location.ends_with("sso=expired"), "{}", late.location);
-        assert!(!auth::is_linked(&app.store, "boss"), "the link under way is over");
+        assert!(!auth::is_linked(&app.store, "boss"), "a link belongs to the password it was started with");
 
         let boss = g.cookie(crate::COOKIE).unwrap();
         link_trip(&app, &f, &boss, "a brand new one", &person("sub-boss", "bossy", &[])).await;
@@ -536,6 +536,17 @@ async fn a_one_time_code_keeps_the_link_shows_it_and_ends_one_under_way() {
         assert!(auth::is_linked(&app.store, "boss"), "the link stays");
         assert_eq!(me(&app, &through_sso).await["signed_in"], false, "sign-ins through it end too");
         let boss = g.cookie(crate::COOKIE).unwrap();
+        // The sign-ins can't be saved: the answer that is left names the link too.
+        let sessions = app.store.meta().join("sessions.json");
+        let whole = std::fs::read(&sessions).unwrap();
+        std::fs::remove_file(&sessions).unwrap();
+        std::fs::create_dir(&sessions).unwrap();
+        let failed = way_in(&app).await;
+        std::fs::remove_dir(&sessions).unwrap();
+        std::fs::write(&sessions, whole).unwrap();
+        let said = failed.json["error"].as_str().unwrap_or_default();
+        assert_eq!(failed.status, 500, "{:?}", failed.json);
+        assert!(said.contains("couldn't be signed out") && said.contains("also opens with Example ID: bossy@example.org."), "{said}");
         assert_eq!(send(&app, "POST", "/api/oidc/unlink", &boss, json!({})).await.status, 200, "Remove link");
         assert!(!auth::is_linked(&app.store, "boss"));
         assert_eq!(me(&app, &boss).await["signed_in"], true);
