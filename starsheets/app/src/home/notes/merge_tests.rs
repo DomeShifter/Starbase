@@ -183,6 +183,19 @@ fn notes_merge_a_newer_format_or_too_many_notes_is_no_merge() {
     assert!(merge(std::slice::from_ref(&base), &base, &theirs, &[], String::new).is_err());
 }
 
+/// Two pages kept the same note that a third one deleted for good. A save that was refused is no version of the server's.
+#[test]
+fn notes_merge_a_note_both_put_back_keeps_both_texts() {
+    let gone = book(&[("b", "Eggs", "six")]);
+    let mine = book(&[("a", "Milk", "words mine"), ("b", "Eggs", "six")]);
+    let theirs = book(&[("a", "Milk", "words theirs"), ("b", "Eggs", "six")]);
+    for known in [vec![gone.clone()], vec![gone.clone(), mine.clone()]] {
+        let m = both(&known, &mine, &theirs, &[]);
+        let texts: Vec<&str> = m.book.notes.iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(texts, ["words theirs", "words mine", "six"], "{} known", known.len());
+    }
+}
+
 /// Three pages, one server. Saves are refused or answered, or their answer is lost; a refused one is merged and sent
 /// again. Every word stays: in a note, or in the Bin, or somebody who saw it took it out.
 #[test]

@@ -768,12 +768,12 @@ fn notes_two_pages_at_random_every_word_stays() {
             }
         }
         for (who, n) in pages.iter().enumerate() {
-            assert!(n.problem().is_none() && !n.unsaved_work(), "round {round}, page {who}: {:?} {log:#?}", n.problem());
+            assert!(n.problem().is_none() && !n.unsaved_work(), "round {round}, page {who}: {:?} {log:?}", n.problem());
         }
         let notes = s.notes();
         let there = |w: &str| notes.iter().any(|x| x["text"].as_str().unwrap().contains(w));
         for w in &words {
-            assert!(there(w), "round {round}: {w} is lost\n{log:#?}\n{notes:#?}");
+            assert!(there(w), "round {round}: {w} is lost {log:?} {notes:?}");
         }
         let mut ids: Vec<_> = notes.iter().map(|x| x["id"].to_string()).collect();
         ids.sort();

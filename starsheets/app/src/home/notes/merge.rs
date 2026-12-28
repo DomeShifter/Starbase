@@ -169,8 +169,13 @@ pub(super) fn merge(
         m.unseen.push(n.id.clone());
         true
     });
+    let blank = Note::default();
     for (i, my) in mine.notes.iter().enumerate() {
-        let was: Vec<&Note> = known.iter().filter_map(|k| k.get(&my.id)).collect();
+        let mut was: Vec<&Note> = known.iter().filter_map(|k| k.get(&my.id)).collect();
+        // Made here: all of it was written since, also what a save of this page has already tried to send.
+        if !was.is_empty() && known.first().is_some_and(|k| k.get(&my.id).is_none()) {
+            was.insert(0, &blank);
+        }
         let Some(at) = m.book.notes.iter().position(|n| n.id == my.id) else {
             // Gone on the server, or it never was there.
             let gone = known.first().is_some_and(|k| k.get(&my.id).is_some());
@@ -223,7 +228,10 @@ pub(super) fn merge(
         m.book.notes[at] = note;
         if copied {
             let mut copy = my.clone();
-            copy.id = new_id();
+            // Made in the same moment, two could be the same by chance.
+            while m.book.get(&copy.id).is_some() || mine.get(&copy.id).is_some() {
+                copy.id = new_id();
+            }
             let to_bin = waits(&my.id) == Some("bin");
             // The one it is a copy of is still beside it, unless that was deleted on another page.
             if !fixed || to_bin {
