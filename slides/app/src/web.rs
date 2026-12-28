@@ -212,7 +212,8 @@ impl eframe::App for WebShell {
         }
         let no_file = self.link.as_ref().is_some_and(|l| l.no_file().is_some());
         self.dirty.set(crate::shell::unsaved_here(&self.app, &self.shell));
-        self.fullscreen.tick(&mut self.app, ctx, no_file, self.shell.window_over(&self.app, ctx));
+        let over = self.shell.window_over(&self.app, ctx);
+        self.fullscreen.tick(&mut self.app, ctx, no_file, over);
         if self.app.show.is_none()
             && let Some(host) = self.app.services.presenter.as_mut()
         {
