@@ -84,7 +84,6 @@ impl Room {
     /// Rows r1..r9 below the headings, each cell named after its row and column ("Price r4").
     /// `setup`: what else is in the file before anybody opens it.
     fn new(setup: &[(&str, Json)]) -> Room {
-        crate::arrived::empty();
         let mut server = session();
         let mut set = |cell: String, text: &str| server.execute("cell.set", json!({"cell": cell, "input": text})).map(|_| ()).unwrap();
         for (c, head) in HEADS.iter().enumerate() {
@@ -102,6 +101,12 @@ impl Room {
         for (id, p) in setup {
             server.execute(id, p.clone()).unwrap();
         }
+        Room::with(server)
+    }
+
+    /// Both have the server's file open.
+    fn with(server: Session) -> Room {
+        crate::arrived::empty();
         let join = |s: &mut Session| {
             let mut q = Queue::default();
             q.welcome(s, 1, copy(&server), &Default::default());
@@ -296,6 +301,7 @@ impl Room {
             Enters => drop(want.insert(hers.expect("her place"), text.to_string())),
             Parks => bar.push(moved(text)),
             Looks => bar.extend([LOOK.to_string(), moved(text)]),
+            Taken => bar.extend([TAKEN.to_string(), moved(text)]),
             Deleted => said.push(format!("The sheet was deleted while you were typing, so this was not entered:\n\n{text}")),
         }
         assert_eq!(after, want, "{what} {text}: the file");
@@ -319,6 +325,9 @@ impl Room {
 /// What the bar says when her place can't be told any more.
 const LOOK: &str = "Somebody may have changed the rows or columns, and it can't be told where your place is now. Look where you are before you type.";
 
+/// What it says when her own row or column was taken out: another one is in its place.
+const TAKEN: &str = "Somebody deleted the row, column or cells you were in. Look where you are before you type.";
+
 /// What she reads when the place she typed in may have moved.
 fn moved(text: &str) -> String {
     format!("Somebody may have changed the rows or columns while you were typing, so this was not entered:\n\n{text}")
@@ -333,10 +342,12 @@ enum End {
     Parks,
     /// The same, after she was told to look where she is.
     Looks,
+    /// The same, after she was told that her row or column was deleted.
+    Taken,
     /// It writes nothing, and a box shows her text and that the sheet is gone.
     Deleted,
 }
-use End::{Deleted, Enters, Looks, Parks};
+use End::{Deleted, Enters, Looks, Parks, Taken};
 
 /// Ada types in the price of r4 (B5), Ben does `id`, Ada presses Enter.
 fn while_typing(what: &str, setup: &[(&str, Json)], draft: Draft, ops: &[(&str, Json)], end: End) {
@@ -407,15 +418,15 @@ cases! {
     fn row_deleted_above, Value, [], [("home.deleteRows", rows("2:2"))], Parks;
     fn row_deleted_above_formula, Formula, [], [("home.deleteRows", rows("2:2"))], Parks;
     fn row_of_the_reference_deleted, Formula, [], [("home.deleteRows", rows("3:3"))], Parks;
-    fn her_row_deleted, Value, [], [("home.deleteRows", rows("5:5"))], Parks;
+    fn her_row_deleted, Value, [], [("home.deleteRows", rows("5:5"))], Taken;
     fn column_inserted_left, Value, [], [("home.insertColumns", cols("A:A"))], Parks;
     fn column_inserted_left_formula, Formula, [], [("home.insertColumns", cols("A:A"))], Parks;
     fn column_deleted_left, Value, [("home.insertColumns", cols("A:A"))], [("home.deleteColumns", cols("A:A"))], Parks;
-    fn her_column_deleted, Value, [], [("home.deleteColumns", cols("B:B"))], Parks;
+    fn her_column_deleted, Value, [], [("home.deleteColumns", cols("B:B"))], Taken;
     fn cells_inserted_above, Value, [], [("home.insertCells", json!({"range": "A2:E2", "shift": "down"}))], Parks;
-    fn range_sorted, Value, [], [("data.sort", sorted())], Parks;
-    fn range_sorted_her_column_empty, Value, [("edit.clearContents", json!({"range": "B2:B10"}))], [("data.sort", sorted())], Parks;
-    fn range_sorted_formula, Formula, [], [("data.sort", sorted())], Parks;
+    fn range_sorted, Value, [], [("data.sort", sorted())], Looks;
+    fn range_sorted_her_column_empty, Value, [("edit.clearContents", json!({"range": "B2:B10"}))], [("data.sort", sorted())], Looks;
+    fn range_sorted_formula, Formula, [], [("data.sort", sorted())], Looks;
     fn her_row_cut_and_pasted_away, Value, [], [("edit.cut", json!({"range": "A5:E5"})), ("edit.paste", json!({"at": "A15"}))], Parks;
     fn inserted_and_deleted_again, Value, [], [("home.insertRows", rows("2:2")), ("home.deleteRows", rows("2:2"))], Parks;
     fn merged_and_row_inserted_above, Value, [merged("B5:B6")], [("home.insertRows", rows("2:2"))], Parks;
@@ -468,7 +479,7 @@ fn while_ben_undoes(what: &str, id: &str, p: Json, end: End) {
 
 #[test]
 fn ben_undoes_a_row_above() {
-    while_ben_undoes("ben_undoes_a_row_above", "home.insertRows", rows("2:2"), Parks);
+    while_ben_undoes("ben_undoes_a_row_above", "home.insertRows", rows("2:2"), Looks);
 }
 
 /// The result of a formula in her row changes with it.
@@ -499,7 +510,7 @@ fn ben_undoes_a_new_name() {
 fn the_whole_file_comes_again() {
     for reconnect in [false, true] {
         for (id, p, end) in [
-            ("home.insertRows", rows("2:2"), Parks),
+            ("home.insertRows", rows("2:2"), Looks),
             ("cell.set", json!({"cell": "D15", "input": "ben"}), Enters),
             ("home.insertRows", rows("15:15"), Enters),
         ] {
@@ -539,7 +550,7 @@ fn while_her_row_is_on_its_way(what: &str, id: &str, p: Json) {
     let ben = room.ben_does("home.insertRows", rows(&format!("{at}:{at}")));
     room.hears(&ben[0]);
     room.ada_is_answered(&first);
-    room.enter_and_check(what, "r4", Value, Parks);
+    room.enter_and_check(what, "r4", Value, Looks);
 }
 
 #[test]
@@ -578,7 +589,7 @@ fn her_own_inserted_copy_is_off_the_screen() {
     assert_ne!(Some(was), place(&wb(&room.server), "r4", "Price").map(|(_, at)| at), "control: it moved r4 on her screen");
     let ben = room.ben_does("cell.set", json!({"cell": "D15", "input": "ben"}));
     room.hears(&ben[0]);
-    room.enter_and_check("her_own_inserted_copy_is_off_the_screen", "r4", Value, Parks);
+    room.enter_and_check("her_own_inserted_copy_is_off_the_screen", "r4", Value, Looks);
 }
 
 /// The message shows what was typed as it was typed, also when it reads like one of GridCraft's messages.
@@ -598,7 +609,7 @@ fn the_message_keeps_her_words() {
 
 // ---- card 706: typing goes on after a cell that may have moved ----
 
-/// Ben fills a cell beside hers while her connection is away. When she comes back nothing tells that
+/// Ben changes a value beside hers while her connection is away. When she comes back nothing tells that
 /// from a moved row, so what she types is not entered, but each key goes on to its next cell and the
 /// value after it lands there: with time in between, and with both in one frame (a slow page). When
 /// Ben was first and she opens the cell after it, there is nothing to say.
@@ -612,7 +623,7 @@ fn typing_goes_on_after_a_cell_that_may_have_moved() {
             for ben_first in [false, true] {
                 let what = format!("{key:?}, shift {shift}, one frame {one_frame}, Ben first {ben_first}");
                 let mut room = Room::new(&[]);
-                room.ben_does("cell.set", json!({"cell": "F5", "input": "ben"}));
+                room.ben_does("cell.set", json!({"cell": "D5", "input": "ben"}));
                 if ben_first {
                     room.joins_again();
                 }
@@ -642,7 +653,7 @@ fn typing_goes_on_after_a_cell_that_may_have_moved() {
                 }
                 assert_eq!(cells(&wb(&room.server)), want, "{what}: the file");
                 assert_eq!(cells(&wb(&room.ada.state().session)), want, "{what}: her screen");
-                let bar = if ben_first { vec![] } else { vec![moved("hers")] };
+                let bar = if ben_first { vec![] } else { vec![LOOK.to_string(), moved("hers")] };
                 assert_eq!((room.ada.state().message.as_ref(), crate::arrived::texts()), (None, bar), "{what}: what she is told");
             }
         }
@@ -791,6 +802,21 @@ fn a_paste_after_her_place_moved() {
     room.enter_and_check("a_paste_after_her_place_moved", "r4", Value, Parks);
 }
 
+/// She has only looked into her cell when Ben deletes its row: Escape leaves her in another row.
+#[test]
+fn escape_after_her_row_was_deleted() {
+    let mut room = Room::new(&[]);
+    room.click(CellRef { row: 4, col: 1 });
+    room.ada.key_press(egui::Key::F2);
+    room.ada.run_steps(2);
+    let ben = room.ben_does("home.deleteRows", rows("5:5"));
+    room.hears(&ben[0]);
+    room.ada.key_press(egui::Key::Escape);
+    room.ada.run_steps(3);
+    assert!(room.ada.state().editor.is_none() && room.ada.state().message.is_none());
+    assert_eq!(crate::arrived::texts(), [TAKEN]);
+}
+
 /// F2 and Enter without typing or with everything taken out, or Escape: there is no text to show.
 #[test]
 fn nothing_typed_nothing_said() {
@@ -911,7 +937,7 @@ fn a_formula_only_looked_at_follows() {
 }
 
 /// Card 533: the calendar of B5 is open, Ben does `id`, and Ada clicks where "Today" is or was.
-fn with_the_calendar_open(id: &str, p: Json, writes: bool) {
+fn with_the_calendar_open(id: &str, p: Json, writes: bool, said: &[&str]) {
     use egui_kittest::kittest::Queryable;
     let any_day = json!({"range": "B5", "type": "date", "operator": "between", "formula1": "1", "formula2": "2958465"});
     let mut room = Room::new(&[("data.validation", any_day)]);
@@ -930,27 +956,31 @@ fn with_the_calendar_open(id: &str, p: Json, writes: bool) {
     assert_eq!(changed, if writes { vec!["B5"] } else { vec![] }, "{id}: written");
     assert_eq!(before.len(), after.len(), "{id}: nothing emptied");
     assert_eq!(open, writes, "{id}: the calendar was still open");
-    assert_eq!((&room.ada.state().message, crate::arrived::texts()), (&None, vec![]), "{id}: she typed nothing");
+    assert_eq!(
+        (&room.ada.state().message, crate::arrived::texts()),
+        (&None, said.iter().map(|t| (*t).to_string()).collect()),
+        "{id}: she typed nothing"
+    );
 }
 
 #[test]
 fn a_day_picked_after_a_row_above() {
-    with_the_calendar_open("home.insertRows", rows("2:2"), false);
+    with_the_calendar_open("home.insertRows", rows("2:2"), false, &[]);
 }
 
 #[test]
 fn a_day_picked_after_her_row_is_deleted() {
-    with_the_calendar_open("home.deleteRows", rows("5:5"), false);
+    with_the_calendar_open("home.deleteRows", rows("5:5"), false, &[TAKEN]);
 }
 
 #[test]
 fn a_day_picked_after_a_column_left() {
-    with_the_calendar_open("home.insertColumns", cols("A:A"), false);
+    with_the_calendar_open("home.insertColumns", cols("A:A"), false, &[]);
 }
 
 #[test]
 fn a_day_picked_after_a_row_below() {
-    with_the_calendar_open("home.insertRows", rows("8:8"), true);
+    with_the_calendar_open("home.insertRows", rows("8:8"), true, &[]);
 }
 
 /// Card 529: joined again, a value of hers in the same row turns out not to be in the file. Nobody
@@ -968,6 +998,6 @@ fn open_cell_stays_when_her_own_value_beside_it_was_refused() {
         let done = sync::taken::Done { upto: 1, unsure_to: 0, refused: vec![(1, "why".into())] };
         room.gets(None, |q, s, seq| q.welcome(s, seq, now, &done));
         room.frame();
-        room.enter_and_check("joined again", "r3", Value, if ben_moves { Parks } else { Enters });
+        room.enter_and_check("joined again", "r3", Value, if ben_moves { Looks } else { Enters });
     }
 }

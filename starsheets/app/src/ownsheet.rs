@@ -128,10 +128,8 @@ impl At {
         let (before, after) = crate::opencell::by_others(heard, was, now);
         let before = before.as_deref().unwrap_or(was);
         let after = after.as_deref().unwrap_or(now);
-        let to = if heard.own_waits {
-            None
-        } else if heard.edits.is_empty() {
-            Some(self.cell).filter(|at| sync::cell_still_there(before, after, *at, change, &[]))
+        let to = if heard.own_waits || heard.edits.is_empty() {
+            Some(self.cell).filter(|at| sync::cell_still_there(before, after, *at, change, heard))
         } else {
             sync::follow(self.cell, &before.name, &heard.edits)
         };

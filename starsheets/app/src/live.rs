@@ -456,7 +456,7 @@ impl Live {
                 }
                 true
             }
-            ToClient::Applied { seq, client, cseq, change } => {
+            ToClient::Applied { seq, client, cseq, change, undo } => {
                 self.server_dirty = true;
                 // Who made it, for "Last edit … by …": you, someone here, or the server's own work.
                 let by = if client == self.you {
@@ -466,7 +466,7 @@ impl Live {
                 };
                 self.last_edit = Some(sync::LastEdit { by, at: (js_sys::Date::now() / 1000.0) as i64 });
                 let (typing_on, shown) = (typing_sheet(app), on_screen(app));
-                let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change);
+                let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change).undid(undo.as_ref(), &self.you);
                 let changed = self.act(app, typing_on, &heard);
                 crate::opencell::arrived(app, shown.as_deref(), Some(&change), &heard);
                 notes.arrived(app, shown.as_deref(), Some(&change), &heard);

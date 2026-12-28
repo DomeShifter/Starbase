@@ -14,7 +14,7 @@ use gridcraft_engine::{KeptComments, Session, SyncStep};
 use serde_json::Value as Json;
 
 use crate::taken::Done;
-use crate::{Change, ToServer};
+use crate::{Change, ToServer, Undid};
 
 #[cfg(test)]
 #[path = "queue_tests.rs"]
@@ -90,7 +90,7 @@ pub struct Heard {
     /// For the cell being typed in, as `Refusal::draft`, after either of the first two.
     pub draft: Option<bool>,
     /// The rows, columns and cells someone else's change put in, took out or moved: the sheet's
-    /// name and the edit. Empty doesn't mean that nothing moved: a sort, for one, isn't listed.
+    /// name and the edit (`apply_noting`), or what the server says that an undo did.
     pub edits: Vec<(String, Edit)>,
     /// The server's change came in while one of this tab's own that `could_move` cells still waits:
     /// `edits` count the server's rows, not the ones on screen.
@@ -99,8 +99,10 @@ pub struct Heard {
     /// what waited here: a value of this tab's that is not in the file after all is no change by
     /// somebody else. None before there was one, or when a change that `could_move` cells waited.
     pub server: Option<(Arc<Workbook>, Arc<Workbook>)>,
-    /// The answer to this tab's own undo or redo: nobody else moved anything.
+    /// The answer to this tab's own undo or redo: nobody else did anything.
     pub own_undo: bool,
+    /// An undo or redo after which every cell is where it was, as the server says.
+    pub stays: bool,
     /// Deletes of ours that are in the file now, but left notes or comments that others changed.
     pub kept: Vec<KeptComments>,
 }
@@ -111,11 +113,16 @@ pub const CHECK_LAST: &str = "Please check your last changes";
 impl Heard {
     /// Does someone else's change, and notes its `edits`.
     fn apply(&mut self, s: &mut Session, change: &Change) -> Result<(), String> {
-        let log = |s: &mut Session, to| s.active_mut().and_then(|d| std::mem::replace(&mut d.edits, to));
-        let before = log(s, Some(Vec::new()));
-        let done = crate::apply(s, change);
-        self.edits = log(s, before).unwrap_or_default();
+        let (done, edits) = crate::apply_noting(s, change);
+        self.edits = edits;
         done
+    }
+
+    /// After `Queue::applied`, with what the server said of an undo or redo (`ToClient::Applied`); `you`:
+    /// this tab's connection. The finished state it came as tells nothing of this.
+    pub fn undid(self, undo: Option<&Undid>, you: &str) -> Heard {
+        let Some(undo) = undo else { return self };
+        Heard { own_undo: undo.by == you, stays: !undo.moves, edits: undo.edits(), ..self }
     }
 
     /// The box after `welcome` (title, text), None when nothing is said. `closed`: the cell being
@@ -579,7 +586,6 @@ impl Queue {
 
     fn took(&mut self, s: &mut Session, seq: u64, mine: bool, cseq: u64, change: &Change) -> Heard {
         self.seq = seq;
-        let undo = mine && matches!(change, Change::State { .. });
         // Ours, unless it was given up here with a refused one and the server took it after all:
         // then it comes as news, like someone else's.
         if mine && self.pending.front().is_some_and(|p| p.cseq == cseq) {
@@ -596,7 +602,7 @@ impl Queue {
             }
             Heard { kept, ..Heard::default() }
         } else if self.pending.is_empty() && self.acked.is_empty() {
-            let mut heard = Heard { changed: true, own_undo: undo, ..Heard::default() };
+            let mut heard = Heard { changed: true, ..Heard::default() };
             if let Err(e) = heard.apply(s, change) {
                 heard.problem = Some(e);
                 heard.send.push(ToServer::Resync);
@@ -604,7 +610,7 @@ impl Queue {
             self.confirmed = s.active().map(|d| d.wb.clone());
             heard
         } else {
-            Heard { own_undo: undo, ..self.rebuild(s, Some(change)) }
+            self.rebuild(s, Some(change))
         }
     }
 

@@ -59,7 +59,7 @@ fn follow(e: &mut EditState, d: &DocState, shown: &Workbook, change: Option<&Cha
     let (Some(was), Some(sheet)) = (shown.sheets.get(was_at), d.wb.sheets.get(i)) else { return };
     let (before, after) = by_others(heard, was, sheet);
     let (before, after) = (before.as_ref().unwrap_or(was), after.as_ref().unwrap_or(sheet));
-    let same_place = !heard.own_waits && sync::cell_still_there(before, after, e.cell, change, &heard.edits);
+    let same_place = sync::cell_still_there(before, after, e.cell, change, heard);
     if same_place && !points_elsewhere(e, &was.name, &heard.edits) {
         if e.sheet_uid != sheet.uid.get() {
             (e.sheet, e.sheet_uid, e.sheet_order) = (i, sheet.uid.get(), sheet_order(&d.wb));

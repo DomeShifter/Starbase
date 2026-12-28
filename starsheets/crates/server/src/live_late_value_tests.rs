@@ -149,7 +149,7 @@ impl Person {
                 // As every tab: what waited goes first, then where it is.
                 self.held.push(ToServer::Presence { sheet: 0, sel: Default::default() });
             }
-            ToClient::Applied { seq, client, cseq, change } => {
+            ToClient::Applied { seq, client, cseq, change, .. } => {
                 let heard = self.q.applied(&mut self.s, seq, client == self.conn, cseq, &change);
                 assert!(heard.problem.is_none(), "{:?}", heard.problem);
                 self.hears(heard);

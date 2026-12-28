@@ -14,8 +14,9 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gridcraft_engine::Session;
+use gridcraft_engine::formula::adjust::Edit;
 use gridcraft_engine::model::Workbook;
-use starsheets_sync::{self as sync, Change, Moves, ToClient, ToServer};
+use starsheets_sync::{self as sync, Change, Moves, ToClient, ToServer, Undid};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::Shared;
@@ -735,6 +736,8 @@ struct Step {
     after: Arc<Workbook>,
     /// Its undo and redo do the same.
     moves: Moves,
+    /// What it put in, took out and moved, as far as that is known (`sync::apply_noting`).
+    edits: Arc<[(String, Edit)]>,
 }
 
 /// One step of `Room::seq`.
@@ -1546,7 +1549,7 @@ impl Room {
         self.refused.insert(tab, Refused { at: self.seq, first, moved_at, why: after, last: last.clone(), undo_told: false });
         // Named after whoever made the last change, so "Last edit by" stays right.
         let change = Change::State { patch: sync::make_patch(&wb, &wb) };
-        self.to(client, &ToClient::Applied { seq: self.seq, client: last, cseq: 0, change });
+        self.to(client, &ToClient::Applied { seq: self.seq, client: last, cseq: 0, change, undo: None });
         // The tab now waits for a "saved": with nothing to save, none would come.
         if self.dirty_since.is_none() {
             points::same_again(&self.app.store, &self.file, self.seq - 1, self.seq);
@@ -1637,7 +1640,8 @@ impl Room {
         let tab = self.tab_key(client);
         self.knew.insert(tab, made);
         let Some(before) = self.wb() else { return };
-        if let Err(why) = sync::apply(&mut self.session, &change) {
+        let (done, edits) = sync::apply_noting(&mut self.session, &change);
+        if let Err(why) = done {
             sync::restore_workbook(&mut self.session, &before);
             let last = self.last_conn();
             self.refuse(client, cseq, base, &change, &why, last);
@@ -1673,9 +1677,9 @@ impl Room {
                 self.copy_fails = 0;
             }
         }
-        self.record(client, before.clone(), after.clone(), sync::moves(&change, &before, &after));
+        self.record(client, before.clone(), after.clone(), sync::moves(&change, &before, &after), edits);
         self.answered(client, cseq, None);
-        self.all(&ToClient::Applied { seq: self.seq, client: client.to_string(), cseq, change });
+        self.all(&ToClient::Applied { seq: self.seq, client: client.to_string(), cseq, change, undo: None });
         // Imports are the server's: a tab's finished state made before a snapshot arrived must
         // not take it away again.
         if sync::keep_imports(&mut self.session, &before) {
@@ -1687,12 +1691,12 @@ impl Room {
         }
     }
 
-    fn record(&mut self, client: &str, before: Arc<Workbook>, after: Arc<Workbook>, moves: Moves) {
+    fn record(&mut self, client: &str, before: Arc<Workbook>, after: Arc<Workbook>, moves: Moves, edits: Vec<(String, Edit)>) {
         self.revision(client.to_string(), self.tab_key(client), Made::Edit, moves);
         let by = self.clients.get(client).map(|c| c.undo_as.clone()).unwrap_or_default();
         // A delete that left every note, for one: Undo is not for that.
         if !Arc::ptr_eq(&before, &after) {
-            self.history.push_back(Step { by, before, after, moves });
+            self.history.push_back(Step { by, before, after, moves, edits: edits.into() });
         }
         if self.history.len() > HISTORY {
             self.history.pop_front();
@@ -1717,18 +1721,20 @@ impl Room {
         let current = self.wb().ok_or(sync::NOTHING_TO_UNDO)?;
         let step = self.history[k].clone();
         let moves = step.moves;
-        if k + 1 == self.history.len() && Arc::ptr_eq(&current, &step.after) {
+        let whole = k + 1 == self.history.len() && Arc::ptr_eq(&current, &step.after);
+        if whole {
             sync::restore_workbook(&mut self.session, &step.before);
         } else {
             sync::set_workbook_recalc(&mut self.session, sync::undo_cells(&step.before, &step.after, &current)?);
         }
+        let undid = Undid::new(client, moves == Moves::Cells, if whole { &step.edits } else { &[] }, false);
         self.history.remove(k);
         self.undone.push_back(step);
         if self.undone.len() > HISTORY {
             self.undone.pop_front();
         }
         sync::keep_imports(&mut self.session, &current);
-        self.server_change(current.clone(), client, Made::Undo, moves);
+        self.send_change(current.clone(), client, Made::Undo, moves, Some(undid));
         self.look_for_imports(&current);
         Ok(())
     }
@@ -1740,32 +1746,38 @@ impl Room {
         let current = self.wb().ok_or(sync::NOTHING_TO_REDO)?;
         let step = self.undone[k].clone();
         let moves = step.moves;
-        if Arc::ptr_eq(&current, &step.before) {
+        let whole = Arc::ptr_eq(&current, &step.before);
+        if whole {
             sync::restore_workbook(&mut self.session, &step.after);
         } else {
             let again = sync::undo_cells(&step.after, &step.before, &current);
             let again = again.map_err(|why| if why == sync::UNDO_CHANGED { sync::REDO_CHANGED } else { sync::REDO_LAYOUT })?;
             sync::set_workbook_recalc(&mut self.session, again);
         }
+        let undid = Undid::new(client, moves == Moves::Cells, if whole { &step.edits } else { &[] }, true);
         self.undone.remove(k);
         self.history.push_back(step);
         sync::keep_imports(&mut self.session, &current);
-        self.server_change(current.clone(), client, Made::Undo, moves);
+        self.send_change(current.clone(), client, Made::Undo, moves, Some(undid));
         self.look_for_imports(&current);
         Ok(())
     }
 
-    /// A change the server made (undo, redo): everyone applies it, as the finished state of what
-    /// it changed (sender "" = the server). `asked`: the connection that asked for it, or "". `moves`:
-    /// as for `revision`.
+    /// A change the server made of its own accord. `moves`: as for `revision`.
     fn server_change(&mut self, before: Arc<Workbook>, asked: &str, made: Made, moves: Moves) {
+        self.send_change(before, asked, made, moves, None);
+    }
+
+    /// The same, or an undo or redo (`undo`: what it did): everyone applies it, as the finished state of
+    /// what it changed (sender "" = the server). `asked`: the connection that asked for it, or "".
+    fn send_change(&mut self, before: Arc<Workbook>, asked: &str, made: Made, moves: Moves, undo: Option<Undid>) {
         let Some(after) = self.wb() else { return };
         let tab = if asked.is_empty() { String::new() } else { self.tab_key(asked) };
         self.revision(asked.to_string(), tab, made, moves);
         self.dirty_since.get_or_insert_with(Instant::now);
         self.last_change = Instant::now();
         let patch = sync::make_patch(&before, &after);
-        self.all(&ToClient::Applied { seq: self.seq, client: String::new(), cseq: 0, change: Change::State { patch } });
+        self.all(&ToClient::Applied { seq: self.seq, client: String::new(), cseq: 0, change: Change::State { patch }, undo });
     }
 
     /// After a change (the workbook was `before`): reads the ranges that IMPORTRANGE formulas
