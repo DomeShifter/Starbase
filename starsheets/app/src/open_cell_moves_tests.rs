@@ -666,7 +666,7 @@ fn every_value_that_was_not_entered_is_named() {
 }
 
 /// After her cell may have moved, more happens to her sheet before she presses Enter: another sheet
-/// comes in front of it while she looks at the other one, or it is deleted. What she types next never
+/// comes in front of it, or it is deleted. What she types next never
 /// lands on another sheet.
 #[test]
 fn her_sheet_moves_or_goes_after_her_cell_may_have_moved() {
@@ -688,6 +688,26 @@ fn her_sheet_moves_or_goes_after_her_cell_may_have_moved() {
             assert_eq!(at, ("Sheet1".into(), "B6".into()), "her own sheet, one down");
         }
     }
+}
+
+/// The same with the other sheet in view, as when a formula points at it: Enter goes back to her own
+/// sheet, which has another place by then.
+#[test]
+fn enter_goes_back_to_her_own_sheet_after_it_moved() {
+    let mut room = Room::new(&two());
+    room.ada_types("r4", Value);
+    for ben in room.ben_does("home.insertRows", rows("2:2")) {
+        room.hears(&ben);
+    }
+    room.ada.state_mut().session.run("sheet.activate", json!({"sheet": 1})).unwrap();
+    for ben in room.ben_does("sheet.move", json!({"sheet": 0, "to": 1})) {
+        room.hears(&ben);
+    }
+    assert_eq!(room.at().0, "Two", "control: the other sheet is in view");
+    assert!(room.ada.state_mut().commit_edit(1, 0, false, false));
+    room.ada.run_steps(3);
+    assert_eq!(room.at(), ("Sheet1".into(), "B6".into()), "her own sheet, one down");
+    assert_eq!(crate::arrived::texts(), [moved("hers")]);
 }
 
 /// Why a cell that somebody only filled beside hers still counts as moved. Ada types a name in the first
