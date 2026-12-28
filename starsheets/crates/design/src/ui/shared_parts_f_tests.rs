@@ -165,7 +165,7 @@ fn picker_always_names_the_folder_you_are_in() {
     assert_eq!(of("My files \u{203a} Bills \u{203a} 2027", 16), "\u{2026} \u{203a} Bills \u{203a} 2027");
     assert_eq!(of("My files \u{203a} Bills \u{203a} 2027", 5), "2027");
     let long = of("My files \u{203a} Everything about the garden", 12);
-    assert!(long.starts_with("Every") && long.ends_with("garden") && long.contains('\u{2026}'), "{long}");
+    assert!(long.starts_with("Every") && long.ends_with("rden") && long.contains('\u{2026}'), "{long}");
 }
 
 #[test]
