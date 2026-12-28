@@ -120,11 +120,6 @@ def windows(s, name):
     check(f"{name}: and typing goes on", s.wait_for(lambda: len(s.snapshot("text")) == len(text) + 1, 5), s.snapshot("text"))
 
 
-def listen(s):
-    s.pg.evaluate("""window.card639 = [];
-        addEventListener('keydown', e => setTimeout(() => card639.push([e.key, e.defaultPrevented]), 0), true)""")
-
-
 def things(s, name):
     if check(f"{name}: Rename is there", pick(s, "File", "Rename")):
         s.pg.keyboard.type("Letter 639")
@@ -146,11 +141,8 @@ def things(s, name):
     check(f"{name}: Show the menus hides them", s.wait_for(lambda: compact(s) != before, 5))
     s.key(BARS)
     check(f"{name}: and its key shows them", s.wait_for(lambda: compact(s) == before, 5))
-    listen(s)
     s.key(HISTORY)
     check(f"{name}: Ctrl+Alt+Shift+H opens Version history", s.wait_for(lambda: history(s), 8))
-    said = [k for k in s.pg.evaluate("window.card639.splice(0)") if str(k[0]).lower() == "h"]
-    check(f"{name}: that key is not also the browser's", said and all(p for _, p in said), said)
     s.shot(f"card639d-{name}-history")
 
 

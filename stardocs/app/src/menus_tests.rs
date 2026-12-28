@@ -399,6 +399,20 @@ fn share_is_grey_where_the_button_is() {
     assert_eq!(status(&h), "Sharing needs a Starbase server");
 }
 
+/// Only an editor shares, and not while the document opens or a share is being saved.
+#[test]
+fn only_an_editor_may_share() {
+    use crate::shell::share_state;
+    assert_eq!(share_state(true, false, true, false, false), Some(true));
+    for (view_only, comment_only) in [(true, false), (false, true), (true, true)] {
+        assert_eq!(share_state(true, false, true, view_only, comment_only), Some(false), "{view_only} {comment_only}");
+    }
+    for (opened, sharing) in [(false, false), (true, true), (false, true)] {
+        assert_eq!(share_state(opened, sharing, true, false, false), Some(false), "{opened} {sharing}");
+    }
+    assert_eq!(share_state(true, false, false, false, false), None, "a document on this computer");
+}
+
 fn asked_to_rename(h: &Harness<'static, Win>) -> bool {
     h.ctx.data(|d| d.get_temp::<bool>(Id::unique(shell::RENAME))).is_some()
 }

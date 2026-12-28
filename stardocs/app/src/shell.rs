@@ -1094,16 +1094,21 @@ fn row_greyed(app: &WordApp, link: Option<&Link>, sharing: bool, id: &str) -> bo
 /// Whether this person can share the document, for the header's button and File › Share (`sharing`: a share
 /// is being saved). None: there is no sharing here.
 fn may_share(link: Option<&Link>, sharing: bool) -> Option<bool> {
-    match link {
-        // Opening failed (or hasn't finished), or a share is being saved: greyed.
-        Some(l) if l.id().is_some() && l.name().is_empty() => Some(false),
-        Some(_) if sharing => Some(false),
-        // A document on this computer (the desktop program's local mode): no Share.
-        Some(l) if !l.can_share() => None,
-        // Viewers and commenters: greyed with the note, never hidden (share_rule, James 2026-11-30).
-        Some(l) => Some(starbase_design::share_rule::enabled(l.view_only(), l.comment_only(), true)),
-        None => Some(false),
+    link.map_or(Some(false), |l| {
+        let opened = l.id().is_none() || !l.name().is_empty();
+        share_state(opened, sharing, l.can_share(), l.view_only(), l.comment_only())
+    })
+}
+
+/// [`may_share`] from what the document says of itself.
+pub(crate) fn share_state(opened: bool, sharing: bool, sharing_here: bool, view_only: bool, comment_only: bool) -> Option<bool> {
+    // Opening failed (or hasn't finished), or a share is being saved: greyed.
+    if !opened || sharing {
+        return Some(false);
     }
+    // A document on this computer (the desktop program's local mode) has no Share. Viewers and commenters:
+    // greyed with the note, never hidden (share_rule, James 2026-11-30).
+    sharing_here.then(|| starbase_design::share_rule::enabled(view_only, comment_only, true))
 }
 
 /// File › Share: the header's window.
