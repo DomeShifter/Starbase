@@ -65,6 +65,11 @@ pub(crate) fn load(store: &Store) -> Vec<Map<String, Value>> {
     accounts(&store.load_json_kept(&users_path(store)))
 }
 
+/// The accounts for a change: unreadable is an error, never "no accounts" (card 514).
+pub(crate) fn load_to_change(store: &Store) -> Result<Vec<Map<String, Value>>, String> {
+    store.try_load_json(&users_path(store)).map(|all| accounts(&all)).map_err(|e| e.to_string())
+}
+
 /// The accounts in `all`, what users.json holds.
 pub(crate) fn accounts(all: &Map<String, Value>) -> Vec<Map<String, Value>> {
     all.get("users").and_then(Value::as_array).cloned().unwrap_or_default().into_iter().filter_map(|u| u.as_object().cloned()).collect()
@@ -155,14 +160,15 @@ pub fn colour_of(store: &Store, username: &str) -> String {
 /// account's name can be given to a new person). Accounts from before the id existed get
 /// "c" + their creation stamp. "" when there is no such account.
 pub fn account_id(store: &Store, username: &str) -> String {
-    load(store)
-        .iter()
-        .find(|u| u.get("username").and_then(Value::as_str) == Some(username))
-        .map(|u| match u.get("id").and_then(Value::as_str) {
-            Some(id) => id.to_string(),
-            None => format!("c{}", u.get("created").and_then(Value::as_i64).unwrap_or(0)),
-        })
-        .unwrap_or_default()
+    load(store).iter().find(|u| u.get("username").and_then(Value::as_str) == Some(username)).map(id_of).unwrap_or_default()
+}
+
+/// [`account_id`] of an account at hand.
+pub(crate) fn id_of(u: &Map<String, Value>) -> String {
+    match u.get("id").and_then(Value::as_str) {
+        Some(id) => id.to_string(),
+        None => format!("c{}", u.get("created").and_then(Value::as_i64).unwrap_or(0)),
+    }
 }
 
 pub fn users(store: &Store) -> Vec<User> {
@@ -417,6 +423,13 @@ pub struct Link {
     pub sub: String,
     pub email: String,
     pub username: String,
+}
+
+impl Link {
+    /// What the provider called the person at their last sign-in: the email, else the username.
+    pub fn known(&self) -> &str {
+        if self.email.is_empty() { &self.username } else { &self.email }
+    }
 }
 
 /// The provider's sign-in `username` is linked to.

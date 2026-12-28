@@ -75,6 +75,35 @@ nobody else on your network can claim the server first:
 The owner then adds other people (avatar › People), or turns on sign-up. Everyone signs in with a
 username and password kept on your server.
 
+### The owner can't sign in
+
+Forgotten the owner's password, or lost the phone for two-step sign-in? Make a one-time code on the
+server. This needs a version newer than 0.5.0, so [update](#updating) first: an older one doesn't know
+the command and would start a second server on your files.
+
+1. On the server:
+
+   ```sh
+   docker exec starbase starsheets-server way-in           # docker run
+   docker compose exec starbase starsheets-server way-in   # Compose, in its folder
+   ```
+
+   In a console of the container itself, type only `starsheets-server way-in`. With more than one
+   owner, put the username behind it.
+2. On Starbase's sign-in page, choose **Run this server and can't get in? Use a code from the server.**
+3. Type the code and, twice, a new password.
+
+The code works once, for 15 minutes, and only for an owner; a new code replaces the one before it.
+Using it turns two-step sign-in off (turn it on again afterwards) and signs out your other devices.
+Your files, and a [single sign-on](../../starsheets/docs/oidc.md) link, stay as they are; when there is a
+link, Starbase shows whose it is, so you can remove one that isn't yours. If your reverse proxy asks for a
+sign-in of its own, that comes first; or open Starbase by its address at home.
+
+"Too many tries"? Wait a minute. Behind a reverse proxy that isn't named in `STARBASE_TRUSTED_PROXY`
+everybody shares one limit, so somebody else's tries count too: name it, or use the address at home.
+
+Somebody else who can't sign in: the owner sets a new password in avatar › People.
+
 ### Sign in with your own login service
 
 Already run a sign-in service such as Authelia, Authentik, Keycloak or Pocket ID? Starbase can

@@ -33,7 +33,9 @@ Starbase Sheets keep working alongside, unless you turn that off.
   unless it was changed while signed in through your service, or `STARBASE_OIDC_ONLY` is on and the
   person isn't an owner (they need the link to sign in). A password the owner sets in
   People removes it too. A link belongs to the password it was started with: when that changed
-  before the service answered, start the link again. The owner sees in People whom each account is linked to ("ann@example.com
+  before the service answered, start the link again. An owner's
+  [one-time code from the server](../../docs/install/docker.md#the-owner-cant-sign-in) keeps the link and
+  shows whose it is, with **Remove link**. The owner sees in People whom each account is linked to ("ann@example.com
   at Keycloak": what the service called them at their last sign-in, and the service's name,
   `STARBASE_OIDC_LABEL` or its address; the service's own ids show on hover), with "Remove
   link" (not for an account with no password). Removing a link ends the sessions made through it
@@ -81,7 +83,7 @@ The older names (`STARSHEETS_OIDC_…`) still work; when both are set the `STARB
 | `STARBASE_OIDC_GROUPS_CLAIM` | Where the service lists someone's groups (default `groups`) |
 | `STARBASE_OIDC_OWNER_GROUP` | Members are owners (optional) |
 | `STARBASE_OIDC_ALLOWED_GROUP` | Only members (and owners) may sign in this way (optional) |
-| `STARBASE_OIDC_ONLY` | `on`: no passwords and no sign-up, except owners' passwords (a way in when the service is down). Anyone else's password gets the same "isn't right" answer as a wrong one |
+| `STARBASE_OIDC_ONLY` | `on`: no passwords and no sign-up, except owners' passwords (a way in when the service is down; forgotten: a [one-time code](../../docs/install/docker.md#the-owner-cant-sign-in)). Anyone else's password gets the same "isn't right" answer as a wrong one |
 | `STARBASE_OIDC_CLOCK_SKEW` | Seconds of clock difference allowed with the service (default 60) |
 
 Things to know:
