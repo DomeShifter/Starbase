@@ -140,6 +140,9 @@ def run(case):
                 # Open here before the other page writes in it: opening it asks for the newest.
                 type_in("n2", " cream", done=False)
                 second, s.pg = s.pg, first
+                # This page asks too when it opens the note, and the other's words are saved after 1.5 seconds: without an
+                # answer it is behind, however fast either of them is.
+                first.route("**/api/notes/*since=*", lambda x: x.abort())
                 first.bring_to_front()
             type_in("n2", " barista")
             both = ["oat barista", "oat cream", "six brown"]

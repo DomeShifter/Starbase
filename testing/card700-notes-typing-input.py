@@ -43,7 +43,7 @@ class Plain:
             f.bind(("127.0.0.1", 0))
             self.port = f.getsockname()[1]
         own = (["--no-remote", "--profile", profile, "--width", "1300", "--height", "900"] if BR == "firefox" else
-               [f"--user-data-dir={profile}", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--window-size=1300,900", "--window-position=0,0"])
+               [f"--user-data-dir={profile}", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--enable-unsafe-swiftshader", "--window-size=1300,900", "--window-position=0,0"])
         self.p = subprocess.Popen([exe, *own, f"--remote-debugging-port={self.port}", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self.n, self.ws = 0, None
         end = time.time() + 60
@@ -263,7 +263,8 @@ def run(case):
             assert b.js(f"fetch('/api/login', {{method: 'POST', headers: {{'content-type': 'application/json'}}, body: {json.dumps(login)}}}).then(r => r.status)") == 200
             b.js("setTimeout(() => location.reload(), 50) && 0")
             time.sleep(2)
-            assert until(lambda: (dig(b.state(), "home", "notes") or {}).get("id") == nb, 60), "the notebook never showed"
+            shown = until(lambda: (dig(b.state(), "home", "notes") or {}).get("id") == nb, 60)
+            assert shown, "the notebook never showed: " + str(b.js("[location.href, typeof starsheets, document.body.innerText.slice(0, 200), !!document.createElement('canvas').getContext('webgl2')]"))
             return b
 
         try:
