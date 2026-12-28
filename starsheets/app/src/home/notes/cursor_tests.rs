@@ -2,10 +2,7 @@
 //! cursor stays at its place in the words: real key events, nothing is clicked again.
 
 use egui::{Event, Key, Modifiers, accesskit::Role, vec2};
-use egui_kittest::{
-    Harness,
-    kittest::{NodeT, Queryable},
-};
+use egui_kittest::{Harness, kittest::Queryable};
 
 use super::book::{Item, Notebook, State};
 use super::state::Notes;
@@ -20,7 +17,7 @@ fn dialog(n: Notes) -> Harness<'static, Notes> {
 
 /// The keyboard goes to field `i` of the dialog, from the top: title, then the text, or the rows and "List item".
 fn focus(h: &mut Harness<'static, Notes>, i: usize) {
-    h.get_all_by(|n| matches!(n.accesskit_node().role(), Role::TextInput | Role::MultilineTextInput)).nth(i).unwrap().focus();
+    h.get_all_by(|n| matches!(n.role(), Role::TextInput | Role::MultilineTextInput)).nth(i).unwrap().focus();
     h.run_steps(2);
 }
 
