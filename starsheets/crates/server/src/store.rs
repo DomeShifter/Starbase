@@ -963,6 +963,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) mod job_test {
     pub(crate) use super::batch::copies::tests::planted;
+    pub(crate) use super::batch::restore::{BackItem, STOP_BACK_AT};
     pub(crate) use super::batch::tests::{job_state, slim_job};
     pub(crate) use super::transfer::tests::{
         Knobs, MOVE_KILL_POINTS, move_as_job, move_killed_at, next_job, pause_every, pause_next, progress, resume_job, wait_job, wait_job_copying,
@@ -5342,6 +5343,7 @@ impl Store {
         // the space does anything; someone else (a co-editor who deleted there) only sees and
         // puts back their own deletes, while they still have Edit (store/binroles.rs).
         let who = by.who.as_str();
+        let reads = failed_reads::count_here_but_locks();
         let binroles::BinWho { foreign, access, may_forget, drive } = self.bin_who(&space, who)?;
         // Card 381 B: an unreadable bin.json is an error, never an empty map (the tidy below would
         // re-date every item and save over every record).
@@ -5366,7 +5368,9 @@ impl Store {
             let info = bins.get(&self.bin_key(&space, name)).cloned().unwrap_or(json!({}));
             match self.deleter_may(a, who, &info) {
                 binroles::Mine::Yes => Ok(()),
-                binroles::Mine::Lost => Err(Bad::new(403, "You can't put that back any more: you no longer have edit access to where it was.")),
+                // Who shares what couldn't be read: no answer about their rights.
+                _ if failed_reads::count_here_but_locks() != reads => Err(Bad::new(503, crate::starter::No::unread().why)),
+                binroles::Mine::Lost => Err(Bad::new(403, binroles::LOST)),
                 binroles::Mine::No => Err(Bad::new(404, "That isn't in the Bin any more.")),
             }
         };
@@ -5400,13 +5404,18 @@ impl Store {
                 ok(Value::Array(out))
             }
             (["restore"], "POST") => {
-                let name = qs(q, "name").unwrap_or("");
-                if !present.iter().any(|n| n == name) || name.contains('/') {
-                    return Err(Bad::new(404, "That isn't in the Bin any more."));
+                let (name, file) = (qs(q, "name").unwrap_or(""), qs(q, "id").unwrap_or(""));
+                let own_id = batch::restore::id_in_record(bins.get(&self.bin_key(&space, name)).unwrap_or(&Value::Null)).to_string();
+                let there = present.iter().any(|n| n == name) && !name.contains('/') && (file.is_empty() || file == own_id);
+                let may = if there { allowed(&bins, name) } else { Err(Bad::new(404, "That isn't in the Bin any more.")) };
+                if let Err(no) = may {
+                    // The very file they mean may be back: a second Undo, or one whose answer was lost.
+                    let back = self.already_back(who, file).filter(|_| no.code == 404);
+                    return back.map_or(Err(no), |path| ok(json!({"path": path, "already": true})));
                 }
-                allowed(&bins, name)?;
                 let r = self.restore_one(&space, name, &bin_of(name), &mut bins, index, q, by, foreign, access.as_ref())?;
                 if matches!(r, Reply::Json(_, 200)) {
+                    self.noted_back(who, &own_id);
                     crate::drive_activity::note_items(self, by.who.as_str(), "restored", &[format!("{space}/{name}")]);
                 }
                 Ok(r)
@@ -5435,8 +5444,12 @@ impl Store {
                             return Err(Bad::new(404, "That isn't in the Bin any more."));
                         }
                         allowed(&bins, &name)?;
+                        let id = batch::restore::id_in_record(bins.get(&self.bin_key(&space, &name)).unwrap_or(&Value::Null)).to_string();
                         match self.restore_one(&space, &name, &bin_of(&name), &mut bins, index, q, by, foreign, access.as_ref())? {
-                            Reply::Json(v, 200) => Ok(v),
+                            Reply::Json(v, 200) => {
+                                self.noted_back(who, &id);
+                                Ok(v)
+                            }
                             Reply::Json(v, code) => Err(Bad::new(code, v["error"].as_str().unwrap_or("not done"))),
                             _ => Err(Bad::new(500, "not done")),
                         }
@@ -5505,10 +5518,10 @@ impl Store {
         let exact = qs(q, "exact") == Some("1");
         // A person who isn't the owner was told the place from the shared folder's name on.
         let original = info.get("original").and_then(Value::as_str).unwrap_or(name);
-        let expect = match (qs(q, "expect"), access) {
-            (Some(e), Some(a)) if foreign && e == crate::hidepath::shown_for_bin(self, a.me(), original) => Some(original),
-            (e, _) => e,
-        };
+        let who = access.map_or("", |a| a.me());
+        // With the file's id (checked by the caller) it is known which is meant.
+        let expect = qs(q, "expect").filter(|_| qs(q, "id").is_none_or(str::is_empty));
+        let expect = self.place_meant(foreign, who, expect, original);
         let target = match self.back_target(space, name, bin, &info, expect, exact, foreign)? {
             // Only the owner's own (pre-share-Bin) items are copied back; a co-editor would be told
             // full paths in the reply and the transfer record, so never from someone else.
@@ -5547,11 +5560,7 @@ impl Store {
         } else {
             self.at_claimed(index, &target, put)?
         }
-        let shown = match (foreign, access) {
-            (true, Some(a)) => crate::hidepath::shown_for_bin(self, a.me(), &target),
-            _ => target,
-        };
-        ok(json!({"path": shown}))
+        ok(json!({"path": self.bin_place(foreign, who, &target)}))
     }
 
     /// Where Bin item `name` (in `bin`, record `info`) goes back to, its name reserved (a file's

@@ -1,0 +1,328 @@
+//! Card 586: things put back from other people's Bins, by whoever deleted them there: one by one and as a job,
+//! through the real router; the stops inside a chunk step by step.
+
+use super::*;
+use crate::folder_ident_tests::enc;
+use crate::store::job_test::{BackItem, STOP_BACK_AT};
+
+/// ann, cem and boss each let bob edit a folder with ten pictures of the same names; ann's lies in one whose
+/// name bob may not read. ann also shares one picture on its own.
+async fn shelves(name: &str) -> World {
+    let store = Store { root: crate::testapp::temp_folder(&format!("binback-{name}")), keep: 3, spaces: true };
+    for u in ["boss", "ann", "bob", "cem"] {
+        auth::add(&store, u, u, &format!("{u}password1")).unwrap();
+    }
+    let w = World { app: Arc::new(App::for_test(store).build()), ip: "10.8.6.6".into() };
+    for (shade, folder) in SHELVES.iter().enumerate() {
+        for n in 0..10 {
+            w.put(&format!("{folder}/p{n}.jpg"), &picture((shade * 10 + n) as u8 + 1));
+        }
+    }
+    w.put("ann/One/single.jpg", &picture(90));
+    w.put("bob/Own/mine.jpg", &picture(91));
+    w.scan();
+    for folder in SHELVES {
+        w.share_folder(folder, &[("bob", Role::Edit)], Role::None);
+    }
+    w.share(Item::File(&w.id("ann/One/single.jpg")), &[("bob", Role::Edit)], Role::None);
+    w
+}
+
+const SHELVES: [&str; 3] = ["ann/ZZSECRETup/Trip", "cem/Pics", "boss/Pics"];
+const NOT_THERE: &str = "It is no longer in the Bin.";
+const LOST: &str = "You can't put that back any more: you no longer have edit access to where it was.";
+
+impl World {
+    /// `who` deletes `ids`: the rows of the answer, which are what an Undo sends back.
+    async fn binned(&self, who: &str, ids: &[String]) -> Vec<Value> {
+        let g = self.ask(who, "POST", "/api/files/batch", json!({"op": "bin", "ids": ids})).await;
+        assert_eq!(g.status, 202, "{}", g.json);
+        let v = self.ended(who, g.json["job"].as_str().unwrap()).await;
+        assert_eq!((&v["state"], &v["binned"]), (&json!("done"), &json!(ids.len())), "{v}");
+        v["results"].as_array().unwrap().clone()
+    }
+    /// `who` puts `rows` back as a job, to its end. What is kept of it has the places as they may read them.
+    async fn put_back(&self, who: &str, rows: &[Value]) -> Value {
+        let g = self.ask(who, "POST", "/api/files/batch", json!({"op": "restore", "items": rows})).await;
+        assert_eq!(g.status, 202, "{}", g.json);
+        let job = g.json["job"].as_str().unwrap();
+        let v = self.ended(who, job).await;
+        let kept = self.store().load_json(&self.store().meta().join("batches.json"))[job]["results"].clone();
+        assert!(kept.is_object() && (who == "ann" || !kept.to_string().contains(SECRET)), "{kept}");
+        v
+    }
+    /// The same job, not started: the test takes its steps.
+    fn job_of(&self, who: &str, rows: &[Value]) -> String {
+        let f = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+        let items: Vec<BackItem> =
+            rows.iter().map(|r| BackItem { space: f(r, "space"), name: f(r, "bin"), original: f(r, "original"), id: f(r, "id") }).collect();
+        self.store().create_restore_of(who, who, &items).unwrap()
+    }
+    fn step(&self, job: &str) -> bool {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.store().batch_step(job).unwrap()
+    }
+    fn restart(&self) {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.store().recover_batches();
+    }
+    fn bins(&self) -> serde_json::Map<String, Value> {
+        self.store().load_json(&self.store().meta().join("bin.json"))
+    }
+    fn at(&self, id: &str) -> Option<String> {
+        self.store().load_index().get(id).cloned()
+    }
+    /// How often Activity says that `id` was put back, and by whom.
+    fn put_back_lines(&self, id: &str) -> Vec<String> {
+        let all = crate::activity::list(self.store(), id);
+        all["activity"].as_array().unwrap().iter().filter(|e| e["kind"] == "put_back").map(|e| e["by"].as_str().unwrap().to_string()).collect()
+    }
+    async fn single(&self, who: &str, row: &Value) -> Got {
+        let f = |k: &str| enc(row[k].as_str().unwrap_or(""));
+        let uri = format!("/api/bin/restore?space={}&name={}&expect={}&id={}&exact=1", f("space"), f("bin"), f("original"), f("id"));
+        self.ask(who, "POST", &uri, Value::Null).await
+    }
+}
+
+fn all_paths() -> Vec<String> {
+    SHELVES.iter().flat_map(|f| (0..10).map(move |n| format!("{f}/p{n}.jpg"))).collect()
+}
+
+/// Thirty pictures of three people, equal names: each goes to its owner's Bin and one Undo brings all back,
+/// with their ids and one line in Activity; a second Undo says they are back and moves nothing.
+#[tokio::test]
+async fn thirty_of_three_people_go_and_come_back() {
+    let w = shelves("thirty").await;
+    let paths = all_paths();
+    let ids = w.ids(&paths.iter().map(String::as_str).collect::<Vec<_>>());
+    let bytes: Vec<_> = paths.iter().map(|p| w.bytes(p)).collect();
+    let rows = w.binned("bob", &ids).await;
+    assert!(paths.iter().all(|p| !w.store().full(p).exists()));
+    for owner in ["ann", "cem", "boss"] {
+        assert_eq!(rows.iter().filter(|r| r["space"] == owner).count(), 10, "in {owner}'s Bin");
+    }
+    assert!(!json!(rows).to_string().contains(SECRET), "{rows:?}");
+    let v = w.put_back("bob", &rows).await;
+    assert_eq!((&v["state"], &v["restored"], &v["failed"]), (&json!("done"), &json!(30), &json!([])), "{v}");
+    assert!(!v.to_string().contains(SECRET), "{v}");
+    for ((id, path), was) in ids.iter().zip(&paths).zip(&bytes) {
+        assert_eq!(w.at(id).as_ref(), Some(path));
+        assert!(w.bytes(path) == *was, "{path}: another picture");
+        assert_eq!(w.put_back_lines(id), ["bob"], "{path}");
+    }
+    assert!(w.bins().is_empty());
+    let v = w.put_back("bob", &rows).await;
+    assert_eq!((&v["restored"], &v["failed"]), (&json!(30), &json!([])), "{v}");
+    assert!(v["results"].as_array().unwrap().iter().all(|r| r["already"] == json!(true)), "{v}");
+    assert!(!v.to_string().contains(SECRET), "{v}");
+    assert!(ids.iter().zip(&paths).all(|(id, p)| w.at(id).as_ref() == Some(p) && w.put_back_lines(id).len() == 1));
+}
+
+/// One by one: the id says which is meant, a second Undo says it is back, another's id finds nothing.
+#[tokio::test]
+async fn one_undo_is_about_one_picture() {
+    let w = shelves("single").await;
+    let ids = w.ids(&["ann/ZZSECRETup/Trip/p0.jpg", "ann/ZZSECRETup/Trip/p1.jpg"]);
+    let rows = w.binned("bob", &ids).await;
+    let mut wrong = rows[0].clone();
+    wrong["id"] = json!(ids[1]);
+    let g = w.single("bob", &wrong).await;
+    assert_eq!(g.status, 404, "{}", g.json);
+    let g = w.single("bob", &rows[0]).await;
+    assert_eq!((g.status, &g.json["already"]), (200, &Value::Null), "{}", g.json);
+    let g = w.single("bob", &rows[0]).await;
+    assert_eq!((g.status, &g.json["already"]), (200, &json!(true)), "{}", g.json);
+    assert!(!g.json.to_string().contains(SECRET), "{}", g.json);
+    // Who may not open it isn't told that it is back.
+    assert_eq!(w.single("cem", &rows[0]).await.status, 404);
+    assert_eq!((w.at(&ids[0]).as_deref(), w.at(&ids[1])), (Some("ann/ZZSECRETup/Trip/p0.jpg"), None));
+    assert_eq!(w.put_back_lines(&ids[0]), ["bob"]);
+}
+
+/// What belongs to a picture is still there after the round trip: who it is shared with, its public link, the
+/// album it is in and the name given to a face.
+#[tokio::test]
+async fn what_belongs_to_a_picture_survives_the_round_trip() {
+    let w = shelves("trip").await;
+    let path = "ann/ZZSECRETup/Trip/p3.jpg";
+    let id = w.id(path);
+    w.ok("ann", "POST", "/api/photos/enable?folder=ann/ZZSECRETup/Trip", json!({})).await;
+    w.ok("boss", "POST", "/api/photos/faces", json!({"on": true})).await;
+    crate::photos::access_people_tests::seed_face(&w.app, path, 0).await;
+    let shared = json!({"people": {"cem": "view"}, "public": {"on": true}});
+    let token = w.ok("ann", "POST", &format!("/api/files/{id}/sharing"), shared).await["public"]["token"].as_str().unwrap().to_string();
+    let album = w.ok("ann", "POST", "/api/photos/albums", json!({"name": "Best", "files": [id]})).await["id"].as_str().unwrap().to_string();
+    let of = format!("/api/photos/faces/{id}");
+    let people = w.ok("ann", "GET", "/api/photos/people?min=1", Value::Null).await;
+    let face = w.ok("ann", "GET", &of, Value::Null).await;
+    let person = face["faces"][0]["person"].as_str().or(people["groups"][0]["id"].as_str()).unwrap_or_else(|| panic!("{people} {face}"));
+    w.ok("ann", "POST", &format!("/api/photos/people/{person}/name"), json!({"name": "Sam"})).await;
+    let (sharing, in_album, link) = (format!("/api/files/{id}/sharing"), format!("/api/photos/albums/{album}"), format!("/api/public/{token}"));
+    let look = async || {
+        let s = w.ok("ann", "GET", &sharing, Value::Null).await;
+        let a = w.ok("ann", "GET", &in_album, Value::Null).await;
+        (s["people"].clone(), s["public"].clone(), a.to_string().contains(&id), w.ok("ann", "GET", &of, Value::Null).await)
+    };
+    let before = look().await;
+    assert!(before.2 && before.3.to_string().contains("Sam") && before.0.to_string().contains("cem"), "control: {before:?}");
+    assert_eq!(w.ask("cem", "GET", &link, Value::Null).await.status, 200, "control");
+    let rows = w.binned("bob", std::slice::from_ref(&id)).await;
+    assert_ne!(w.ask("cem", "GET", &link, Value::Null).await.status, 200, "no link to the Bin");
+    assert_eq!(w.put_back("bob", &rows).await["restored"], json!(1));
+    assert_eq!(look().await, before);
+    assert_eq!(w.ask("cem", "GET", &link, Value::Null).await.status, 200, "the same link opens it");
+}
+
+/// A picture shared on its own: Edit on the picture is enough, as long as it lasts. The right is looked up when
+/// it goes back, also in the middle of a job.
+#[tokio::test]
+async fn the_right_is_looked_up_when_it_goes_back() {
+    let w = shelves("rights").await;
+    let single = w.id("ann/One/single.jpg");
+    let rows = w.binned("bob", std::slice::from_ref(&single)).await;
+    assert_eq!(w.put_back("bob", &rows).await["restored"], json!(1));
+    let rows = w.binned("bob", std::slice::from_ref(&single)).await;
+    w.share(Item::File(&single), &[("bob", Role::Comment)], Role::None);
+    let v = w.put_back("bob", &rows).await;
+    assert_eq!((&v["restored"], &v["failed"][0]["why"]), (&json!(0), &json!(LOST)), "{v}");
+    assert_eq!(w.single("bob", &rows[0]).await.status, 403);
+    assert!(!v.to_string().contains(SECRET) && w.at(&single).is_none());
+    // ann's go back, then cem's share ends.
+    let ids = w.ids(&["ann/ZZSECRETup/Trip/p0.jpg", "cem/Pics/p0.jpg", "ann/ZZSECRETup/Trip/p1.jpg", "cem/Pics/p1.jpg"]);
+    let rows = w.binned("bob", &ids).await;
+    let job = w.job_of("bob", &rows);
+    assert!(w.step(&job));
+    w.share_folder("cem/Pics", &[("bob", Role::View)], Role::None);
+    while w.step(&job) {}
+    let v = w.status("bob", &job).await;
+    assert_eq!((&v["state"], &v["restored"]), (&json!("done"), &json!(2)), "{v}");
+    for id in [&ids[1], &ids[3]] {
+        let row = rows.iter().find(|r| r["id"] == json!(id)).unwrap();
+        let said = v["failed"].as_array().unwrap().iter().find(|f| f["bin"] == row["bin"] && f["space"] == "cem");
+        assert_eq!(said.unwrap_or_else(|| panic!("{v}"))["why"], LOST);
+        assert!(w.at(id).is_none());
+    }
+    assert!(w.at(&ids[0]).is_some() && w.at(&ids[2]).is_some());
+}
+
+/// What bob didn't delete reads as a made-up name does; and an account made again under his name is not him.
+#[tokio::test]
+async fn others_deletes_are_not_told_from_nothing() {
+    let w = shelves("others").await;
+    let ids = w.ids(&["cem/Pics/p0.jpg", "cem/Pics/p1.jpg"]);
+    let cems = w.binned("cem", &ids[..1]).await;
+    let bobs = w.binned("bob", &ids[1..]).await;
+    let mut theirs = cems[0].clone();
+    theirs["space"] = json!("cem");
+    let made_up = json!({"space": "cem", "bin": "nothing.jpg", "id": "made-up"});
+    let nobody = json!({"space": "nobody", "bin": "nothing.jpg"});
+    let v = w.put_back("bob", &[theirs.clone(), made_up, nobody]).await;
+    let whys: Vec<&Value> = v["failed"].as_array().unwrap().iter().map(|f| &f["why"]).collect();
+    assert_eq!(whys, [NOT_THERE; 3], "{v}");
+    assert_eq!(w.single("bob", &theirs).await.status, 404);
+    {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut bins = w.bins();
+        bins[&format!("cem/{}", bobs[0]["bin"].as_str().unwrap())]["deleted_by_id"] = json!("an account that was removed");
+        w.store().save_json(&w.store().meta().join("bin.json"), &Value::Object(bins)).unwrap();
+    }
+    let v = w.put_back("bob", &bobs).await;
+    assert_eq!((&v["restored"], &v["failed"][0]["why"]), (&json!(0), &json!(NOT_THERE)), "{v}");
+    // The owner puts back what others deleted there, as before.
+    let v = w.put_back("cem", &[bobs[0].clone(), theirs]).await;
+    assert_eq!((&v["restored"], &v["failed"]), (&json!(2), &json!([])), "{v}");
+    assert!(ids.iter().all(|id| w.at(id).is_some() && w.put_back_lines(id) == ["cem"]));
+}
+
+/// A stop at each place inside a chunk: after the next start every picture is in one place, with its id and
+/// its bytes, and Activity says it once.
+#[tokio::test]
+async fn a_stop_anywhere_leaves_each_picture_in_one_place() {
+    let w = shelves("stops").await;
+    let paths = ["ann/ZZSECRETup/Trip/p0.jpg", "cem/Pics/p0.jpg", "ann/ZZSECRETup/Trip/p1.jpg", "cem/Pics/p1.jpg"];
+    let ids = w.ids(&paths);
+    let bytes = paths.map(|p| w.bytes(p));
+    for (round, step) in [0u8, 1, 2, 3].into_iter().enumerate() {
+        let rows = w.binned("bob", &ids).await;
+        let job = w.job_of("bob", &rows);
+        STOP_BACK_AT.set(Some(step));
+        assert!(!w.step(&job), "stopped");
+        STOP_BACK_AT.set(None);
+        w.restart();
+        let v = w.ended("bob", &job).await;
+        assert_eq!((&v["restored"], &v["failed"]), (&json!(4), &json!([])), "stop {step}: {v}");
+        assert!(!v.to_string().contains(SECRET), "{v}");
+        for ((id, path), was) in ids.iter().zip(paths).zip(&bytes) {
+            assert_eq!(w.at(id).as_deref(), Some(path), "stop {step}");
+            assert!(w.bytes(path) == *was, "stop {step}: {path}");
+            assert_eq!(w.put_back_lines(id).len(), round + 1, "stop {step}: {path}");
+        }
+        assert!(w.bins().is_empty(), "stop {step}");
+    }
+}
+
+/// Stopped after the moves; before the next start its owner gave the picture another name and put another one
+/// at its place. That other one is not taken for the first. In a person's own Bin too.
+#[tokio::test]
+async fn another_file_at_the_place_never_gets_the_id() {
+    for (who, path) in [("bob", "ann/One/single.jpg"), ("bob", "bob/Own/mine.jpg")] {
+        let w = shelves("inode").await;
+        let id = w.id(path);
+        let rows = w.binned(who, std::slice::from_ref(&id)).await;
+        let job = w.job_of(who, &rows);
+        STOP_BACK_AT.set(Some(1));
+        w.step(&job);
+        STOP_BACK_AT.set(None);
+        let (place, renamed) = (w.store().full(path), w.store().full(path).with_file_name("renamed.jpg"));
+        std::fs::rename(&place, &renamed).unwrap();
+        w.put(path, &picture(99));
+        w.restart();
+        let v = w.ended(who, &job).await;
+        assert_eq!((&v["restored"], v["failed"].as_array().unwrap().len()), (&json!(0), 1), "{path}: {v}");
+        let index = w.scan();
+        assert_ne!(index.get(&id).map(String::as_str), Some(path), "{path}: the other picture has its id");
+        assert!(w.bytes(path) == picture(99) && renamed.is_file());
+        assert!(w.put_back_lines(&id).is_empty());
+    }
+}
+
+/// The Bin is away at the start after a stop: nothing is decided, and the start after that finishes it.
+#[tokio::test]
+async fn a_bin_that_is_away_is_waited_for() {
+    let w = shelves("away").await;
+    let path = "ann/ZZSECRETup/Trip/p0.jpg";
+    let id = w.id(path);
+    let rows = w.binned("bob", std::slice::from_ref(&id)).await;
+    let job = w.job_of("bob", &rows);
+    STOP_BACK_AT.set(Some(1));
+    w.step(&job);
+    STOP_BACK_AT.set(None);
+    let (bin, away) = (w.store().full("ann/.bin"), w.store().full("ann/.away"));
+    std::fs::rename(&bin, &away).unwrap();
+    w.restart();
+    assert!(job_test::job_state(w.store(), &job) == json!("running") && w.at(&id).is_none());
+    std::fs::rename(&away, &bin).unwrap();
+    w.restart();
+    assert_eq!(w.ended("bob", &job).await["restored"], json!(1));
+    assert_eq!((w.at(&id).as_deref(), w.put_back_lines(&id).len()), (Some(path), 1));
+}
+
+/// A shared drive: any Editor puts back what another deleted, a Viewer nothing.
+#[tokio::test]
+async fn a_drives_editor_puts_back_what_another_deleted() {
+    let w = shelves("drive").await;
+    let drive = w.ok("ann", "POST", "/api/drives", json!({"name": "Team"})).await["id"].as_str().unwrap().to_string();
+    let version = w.ok("ann", "GET", &format!("/api/drives/{drive}"), Value::Null).await["version"].clone();
+    let members = json!([["ann", "manager"], ["bob", "editor"], ["cem", "viewer"]]);
+    w.ok("ann", "PUT", &format!("/api/drives/{drive}/members"), json!({"members": members, "version": version})).await;
+    let folder = format!("+{drive}/Pics");
+    w.put(&format!("{folder}/d.jpg"), &picture(80));
+    let id = w.id(&format!("{folder}/d.jpg"));
+    let mut rows = w.binned("ann", std::slice::from_ref(&id)).await;
+    rows[0]["space"] = json!(format!("+{drive}"));
+    let v = w.put_back("cem", &rows).await;
+    assert_eq!((&v["restored"], v["failed"].as_array().unwrap().len()), (&json!(0), 1), "a Viewer: {v}");
+    let v = w.put_back("bob", &rows).await;
+    assert_eq!((&v["restored"], &v["failed"]), (&json!(1), &json!([])), "an Editor: {v}");
+    assert_eq!(w.put_back_lines(&id), ["bob"]);
+}

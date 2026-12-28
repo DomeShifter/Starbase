@@ -408,6 +408,62 @@ fn a_put_back_cut_off_waits_for_its_bin() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// Card 586: a put-back over several Bins, cut off inside a chunk, as a server that knows only one Bin per job
+/// (0.5.0) finishes it: what moved has its ids again, what did not is still in the Bin and its reserved name is
+/// free, and nothing else goes back, since that server asks nobody's rights.
+#[test]
+fn an_older_server_finishes_a_chunk_of_another_persons_bin() {
+    let (dir, store, _) = library(0);
+    let before = {
+        fs::create_dir_all(store.full("bea/Pics")).unwrap();
+        for n in 0..4 {
+            fs::write(store.full(&format!("bea/Pics/p{n}.jpg")), format!("bea {n}")).unwrap();
+        }
+        store.synced_index().unwrap()
+    };
+    let ids: Vec<String> = (0..4).map(|n| before.iter().find(|(_, p)| **p == format!("bea/Pics/p{n}.jpg")).unwrap().0.clone()).collect();
+    let binned = store.create_batch("bea", &ids, &Map::new()).unwrap();
+    run(&store, &binned);
+    let gone = store.batch_status(&binned, &job(&store, &binned));
+    let items: Vec<(String, String)> =
+        gone["results"].as_array().unwrap().iter().map(|r| (s(r, "bin").to_string(), s(r, "original").to_string())).collect();
+    assert_eq!(items.len(), 4, "{gone}");
+    let (bin, at) = (store.bin("bea"), |n: usize| store.full(&items[n].1));
+    let keys: Vec<String> = items.iter().map(|(name, _)| format!("bea/{name}")).collect();
+    // Chunk of p0 and p1, stopped when only p0 had moved; p2 and p3 are still to do.
+    let id = store.create_restore("ann", "ann", &items).unwrap();
+    let mut rec = job(&store, &id);
+    for (k, v) in [
+        ("ids", json!(keys)),
+        ("home", json!("ann")),
+        ("space", json!("bea")),
+        ("chunk", json!(true)),
+        ("pending", json!({&items[0].0: &items[0].1, &items[1].0: &items[1].1})),
+        ("expect", json!({&keys[0]: &items[0].1, &keys[1]: &items[1].1, &keys[2]: &items[2].1, &keys[3]: &items[3].1})),
+    ] {
+        rec[k] = v;
+    }
+    store.save_batch(&id, &rec).unwrap();
+    fs::rename(bin.join(&items[0].0), at(0)).unwrap();
+    fs::write(at(1), b"").unwrap();
+    {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.recover_batches();
+    }
+    let rec = wait_closed(&store, &id);
+    let index = store.load_index();
+    assert_eq!(index.get(&ids[0]), Some(&items[0].1), "its id is back: {rec}");
+    assert_eq!(fs::read(at(0)).unwrap(), b"bea 0");
+    let bins = store.load_json(&store.bin_index_path());
+    assert!(!bins.contains_key(&keys[0]), "no record of what is back");
+    for n in 1..4 {
+        assert!(bin.join(&items[n].0).is_file() && bins.contains_key(&keys[n]), "p{n} is in the Bin");
+        assert!(!at(n).exists() && !index.contains_key(&ids[n]), "p{n}: nothing at its place");
+        assert_eq!(rec["failed"][&keys[n]], json!("It is no longer in the Bin."), "p{n}");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// Card 514: a look at the ids fails after the plan was made and before the first move: nothing
 /// moves, no reserved name stays, and the next step does it all.
 #[test]

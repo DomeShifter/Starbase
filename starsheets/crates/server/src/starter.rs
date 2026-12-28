@@ -31,7 +31,7 @@ impl No {
     fn sure(why: impl Into<String>) -> No {
         No { why: why.into(), sure: true }
     }
-    fn unread() -> No {
+    pub(crate) fn unread() -> No {
         No { why: UNREAD.into(), sure: false }
     }
 }
@@ -90,6 +90,18 @@ impl<'a> Starter<'a> {
 
     fn own(&self, path: &str) -> bool {
         space_of(path) == self.who && !crate::mounts::private_path(path)
+    }
+
+    /// The account that started this is still there (a record from before it was kept can't say).
+    pub(crate) fn same_account(&self) -> Result<(), No> {
+        let Some(account) = &self.account else { return Ok(()) };
+        let before = failed_reads::count_here_but_locks();
+        let same = *account == crate::auth::account_id(self.store, &self.who);
+        match failed_reads::count_here_but_locks() == before {
+            true if same => Ok(()),
+            true => Err(No::sure(ACCOUNT_GONE)),
+            false => Err(No::unread()),
+        }
     }
 
     /// The starter's rights now.
