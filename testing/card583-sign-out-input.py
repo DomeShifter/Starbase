@@ -232,7 +232,7 @@ def late(n, p, s, typed):
     p.stay = typed
     p.half()
     held = []
-    s.ctx.route("**/api/logout", held.append)
+    s.ctx.route("**/api/logout", lambda r: held.append(r))
     s.pg.evaluate("localStorage.setItem('starbase.settings', localStorage.getItem('starbase.settings') || '{}')")
     answer_yes(p, s)
     check(f"{n} it says that signing out is under way", "signing out" in p.says().lower(), p.says())
