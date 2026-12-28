@@ -127,8 +127,8 @@ pub(crate) async fn route(
                     let l = auth::link_of(&app.store, &user.username).filter(|l| l.iss == o.cfg.issuer)?;
                     Some(json!({ "provider": o.cfg.provider, "who": l.known() }))
                 });
-                let note = ended.err().map(|_| "Your new password is saved, but your other devices couldn't be signed out just now. Change your password once more to sign them out.");
-                let t = auth::new_session(&app.store, &user.username).map_err(|_| (500, "Your new password is saved. Sign in with it.".to_string()))?;
+                let note = ended.is_err().then_some(way_in::NOT_ENDED);
+                let t = auth::new_session(&app.store, &user.username).map_err(|_| (500, way_in::only_saved(note, link.as_ref())))?;
                 Ok(cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "ok": true, "user": user.json(), "link": link, "note": note }), secure))
             })
             .await;

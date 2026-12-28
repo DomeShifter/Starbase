@@ -9,6 +9,8 @@
  link   the account has a single sign-on link (added to the server's answers on the way to the page): the page says who
         else can open the account, also after loading again; Remove link sends one request; Continue goes on.
  only   a server with single sign-on only: the code box is there and takes a code.
+ lost   the answer to the right code is cut off: the page says that the new password may work, and it does.
+ noname a link without a name: no empty name; signed out meanwhile, the notice is gone.
  shots  the sign-in page, the code box with a refusal, and the notice, 1200 wide, light and dark.
 Args: [SCENARIOS comma].  SBK_BROWSER = chromium or firefox.  Run by starbase-browser-kit."""
 import json, os, re, secrets, subprocess, sys, time, urllib.error, urllib.request
@@ -19,7 +21,7 @@ from starbase_ui import Session
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
-SCEN = (ARGS[0] if ARGS else "way,keeps,link,only,shots").split(",")
+SCEN = (ARGS[0] if ARGS else "way,keeps,link,only,lost,noname,shots").split(",")
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 OLD = "adapassword"
 LINK = {"provider": "Example ID", "who": "ada@example.com"}
@@ -58,8 +60,8 @@ def words(s):
     return s.pg.evaluate("(() => { const e = document.getElementById('ss_signin_back'); return e && getComputedStyle(e).display !== 'none' ? e.innerText.replace(/\\s+/g, ' ') : ''; })()")
 
 
-def enter(s, c, pw):
-    for box, text in (("#ss_way_code", c), ("#ss_way_password", pw)):
+def enter(s, c, pw, again=None):
+    for box, text in (("#ss_way_code", c), ("#ss_way_password", pw), ("#ss_way_again", pw if again is None else again)):
         s.pg.click(box)
         s.pg.keyboard.press("Control+a")
         s.pg.keyboard.type(text, delay=20)
@@ -97,6 +99,8 @@ def do_way(s):
     rec("what was typed stays", s.pg.input_value("#ss_way_code").startswith("ABCD"))
     enter(s, c, "short")
     rec("a short password is refused", s.wait_for(lambda: "password" in s.pg.inner_text("#ss_signin_error").lower(), 20), words(s))
+    enter(s, c, new, new + "x")
+    rec("two passwords that differ are refused", shown(s, "The two passwords aren't the same."), words(s))
     enter(s, c.lower(), new)
     rec("the right code signs in and Drive starts", s.wait_for(lambda: s.pg.evaluate("fetch('api/info').then(r => r.json()).then(v => v.signed_in)") and not words(s) and s.snapshot("targets"), 90), words(s))
     rec("the old password is refused", call(s, "/api/login", {"username": "ada", "password": OLD})[0] == 401)
@@ -132,12 +136,15 @@ def do_keeps(s):
     restore(s, new)
 
 
-def linked(s, sent):
+LOST = "The connection was lost. Your new password may already work: try to sign in with it first."
+
+
+def linked(s, sent, link=None):
     """The answers of a server where the account has a single sign-on link."""
 
     def way(r):
         a = r.fetch()
-        r.fulfill(response=a, json={**a.json(), "link": LINK} if a.status == 200 else a.json())
+        r.fulfill(response=a, json={**a.json(), "link": link or LINK} if a.status == 200 else a.json())
 
     def unlink(r):
         sent.append((r.request.headers.get("x-starbase-page-person"), r.request.method))
@@ -203,6 +210,49 @@ def do_only(s):
     restore(s, new)
 
 
+def do_lost(s):
+    """The server did it, and its answer never came."""
+    new = "new-" + secrets.token_hex(6)
+    with s.setup():
+        page(s)
+        c = code(s)
+
+        def cut(r):
+            r.fetch()
+            r.abort()
+
+        s.ctx.route("**/api/way-in", cut)
+    s.pg.click("#ss_way_link")
+    enter(s, c, new)
+    rec("a lost answer: the new password may work", shown(s, LOST), words(s))
+    s.ctx.unroute("**/api/way-in")
+    s.pg.keyboard.press("Enter")
+    rec("the second try says it too", shown(s, "That code isn't right or has run out. " + LOST), words(s))
+    s.pg.click("#ss_way_back")
+    for box, text in (("#ss_username", "ada"), ("#ss_password", new)):
+        s.pg.click(box)
+        s.pg.keyboard.type(text, delay=20)
+    s.pg.keyboard.press("Enter")
+    rec("and it does work", s.wait_for(lambda: not words(s) and s.snapshot("targets"), 90), words(s))
+    restore(s, new)
+
+
+def do_noname(s):
+    """A link whose person the provider never named."""
+    new = "new-" + secrets.token_hex(6)
+    with s.setup():
+        linked(s, [], {**LINK, "who": ""})
+        page(s)
+        c = code(s)
+    s.pg.click("#ss_way_link")
+    enter(s, c, new)
+    rec("no colon without a name", shown(s, "This account also opens with Example ID Not yours?"), words(s))
+    s.ctx.clear_cookies()
+    s.pg.reload()
+    rec("signed out meanwhile: it doesn't say signed in", s.wait_for(lambda: s.pg.is_visible("#ss_username"), 60) and "You're signed in" not in words(s), words(s))
+    restore(s, new)
+
+
 def do_shots(s, dark):
     new, t = "new-" + secrets.token_hex(6), f"{BR}-1200-{'dark' if dark else 'light'}"
     with s.setup():
@@ -223,7 +273,7 @@ def do_shots(s, dark):
     restore(s, new)
 
 
-RUN = {"way": do_way, "keeps": do_keeps, "link": do_link, "only": do_only}
+RUN = {"way": do_way, "keeps": do_keeps, "link": do_link, "only": do_only, "lost": do_lost, "noname": do_noname}
 for scen, dark in [(x, d) for x in SCEN for d in ((False, True) if x == "shots" else (False,))]:
     print("==", scen, "dark" if dark else "", flush=True)
     with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="dark" if dark else "light") as s:

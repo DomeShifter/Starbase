@@ -91,7 +91,7 @@ the command and would start a second server on your files.
    In a console of the container itself, type only `starsheets-server way-in`. With more than one
    owner, put the username behind it.
 2. On Starbase's sign-in page, choose **Run this server and can't get in? Use a code from the server.**
-3. Type the code and a new password.
+3. Type the code and, twice, a new password.
 
 The code works once, for 15 minutes, and only for an owner; a new code replaces the one before it.
 Using it turns two-step sign-in off (turn it on again afterwards) and signs out your other devices.

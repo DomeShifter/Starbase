@@ -10,11 +10,12 @@
 use std::io::{self, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Map, Value, json};
 
 use crate::store::{Store, now, random_hex};
-use crate::{auth, devices, twostep};
+use crate::{auth, devices, log, twostep};
 
 /// How long a code is good, in seconds.
 pub(crate) const GOOD_FOR: f64 = 900.0;
@@ -22,6 +23,25 @@ pub(crate) const GOOD_FOR: f64 = 900.0;
 const LEN: usize = 16;
 /// The one answer to a wrong code, one that has run out and one that was never made.
 pub(crate) const WRONG: &str = "That code isn't right or has run out.";
+
+/// The password is saved, the earlier sign-ins are still there.
+pub(crate) const NOT_ENDED: &str =
+    "Your new password is saved, but your other devices couldn't be signed out just now. Change your password once more to sign them out.";
+
+/// The answer when the password is saved and the new sign-in isn't: with all that the page would
+/// have said after signing in (`note`, and the single sign-on `link`).
+pub(crate) fn only_saved(note: Option<&str>, link: Option<&Value>) -> String {
+    let mut said = match note {
+        Some(note) => format!("{note} Sign in with the new password first."),
+        None => "Your new password is saved. Sign in with it.".to_string(),
+    };
+    if let Some(l) = link {
+        let text = |k: &str| l[k].as_str().unwrap_or("");
+        let who = if text("who").is_empty() { String::new() } else { format!(": {}", text("who")) };
+        said += &format!(" This account also opens with {}{who}. Not yours? Remove the link after signing in.", text("provider"));
+    }
+    said
+}
 
 fn path(store: &Store) -> PathBuf {
     store.meta().join("way-in.json")
@@ -98,12 +118,33 @@ fn write(store: &Store, kept: &Value) -> io::Result<()> {
     done
 }
 
+/// The code's file. One that is there and can't be read (made for another user than the server's) is
+/// told in the log, once until it can be read again; the page's answer stays [`WRONG`].
+fn read_kept(store: &Store) -> Option<Vec<u8>> {
+    static TOLD: Mutex<Option<PathBuf>> = Mutex::new(None);
+    let file = path(store);
+    let read = std::fs::read(&file);
+    let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    let before = told.as_ref() == Some(&file);
+    match &read {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            if !before {
+                log::note(store, &format!("{} can't be read: {e}. Does {} belong to the user the server runs as?", file.display(), store.meta().display()));
+                *told = Some(file);
+            }
+        }
+        _ if before => *told = None,
+        _ => {}
+    }
+    read.ok()
+}
+
 /// Uses up the code: the owner it was made for gets the password `hash` was made from, and two-step
 /// sign-in goes off. Under the store lock (the slow hash was made outside it). An error: the answer
 /// to give; only the one who typed the right code gets another than [`WRONG`].
 pub(crate) fn enter(store: &Store, typed: &str, hash: String) -> Result<auth::User, (u16, String)> {
     let wrong = || (401, WRONG.to_string());
-    let kept: Map<String, Value> = std::fs::read(path(store)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let kept: Map<String, Value> = read_kept(store).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let text = |k: &str| kept.get(k).and_then(Value::as_str).unwrap_or("");
     let left = kept.get("until").and_then(Value::as_f64).unwrap_or(0.0) - now();
     let right = crate::same(auth::token_hash(&devices::clean_code(typed)).as_bytes(), text("code").as_bytes());
