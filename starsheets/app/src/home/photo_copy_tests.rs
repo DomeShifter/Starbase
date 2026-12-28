@@ -560,25 +560,35 @@ fn kittest_card586_a_lost_copy_anyway_is_never_told_as_skipped() {
 }
 
 /// "Copy anyway" was heard, its answer is lost, and that copy ends before the page asks again: no bar can tell of it,
-/// so the words must not read as a refusal (a second try would copy everything twice).
+/// so the words must not read as a refusal (a second try would copy everything twice). `bars`: left of the first round.
+fn lost_and_ended(there: usize, bars: usize) {
+    const LOOK: &str = "The connection was lost, so it isn't known whether copying began. Look in My files.";
+    let mut t = asked_of(there);
+    t.w.borrow_mut().quick = true;
+    lose_answers(&t);
+    t.hit("copy-there:again");
+    t.d.frames(12);
+    assert_eq!(t.w.borrow().jobs[1].state, "done", "control: the server copied them");
+    assert_eq!(t.state()["ended"].as_array().unwrap().len(), bars, "control: {}", t.state());
+    assert_eq!(t.d.home().error.as_deref(), Some(LOOK));
+    let ctx = t.d.h.ctx.clone();
+    t.d.home_mut().undo(&ctx);
+    t.d.frames(3);
+    assert!(t.d.home().note_text().is_some_and(|w| w.contains(LOOK)), "Ctrl+Z: {:?}", t.d.home().note_text());
+}
+
 #[test]
 fn kittest_card586_a_lost_copy_anyway_that_ended_says_where_to_look() {
-    const LOOK: &str = "The connection was lost, so it isn't known whether copying began. Look in My files.";
-    for (there, bars) in [(3, 0), (2, 1)] {
-        let mut t = asked_of(there);
-        t.w.borrow_mut().quick = true;
-        lose_answers(&t);
-        t.hit("copy-there:again");
-        t.d.frames(12);
-        assert_eq!(t.w.borrow().jobs[1].state, "done", "control: the server copied them");
-        assert_eq!(t.d.home().error.as_deref(), Some(LOOK), "{there} were there");
-        assert_eq!(t.state()["ended"].as_array().unwrap().len(), bars, "{}", t.state());
-        let ctx = t.d.h.ctx.clone();
-        t.d.home_mut().undo(&ctx);
-        t.d.frames(3);
-        assert!(t.d.home().note_text().is_some_and(|w| w.contains(LOOK)), "Ctrl+Z: {:?}", t.d.home().note_text());
-    }
-    // A refusal is told in the server's words.
+    lost_and_ended(3, 0);
+}
+
+#[test]
+fn kittest_card586_a_lost_copy_anyway_that_ended_after_one_copied() {
+    lost_and_ended(2, 1);
+}
+
+#[test]
+fn kittest_card586_a_refused_copy_anyway_keeps_the_servers_words() {
     let mut t = asked();
     t.s.on_fn(Method::Post, "api/files/batch/*", |_| Reply::Json(507, json!({"error": "There is no room."})));
     t.hit("copy-there:again");
