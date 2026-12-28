@@ -242,6 +242,7 @@ pub(crate) fn deletes() -> bool {
 }
 
 /// Said when signing out didn't work. An answer can be lost too, so it doesn't say "still signed in".
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
 pub(crate) fn could_not(store: &dyn Store, me: &Me) -> String {
     let kept = if left(store, me, &[]) == Left::default() { "" } else { " Your unsent changes are still in this browser." };
     format!("Could not sign out. Check the connection and try again.{kept}")
