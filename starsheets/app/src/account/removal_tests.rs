@@ -179,6 +179,8 @@ fn the_names_that_wait_are_listed_and_unreadable_is_no_empty_list() {
     assert!(draw(Err(())).query_by_label_contains("can't be read just now").is_some());
     let mut h = draw(Ok(["a", "b", "c", "d"].map(String::from).to_vec()));
     assert!(h.query_by_label("d").is_none());
+    let (name, button) = (h.get_by_label("a").rect(), h.get_all_by_label("Put away").next().unwrap().rect());
+    assert!((name.center().y - button.center().y).abs() < 2.0, "the name is level with its button: {name:?} {button:?}");
     h.get_by_label("Show all 4").click();
     h.run_steps(3);
     assert!(h.query_by_label("d").is_some());

@@ -4,6 +4,7 @@
 //! label-and-hint row it sits in, and the pill under a section's title.
 
 use super::Look;
+use crate::current::size::BUTTON_HEIGHT;
 use crate::current::{space, text};
 use crate::settings_catalogue::{Control, Section, Setting, Where, with_state};
 use egui::{CornerRadius, Frame, Margin, Rect, Response, RichText, Sense, Stroke, Ui, vec2};
@@ -51,6 +52,15 @@ pub fn setting_row<R>(ui: &mut Ui, look: &Look, label: &str, hint: &str, control
         },
         |ui| out = Some(control(ui)),
     );
+    out.expect("the control was drawn")
+}
+
+/// One line without a hint: its label on the left, level with the middle of the `control` on the right.
+pub fn setting_line<R>(ui: &mut Ui, look: &Look, label: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut out = None;
+    let bold = RichText::new(label).font(crate::header::bold(ui.ctx(), text::LABEL)).color(look.text);
+    let sides = egui::containers::Sides::new().shrink_left().height(BUTTON_HEIGHT);
+    sides.show(ui, |ui| ui.label(bold), |ui| out = Some(control(ui)));
     out.expect("the control was drawn")
 }
 

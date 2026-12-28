@@ -1226,11 +1226,12 @@ pub fn switch_row(ui: &mut Ui, target_name: &str, label: &str, hint: &str, on: &
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn button_row(ui: &mut Ui, target_name: &str, label: &str, hint: &str, button: &str, enabled: bool) -> egui::Response {
     let ctx = ui.ctx().clone();
-    setting_row(ui, label, hint, |ui| {
+    let add = |ui: &mut Ui| {
         let r = ui.add_enabled(enabled, secondary(button));
         target(&ctx, target_name, r.rect);
         r
-    })
+    };
+    if hint.is_empty() { ui::setting_line(ui, &look(), label, add) } else { setting_row(ui, label, hint, add) }
 }
 
 /// Space between two groups of fields in a dialog or panel.

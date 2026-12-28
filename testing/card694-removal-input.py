@@ -9,7 +9,7 @@
  wait   WAITING=name: a folder of that name without an account is on the server: it is listed, put away, and gone from the list.
  shots  pictures of the windows, light and dark (some answers changed on their way to the page).
 Args: [SCENARIOS comma].  SBK_BROWSER = chromium or firefox.  Run by starbase-browser-kit."""
-import http.cookiejar, json, os, secrets, sys, time, urllib.error, urllib.request
+import http.cookiejar, json, os, secrets, sys, urllib.error, urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
@@ -128,13 +128,14 @@ def do_remove(s, end):
     s.shot(f"{BR}-{'end' if end else 'keep'}-question")
     s.click_text("people:remove:ok")
     rec("removed", s.wait_for(lambda: not there(), 15))
-    word = "links=end" if end else "links=keep"
-    rec(f"asked once, with {word}", len(sent) == 1 and word in sent[0] and "&id=" in sent[0], sent)
     rec("the public link " + ("is closed" if end else "still opens"), opens() != end)
     rec("the last window has the button", said(s, "Open folder"), sorted(targets(s))[:60])
+    # Only now: the browser tells of its requests while the script waits for the page.
+    word = "links=end" if end else "links=keep"
+    rec(f"asked once, with {word}", len(sent) == 1 and word in sent[0] and "&id=" in sent[0], sent)
     s.shot(f"{BR}-{'end' if end else 'keep'}-done")
     s.click_text("Open folder")
-    rec("it shows the folder with the file", said(s, "plan"), s.pg.url)
+    rec("it shows the folder with the file", said(s, "item:plan.csv"), s.pg.url)
     s.shot(f"{BR}-{'end' if end else 'keep'}-folder")
 
 
@@ -150,11 +151,12 @@ def do_lost(s, arrives):
             r.abort()
 
         s.ctx.route("**/api/users?**", lost)
+    behind = targets(s)["Close"][1]
     ask(s, user)
     s.need_text("people:remove:links")
     s.click_text("people:remove:ok")
-    rec("a last window comes", said(s, "Close"))
-    time.sleep(1)
+    # The list behind has a "Close" too, much lower.
+    rec("a last window comes", s.wait_for(lambda: abs(targets(s)["Close"][1] - behind) > 100, 30), targets(s).get("Close"))
     s.shot(f"{BR}-{'lost' if arrives else 'down'}")
     rec("asked once", len(sent) == 1, sent)
     rec("the account is " + ("gone" if arrives else "still there"), there() != arrives)
@@ -182,6 +184,9 @@ def do_wait(s):
     s.shot(f"{BR}-put-done")
     s.click_text("Close")
     rec("gone from the list", s.wait_for(lambda: put not in targets(s), 10))
+    s.click_text("Close")
+    folder = f"Removed – {WAITING}"
+    rec("the folder is in Drive without loading the page again", s.wait_for(lambda: any(folder in t for t in targets(s)), 40), sorted(targets(s))[:60])
 
 
 def do_shots(s):
@@ -226,12 +231,12 @@ def do_shots(s):
                     s.shot(f"{t}-B")
                 how.update(gone=gone, waits=waits)
                 s.click_text("people:remove:ok")
-            time.sleep(2)
+            s.pg.wait_for_timeout(2500)
             s.shot(f"{t}-{name}")
             s.click_text("Close")
-            time.sleep(0.5)
+            s.pg.wait_for_timeout(500)
             if waits:
-                time.sleep(1)
+                s.pg.wait_for_timeout(1000)
                 s.scroll_to(f"people:put-away:{waits[0]}")
                 s.shot(f"{t}-H-list")
                 s.click_text(f"people:put-away:{waits[0]}")
@@ -239,10 +244,10 @@ def do_shots(s):
                 s.shot(f"{t}-H")
                 s.click_text("people:put-away:cancel")
             s.click_text("Close")
-            time.sleep(0.5)
+            s.pg.wait_for_timeout(500)
 
         window("F", (200, done), True, [])
-        window("G", (400, {"error": half + "“stuck.jpg” couldn't be moved to your Bin."}), True, [user, "bob", "carl", "dora"])
+        window("G", (400, {"error": half + "“stuck.jpg” couldn't be moved to your Bin."}), True, [user, "carl", "dora", "erik"])
         window("E", (400, {"error": "Something is being copied or moved from or to their folder. Wait until that is done, then try again."}), False, [])
         window("D", None, False, [], {"why": "A server folder is still connected inside Ann's folder. Take it out of the server's Docker settings, then delete the folder “starbase-mounts” in Ann's folder on the server (only empty folders may be left in it) and try again."})
     rec("pictures made", True)
