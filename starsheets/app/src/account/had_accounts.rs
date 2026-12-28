@@ -13,8 +13,8 @@ pub(crate) fn ui(ui: &mut Ui, had: bool) {
     if had {
         ui.label(RichText::new("This server had accounts before").size(house::BODY).strong().color(theme::text()));
         for line in [
-            "But their list, in the folder .starsheets of the data folder (/data), is missing or can't be read. Don't make an account here yet.",
-            "Stop Starbase and look in your Docker settings (-v or volumes): is the folder before :/data the right one, and is its disk connected? If the files were copied, copy .starsheets too. Then start Starbase again.",
+            "Their list, users.json in the folder .starsheets of the data folder (/data), is missing or damaged. Don't make an account yet: that would start a new list.",
+            "Stop Starbase and keep a copy of .starsheets. If your files were copied or moved here, copy .starsheets again from the old place. If not, put users.json back from a backup. Then start Starbase again.",
         ] {
             ui.label(RichText::new(line).size(house::NOTE).color(theme::text()));
         }
@@ -48,6 +48,14 @@ pub(crate) fn form<R>(ui: &mut Ui, said: &[&str], body: impl FnOnce(&mut Ui) -> 
         |l: &&str| ui.painter().layout(l.to_string(), font.clone(), theme::text(), ui.available_width()).size().y + ui.spacing().item_spacing.y;
     let room = (ui.ctx().content_rect().height() - AROUND - said.iter().map(line).sum::<f32>()).max(120.0);
     starbase_design::ui::dialog_scroll(ui, starbase_design::ui::window_scroll("setup-form", room), body).inner
+}
+
+/// A field reached with Tab scrolls into view.
+pub(crate) fn in_view(r: egui::Response) -> egui::Response {
+    if r.gained_focus() {
+        r.scroll_to_me(None);
+    }
+    r
 }
 
 #[cfg(test)]

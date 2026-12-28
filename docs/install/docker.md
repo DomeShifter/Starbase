@@ -403,6 +403,11 @@ and this server had accounts before? Make no account. When the disk behind `/dat
 `.starsheets` (`cp data/*` leaves it out), Starbase can't tell that from a new server. Stop it,
 connect the disk or copy `.starsheets` too, and start it again.
 
+**The browser says "This server had accounts before"?** Make no account, as that would start a new list:
+stop Starbase, keep a copy of `.starsheets`, and copy `.starsheets` again from the old place, or put its
+`users.json` back from a backup (or [rebuild the whole server from one](#server-lost-rebuild-from-a-backup)),
+then start it again.
+
 ## From outside your home
 
 Put it behind your reverse proxy with HTTPS (browsers only allow full clipboard use on secure

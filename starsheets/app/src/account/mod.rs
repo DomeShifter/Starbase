@@ -1671,7 +1671,7 @@ impl Account {
 
     fn field(ui: &mut Ui, text: &mut String, hint: &str, password: bool) -> egui::Response {
         let text = &mut WindowField(text);
-        if password { house::password_box(ui, hint, text, hint) } else { house::text_box(ui, hint, text, hint) }
+        crate::account_had_accounts::in_view(if password { house::password_box(ui, hint, text, hint) } else { house::text_box(ui, hint, text, hint) })
     }
 
     fn messages(&self, ui: &mut Ui) {
