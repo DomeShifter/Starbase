@@ -453,6 +453,32 @@ impl Store {
         crate::drive_activity::note_items_once(self, who, "restored", &paths, id);
     }
 
+    /// Before the folder and the Bin of `name` go to somebody else: what was cut off while it went back from or to
+    /// them is finished, for its Bin and its places are not where the job says afterwards. An error: it can't be
+    /// finished now. Call under the store lock.
+    pub(crate) fn finish_half_back(&self, name: &str) -> io::Result<()> {
+        for (id, mut rec) in self.try_load_json(&self.batches_path())? {
+            if !(open(&rec) && s(&rec, "op") == "restore" && rec["chunk"] == json!(true)) {
+                continue;
+            }
+            let mut to = rec["pending"].as_object().into_iter().flatten().filter_map(|(_, t)| t.as_str());
+            let touched = s(&rec, "space") == name || to.any(|t| space_of(t) == name);
+            if !touched && s(&rec, "who") != name {
+                continue;
+            }
+            match self.recover_restore_chunk(&id, &mut rec) {
+                Ok(()) => self.spawn_batch(&id),
+                Err(e) => {
+                    eprintln!("batch {id}: a cut-off chunk can't be finished before {name:?} goes: {e}");
+                    if touched {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// At a start: the chunk a stop cut off. What had moved gets its ids and records now; for what had not, the
     /// reserved name is freed and the next step asks for it again. An error: which is which is not known (its
     /// Bin is away, a list can't be read), so nothing is changed and it is left for the next start.

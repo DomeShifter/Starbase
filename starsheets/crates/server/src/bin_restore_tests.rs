@@ -326,3 +326,117 @@ async fn a_drives_editor_puts_back_what_another_deleted() {
     assert_eq!((&v["restored"], &v["failed"]), (&json!(1), &json!([])), "an Editor: {v}");
     assert_eq!(w.put_back_lines(&id), ["bob"]);
 }
+
+impl World {
+    /// The job runs to its end, whoever still may ask about it: what is kept of it.
+    async fn kept(&self, job: &str) -> Value {
+        for _ in 0..1000 {
+            let rec = self.store().load_json(&self.store().meta().join("batches.json"))[job].clone();
+            if rec["state"] != json!("running") {
+                return rec;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("{job} never ended")
+    }
+    /// Whose Bin has the file `id`, once for every record of it whose item is there.
+    fn in_bins_of(&self, id: &str) -> Vec<String> {
+        let there = |k: &str| k.split_once('/').is_some_and(|(sp, n)| self.store().full(&format!("{sp}/.bin/{n}")).is_file());
+        self.bins().iter().filter(|(k, r)| r["files"][""] == id && there(k)).map(|(k, _)| k.split_once('/').unwrap().0.to_string()).collect()
+    }
+    fn waiting_bin(&self, who: &str, ids: &[String]) -> String {
+        self.store().create_batch(who, ids, &serde_json::Map::new()).unwrap()
+    }
+}
+
+const GONE: &str = "The account that started this is gone.";
+
+/// Whoever put things back and moved things to the Bin is removed in the middle: what had gone back is whole, the
+/// rest stays where it is, and an account made again under the name gets none of it.
+#[tokio::test]
+async fn the_person_of_a_job_is_removed() {
+    let w = shelves("person-gone").await;
+    let paths = ["ann/ZZSECRETup/Trip/p0.jpg", "cem/Pics/p0.jpg", "ann/ZZSECRETup/Trip/p1.jpg", "bob/Own/mine.jpg"];
+    let ids = w.ids(&paths);
+    let next = w.ids(&["ann/ZZSECRETup/Trip/p2.jpg", "cem/Pics/p2.jpg"]);
+    let mut rows = w.binned("bob", &ids).await;
+    for r in &mut rows {
+        r["space"] = if r["space"].is_string() { r["space"].take() } else { json!("bob") };
+    }
+    let (back, bin) = (w.job_of("bob", &rows), w.waiting_bin("bob", &next));
+    STOP_BACK_AT.set(Some(1));
+    w.step(&back);
+    STOP_BACK_AT.set(None);
+    assert!(w.at(&ids[0]).is_none(), "control: moved, not written down");
+    w.ok("boss", "DELETE", "/api/users?username=bob", Value::Null).await;
+    let rec = w.kept(&back).await;
+    assert_eq!((&rec["state"], &rec["message"]), (&json!("failed"), &json!(GONE)), "{rec}");
+    while w.step(&bin) {}
+    let rec = w.kept(&bin).await;
+    assert!(rec["results"] == json!({}) && rec.to_string().contains(GONE), "{rec}");
+    let same = |when: &str| {
+        for n in [0, 2] {
+            assert_eq!((w.at(&ids[n]).as_deref(), w.in_bins_of(&ids[n]).len()), (Some(paths[n]), 0), "{when}");
+            assert_eq!(w.put_back_lines(&ids[n]), ["bob"], "{when}");
+        }
+        assert_eq!((w.at(&ids[1]), w.in_bins_of(&ids[1])), (None, vec!["cem".to_string()]), "{when}");
+        assert_eq!((w.at(&ids[3]), w.in_bins_of(&ids[3])), (None, vec!["boss".to_string()]), "{when}");
+        assert!(next.iter().all(|id| w.at(id).is_some() && w.in_bins_of(id).is_empty()), "{when}");
+    };
+    same("removed");
+    w.restart();
+    crate::kept_by_name::forget(w.store(), "bob").unwrap();
+    auth::add(w.store(), "bob", "bob", "bobpassword1").unwrap();
+    let v = w.put_back("bob", &rows).await;
+    assert_eq!((&v["restored"], v["failed"].as_array().unwrap().len()), (&json!(0), 4), "{v}");
+    same("another bob");
+}
+
+/// Whoever's Bin holds the pictures is removed: what was half back is finished first, or nobody is removed; what
+/// waits stays in the Bin it went along to, and an equal name in the Bin of another cem is not taken for it.
+#[tokio::test]
+async fn the_owner_of_the_bin_is_removed() {
+    let w = shelves("owner-gone").await;
+    let ids = w.ids(&["cem/Pics/p0.jpg", "cem/Pics/p1.jpg", "ann/ZZSECRETup/Trip/p0.jpg"]);
+    let (waits, goes) = (w.id("cem/Pics/p3.jpg"), w.id("cem/Pics/p4.jpg"));
+    let rows = w.binned("bob", &ids).await;
+    let later = w.binned("bob", std::slice::from_ref(&waits)).await;
+    let (half, waiting, bin) = (w.job_of("bob", &rows), w.job_of("bob", &later), w.waiting_bin("bob", std::slice::from_ref(&goes)));
+    STOP_BACK_AT.set(Some(1));
+    w.step(&half);
+    STOP_BACK_AT.set(None);
+    let (there, away) = (w.store().full("cem/.bin"), w.store().full("cem/.away"));
+    std::fs::rename(&there, &away).unwrap();
+    let g = w.ask("boss", "DELETE", "/api/users?username=cem", Value::Null).await;
+    assert_eq!((g.status, &g.json["error"]), (409, &json!(crate::removal::HALF_BACK)), "{}", g.json);
+    assert!(auth::users(w.store()).iter().any(|u| u.username == "cem"));
+    std::fs::rename(&away, &there).unwrap();
+    let folder = w.ok("boss", "DELETE", "/api/users?username=cem", Value::Null).await["folder"].as_str().unwrap().to_string();
+    let v = w.ended("bob", &half).await;
+    assert_eq!((&v["restored"], &v["failed"]), (&json!(3), &json!([])), "{v}");
+    let places = [format!("{folder}/Pics/p0.jpg"), format!("{folder}/Pics/p1.jpg"), "ann/ZZSECRETup/Trip/p0.jpg".to_string()];
+    for ((id, place), shade) in ids.iter().zip(&places).zip([11, 12, 1]) {
+        assert_eq!((w.at(id).as_ref(), w.in_bins_of(id).len()), (Some(place), 0));
+        assert!(w.bytes(place) == picture(shade), "{place}");
+        assert_eq!(w.put_back_lines(id), ["bob"], "{place}");
+    }
+    // Another cem, whose Bin has something of the same name.
+    crate::kept_by_name::forget(w.store(), "cem").unwrap();
+    auth::add(w.store(), "cem", "cem", "cempassword1").unwrap();
+    w.put("cem/Pics/p3.jpg", &picture(95));
+    w.scan();
+    let new = w.id("cem/Pics/p3.jpg");
+    let theirs = w.binned("cem", std::slice::from_ref(&new)).await;
+    assert_eq!(theirs[0]["bin"], later[0]["bin"], "control: the same name");
+    while w.step(&waiting) {}
+    let v = w.status("bob", &waiting).await;
+    assert_eq!((&v["restored"], &v["failed"][0]["why"]), (&json!(0), &json!(NOT_THERE)), "{v}");
+    assert_eq!((w.at(&waits), w.in_bins_of(&waits)), (None, vec!["boss".to_string()]));
+    assert_eq!((w.at(&new), w.in_bins_of(&new)), (None, vec!["cem".to_string()]));
+    // What was still to go to the Bin goes to the Bin of whoever has it now, and comes back from there.
+    while w.step(&bin) {}
+    let v = w.status("bob", &bin).await;
+    assert_eq!((&v["binned"], w.in_bins_of(&goes)), (&json!(1), vec!["boss".to_string()]), "{v}");
+    let v = w.put_back("bob", v["results"].as_array().unwrap()).await;
+    assert_eq!((&v["restored"], w.at(&goes)), (&json!(1), Some(format!("{folder}/Pics/p4.jpg"))), "{v}");
+}

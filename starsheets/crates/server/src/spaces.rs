@@ -73,6 +73,7 @@ pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Option<
     if store.transfers_touch(username) {
         return Err((409, removal::BUSY.into()));
     }
+    store.finish_half_back(username).map_err(|_| (409, removal::HALF_BACK.into()))?;
     let them = &users[at];
     let others: Vec<String> = users.iter().map(|u| u.username.clone()).filter(|u| u != username).collect();
     let albums = crate::photolink::album_lists_without(store, &others, username)
