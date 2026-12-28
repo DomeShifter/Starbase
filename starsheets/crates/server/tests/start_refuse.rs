@@ -206,7 +206,7 @@ fn records_that_cant_be_written_still_show_the_files() {
     p.rights(".starsheets", 0o555);
     let (ended, said, server) = p.run("on");
     assert_eq!(ended, None, "it must start: {said}");
-    for w in ["can't write in", at.to_str().unwrap(), "chmod -R u+rwX", "nobody new can sign in", "nothing can be saved"] {
+    for w in ["can't write in", at.to_str().unwrap(), "chmod -R u+rwX", "nobody new can sign in", "saving can fail"] {
         assert!(said.contains(w), "{w:?} is missing: {said}");
     }
     {
@@ -218,10 +218,8 @@ fn records_that_cant_be_written_still_show_the_files() {
             assert!(got.starts_with("HTTP/1.1 200") && got.contains("words of mine"), "{path}: {got}");
         }
         // What the log says doesn't work.
-        for (path, cookie, body) in [("/api/login", "", LOGIN), ("/api/files?name=New.csv&as_is=1&folder=boss", &*cookie, "b,2\n")] {
-            let got = ask(port, "POST", path, cookie, body);
-            assert!(!got.starts_with("HTTP/1.1 2"), "{path}: {got}");
-        }
+        let got = ask(port, "POST", "/api/login", "", LOGIN);
+        assert!(!got.starts_with("HTTP/1.1 2"), "{got}");
     }
     p.rights(".starsheets", 0o755);
     p.starts("on", &["Sign-in is on (1 accounts)."]);

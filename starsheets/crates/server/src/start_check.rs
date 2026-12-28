@@ -108,8 +108,8 @@ fn records(root: &Path, auth: bool, said: &mut Vec<String>) -> Result<(), String
             said.push(format!("The disk or share with {} is full ({e}): nothing can be saved until there is room.", root.display()));
         }
         Err(e) => {
-            let new = if auth { "nobody new can sign in and " } else { "" };
-            said.push(format!("Starbase {} Until then {new}nothing can be saved; files can still be looked at.", cant("write in", &meta, root, &e)));
+            let new = if auth { "nobody new can sign in, and " } else { "" };
+            said.push(format!("Starbase {} Until then {new}saving can fail; files can still be looked at.", cant("write in", &meta, root, &e)));
         }
     }
     Ok(())

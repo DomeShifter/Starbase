@@ -396,7 +396,7 @@ needs other numbers there, 100000 more: `chown -R 101000:101000`. The log names 
 
 Everything else is named in the log, and Starbase starts. With a full disk: sign in and make room.
 When it can't write its own records (`:ro`, or files that are somebody else's) nobody new can sign
-in and nothing can be saved, but whoever is still signed in, and public links, can look at files.
+in and saving can fail, but whoever is still signed in, and public links, can look at files.
 
 **It starts as if it were new** (`No accounts yet` in the log), and your files should be there? Make
 no account. When the disk behind `/data` isn't connected, or the files were copied without
