@@ -243,3 +243,15 @@ fn notes_open_a_read_without_an_answer_goes_again() {
     assert!(!n.looks_now(999.0), "answered");
     all_well(&mut n, &mut s);
 }
+
+/// A save got no answer but arrived, and reading the notebook again shows that: nothing is left to say or to send.
+#[test]
+fn notes_open_a_read_shows_that_the_save_arrived() {
+    let (mut n, mut s) = page();
+    type_in(&mut n, "a", "typed");
+    assert_eq!(frame(&mut n, &mut s, Line::Lost, 0.0), "save");
+    assert!(n.problem().is_some() && n.unsaved_work());
+    look(&mut n, &s);
+    assert_eq!((n.problem(), n.unsaved_work(), n.said.as_deref()), (None, false, None));
+    all_well(&mut n, &mut s);
+}

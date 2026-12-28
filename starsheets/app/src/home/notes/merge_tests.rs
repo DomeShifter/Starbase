@@ -321,7 +321,7 @@ fn notes_merge_archived_here_and_pinned_there_are_two_changes() {
     let (mut was, mut out) = (was, pinned);
     assert!(was.archive("a", "t1") && out.archive("a", "t1"));
     let mut colour = was.clone();
-    assert!(out.unarchive("a", "t2") && out.pin("a", true, "t2") && colour.colour("a", Some("green"), "t2"));
+    assert!(out.unarchive("a", "t2") && out.pin("a", true, "t2") && colour.colour("a", Some("sage"), "t2"));
     let m = both(&[was], &colour, &out, &[]);
     assert_eq!((note(&m, "a").state, note(&m, "a").pinned), (State::Active, true));
 }
