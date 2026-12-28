@@ -222,8 +222,11 @@ mod web {
                 None if home.is_empty() => w.location().reload(),
                 None => w.location().set_href(home),
             };
-            // Still here: they chose to stay.
+            // Still here: they chose to stay, or the next page is slow (then there is nothing to say).
             let _ = in_time(std::future::pending::<()>(), 3_000).await;
+            if !crate::half_written::asked_again() {
+                return;
+            }
             say_until_closed(&ctx, BAR, "You are signed out. What you typed is only on this page.");
         });
     }

@@ -358,7 +358,10 @@ impl PivotPanel {
             let half = (PANEL_W - 2.0 * house::L - house::S) / 2.0;
             house::select(ui, &format!("pv_cond_{field}_{}", self.table), half, &mut self.condition.op, CONDITIONS, &[0, 5]);
             if self.condition.op > 0 {
-                let r = ui.add_sized([half, house::FIELD_HEIGHT], house::field(&mut self.condition.value, house::BODY));
+                let r = ui.add_sized(
+                    [half, house::FIELD_HEIGHT],
+                    house::field(&mut starbase_design::half_written::WindowField(&mut self.condition.value), house::BODY),
+                );
                 apply_condition = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             }
         });
@@ -409,9 +412,15 @@ impl PivotPanel {
     fn calc_editor(&mut self, app: &mut SheetApp, ui: &mut Ui, pivot: &str) {
         let Some((old, mut name, mut formula)) = self.calc.take() else { return };
         house::note(ui, "Name");
-        ui.add_sized([PANEL_W - 2.0 * house::L, house::FIELD_HEIGHT], house::field(&mut name, house::BODY));
+        ui.add_sized(
+            [PANEL_W - 2.0 * house::L, house::FIELD_HEIGHT],
+            house::field(&mut starbase_design::half_written::WindowField(&mut name), house::BODY),
+        );
         house::note(ui, "Formula, using the fields' names (='Sales'*0.2)");
-        ui.add_sized([PANEL_W - 2.0 * house::L, house::FIELD_HEIGHT], house::field(&mut formula, house::BODY));
+        ui.add_sized(
+            [PANEL_W - 2.0 * house::L, house::FIELD_HEIGHT],
+            house::field(&mut starbase_design::half_written::WindowField(&mut formula), house::BODY),
+        );
         let mut keep = true;
         ui.horizontal(|ui| {
             if ui.add(house::primary("Save")).clicked() {

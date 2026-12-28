@@ -428,6 +428,8 @@ fn move_to_bin_waits_for_what_is_half_written() {
     let mut app = book();
     let made = app.session.execute("insert.textBox", json!({"text": "was"})).unwrap();
     assert!(app.begin_text_box_edit(u32::try_from(made["shape"].as_u64().unwrap()).unwrap()));
+    assert!(crate::shell::settle_for_bin(&mut app), "a text box that was only opened");
+    app.text_box_editor.as_mut().unwrap().text.push('x');
     stays(&mut app, "in a text box");
     assert!(app.text_box_editor.is_some());
 }
