@@ -8,6 +8,7 @@ use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
 use gridcraft_ui_egui::{Services, SheetApp};
 use serde_json::json;
+use starbase_design::half_written::WindowField;
 
 use crate::arrived::{self, Bar};
 
@@ -107,8 +108,8 @@ fn page_sized(w: f32, h: f32) -> Sheets {
                 p.find.intercept(&mut p.app);
                 if let Some([one, two]) = &mut p.dialog {
                     crate::house::dialog(&ctx, "test_dialog", 460.0, "Two boxes", None, |ui| {
-                        crate::house::text_box(ui, "one", one, "");
-                        crate::house::text_box(ui, "two", two, "");
+                        crate::house::text_box(ui, "one", &mut WindowField(one), "");
+                        crate::house::text_box(ui, "two", &mut WindowField(two), "");
                         ui.add_space(270.0);
                     });
                 }
@@ -1028,7 +1029,7 @@ fn move_to_bin_waits_until_a_refused_change_is_read() {
     arrived::refused(&h.state().app, "Locked.", "Locked.\nNot put in: B2 (\u{201c}v\u{201d})".into(), None);
     h.step();
     for left in [1, 0] {
-        assert!(!crate::shell::settle_for_bin(&mut h.state_mut().app, false), "{left} more after this one");
+        assert!(!crate::shell::settle_for_bin(&mut h.state_mut().app), "{left} more after this one");
         let (_, said) = h.state_mut().app.message.take().expect("it says why");
         assert!(said.starts_with("Not moved to the bin: a change you typed was not saved."), "{said}");
         h.step();
@@ -1038,7 +1039,7 @@ fn move_to_bin_waits_until_a_refused_change_is_read() {
         assert_eq!(waiting(&h), left);
     }
     assert!(!arrived::unread_changes(), "closed");
-    assert!(crate::shell::settle_for_bin(&mut h.state_mut().app, false));
+    assert!(crate::shell::settle_for_bin(&mut h.state_mut().app));
 }
 
 /// The Find bar on the same page (card 645).

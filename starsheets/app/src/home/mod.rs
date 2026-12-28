@@ -3375,7 +3375,11 @@ mod info_save_keeps_viewer_tests {
         h.run();
         h.event(egui::Event::Text("Bay".into()));
         h.run();
-        assert_eq!(h.state().0.photos.info_edit, Some(("title".into(), "Bay".into())), "typing goes into the Title box");
+        assert_eq!(
+            h.state().0.photos.info_edit.as_ref().map(|e| (e.0.as_str(), e.1.text())),
+            Some(("title", "Bay")),
+            "typing goes into the Title box"
+        );
         h
     }
 

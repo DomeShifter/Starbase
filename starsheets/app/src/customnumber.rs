@@ -7,6 +7,7 @@ use egui::RichText;
 use gridcraft_engine::core::Value;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+use starbase_design::half_written::WindowField;
 
 use crate::{house, theme};
 
@@ -61,7 +62,7 @@ impl CustomNumber {
         let mut done = None;
         let mut closed = false;
         house::dialog(ctx, "starsheets_custom_number", 470.0, "Custom number formats", Some(&mut closed), |ui| {
-            let r = house::text_box(ui, "Format code", code, "e.g. #,##0.00");
+            let r = house::text_box(ui, "Format code", &mut WindowField(code), "e.g. #,##0.00");
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 done = Some(true);
             }

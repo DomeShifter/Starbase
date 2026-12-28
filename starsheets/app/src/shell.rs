@@ -1890,17 +1890,33 @@ fn run_tool(app: &mut SheetApp, ctx: &egui::Context, id: &str, params: serde_jso
     run_entry_with(app, ctx, id, params);
 }
 
+/// What is typed in the spreadsheet itself and entered nowhere yet, for the page's questions.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn typed_in_sheet(app: &SheetApp) -> Option<&'static str> {
+    let cell = app.editor.iter().chain(&app.held_editor).any(|e| e.text != e.original.as_deref().unwrap_or_default());
+    if cell { Some("in a cell") } else { typed_in_text_box(app).then_some("in a text box") }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn typed_in_text_box(app: &SheetApp) -> bool {
+    let sheet = app.session.active().and_then(|d| d.wb.active());
+    app.text_box_editor.as_ref().is_some_and(|ed| {
+        let shape = sheet.and_then(|sh| sh.shapes.iter().find(|s| s.id == ed.id));
+        shape.is_none_or(|s| s.text != ed.text)
+    })
+}
+
 /// Before Move to bin (card 679): what is being typed in a cell is entered, so that it is saved with the file. `false`:
 /// something half-written is open, or the cell takes nothing; it stays open and the file stays, with the reason.
 #[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn settle_for_bin(app: &mut SheetApp, writing_note: bool) -> bool {
+pub(crate) fn settle_for_bin(app: &mut SheetApp) -> bool {
     use starbase_design::to_bin::half_written;
     let changed = app.editor.as_ref().filter(|e| e.original.as_ref() != Some(&e.text));
     let why = if crate::arrived::unread_changes() {
         // Those words are only in that message: they would not be in the file that comes back.
         Some("Not moved to the bin: a change you typed was not saved. Read and close that message first, then try again.".into())
-    } else if writing_note {
-        Some(half_written("a note or a comment"))
+    } else if let Some(what) = starbase_design::half_written::half_written() {
+        Some(half_written(what))
     } else if app.text_box_editor.is_some() {
         Some(half_written("in a text box"))
     } else if changed.is_some_and(|e| e.python || e.text.starts_with('=')) {

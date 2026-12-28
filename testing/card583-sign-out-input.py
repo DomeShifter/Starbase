@@ -9,6 +9,9 @@ requests the page sends and the browser's own question, so that it also runs aga
  6  the comment's slide is gone and the words came back: leaving the page still asks
  7  a comment sent, its save still on the way: nothing is sent until it is saved, then signed out by itself
  8  Docs: the same question about a change that can't be saved; Cancel stays signed in
+ 9  the yes comes after the page gave up waiting: it says "Signing out", then goes to the sign-in page all the same
+10  the same, and something was typed since: the browser asks, and who stays is told that they are signed out
+11  Sheets: half a note is asked about, and lost after a yes without the browser's question
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,5]. Needs starbase_ui.py (~/.claude/tools)."""
 import os, sys, time
 
@@ -224,10 +227,54 @@ def eight(p, s):
     unsaved(8, p, s)
 
 
-for n, case in enumerate((one, two, three, four, five, six, seven, eight), 1):
+def late(n, p, s, typed):
+    p.stay = typed
+    p.half()
+    held = []
+    s.ctx.route("**/api/logout", held.append)
+    s.pg.evaluate("localStorage.setItem('starbase.settings', localStorage.getItem('starbase.settings') || '{}')")
+    answer_yes(p, s)
+    check(f"{n} it says that signing out is under way", "signing out" in p.says().lower(), p.says())
+    p.watch(14)
+    check(f"{n} no answer: it says so", len(held) == 1 and "could not sign out" in p.says().lower(), (len(held), p.says()))
+    if typed:
+        s.click_text(COMMENT); time.sleep(1)
+        s.pg.keyboard.type(" and more", delay=25); time.sleep(0.5)
+    p.seen.clear()
+    held[0].continue_(); p.watch(6)
+    check(f"{n} signed out, this browser's copy of the settings is gone", not p.signed_in()
+          and s.pg.evaluate("localStorage.getItem('starbase.settings')") is None)
+    if not typed:
+        check(f"{n} the page has gone, without a question", p.seen == [] and COMMENT not in p.targets() and "/slides" not in s.pg.url, (p.seen, s.pg.url))
+        return
+    check(f"{n} the browser asks", p.seen == ["browser asks"], p.seen)
+    check(f"{n} it says what is the case", "you are signed out" in p.says().lower(), p.says())
+    check(f"{n} the words are there", "and more" in str(p.comment()), p.comment())
+
+
+def nine(p, s): late(9, p, s, False)
+def ten(p, s): late(10, p, s, True)
+
+
+def eleven(p, s):
+    s.hook("selection.set", range="D3"); time.sleep(0.5)
+    s.key("shift+F2"); time.sleep(1)
+    s.pg.keyboard.type("half a note", delay=25); time.sleep(0.5)
+    p.seen.clear()
+    p.sign_out()
+    s.shot(f"{br}-11-asked")
+    check("11 nothing is sent before the answer", p.seen == [] and "signout:Cancel" in p.targets(), (p.seen, sorted(p.targets())[:60]))
+    if "signout:Cancel" in p.targets():
+        s.click_text("signout:Cancel"); time.sleep(1)
+    check("11 Cancel: still signed in", p.signed_in() and p.seen == [], p.seen)
+    answer_yes(p, s)
+    check("11 yes: one request, and the browser doesn't ask on top", p.seen == ["logout"] and not p.signed_in(), p.seen)
+
+
+for n, case in enumerate((one, two, three, four, five, six, seven, eight, nine, ten, eleven), 1):
     if only and str(n) not in only:
         continue
     with U.Session(br, base=base, outdir="shots", theme="dark" if n == 2 else "light") as s:
-        case(Page(s, "docs" if n == 8 else "slides"), s)
+        case(Page(s, {8: "docs", 11: "sheets"}.get(n, "slides")), s)
 print(f"{ran} checks, " + ("ALL PASS" if not fails else f"{len(fails)} FAIL: {fails}"), flush=True)
 sys.exit(1 if fails or not ran else 0)
