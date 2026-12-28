@@ -109,6 +109,22 @@ fn words_typed_after_the_answer_are_still_asked_about() {
     assert!(asks_on_leaving(false), "nothing was asked at all");
 }
 
+/// The page's other changes (a cell, the document) aren't on the list: any key after the yes counts for them.
+#[test]
+fn a_letter_after_the_answer_brings_the_question_back() {
+    for (event, asks) in [(None, false), (Some(Event::Text("x".into())), true), (Some(Event::PointerMoved(egui::pos2(5.0, 5.0))), false)] {
+        let mut h = page(Asked { unsaved: true, ..Default::default() });
+        choose(&mut h);
+        h.get_by_label("Sign out").click();
+        h.run();
+        let agreed = h.state_mut().yes.pop().unwrap();
+        h.input_mut().events.extend(event.clone());
+        h.run();
+        agreed.let_through_once();
+        assert_eq!(asks_on_leaving(true), asks, "{event:?}");
+    }
+}
+
 /// The list follows a real box: typing, a paste, Undo, and all of it cut.
 #[test]
 fn the_list_follows_what_a_box_does() {
@@ -180,4 +196,17 @@ fn sign_out_asks_about_unsaved_changes_until_they_are_saved() {
     h.state_mut().unsaved = false;
     h.run();
     assert_eq!((h.query_by_label("Sign out?").is_none(), h.state().yes.len(), h.state().q.is_open()), (true, 1, false));
+}
+
+/// Card 583: a new field that takes bare text doesn't compile, its maker has to choose.
+#[test]
+fn plain_text_is_no_choice() {
+    // Two answers for something that is `Kept`: then this doesn't compile.
+    trait Choice<A> {
+        const NONE: bool = true;
+    }
+    struct Kept;
+    impl<T> Choice<()> for T {}
+    impl<T: super::half_written::Kept> Choice<Kept> for T {}
+    const { assert!(<String as Choice<_>>::NONE) };
 }

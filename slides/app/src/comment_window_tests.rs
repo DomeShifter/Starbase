@@ -792,19 +792,6 @@ fn the_whole_window_is_in_view_with_its_messages() {
     }
 }
 
-/// Card 583: a new field that takes bare text doesn't compile, its maker has to choose. It does not hold in Sheets yet.
-#[test]
-fn plain_text_is_no_choice() {
-    // Two answers for something that is `Kept`: then this doesn't compile.
-    trait Choice<A> {
-        const NONE: bool = true;
-    }
-    struct Kept;
-    impl<T> Choice<()> for T {}
-    impl<T: starbase_design::half_written::Kept> Choice<Kept> for T {}
-    const { assert!(<String as Choice<_>>::NONE) };
-}
-
 /// Card 583: written anew from its text, a comment that came back would count as saved.
 #[test]
 fn a_comment_that_lost_its_slide_is_still_asked_about() {
