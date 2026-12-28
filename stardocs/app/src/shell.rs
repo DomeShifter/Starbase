@@ -2670,7 +2670,8 @@ impl Shell {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Start at").size(14.0).color(chrome_palette().text));
-                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(80.0));
+                let r =
+                    ui.add(starbase_design::half_written::edit_line(&mut starbase_design::half_written::WindowField(&mut text)).desired_width(80.0));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Start at"));
                 if std::mem::take(&mut self.restart_focus) {
                     r.request_focus();

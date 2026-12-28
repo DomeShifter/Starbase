@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 use starbase_design::half_written::half_written;
 use starbase_design::ui::message_bar;
 
-use crate::shell::{asks_on_leaving, unsaved_here};
+use crate::shell::unsaved_here;
 use crate::shell_tests::{FakeDrive, State, harness_on_server};
+use starbase_design::half_written::asks_on_leaving;
 
 type Deck = Harness<'static, (State, FakeDrive)>;
 
@@ -471,7 +472,7 @@ fn a_viewer_gets_no_window() {
 fn the_browser_asks_before_a_text_is_lost() {
     let asks = |h: &Deck| {
         let s = &h.state().0;
-        asks_on_leaving(unsaved_here(&s.app), false)
+        asks_on_leaving(unsaved_here(&s.app))
     };
     let mut h = harness_on_server(false);
     assert!(!asks(&h), "control: a presentation without changes");
@@ -861,19 +862,19 @@ fn sign_out_asks_before_a_change_is_lost() {
     assert!(!signed_out(&h) && h.query_by_label("Your last changes aren't saved yet. Sign out and lose them?").is_some());
     click(&mut h, "signout:Sign out");
     assert!(signed_out(&h));
-    assert!(!asks_on_leaving(true, false), "it was given up");
-    assert!(asks_on_leaving(true, false), "only once");
+    assert!(!asks_on_leaving(true), "it was given up");
+    assert!(asks_on_leaving(true), "only once");
 }
 
 /// Words given up don't hide a change of the presentation that isn't saved.
 #[test]
 fn the_let_through_is_only_for_the_words() {
-    for (dirty, server) in [(true, false), (false, true), (false, false)] {
+    for unsaved in [true, false] {
         let mut h = typed("half");
         saved(&mut h);
         sign_out(&mut h);
         click(&mut h, "signout:Sign out");
-        assert_eq!(asks_on_leaving(dirty, server), dirty || server, "changed {dirty}, on its way {server}");
+        assert_eq!(asks_on_leaving(unsaved), unsaved);
     }
 }
 

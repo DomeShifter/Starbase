@@ -600,7 +600,7 @@ impl Live {
                 // A cell being typed in comes back after the reload with its text. Where that can't be
                 // kept, the page stays as it is, and also for words anywhere else.
                 let mut stays = tried || !self.queue.is_empty();
-                let half = starbase_design::half_written::half_written().is_some() || crate::shell::typed_in_text_box(app);
+                let half = crate::shell::half_written(app).is_some();
                 let keeps = || draft::keep_cell(&TabStore, draft_owner().as_ref(), self.file.as_ref().map_or("", |(_, id)| id.as_str()), app);
                 if !stays && (half || !keeps()) {
                     stays = true;
