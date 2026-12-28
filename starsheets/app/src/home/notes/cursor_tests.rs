@@ -281,30 +281,24 @@ fn notes_cursor_nothing_comes_in_while_a_word_is_composed() {
     }
 }
 
-/// A row being composed in "List item" is saved when the tab is hidden: the composing goes on, and the word is there once.
+/// The tab is hidden while a row is being composed in "List item": the composing goes on, and the word is there once.
 #[test]
-fn notes_cursor_a_row_being_composed_is_saved_and_stays() {
+fn notes_cursor_a_row_being_composed_stays_in_its_field() {
     let (n, mut s) = starts(&["one", "two"]);
     let mut h = running(n);
     focus(&mut h, 3);
     composes(&mut h, "mil");
-    assert!(h.state().composing);
     let ctx = h.ctx.clone();
-    let version = h.state().version.clone();
-    let save = h.state_mut().unseen(&ctx, vec![], 0.0).1.expect("saved at once");
-    let answer = s.put(&version, save);
-    h.state_mut().unseen(&ctx, vec![("f1".into(), answer)], 1.0);
-    let saved = |s: &Server| s.notes().iter().find(|x| x["id"] == "a").unwrap()["items"].as_array().unwrap().len();
-    assert_eq!(saved(&s), 3);
+    assert!(h.state().composing && h.state_mut().unseen(&ctx, vec![], 0.0).1.is_none());
     h.run_steps(2);
-    assert!(h.state().composing);
     composes(&mut h, "milk");
     h.event(Event::Ime(ImeEvent::Commit("milk".into())));
     h.run_steps(2);
     let e = h.state().editor.as_ref().unwrap();
     assert_eq!((e.new_item.as_str(), e.items.len()), ("milk", 2));
     done(h.state_mut(), &mut s);
-    assert_eq!(saved(&s), 3);
+    let note = s.notes().into_iter().find(|x| x["id"] == "a").unwrap();
+    assert_eq!(note["items"], serde_json::json!([[false, "one"], [false, "two"], [false, "milk"]]));
 }
 
 /// However the composing ends, theirs come in after it.

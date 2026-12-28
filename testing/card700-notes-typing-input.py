@@ -5,6 +5,7 @@ Real keyboard, in SBK_BROWSER (chromium or firefox), each case with new people o
  pause   words are typed in a note and left: saved without Done, the note stays open, Ctrl+Z works. The page ends without a
          word, and a new one shows them.
  slip    everything selected and one letter typed: that waits for Done.
+ row     words in "List item" are a row after Enter, or when the tab is hidden, and not before.
  hidden  the tab is hidden right after a key, while somebody else changed another note: both are saved without a frame being
          drawn. (Every page of a scripted browser counts as visible, so the script says it is hidden.)
  tab     the same in a browser nobody steers, with real clicks and keys: Ctrl+T right after a key hides the tab.
@@ -208,6 +209,11 @@ def run(case):
             rec("the page ended: the words are there", last in [n["text"] for n in nt()["notes"]] and len(nt()["notes"]) == 2, nt())
             return
 
+        # A scripted browser keeps every page "visible": the script says it is hidden.
+        hide = lambda on: s.pg.evaluate(
+            """on => { for (const [k, v] of [["hidden", on], ["visibilityState", on ? "hidden" : "visible"]])
+            Object.defineProperty(document, k, { configurable: true, get: () => v }); document.dispatchEvent(new Event("visibilitychange")); }""", on)
+
         if case == "slip":
             with s.setup():
                 nb = notebook("Slip", [note("n1", "Eggs", "six brown ones and a box of milk")])
@@ -230,25 +236,32 @@ def run(case):
             assert s.wait_for(lambda: nt().get("noteDialog") == "n1", 10), nt()
             s.click_text("notes:item-new")
             s.pg.keyboard.type("mil", delay=30)
-            rec("the row being typed is saved", s.wait_for(lambda: rows() == ["mil", "one"], 12), stored(nb))
+            s.pg.wait_for_timeout(4000)
+            rec("no Enter yet: not saved", rows() == ["one"], stored(nb))
             with s.setup():
                 r = rq.get(f"{s.base}/api/notes/{nb}")
                 body = r.json()
                 body["notes"][0]["items"].append([False, "bread"])
                 js(rq.put(f"{s.base}/api/notes/{nb}", data=json.dumps(body), headers={**H, "If-Match": r.headers["etag"].strip('"')}))
             s.pg.keyboard.type("k", delay=30)
-            rec("typed on, somebody else saved first: one row", s.wait_for(lambda: rows() == ["bread", "milk", "one"], 12), stored(nb))
-            s.pg.keyboard.press("Enter")
             s.pg.wait_for_timeout(300)
+            s.pg.keyboard.press("Enter")
+            rec("Enter, somebody else saved first: one whole row", s.wait_for(lambda: rows() == ["bread", "milk", "one"], 12), stored(nb))
+            s.pg.keyboard.type("eggs", delay=30)
+            s.pg.wait_for_timeout(200)
+            before = rows()
+            hide(True)
+            rec("the tab is hidden: a row", s.wait_for(lambda: rows() == ["bread", "eggs", "milk", "one"], 12) and "eggs" not in before, (before, stored(nb)))
+            hide(False)
+            s.pg.wait_for_timeout(500)
             s.pg.keyboard.type("x", delay=30)
-            rec("Enter, and the next one", s.wait_for(lambda: rows() == ["bread", "milk", "one", "x"], 12), stored(nb))
+            s.pg.wait_for_timeout(300)
             s.pg.keyboard.press("Backspace")
-            rec("emptied again: that row goes", s.wait_for(lambda: rows() == ["bread", "milk", "one"], 12), stored(nb))
             # The first Esc leaves the field, the next one closes the note.
             s.pg.keyboard.press("Escape")
             s.pg.wait_for_timeout(300)
             s.pg.keyboard.press("Escape")
-            rec("closed: the same rows, nothing unsaved", s.wait_for(lambda: idle() and not nt().get("noteDialog"), 12) and rows() == ["bread", "milk", "one"], (nt(), stored(nb)))
+            rec("closed: the same rows, nothing unsaved", s.wait_for(lambda: idle() and not nt().get("noteDialog"), 12) and rows() == ["bread", "eggs", "milk", "one"], (nt(), stored(nb)))
             return
 
         if case == "hidden":
@@ -260,9 +273,6 @@ def run(case):
                 body = r.json()
                 next(n for n in body["notes"] if n["id"] == "n2")["text"] = "oat barista"
                 js(rq.put(f"{s.base}/api/notes/{nb}", data=json.dumps(body), headers={**H, "If-Match": r.headers["etag"].strip('"')}))
-            hide = lambda on: s.pg.evaluate(
-                """on => { for (const [k, v] of [["hidden", on], ["visibilityState", on ? "hidden" : "visible"]])
-                Object.defineProperty(document, k, { configurable: true, get: () => v }); document.dispatchEvent(new Event("visibilitychange")); }""", on)
             type_in("n1", " brown", done=False)
             s.pg.wait_for_timeout(200)
             before = of(nb, "n1")["text"]

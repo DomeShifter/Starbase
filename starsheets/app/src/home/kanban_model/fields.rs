@@ -288,8 +288,8 @@ pub(super) fn merge_extra(base: &Card, mine: &Card, theirs: &Card, fields: &[Val
 }
 
 /// Checklist items lined up by their text: a tick and a rename of another item both stay, and so do a tick and a move
-/// of the same one. When both changed the same place: theirs, and any of mine they don't have, but no item that one side left
-/// as it was and the other took out or rewrote.
+/// of the same one. When both changed the same place: theirs, and any of mine they don't have. In the whole list, an item
+/// that one side took out or rewrote doesn't come back; equal items are counted, so an added one stays.
 pub(in crate::home) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, String)], theirs: &[(bool, String)]) -> (Vec<(bool, String)>, bool) {
     let only = |items: &[(bool, String)], text: &str| {
         let mut same = items.iter().filter(|x| x.1 == text);
@@ -301,6 +301,7 @@ pub(in crate::home) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, S
         _ => None,
     };
     let at = |items: &[(bool, String)], text: &str| items.iter().position(|x| x.1 == text);
+    let count = |items: &[(bool, String)], item: &(bool, String)| items.iter().filter(|x| *x == item).count();
     let merged = merge_seq(
         base,
         mine,
@@ -309,9 +310,8 @@ pub(in crate::home) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, S
         &|a, b| a == b,
         &mut |b, m, t| (if m.0 == b.0 { t.0 } else { m.0 }, m.1.clone()),
         &mut |t, m, out| {
-            let gone = |item: &(bool, String), other: &[(bool, String)]| base.contains(item) && at(other, &item.1).is_none();
-            out.extend(t.iter().filter(|item| !gone(item, mine)).cloned());
-            out.extend(m.iter().filter(|item| t.iter().all(|x| x.1 != item.1) && !gone(item, theirs)).cloned());
+            out.extend_from_slice(t);
+            out.extend(m.iter().enumerate().filter(|(i, item)| count(&m[..*i], item) >= count(t, item)).map(|(_, item)| item.clone()));
         },
     );
     let mut items: Vec<(bool, String)> = Vec::with_capacity(merged.items.len());
@@ -328,6 +328,14 @@ pub(in crate::home) fn merge_checklist(base: &[(bool, String)], mine: &[(bool, S
             items.remove(first);
         }
         items.push((ticked, text));
+    }
+    // What each side took away of the equal ones is gone, but never more than both of them still have.
+    for i in (0..items.len()).rev() {
+        let item = &items[i];
+        let (b, m, t) = (count(base, item), count(mine, item), count(theirs, item));
+        if b > 0 && count(&items[i..], item) > (m + t).saturating_sub(b).max(m.min(t)) {
+            items.remove(i);
+        }
     }
     (items, merged.clashes > 0)
 }
@@ -397,21 +405,75 @@ pub(in crate::home) fn take_back(after: &Card, before: &Card, now: &Card, fields
 mod checklist_tests {
     use super::merge_checklist;
 
-    /// One rewrote or took out an item, the other added one next to it: the old one doesn't come back.
+    /// An item that one side took out or rewrote doesn't come back, whatever the other did beside it or with its place.
     #[test]
-    fn checklist_an_item_rewritten_beside_a_new_one_is_there_once() {
-        let both = |base: &str, a: &str, b: &str| {
-            [(a, b), (b, a)].map(|(mine, theirs)| {
-                let mut out: Vec<String> = merge_checklist(&rows(base), &rows(mine), &rows(theirs)).0.into_iter().map(|i| i.1).collect();
-                out.sort();
-                out.join(" ")
-            })
+    fn checklist_an_item_taken_out_or_rewritten_does_not_come_back() {
+        let shown = |items: Vec<(bool, String)>| items.iter().map(|i| format!("{}{}", if i.0 { "+" } else { "" }, i.1)).collect::<Vec<_>>().join(" ");
+        for (base, a, b, a_mine, b_mine) in [
+            // Another one beside it.
+            ("one mil", "one milk", "one mil bread", "one bread milk", "one milk bread"),
+            ("one mil", "one", "one mil bread", "one bread", "one bread"),
+            // An equal one added is another one.
+            ("milk", "oat", "milk milk", "milk oat", "oat milk"),
+            // Both took one of two equal ones out: the other stays.
+            ("a a b", "a b", "a b x", "a b x", "a b x"),
+            // Moved by the other.
+            ("a b c", "x b c", "b c a", "x b c", "x b c"),
+            ("a b c", "b c", "b c a", "b c", "b c"),
+            // Rewritten by both, or ticked by one: both are kept.
+            ("one mil", "one milk", "one mill", "one mill milk", "one milk mill"),
+            ("one mil", "one milk", "one +mil", "one +mil milk", "one milk +mil"),
+        ] {
+            for (mine, theirs, want) in [(a, b, a_mine), (b, a, b_mine)] {
+                assert_eq!(shown(merge_checklist(&rows(base), &rows(mine), &rows(theirs)).0), want, "{base} / {mine} / {theirs}");
+            }
+        }
+    }
+
+    /// The same for any changes, with equal items among them; and nothing new is lost.
+    #[test]
+    fn checklist_nothing_comes_back_and_nothing_new_is_lost() {
+        let mut seed = 11u64;
+        let mut die = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
         };
-        assert_eq!(both("one mil", "one milk", "one mil bread"), ["bread milk one"; 2]);
-        assert_eq!(both("one mil", "one", "one mil bread"), ["bread one"; 2]);
-        // Both rewrote it: both are kept. Ticked by one and rewritten by the other: too.
-        assert_eq!(both("one mil", "one milk", "one mill"), ["milk mill one"; 2]);
-        assert_eq!(both("one mil", "one milk", "one +mil"), ["mil milk one"; 2]);
+        for round in 0..20_000 {
+            let base = rows("a a b c d");
+            let (mut mine, mut theirs) = (base.clone(), base.clone());
+            for (who, side) in [("m", &mut mine), ("t", &mut theirs)] {
+                for step in 0..=die(3) {
+                    let i = die(side.len());
+                    match die(6) {
+                        0 => side[i].0 = true,
+                        1 => side[i].1 = format!("{who}{step}"),
+                        2 => side.insert(i, (false, format!("{who}{step}"))),
+                        3 => side.insert(i, (false, "a".into())),
+                        4 if side.len() > 1 => drop(side.remove(i)),
+                        _ => {
+                            let item = side.remove(i);
+                            side.insert(die(side.len() + 1), item);
+                        }
+                    }
+                }
+            }
+            let (got, _) = merge_checklist(&base, &mine, &theirs);
+            let all = format!("round {round}: {mine:?} / {theirs:?} -> {got:?}");
+            let count = |of: &[(bool, String)], x: &(bool, String)| of.iter().filter(|i| *i == x).count();
+            // Both took one of two equal ones out: the other one is still there.
+            let most = |b: usize, m: usize, t: usize| (m + t).saturating_sub(b).max(m.min(t));
+            for x in &base {
+                assert!(count(&got, x) <= most(count(&base, x), count(&mine, x), count(&theirs, x)), "{x:?} came back, {all}");
+            }
+            for x in mine.iter().chain(&theirs).filter(|x| base.iter().all(|b| b.1 != x.1)) {
+                assert!(got.contains(x), "{x:?} is lost, {all}");
+            }
+            let named = |of: &[(bool, String)], text: &str| of.iter().filter(|i| i.1 == text).count();
+            for x in ["a", "b", "c", "d"] {
+                let (b, m, t) = (named(&base, x), named(&mine, x), named(&theirs, x));
+                assert!(m.min(t) < b || named(&got, x) >= b, "{x} is lost, though both still have it, {all}");
+            }
+        }
     }
 
     fn rows(s: &str) -> Vec<(bool, String)> {

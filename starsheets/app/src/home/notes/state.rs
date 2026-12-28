@@ -232,7 +232,7 @@ pub(super) struct Editor {
     /// doesn't bring back the old words over somebody else's.
     pub fields: (u32, u32),
     pub keyboard: super::cursor::Keyboard,
-    /// The "List item" field under the rows. Its words count as the last row, also before Enter.
+    /// The "List item" field under the rows. Its words are no row until Enter, Done or a hidden tab.
     pub new_item: String,
     pub pinned: bool,
     pub colour: Option<String>,
@@ -247,7 +247,8 @@ pub(super) struct Editor {
     /// The note as it was when opened: what is typed here is measured against it (card 545). It moves on to somebody
     /// else's version only when everything typed here is in the notebook ([`Self::lay_over`], card 700).
     pub was: Content,
-    /// The most this note held in the notebook since it was opened: what an emptied note takes to the Bin.
+    /// The most this note held in the notebook since it was opened, or since somebody else's words came on screen: what an
+    /// emptied note takes to the Bin.
     fullest: Content,
     /// Written into the notebook since it was opened, before Done.
     written: bool,
@@ -286,7 +287,7 @@ impl Editor {
     }
 
     fn content(&self) -> Content {
-        content_of(&self.title, &self.text, &self.all_items(), &self.colour, &self.labels, self.pinned)
+        content_of(&self.title, &self.text, &self.items, &self.colour, &self.labels, self.pinned)
     }
 
     /// When what was typed goes into the notebook (seconds).
@@ -294,10 +295,11 @@ impl Editor {
         self.timer.due_at().map(|at| at.max(self.not_before))
     }
 
-    /// The rows, and the words in the "List item" field as the last one.
-    fn all_items(&self) -> Vec<Item> {
-        let typing = (self.list && !self.new_item.trim().is_empty()).then(|| (false, self.new_item.clone()));
-        self.items.iter().cloned().chain(typing).collect()
+    /// The words in the "List item" field become a row, if the note has room for them.
+    fn enter_row(&mut self) {
+        if self.list && self.items.len() < book::MAX_ITEMS && self.new_item.trim().chars().count() <= book::MAX_ITEM {
+            super::wall::keep_new_item(self);
+        }
     }
 
     /// Most of the words last written are gone, and hardly any new ones are there: perhaps a slip (everything selected, one
@@ -348,7 +350,7 @@ impl Editor {
         let kept = book.and_then(|b| b.get(&self.id)).filter(|n| n.state != State::Binned).map(content);
         // Written at a pause, and then somebody deleted the note.
         let lost = self.written && book.is_some() && kept.is_none();
-        lost || (now != self.was && kept != Some(now)) || (!self.list && words(&self.new_item)) || words(&self.new_label)
+        lost || (now != self.was && kept != Some(now)) || words(&self.new_item) || words(&self.new_label)
     }
 
     /// The title, the text or the rows are other than they were.
@@ -368,6 +370,11 @@ impl Editor {
         self.wrote() && (self.emptied() || !self.fits() || self.slipped())
     }
 
+    /// Somebody else's version can't come on screen yet: something here would be lost or stay behind.
+    fn holds_back(&self) -> bool {
+        !self.new_item.trim().is_empty() || self.halfway()
+    }
+
     /// The note was made just now from what is typed here.
     pub(super) fn was_added(&mut self, book: &Notebook) {
         if let Some(note) = book.get(&self.id) {
@@ -385,7 +392,7 @@ impl Editor {
 
     /// The rows as the notebook keeps them.
     fn rows(&self) -> Vec<Item> {
-        if self.list { book::tidy(&self.all_items()) } else { Vec::new() }
+        if self.list { book::tidy(&self.items) } else { Vec::new() }
     }
 
     /// All its words were taken out: Done puts the note in the Bin as it was.
@@ -396,8 +403,7 @@ impl Editor {
     /// The notebook would keep all of it.
     fn fits(&self) -> bool {
         let short = |s: &str, max: usize| s.chars().count() <= max;
-        let items = self.all_items();
-        let rows = items.len() <= book::MAX_ITEMS && items.iter().all(|i| short(i.1.trim(), book::MAX_ITEM));
+        let rows = self.items.len() <= book::MAX_ITEMS && self.items.iter().all(|i| short(i.1.trim(), book::MAX_ITEM));
         short(&self.title, book::MAX_TEXT) && short(&self.text, book::MAX_TEXT) && (rows || !self.list)
     }
 
@@ -481,31 +487,20 @@ impl Editor {
     /// row with the cursor). True if words on screen were replaced.
     fn shows(&mut self, note: &Note, listed: &[String]) -> bool {
         let mut replaced = false;
+        let moves = self.id != note.id;
         self.id.clone_from(&note.id);
         if self.title.trim() != note.title.trim() {
             self.retitle(&note.title);
             self.fields.0 += 1;
             replaced = true;
         }
-        // The row being typed stays in its field; ticked or taken out by somebody else, it isn't typed any more.
-        let mut items = note.items.clone();
-        if self.list && !self.new_item.trim().is_empty() {
-            match items.iter().rposition(|i| !i.0 && i.1 == self.new_item.trim()) {
-                Some(at) => drop(items.remove(at)),
-                None => {
-                    self.new_item.clear();
-                    replaced = true;
-                }
-            }
-        }
         let text = if self.list { "" } else { self.text.trim_end() };
-        let rows = if self.list { book::tidy(&self.items) } else { Vec::new() };
-        if (text, rows) != (note.text.trim_end(), book::tidy(&items)) {
+        if (text, self.rows()) != (note.text.trim_end(), book::tidy(&note.items)) {
             self.count_rows();
             let before = self.before();
             let mut old: Vec<(u64, Item)> = self.row_ids.drain(..).zip(self.items.drain(..)).collect();
             let mut next = old.iter().map(|o| o.0 + 1).max().unwrap_or(0);
-            for (on, words) in &items {
+            for (on, words) in &note.items {
                 let (id, words) = match old.iter().position(|o| o.1.1.trim() == words) {
                     Some(at) => {
                         let (id, item) = old.remove(at);
@@ -532,7 +527,11 @@ impl Editor {
         self.created.retain(|l| !listed.contains(l));
         self.archived = note.state == State::Archived;
         self.was = content(note);
-        self.keeps_fullest();
+        if replaced || moves {
+            self.fullest = content(note);
+        } else {
+            self.keeps_fullest();
+        }
         replaced
     }
 }
@@ -1366,9 +1365,9 @@ impl Notes {
         // The open note: what is typed there goes along, all of it or nothing. If nothing, its `was` stays, and Done meets
         // their version.
         let (mut all_in, mut wrote, mut copies) = (true, false, vec![]);
-        if let Some(e) = self.editor.as_ref().filter(|e| self.writable && (e.content() != e.was || e.halfway())) {
+        if let Some(e) = self.editor.as_ref().filter(|e| self.writable && (e.content() != e.was || e.holds_back())) {
             let here = mine.get(&e.id).is_some_and(|n| n.state != State::Binned);
-            let laid = if here && !e.halfway() { e.lay_over(&mut mine) } else { None };
+            let laid = if here && !e.holds_back() { e.lay_over(&mut mine) } else { None };
             (all_in, wrote) = (laid.is_some(), laid.is_some());
             copies.extend(laid.and_then(|l| l.copy));
         }
@@ -1768,6 +1767,9 @@ impl Notes {
         let Some(e) = &mut self.editor else { return };
         // While a delete or an Undo of this note is on its way, its answer says where the words go.
         let can = can && !self.ops.iter().any(|o| o.note == e.id);
+        if can && eyes == Eyes::Hidden && !self.composing {
+            e.enter_row();
+        }
         let typed = e.content();
         if typed != e.seen {
             e.seen = typed;

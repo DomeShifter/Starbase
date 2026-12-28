@@ -113,123 +113,50 @@ fn notes_typing_a_hidden_tab_saves_and_takes_answers() {
     assert!(!n.unsaved_work());
 }
 
-/// Words in "List item" when the tab is hidden: they are saved, and still in the field afterwards, to be typed on.
+/// Words in "List item" are no row until Enter or Done, except when the tab is hidden: then they are entered, as with Enter.
 #[test]
-fn notes_typing_a_hidden_tab_does_not_cut_a_row_in_two() {
+fn notes_typing_a_row_not_entered_is_only_saved_when_the_tab_is_hidden() {
     let ctx = egui::Context::default();
-    for theirs in [false, true] {
-        let (mut n, mut s) = opened_list(&["one", "two"]);
-        n.editor.as_mut().unwrap().new_item = "mil".into();
+    let hide = |n: &mut Notes, s: &mut Server| {
+        let mut answers = vec![];
         for t in 0..5 {
-            if theirs && t == 2 {
-                s.other(|b| assert!(b.edit_list("a", "Milk", &[row("zero"), row("one"), row("two"), row("mil")], "t9")));
-                look(&mut n, &s);
-            }
-            let version = n.version.clone();
-            let (_, save, _) = n.unseen(&ctx, vec![], f64::from(t));
-            if let Some(save) = save {
-                let answer = s.put(&version, save);
-                n.unseen(&ctx, vec![("f1".into(), answer)], f64::from(t) + 0.5);
-            }
+            let (_, save, _) = n.unseen(&ctx, std::mem::take(&mut answers), f64::from(t));
+            // `n.version` is the one the save was made from, also after a refused one.
+            answers.extend(save.map(|save| ("f1".to_string(), s.put(&n.version.clone(), save))));
         }
-        let zero = if theirs { "zero|" } else { "" };
-        assert_eq!(all(&s)[0], format!("Milk: {zero}one|two|mil"));
-        // Shown again: nothing happens by itself, and the word goes on.
-        assert_eq!(run(&mut n, &mut s, 10.0, 5), [""; 0]);
-        let e = n.editor.as_mut().unwrap();
-        assert_eq!((e.new_item.as_str(), e.items.iter().filter(|i| i.1 == "mil").count()), ("mil", 0));
-        e.new_item.push('k');
-        done(&mut n, &mut s);
-        assert_eq!(all(&s)[0], format!("Milk: {zero}one|two|milk"));
-    }
-    // A word being composed is saved too, and its field is left alone.
-    let (mut n, _) = opened_list(&["one"]);
-    n.editor.as_mut().unwrap().new_item = "mil".into();
-    n.composing = true;
-    assert!(n.unseen(&ctx, vec![], 0.0).1.is_some());
-    let e = n.editor.as_ref().unwrap();
-    assert_eq!((e.new_item.as_str(), e.items.len()), ("mil", 1));
-}
-
-/// A row being typed is one row from its first save on: typed on, with somebody else's save in between or first, entered,
-/// ticked by them, emptied again.
-#[test]
-fn notes_typing_a_row_in_its_field_is_one_row() {
-    let field = |n: &Notes| n.editor.as_ref().unwrap().new_item.clone();
-    for theirs in ["", "look", "refused"] {
+    };
+    let of = |n: &Notes| {
+        let e = n.editor.as_ref().unwrap();
+        (e.new_item.clone(), e.items.iter().map(|i| i.1.clone()).collect::<Vec<_>>().join("|"))
+    };
+    for theirs in [false, true] {
         let (mut n, mut s) = opened_list(&["one"]);
         n.editor.as_mut().unwrap().new_item = "mil".into();
-        run(&mut n, &mut s, 0.0, 5);
-        assert_eq!(all(&s)[0], "Milk: one|mil");
-        if !theirs.is_empty() {
+        assert_eq!(run(&mut n, &mut s, 0.0, 15), [""; 0], "looked at: it waits for Enter");
+        assert!(n.unsaved_work(), "leaving asks");
+        if theirs {
             s.other(|b| b.notes[0].items.push(row("bread")));
         }
-        if theirs == "look" {
-            look(&mut n, &s);
-            assert_eq!(field(&n), "mil");
-        }
-        n.editor.as_mut().unwrap().new_item.push('k');
-        run(&mut n, &mut s, 10.0, 10);
-        assert_eq!(field(&n), "milk");
-        let sorted = |s: &Server| {
-            let mut rows: Vec<String> = all(s)[0]["Milk: ".len()..].split('|').map(String::from).collect();
-            rows.sort();
-            rows
-        };
-        let want: &[&str] = if theirs.is_empty() { &["milk", "one"] } else { &["bread", "milk", "one"] };
-        assert_eq!(sorted(&s), want, "{theirs}");
-        let e = n.editor.as_mut().unwrap();
-        super::wall::keep_new_item(e);
-        e.count_rows();
-        let ids: std::collections::HashSet<u64> = e.row_ids.iter().copied().collect();
-        assert_eq!((e.items.len(), ids.len(), e.new_item.as_str()), (want.len(), want.len(), ""), "{theirs}");
-        run(&mut n, &mut s, 30.0, 5);
+        hide(&mut n, &mut s);
+        let rows = if theirs { "one|bread|mil" } else { "one|mil" };
+        assert_eq!((all(&s)[0].clone(), of(&n)), (format!("Milk: {rows}"), (String::new(), rows.into())));
+        assert!(!n.unsaved_work());
         done(&mut n, &mut s);
-        assert_eq!((sorted(&s).as_slice(), all(&s).len()), (want.iter().map(|w| w.to_string()).collect::<Vec<_>>().as_slice(), 2), "{theirs}");
+        assert_eq!(all(&s)[0], format!("Milk: {rows}"));
     }
-    // Ticked or taken out by somebody else: it isn't in the field any more, and doesn't come back.
-    for ticked in [true, false] {
-        let (mut n, mut s) = opened_list(&["one"]);
-        n.editor.as_mut().unwrap().new_item = "mil".into();
-        run(&mut n, &mut s, 0.0, 5);
-        s.other(|b| if ticked { b.notes[0].items[1].0 = true } else { drop(b.notes[0].items.pop()) });
-        look(&mut n, &s);
-        assert_eq!(field(&n), "", "ticked {ticked}");
-        run(&mut n, &mut s, 10.0, 5);
-        done(&mut n, &mut s);
-        assert_eq!(all(&s)[0], if ticked { "Milk: one|mil" } else { "Milk: one" });
-    }
-    // Emptied again: the saved row goes, at the next pause or when the note is closed (Esc too).
-    for pause in [true, false] {
-        let (mut n, mut s) = opened_list(&["one"]);
-        n.editor.as_mut().unwrap().new_item = "mil".into();
-        run(&mut n, &mut s, 0.0, 5);
-        assert_eq!(all(&s)[0], "Milk: one|mil");
-        n.editor.as_mut().unwrap().new_item.clear();
-        if pause {
-            run(&mut n, &mut s, 10.0, 5);
-            assert_eq!(all(&s)[0], "Milk: one");
-        }
-        done(&mut n, &mut s);
-        assert_eq!(all(&s)[0], "Milk: one");
-    }
-}
-
-/// The limits of a checklist hold for the row being typed: it waits in its field, uncut.
-#[test]
-fn notes_typing_a_row_too_long_or_too_many_is_not_saved() {
+    // One being composed is left alone, and so is one that is too long or for which there is no room: leaving asks.
     use super::book::{MAX_ITEM, MAX_ITEMS};
-    let (mut n, mut s) = opened_list(&["one"]);
-    n.editor.as_mut().unwrap().new_item = "é".repeat(MAX_ITEM);
-    run(&mut n, &mut s, 0.0, 5);
-    assert_eq!(all(&s)[0], format!("Milk: one|{}", "é".repeat(MAX_ITEM)));
-    n.editor.as_mut().unwrap().new_item.push('é');
-    assert_eq!(run(&mut n, &mut s, 10.0, 5), [""; 0]);
-    assert!(n.unsaved_work() && n.editor.as_ref().unwrap().new_item.chars().count() == MAX_ITEM + 1);
-    let (mut n, mut s) = opened_list(&vec!["one"; MAX_ITEMS]);
-    n.editor.as_mut().unwrap().new_item = "mil".into();
-    assert_eq!(run(&mut n, &mut s, 0.0, 5), [""; 0]);
-    assert!(n.unsaved_work() && n.editor.as_ref().unwrap().new_item == "mil");
+    let full = vec!["one"; MAX_ITEMS];
+    let cases: [(&[&str], String, bool); 3] =
+        [(&["one"], "mil".into(), true), (&["one"], "é".repeat(MAX_ITEM + 1), false), (&full, "mil".into(), false)];
+    for (rows, words, composing) in cases {
+        let (mut n, mut s) = opened_list(rows);
+        n.editor.as_mut().unwrap().new_item.clone_from(&words);
+        n.composing = composing;
+        hide(&mut n, &mut s);
+        assert_eq!(all(&s)[0], format!("Milk: {}", rows.join("|")));
+        assert!(of(&n) == (words, rows.join("|")) && n.unsaved_work());
+    }
 }
 
 /// M1: their title came in while a row was half typed, so the open note doesn't show it yet. My next words don't undo it.
@@ -238,11 +165,9 @@ fn notes_typing_never_puts_an_old_title_over_theirs() {
     let (mut n, mut s) = opened_list(&["one", "two"]);
     let e = n.editor.as_mut().unwrap();
     e.items[0].1 = "one!".into();
-    // More than a row holds: nothing of the note goes along yet.
-    e.new_item = "thr ".repeat(super::book::MAX_ITEM);
+    e.new_item = "thr".into();
     s.other(|b| b.notes[0].title = "Oat milk".into());
     look(&mut n, &s);
-    n.editor.as_mut().unwrap().new_item.clear();
     run(&mut n, &mut s, 0.0, 5);
     assert_eq!(all(&s)[0], "Oat milk: one!|two");
     for (i, words) in ["one!!", "one!!!"].into_iter().enumerate() {
@@ -364,7 +289,8 @@ fn notes_typing_goes_on_being_saved_after_an_undone_paste() {
     assert_eq!(s.text("a").as_deref(), Some("words and a good sentence after it"));
 }
 
-/// An emptied note goes to the Bin with the most that was in the notebook since it was opened.
+/// An emptied note goes to the Bin with the most that was in the notebook since it was opened, or since
+/// somebody else's words came in: older words never stand over their newer ones.
 #[test]
 fn notes_typing_an_emptied_note_is_in_the_bin_with_its_fullest_text() {
     let three = "Milk and bread for the week\n\nFlour, yeast and salt\n\nJam for Sunday";
@@ -385,8 +311,31 @@ fn notes_typing_an_emptied_note_is_in_the_bin_with_its_fullest_text() {
         (e.title, e.text) = Default::default();
         done(&mut n, &mut s);
         let note = s.notes().into_iter().find(|x| x["id"] == "a").unwrap();
-        assert_eq!((&note["state"], &note["title"], &note["text"]), (&"binned".into(), &"Milk".into(), &three.into()), "theirs {theirs}");
+        assert_eq!(
+            (&note["state"], &note["title"], &note["text"]),
+            (&"binned".into(), &"Milk".into(), &(if theirs { "Milk!" } else { three }).into()),
+            "theirs {theirs}"
+        );
     }
+}
+
+/// Both wrote in the text and the dialog goes on in the copy: emptied, the copy is in the Bin with its own words.
+#[test]
+fn notes_typing_an_emptied_copy_is_in_the_bin_with_its_own_words() {
+    let (mut n, mut s) = opened();
+    write(&mut n, "words and a long list of things for the week");
+    run(&mut n, &mut s, 0.0, 5);
+    write(&mut n, "words and a long list of things");
+    s.other(|b| b.notes[0].text = "theirs".into());
+    run(&mut n, &mut s, 100.0, 5);
+    let e = n.editor.as_mut().unwrap();
+    assert!(e.id != "a" && e.text == "words and a long list of things", "{} {}", e.id, e.text);
+    let id = e.id.clone();
+    (e.title, e.text) = Default::default();
+    done(&mut n, &mut s);
+    let note = s.notes().into_iter().find(|x| x["id"] == *id).unwrap();
+    assert_eq!((&note["state"], &note["text"]), (&"binned".into(), &"words and a long list of things".into()));
+    assert_eq!(s.text("a").as_deref(), Some("theirs"));
 }
 
 /// M4: a note emptied bit by bit, with pauses: the Bin has the words it was opened with, or theirs if those were more.
@@ -421,7 +370,7 @@ fn notes_typing_an_emptied_note_is_in_the_bin_as_it_was_opened() {
     }
 }
 
-/// A label not entered yet doesn't hold back the rest of the note, and a row not entered yet is saved with it.
+/// A row or a label not entered yet doesn't hold back the rest of the note.
 #[test]
 fn notes_typing_goes_on_beside_a_row_that_is_half_typed() {
     let (mut n, mut s) = opened_list(&["one"]);
@@ -429,10 +378,10 @@ fn notes_typing_goes_on_beside_a_row_that_is_half_typed() {
     e.items[0].1 = "one!".into();
     (e.new_item, e.new_label) = ("tw".into(), "ho".into());
     run(&mut n, &mut s, 0.0, 5);
-    assert_eq!(all(&s)[0], "Milk: one!|tw");
+    assert_eq!(all(&s)[0], "Milk: one!");
     let e = n.editor.as_ref().unwrap();
     assert_eq!((e.new_item.as_str(), e.new_label.as_str()), ("tw", "ho"));
-    assert!(n.unsaved_work(), "the label is only here");
+    assert!(n.unsaved_work(), "those are only here");
 }
 
 /// A space at the end or an empty row is no change, and no reason for a copy.
