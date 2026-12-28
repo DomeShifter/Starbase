@@ -197,9 +197,9 @@ def main():
         check(wait(lambda: not bars(p, "ended"), 5), "until it is closed", copies(p))
 
         # 3. Again: they are there already. The question comes from the bar only; Esc answers nothing.
-        def again():
+        def again(where=keep):
             all_ticked(5); click(p, "photos:head:sel:copy-to-mine")
-            check(wait(lambda: (window() or {}).get("in") == keep, 10), "the window opens in the last folder", window())
+            check(wait(lambda: (window() or {}).get("in") == where, 10), "the window opens in the last folder", window())
             click(p, "photos:copy:main")
             return check(wait(lambda: ended(p).get("action") == "Choose", 30), "already there: the bar asks", copies(p))
         tree("h:shared"); lake_page(); wait(lambda: len(names(p)) == 5 or photos(p), 5)
@@ -279,7 +279,7 @@ def main():
         check(not bars(p, "ended"), "closed is seen: not back after a reload", copies(p))
 
         # 7. In Drive, light: the bar of a copy that asks is there too.
-        tree("h:shared"); lake_page(); again()
+        tree("h:shared"); lake_page(); again(into)
         c = signed_in("bob", False)
         r = c.request.post(s.base + "/api/me/settings", headers=J, data=json.dumps({"changes": {"scheme": {"v": "light", "t": int(time.time() * 1000)}}}))
         if r.status != 200: invalid(f"the colours can't be chosen: {r.status}")
