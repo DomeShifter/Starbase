@@ -197,7 +197,8 @@ pub fn job_words(
             };
             // Somebody else's work, or another tab's: nothing went wrong with these.
             let was = refused_rows.iter().filter(|(_, w)| w == ALREADY).count();
-            let was_there = (was > 0).then(|| format!("{} already in the Bin", if was == 1 { "1 was".into() } else { format!("{} were", thousands(was)) }));
+            let was_there =
+                (was > 0).then(|| format!("{} already in the Bin", if was == 1 { "1 was".into() } else { format!("{} were", thousands(was)) }));
             let n = refused_rows.len() - was;
             let no = (n > 0).then(|| {
                 let verb = if *kind == JobKind::Restore { "put back" } else { "moved" };

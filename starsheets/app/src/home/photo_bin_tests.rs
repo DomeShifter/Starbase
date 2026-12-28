@@ -332,7 +332,10 @@ fn undone_again(keys: bool) {
     };
     again(&mut t);
     let jobs = t.jobs();
-    assert_eq!((jobs.len(), &jobs[jobs.len() - 1]["items"]), (3, &json!([{"bin": "b.jpg", "original": "sam/Trip/b.jpg", "space": "sam", "id": "b"}])));
+    assert_eq!(
+        (jobs.len(), &jobs[jobs.len() - 1]["items"]),
+        (3, &json!([{"bin": "b.jpg", "original": "sam/Trip/b.jpg", "space": "sam", "id": "b"}]))
+    );
     t.ends();
     assert_eq!(t.bar().0, "1 picture is back");
     assert!(!t.has("job-bar:undo"), "nothing left");

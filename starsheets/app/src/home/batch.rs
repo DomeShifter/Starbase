@@ -652,7 +652,12 @@ impl Home {
             } else if let Some(job) = self.batch.job.take() {
                 // This bar's own job, whatever was done since (an undo: what is left of it, `rest`). One of
                 // another tab becomes an action of this one only now, by the click.
-                let which = job.undo_of.as_ref().map(|a| a.serial).or(job.group).or_else(|| self.undo.record(bar.title.clone(), job.step().into_iter().collect()));
+                let which = job
+                    .undo_of
+                    .as_ref()
+                    .map(|a| a.serial)
+                    .or(job.group)
+                    .or_else(|| self.undo.record(bar.title.clone(), job.step().into_iter().collect()));
                 if which.is_some() {
                     self.undo_one(ctx, which);
                 }
