@@ -517,6 +517,26 @@ fn the_preview_is_drawn_when_it_changes_and_not_every_frame() {
     assert!(says(&h, HIDDEN_NOTE));
 }
 
+/// The words for what is not there, and for what is left out.
+#[test]
+fn what_is_left_out_is_said() {
+    let (mut h, _) = printing();
+    run(&mut h, "home.insertSheet", json!({"name": "Two"}));
+    put(&mut h, "A1", "two");
+    run(&mut h, "pageLayout.pageSetup", json!({"printArea": "A1:A1"}));
+    run(&mut h, "selection.set", json!({"range": "A1:A1,C3:D4"}));
+    open(&mut h);
+    pick(&mut h, "What to print", "Selected cells");
+    assert!(says(&h, "Only the last block you selected prints: C3:D4."));
+    pick(&mut h, "What to print", "All sheets");
+    assert!(says(&h, "Some sheets print only the cells their file names."));
+    push(&mut h, "back");
+    run(&mut h, "file.new", json!({}));
+    open(&mut h);
+    pick(&mut h, "What to print", "All sheets");
+    assert!(says(&h, "There is nothing to print in this spreadsheet"));
+}
+
 /// How long the parts take, for the record: `cargo test twenty_thousand_rows -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]
