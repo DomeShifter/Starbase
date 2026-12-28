@@ -8,6 +8,7 @@ use super::{
     state::{BookRow, Closing, Editor, FULL, Leave, MOVING_KEEPS_OPEN, Notes, Reach, ShareUi, ShelfRow, Sure, TYPED_IS_NEW, Todo, new_id, now},
 };
 use crate::{house, theme};
+use starbase_design::half_written::{SavedAsTyped, WindowField, edit_lines};
 
 /// The narrowest a card gets before the wall drops a column.
 const CARD: f32 = 240.0;
@@ -363,7 +364,8 @@ fn list_rows(ui: &mut Ui, editor: &mut Editor) {
             house::target(ui.ctx(), &format!("notes:item:{row}:tick"), tick.rect);
             let width = (ui.available_width() - 44.0).max(60.0);
             let (row_id, id) = (editor.row_ids[i], ui.make_persistent_id(("notes_item", editor.row_ids[i])));
-            let field = house::field(&mut editor.items[i].1, house::BODY).desired_width(width);
+            let mut text = SavedAsTyped(&mut editor.items[i].1);
+            let field = house::field(&mut text, house::BODY).desired_width(width);
             let words = editor.keyboard.field(ui, Field::Row(row_id), id, field);
             house::target(ui.ctx(), &format!("notes:item:{row}:text"), words.rect);
             let cut = ui.add(house::quiet_with(Some("close"), "", false)).on_hover_text("Remove item");
@@ -403,7 +405,8 @@ fn list_rows(ui: &mut Ui, editor: &mut Editor) {
         editor.row_ids.remove(i);
     }
     let id = ui.make_persistent_id("notes_item_new");
-    let field = house::field(&mut editor.new_item, house::BODY).hint_text("List item").desired_width(f32::INFINITY);
+    let mut text = SavedAsTyped(&mut editor.new_item);
+    let field = house::field(&mut text, house::BODY).hint_text("List item").desired_width(f32::INFINITY);
     let add = editor.keyboard.field(ui, Field::NewRow, id, field);
     house::target(ui.ctx(), "notes:item-new", add.rect);
     if add.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -430,8 +433,12 @@ fn label_picker(ui: &mut Ui, editor: &mut Editor, catalog: &[String]) {
             }
         }
     });
-    let field =
-        ui.add(house::field(&mut editor.new_label, house::BODY).id_salt("notes_note_label_new").hint_text("New label").desired_width(f32::INFINITY));
+    let field = ui.add(
+        house::field(&mut SavedAsTyped(&mut editor.new_label), house::BODY)
+            .id_salt("notes_note_label_new")
+            .hint_text("New label")
+            .desired_width(f32::INFINITY),
+    );
     house::target(ui.ctx(), "notes:note-label-new", field.rect);
     if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         let name = std::mem::take(&mut editor.new_label).trim().to_string();
@@ -555,7 +562,7 @@ impl Notes {
                         ui.set_width(inner);
                         if open {
                             let title = ui.add(
-                                house::field(&mut self.draft_title, house::BODY)
+                                house::field(&mut SavedAsTyped(&mut self.draft_title), house::BODY)
                                     .frame(egui::Frame::NONE)
                                     .id_salt("notes_new_title")
                                     .hint_text("Title")
@@ -570,7 +577,7 @@ impl Notes {
                             .horizontal(|ui| {
                                 let text = ui.add(
                                     // Own ids: the title appears above only once the box is open, and must not take over the focus of the text.
-                                    egui::TextEdit::multiline(&mut self.draft_text)
+                                    edit_lines(&mut SavedAsTyped(&mut self.draft_text))
                                         .id_salt("notes_new_text")
                                         .hint_text(if self.draft_list { "One list item on each line" } else { "Take a note…" })
                                         .desired_rows(rows)
@@ -1067,7 +1074,7 @@ impl Notes {
         let ready = !name.trim().is_empty();
         house::dialog(ctx, "notes_rename", 380.0, "Rename notebook", Some(&mut close), |ui| {
             house::label(ui, "Name", "");
-            let field = ui.add(house::field(name, house::BODY).desired_width(f32::INFINITY));
+            let field = ui.add(house::field(&mut WindowField(name), house::BODY).desired_width(f32::INFINITY));
             house::target(ui.ctx(), "notes:rename-name", field.rect);
             house::gap(ui);
             let button = ui.add_enabled(ready, house::primary("Rename"));
@@ -1341,7 +1348,10 @@ impl Notes {
         }
         house::dialog(ctx, "notes_labels", 380.0, "Edit labels", Some(&mut close), |ui| {
             let field = ui.add(
-                house::field(&mut ui_state.new, house::BODY).id_salt("notes_label_new").hint_text("Create a label").desired_width(f32::INFINITY),
+                house::field(&mut WindowField(&mut ui_state.new), house::BODY)
+                    .id_salt("notes_label_new")
+                    .hint_text("Create a label")
+                    .desired_width(f32::INFINITY),
             );
             house::target(ui.ctx(), "notes:label-new", field.rect);
             let add = ui.add_enabled(can_edit && !ui_state.new.trim().is_empty(), house::primary("Add label"));
@@ -1355,7 +1365,7 @@ impl Notes {
             for (i, (name, typed)) in ui_state.rows.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() - 44.0).max(60.0);
-                    let words = ui.add(house::field(typed, house::BODY).id_salt(("notes_label_row", &*name)).desired_width(width));
+                    let words = ui.add(house::field(&mut WindowField(typed), house::BODY).id_salt(("notes_label_row", &*name)).desired_width(width));
                     words.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Name of label {name}")));
                     house::target(ui.ctx(), &format!("notes:label-row:{i}"), words.rect);
                     if can_edit && words.lost_focus() && typed.trim() != name.as_str() {
@@ -1405,7 +1415,8 @@ impl Notes {
             ui.add_enabled_ui(can_edit, |ui| {
                 editor.keyboard.draws();
                 let id = ui.make_persistent_id(("notes_note_title", editor.fields.0));
-                let field = house::field(&mut editor.title, house::BODY).hint_text("Title").desired_width(f32::INFINITY);
+                let mut words = SavedAsTyped(&mut editor.title);
+                let field = house::field(&mut words, house::BODY).hint_text("Title").desired_width(f32::INFINITY);
                 let title = editor.keyboard.field(ui, Field::Title, id, field);
                 house::target(ui.ctx(), "notes:note-title", title.rect);
                 egui::ScrollArea::vertical().id_salt("notes_note_text").max_height(320.0).show(ui, |ui| {
@@ -1413,7 +1424,8 @@ impl Notes {
                         list_rows(ui, editor);
                     } else {
                         let id = ui.make_persistent_id(("notes_note_text", editor.fields.1));
-                        let field = egui::TextEdit::multiline(&mut editor.text).hint_text("Note").desired_rows(8).desired_width(f32::INFINITY);
+                        let mut words = SavedAsTyped(&mut editor.text);
+                        let field = edit_lines(&mut words).hint_text("Note").desired_rows(8).desired_width(f32::INFINITY);
                         let text = editor.keyboard.field(ui, Field::Text, id, field);
                         house::target(ui.ctx(), "notes:note-text", text.rect.intersect(ui.clip_rect()));
                     }

@@ -1045,7 +1045,10 @@ impl Kanban {
                                                         }
                                                         let title_size = vec2((ui.available_width() - 42.0).max(38.0), 28.0);
                                                         if let Some(r) = self.renaming.as_mut().filter(|r| r.is_at(position)) {
-                                                            let edit = ui.add_sized(title_size, egui::TextEdit::singleline(&mut r.text).id(r.id));
+                                                            let edit = ui.add_sized(
+                                                                title_size,
+                                                                starbase_design::half_written::edit_line(&mut WindowField(&mut r.text)).id(r.id),
+                                                            );
                                                             house::target(ui.ctx(), "kanban:inline-title", edit.rect);
                                                             if !edit.has_focus() && !edit.lost_focus() {
                                                                 edit.request_focus();

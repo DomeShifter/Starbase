@@ -694,7 +694,10 @@ fn scale_editor(ui: &mut Ui, d: &mut Draft) {
                 p.kind = kinds[at];
             }
             let takes_value = matches!(POINT_KINDS[p.kind].1, "num" | "percent" | "percentile");
-            ui.add_enabled(takes_value, egui::TextEdit::singleline(&mut p.value).hint_text("Value").desired_width(100.0));
+            ui.add_enabled(
+                takes_value,
+                starbase_design::half_written::edit_line(&mut WindowField(&mut p.value)).hint_text("Value").desired_width(100.0),
+            );
             if p.kind != 0
                 && let Some(Some(c)) = colour_pick(ui, "cf_point_colour", Some(p.colour), "format_color_fill", "Colour")
             {

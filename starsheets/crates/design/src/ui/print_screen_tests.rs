@@ -23,6 +23,7 @@ struct Doc {
     more: usize,
     changed: bool,
     asked: Vec<(usize, f32)>,
+    painted: Vec<(usize, Rect, Rect)>,
     acts: Vec<PrintAct>,
 }
 
@@ -64,6 +65,9 @@ impl PrintSource for Source<'_> {
         self.0.asked.push((page, scale));
         None
     }
+    fn paint(&mut self, painter: &egui::Painter, page: usize, at: Rect) {
+        self.0.painted.push((page, at, painter.clip_rect()));
+    }
     fn changed(&self) -> Option<&'static str> {
         self.0.changed.then_some("letter")
     }
@@ -80,6 +84,7 @@ fn screen(size: Vec2) -> Harness<'static, Doc> {
         more: 0,
         changed: false,
         asked: Vec::new(),
+        painted: Vec::new(),
         acts: Vec::new(),
     };
     let mut h = Harness::builder().with_size(size).build_ui_state(
@@ -127,6 +132,25 @@ fn the_pager_stops_at_both_ends_and_only_the_page_in_view_is_drawn() {
     let mut seen: Vec<usize> = h.state().asked.iter().map(|a| a.0).collect();
     seen.dedup();
     assert_eq!(seen, [0, 1, 2, 3, 4]);
+}
+
+/// An app that paints the page itself gets the page in view and the paper's place, cut off at the bar below.
+#[test]
+fn an_app_can_paint_the_page_itself() {
+    let mut h = screen(vec2(1200.0, 800.0));
+    h.get_by_label("Next page").click();
+    h.run_steps(2);
+    let place = |h: &Harness<'_, Doc>| h.state().screen.rects().iter().find(|r| r.0 == "print:sheet").unwrap().1;
+    let (page, at, clip) = *h.state().painted.last().unwrap();
+    assert_eq!((page, at), (1, place(&h)));
+    assert!(clip.contains_rect(at), "all of the page shows");
+    for _ in 0..4 {
+        h.get_by_label("Zoom in").click();
+        h.run_steps(2);
+    }
+    let (_, large, clip) = *h.state().painted.last().unwrap();
+    assert!(large.height() > at.height() && !clip.contains_rect(large) && clip.bottom() <= 800.0 - BAR, "{large} {clip}");
+    assert_eq!(large, place(&h));
 }
 
 #[test]

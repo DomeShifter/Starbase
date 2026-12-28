@@ -229,7 +229,12 @@ impl PhotoMode {
             ui.add_space(house::S);
             house::note(ui, "Type your password to see the pictures you locked.");
             ui.add_space(house::L);
-            let r = ui.add(house::field(&mut self.lk.pw, house::BODY).password(true).hint_text("Password").desired_width(f32::INFINITY));
+            let r = ui.add(
+                house::field(&mut starbase_design::half_written::WindowField(&mut self.lk.pw), house::BODY)
+                    .password(true)
+                    .hint_text("Password")
+                    .desired_width(f32::INFINITY),
+            );
             house::target(&ctx, "photos:locked:password", r.rect);
             // The password field drops focus on Enter. Consume that press before Drive's
             // keyboard handler can open its previously selected file in the background.

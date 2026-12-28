@@ -74,6 +74,26 @@ impl OpenWorkbooks {
     }
 }
 
+/// A server's answer for a font's file: one that is no font, such as the page of a network that wants a sign-in
+/// first, counts as no answer. Taken for the font, a print waited for it and never named it as missing.
+#[cfg(any(target_arch = "wasm32", test))]
+fn font_status(status: u16, bytes: &[u8]) -> u16 {
+    if status == 200 && !is_font(bytes) { 0 } else { status }
+}
+
+/// Starts as a TrueType or OpenType font, and every part it lists is in it.
+#[cfg(any(target_arch = "wasm32", test))]
+fn is_font(bytes: &[u8]) -> bool {
+    let known = bytes.starts_with(&[0, 1, 0, 0]) || bytes.starts_with(b"OTTO") || bytes.starts_with(b"true");
+    let be32 = |b: &[u8]| b.first_chunk::<4>().map_or(usize::MAX, |b| u32::from_be_bytes(*b) as usize);
+    let tables = bytes.get(4..6).map_or(0, |n| usize::from(u16::from_be_bytes([n[0], n[1]])));
+    let whole = |i: usize| {
+        let entry = bytes.get(12 + 16 * i..28 + 16 * i);
+        entry.is_some_and(|e| be32(&e[8..]).checked_add(be32(&e[12..])).is_some_and(|end| end <= bytes.len()))
+    };
+    known && tables > 0 && (0..tables).all(whole)
+}
+
 #[cfg(target_arch = "wasm32")]
 impl WebFontLoader {
     pub fn logic(&mut self, app: &gridcraft_ui_egui::SheetApp, ctx: &egui::Context) {
@@ -101,7 +121,8 @@ impl WebFontLoader {
                 let mut got = Vec::new();
                 for face in faces {
                     let answer = crate::files::get_bytes(&format!("webfonts/{folder}/{}.ttf", face.file())).await;
-                    got.push((face, answer.map_or((0, Vec::new()), |(status, _, bytes)| (status, bytes))));
+                    let (status, bytes) = answer.map_or((0, Vec::new()), |(status, _, bytes)| (status, bytes));
+                    got.push((face, (font_status(status, &bytes), bytes)));
                 }
                 for (face, (status, bytes)) in got {
                     asked.answered(&name, face, status);
@@ -185,6 +206,19 @@ mod tests {
     #[test]
     fn a_font_without_metrics_keeps_its_size() {
         assert_eq!(super::cap_scale(b"not a font"), 1.0);
+    }
+
+    /// Card 648: a page in place of the font, or half a font, is not the font.
+    #[test]
+    fn an_answer_that_is_no_font_counts_as_none() {
+        let mut font = vec![0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        font.extend(b"head\0\0\0\0\0\0\0\x1c\0\0\0\x04data");
+        assert_eq!(super::font_status(200, &font), 200);
+        assert_eq!(super::font_status(200, &font[..font.len() - 1]), 0, "half of it");
+        for page in [&b"<!doctype html><title>Sign in</title>"[..], b"", &[0, 1, 0, 0]] {
+            assert_eq!(super::font_status(200, page), 0, "{page:?}");
+        }
+        assert_eq!(super::font_status(404, b""), 404, "this font has no bold");
     }
 
     /// Card 143: a new blank sheet starts in GridCraft's Normal font, which must be the shared default.
