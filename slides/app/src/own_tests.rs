@@ -216,3 +216,44 @@ fn the_keys_do_nothing_while_a_slideshow_runs() {
     shell.door(&mut p.app, &asked, Door::Open);
     assert_eq!(asked.home.get(), 1, "after it they work again");
 }
+
+/// `docProps/app.xml` of a saved presentation, or the same file with `by` in its place.
+fn app_part(file: &[u8], by: Option<&str>) -> (String, Vec<u8>) {
+    use std::io::{Cursor, Read, Write};
+    const PART: &str = "docProps/app.xml";
+    let mut from = zip::ZipArchive::new(Cursor::new(file)).expect("a package");
+    let mut said = String::new();
+    from.by_name(PART).expect("says who wrote it").read_to_string(&mut said).expect("text");
+    let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..from.len() {
+        let part = from.by_index_raw(i).expect("a part");
+        if part.name() != PART {
+            to.raw_copy_file(part).expect("copied");
+        }
+    }
+    to.start_file(PART, zip::write::SimpleFileOptions::default()).expect("a part");
+    to.write_all(by.unwrap_or(&said).as_bytes()).expect("written");
+    (said, to.finish().expect("closed").into_inner())
+}
+
+/// Card 690: every presentation we save says so, also one opened from a PowerPoint or LibreOffice file.
+/// The server reads it there: what doesn't say so is from outside, and is kept as it came.
+#[test]
+fn every_saved_presentation_says_who_wrote_it() {
+    use deckcraft_engine::cmd::file::{open_presentation, save_bytes};
+    for ending in ["pptx", "potx", "ppsx"] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).expect("new");
+        let new = save_bytes(&s.active().expect("open").doc, ending).expect("saved");
+        assert!(app_part(&new, None).0.contains("<Application>DeckCraft</Application>"), "{ending}");
+        for other in ["Microsoft Office PowerPoint", "LibreOffice/24.8.4.2$Linux_X86_64 LibreOffice_project/480"] {
+            let theirs = format!(
+                r#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>{other}</Application><AppVersion>16.0000</AppVersion></Properties>"#
+            );
+            let from = app_part(&new, Some(&theirs)).1;
+            let doc = open_presentation(&format!("Talk.{ending}"), &from).expect("opened");
+            let said = app_part(&save_bytes(&doc, ending).expect("saved"), None).0;
+            assert!(said.contains("<Application>DeckCraft</Application>") && !said.contains(other), "{ending}, from {other}: {said}");
+        }
+    }
+}

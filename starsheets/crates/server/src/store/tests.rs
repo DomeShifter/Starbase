@@ -319,6 +319,63 @@ fn numbers(store: &Store, id: &str) -> Vec<u64> {
     store.version_list(id).unwrap().iter().filter_map(|v| v["number"].as_u64()).collect()
 }
 
+/// Card 690: when the names are there but damaged, the versions there are kept, whoever writes the names next.
+#[test]
+fn damaged_names_clear_no_version_away() {
+    for name_first in [false, true] {
+        let dir = crate::testapp::temp_folder("starsheets-damaged-names");
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.csv");
+        fs::write(&f, b"came").unwrap();
+        let id = store.synced_index().unwrap().keys().next().unwrap().clone();
+        store.keep_version(&id, &f).unwrap();
+        fs::write(&f, b"mine").unwrap();
+        store.keep_version(&id, &f).unwrap();
+        let folder = store.versions().join(&id);
+        let then = SystemTime::now() - std::time::Duration::from_secs(9 * 86_400);
+        for v in version_names(&folder) {
+            fs::File::options().write(true).open(folder.join(v)).unwrap().set_modified(then).unwrap();
+        }
+        fs::write(folder.join(VERSIONS_META), b"{\"next\": 3, \"2026").unwrap();
+        if name_first {
+            store.name_version(&id, "current", "Mine").unwrap();
+        }
+        for text in ["two", "three", "four", "five", "six"] {
+            store.keep_version(&id, &f).unwrap();
+            fs::write(&f, text).unwrap();
+        }
+        let held: Vec<Vec<u8>> = version_names(&folder).iter().map(|v| fs::read(folder.join(v)).unwrap()).collect();
+        assert!(held.contains(&b"came".to_vec()), "named first: {name_first}, {} left", held.len());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Card 690: a file as Starbase left it (its size and time) is not read again to know whose it is; one with
+/// another time is, and the same contents are still ours.
+#[test]
+fn our_own_list_is_known_by_its_size_and_time() {
+    let dir = crate::testapp::temp_folder("starsheets-wrote");
+    let store = Store { root: dir.clone(), keep: 9, spaces: false };
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.csv");
+    fs::write(&f, b"ours").unwrap();
+    let id = store.synced_index().unwrap().keys().next().unwrap().clone();
+    let names = || store.version_list(&id).unwrap().iter().map(|v| v["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    // The note says other contents, so only size and time can tell.
+    store.note_wrote(&id, &f, b"else");
+    store.keep_version(&id, &f).unwrap();
+    assert_eq!(names(), [""]);
+    store.note_wrote(&id, &f, b"ours");
+    fs::File::options().write(true).open(&f).unwrap().set_modified(SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    store.keep_version(&id, &f).unwrap();
+    assert_eq!(names(), ["", ""]);
+    fs::write(&f, b"others").unwrap();
+    store.keep_version(&id, &f).unwrap();
+    assert_eq!(names(), [AS_IT_CAME, "", ""]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn version_numbers_only_go_up_after_pruning_restore_and_moves() {
     let dir = crate::testapp::temp_folder("starsheets-num");
@@ -331,10 +388,10 @@ fn version_numbers_only_go_up_after_pruning_restore_and_moves() {
         store.keep_version(&id, &f).unwrap();
         fs::write(&f, format!("{i}")).unwrap();
     }
-    // keep = 2: older ones were pruned, yet the newest keeps rising and nothing repeats.
-    let n = numbers(&store, &id);
-    assert!(n.len() <= 2, "{n:?}");
-    assert_eq!(n[0], 5, "newest first: {n:?}");
+    // keep = 2: older ones were pruned, yet the newest keeps rising and nothing repeats. The first came
+    // from outside: it has a name, so it stays and doesn't count (card 690).
+    assert_eq!(numbers(&store, &id), [5, 4, 1], "newest first");
+    assert_eq!(store.version_list(&id).unwrap()[2]["name"], AS_IT_CAME);
     // Restore keeps the current file as a new, higher number.
     let v = store.version_list(&id).unwrap()[0]["v"].as_str().unwrap().to_string();
     let vdir = store.versions().join(&id);

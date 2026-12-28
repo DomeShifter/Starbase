@@ -231,7 +231,7 @@ pub(crate) async fn put(
         let same_run = last["version"].as_str() == Some(now_version.as_str())
             && last["kept"].as_str() == Some(a.store.newest_kept(&file).as_str())
             && now().saturating_sub(last["at"].as_u64().unwrap_or(0)) < COALESCE_SECS;
-        if !same_run && a.store.keep_version(&file, &fpath).is_err() {
+        if !same_run && a.store.keep_version_before(&file, &fpath, store::Writer::App).is_err() {
             return Err(error(500, "couldn't keep the earlier version"));
         }
         match a.store.write_over(&fpath, &merged.bytes, Some(&now_version)) {
@@ -239,6 +239,7 @@ pub(crate) async fn put(
             Ok(false) => return Err(send_json(&json!({"error": "changed elsewhere", "name": name}), 409)),
             Err(_) => return Err(error(500, "couldn't save the document")),
         }
+        a.store.note_wrote(&file, &fpath, &merged.bytes);
         let version = a.store.version_of(&fpath).unwrap_or_default();
         let at = if same_run { last["at"].as_u64().unwrap_or_else(now) } else { now() };
         let mut runs = all.get("runs").and_then(Value::as_object).cloned().unwrap_or_default();
