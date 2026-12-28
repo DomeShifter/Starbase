@@ -136,9 +136,13 @@ def run(server, norm, steps):
         if isinstance(reply, list) and keep and "_first_bin" in keep and reply:
             ctx[keep["_first_bin"]] = reply[0]["name"]
         shown = {k: h[k] for k in ("x-file-name", "x-folder", "content-type", "cache-control", "content-encoding") if k in h}
+        # The Rust server keeps the file as it was uploaded beside the versions it thins out (card
+        # 690), so its list of versions is one longer. The lists aren't compared (see `compare`):
+        # their names must not count among the placeholders of the answers after them.
+        names = Norm() if path.endswith("/versions") else norm
         if "etag" in h:
             shown["etag"] = norm.value(h["etag"], "version")
-        reply = norm.value(reply)
+        reply = names.value(reply)
         if isinstance(reply, dict) and isinstance(reply.get("files"), list):
             reply["files"].sort(key=lambda f: (f["folder"], f["name"]))
         out.append((method, re.sub(r"[0-9a-f]{16}", "ID", path), status, reply, shown))
@@ -316,7 +320,7 @@ def last_save_places():
 
 
 def version_order():
-    """Rust only: a burst of saves (within a minute) keeps the newest two, oldest dropped."""
+    """Rust only: a burst of saves (within a minute) keeps the newest two and the file as it was uploaded (card 690)."""
     base = tempfile.mkdtemp()
     store = os.path.join(base, "store")
     os.makedirs(store)
@@ -331,7 +335,7 @@ def version_order():
     finally:
         s.stop()
         shutil.rmtree(base)
-    ok = got == [b"v7", b"v6"]
+    ok = got == [b"v7", b"v6", b"v1"]
     print(f"version order: {'right' if ok else f'WRONG {got}'}")
     return 0 if ok else 1
 
