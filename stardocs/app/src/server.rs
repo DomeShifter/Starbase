@@ -54,17 +54,17 @@ const QUIET_MS: f64 = 2000.0;
 use crate::joining::{Hands, Joins, Newer, Refused, Turn as Join, joined, may_wait, page_bytes, version_of, words};
 use crate::opening::{self, Got};
 use crate::own_format;
-use crate::save_answer::{Mode, Told, copy_in_own_files, refused, told};
+use crate::save_answer::{Mode, Told, refused, told};
 use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::template::Want;
 use crate::versions::Req;
 pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with};
 use starbase_design::browser_file::{
-    enc, go_home, header, home_address, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
+    Kept, enc, go_home, header, home_address, keep_copy, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
 };
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
-use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
+use starbase_design::save_rules::{conflicted_copy, restored_place, split_or, take_place};
 use starbase_design::saved::{Facts, LastSave};
 use starbase_design::to_bin;
 use starbase_design::ui::new_dialog::NewAsk;
@@ -1864,20 +1864,14 @@ impl Link {
             };
             let (name, folder) = (link.name(), link.state.borrow().folder.clone());
             let copy = format!("Copy of {name}");
-            let mut r = link.create(&folder, &copy, &bytes).await;
-            if matches!(&r, Ok((code, ..)) if copy_in_own_files(*code, &folder)) {
-                r = link.create("", &copy, &bytes).await;
-            }
-            match r {
-                Ok((200 | 201, _, body)) => {
-                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                    let made = v["name"].as_str().unwrap_or(&copy).to_string();
-                    link.news(format!("Made \"{made}\""));
-                    if let (Some(new), Some(w)) = (v["id"].as_str(), web_sys::window()) {
-                        let _ = w.open_with_url_and_target(&format!("?file={}", enc(new)), "_blank");
+            match keep_copy(&folder, &copy, &bytes).await {
+                Ok(Ok(made)) => {
+                    link.news(format!("Made \"{}\"", made.name));
+                    if let Some(w) = web_sys::window() {
+                        let _ = w.open_with_url_and_target(&format!("?file={}", enc(&made.id)), "_blank");
                     }
                 }
-                Ok((code, _, body)) => link.news(format!("Couldn't make a copy ({})", reason(code, &body))),
+                Ok(Err(why)) => link.news(format!("Couldn't make a copy ({why})")),
                 Err(e) => link.news(format!("Couldn't reach the server: {e}")),
             }
             link.ctx.request_repaint();
@@ -2015,7 +2009,7 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             let name = link.name();
             let made = match link.keep_copy(&name, &bytes).await {
-                Ok((_, copy)) => {
+                Ok(Kept { words: copy, .. }) => {
                     link.news(if restored { restored_words(&name, &copy) } else { format!("Made {copy}") });
                     let made = link.state.borrow().saves.aside_made().unwrap_or_default();
                     link.kept_beside(made.turn);
@@ -2031,27 +2025,11 @@ impl Link {
         });
     }
 
-    /// Makes "<name> (conflicted copy)" beside the file, or in the person's own files when they
-    /// can't add any there: the server's answer, and what to call the copy.
-    async fn keep_copy(&self, name: &str, bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
+    /// Makes "<name> (conflicted copy)" ([`keep_copy`]) where the file is now.
+    async fn keep_copy(&self, name: &str, bytes: &[u8]) -> Result<Kept, String> {
         let folder = self.state.borrow().folder.clone();
         let (stem, ext) = split_or(name, ".docx");
-        // The server makes the name free.
-        let copy = conflicted_copy(&stem, &ext);
-        let mut made = self.create(&folder, &copy, bytes).await?;
-        let elsewhere = copy_in_own_files(made.0, &folder);
-        if elsewhere {
-            made = self.create("", &copy, bytes).await?;
-        }
-        match made {
-            (200 | 201, _, body) => {
-                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                let copy = v["name"].as_str().unwrap_or(&copy);
-                let words = copy_words(copy, elsewhere, &folder, v["folder"].as_str());
-                Ok((body, words))
-            }
-            (code, _, body) => Err(reason(code, &body)),
-        }
+        keep_copy(&folder, &conflicted_copy(&stem, &ext), bytes).await?
     }
 
     /// A copy beside the file was made: an earlier "Not saved" no longer stands, and what this
@@ -2118,7 +2096,7 @@ impl Link {
     async fn conflicted(&self, save: &Save) -> Answer {
         let name = self.name();
         match self.keep_copy(&name, &save.bytes).await {
-            Ok((body, copy)) => {
+            Ok(Kept { body, words: copy, .. }) => {
                 let sent = self.state.borrow().kept.sending();
                 let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
                 let how = {

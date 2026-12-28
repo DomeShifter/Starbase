@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
 use crate::savequeue::{
-    Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step, saves,
+    Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, may_save, may_show, next, next_step, saves,
     typed_too_early,
 };
 use starbase_design::save::Reply;
@@ -241,21 +241,6 @@ fn s417b_only_changed_elsewhere_makes_a_copy() {
         assert_eq!(next(answer.clone(), why, false), want, "{answer:?} {why}");
         let restoring = if want == Next::KeepCopy { Next::AwaitRestore } else { want };
         assert_eq!(next(answer.clone(), why, true), restoring, "a Restore is on its way: {answer:?} {why}");
-    }
-}
-
-/// Someone who may edit the file but not add files to its folder gets the copy in their own files.
-#[test]
-fn s417b_copy_goes_to_own_files_when_the_folder_is_closed() {
-    for (code, folder, want, why) in [
-        (403, "ada/Team", true, "she may only view the folder"),
-        (404, "ada/Team", true, "the folder is hidden from her, or gone"),
-        (403, "", false, "her own files refused it already"),
-        (201, "ada/Team", false, "made"),
-        (409, "ada/Team", false, "the folder is being moved: tried again there"),
-        (500, "ada/Team", false, "the disk is full: tried again there"),
-    ] {
-        assert_eq!(copy_in_own_files(code, folder), want, "{code} {folder:?}: {why}");
     }
 }
 

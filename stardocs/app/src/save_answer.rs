@@ -1,7 +1,7 @@
 //! What the page does with the server's answer to a save: pure, so it is tested natively (the
 //! page's own code, `server.rs`, only runs in a browser).
 
-pub use starbase_design::save_rules::{Next, Who, copy_in_own_files, next};
+pub use starbase_design::save_rules::{Next, Who, next};
 
 /// [`Who::restoring`]. `asked`: a Restore has no answer yet; `done`: it was done, and the page has not
 /// started on its way back to the file.
