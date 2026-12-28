@@ -26,9 +26,9 @@ use std::sync::Mutex;
 
 use rustic_backend::BackendOptions;
 use rustic_core::{
-    BackupOptions, CheckOptions, ConfigOptions, Credentials, IndexedFull, IndexedTree, KeepOptions, KeyOptions, LocalDestination, LsOptions,
-    OpenStatus, PathList, PruneOptions, RepairIndexOptions, RepairSnapshotsOptions, Repository, RepositoryOptions, RestoreOptions, SnapshotOptions,
-    TreeId,
+    BackupOptions, CheckOptions, ConfigOptions, Credentials, IndexedFull, IndexedTree, KeepOptions, KeyOptions, LimitOption, LocalDestination,
+    LsOptions, OpenStatus, PathList, PruneOptions, RepairIndexOptions, RepairSnapshotsOptions, Repository, RepositoryOptions, RestoreOptions,
+    SnapshotOptions, TreeId,
     repofile::{IndexFile, Node, SnapshotFile, Tree},
 };
 use serde_json::{Map, Value, json};
@@ -248,12 +248,21 @@ fn not_there(to: &str) -> String {
     format!("The backup folder {to} isn't there (a disk not plugged in, or a share not mounted?).")
 }
 
+const CANT_READ: &str = "Part of the backup folder can't be read, so nothing was changed there. Is its disk or share fully connected?";
+
+fn cant_read(what: &str, e: impl std::fmt::Display) -> String {
+    went_wrong(CANT_READ, what, e)
+}
+
 /// The pack files (`data/xx/<id>`) in a backup folder. What can't be listed is an error, and so is
 /// no `data` folder at all: the disk or share isn't all there, which isn't the same as deleted.
 fn packs_on_disk(to: &Path) -> Result<HashSet<String>, String> {
-    let cant = |e: std::io::Error| {
-        went_wrong("Part of the backup folder can't be read, so nothing was changed there. Is its disk or share fully connected?", "data", e)
-    };
+    list_packs(to, true)
+}
+
+/// [`packs_on_disk`]; not `strict` (a restore), one of its folders that can't be listed is left out.
+fn list_packs(to: &Path, strict: bool) -> Result<HashSet<String>, String> {
+    let cant = |e: std::io::Error| cant_read("data", e);
     let mut all = HashSet::new();
     for sub in std::fs::read_dir(to.join("data")).map_err(cant)? {
         let sub = sub.map_err(cant)?;
@@ -261,16 +270,40 @@ fn packs_on_disk(to: &Path) -> Result<HashSet<String>, String> {
         if sub.file_name().len() != 2 {
             continue;
         }
-        for pack in std::fs::read_dir(sub.path()).map_err(cant)? {
-            all.insert(pack.map_err(cant)?.file_name().to_string_lossy().into_owned());
+        let names = std::fs::read_dir(sub.path())
+            .and_then(|r| r.map(|p| p.map(|p| p.file_name().to_string_lossy().into_owned())).collect::<Result<Vec<_>, _>>());
+        match names {
+            Ok(names) => all.extend(names),
+            Err(e) if strict => return Err(cant(e)),
+            Err(e) => eprintln!("backup: data: {}: {e}", sub.path().display()),
         }
     }
     Ok(all)
 }
 
+/// Every backup in the folder `to`, or an error. rustic's own list alone takes a `snapshots` folder
+/// that can't be read for one without backups, and then no piece looks used.
+fn every_backup<S: rustic_core::Open>(repo: &Repository<S>, to: &Path) -> Result<Vec<SnapshotFile>, String> {
+    let cant = |e: std::io::Error| cant_read("snapshots", e);
+    let mut there = HashSet::new();
+    for f in std::fs::read_dir(to.join("snapshots")).map_err(cant)? {
+        let name = f.map_err(cant)?.file_name().to_string_lossy().into_owned();
+        if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            there.insert(name);
+        }
+    }
+    let snaps = repo.get_all_snapshots().map_err(|e| cant_read("snapshots", e))?;
+    for sn in &snaps {
+        there.remove(&*sn.id.to_hex());
+    }
+    if there.is_empty() { Ok(snaps) } else { Err(cant_read("snapshots", format!("{there:?} can't be read"))) }
+}
+
 /// rustic's repair keeps a damaged file, cut down to the pieces that are left, under its name plus
 /// this suffix. Restore skips such a file (by its first name): a short file is worse than none.
 const REPAIRED: &str = ".repaired";
+/// After the name of a folder that a restore leaves out as a whole.
+const WHOLE_FOLDER: &str = " (the whole folder)";
 
 /// The backups this server made, by the time each was made (it stays when a backup is mended).
 fn made(s: &Map<String, Value>) -> HashSet<String> {
@@ -293,7 +326,7 @@ fn waiting<S: rustic_core::Open>(repo: &Repository<S>, packs: &HashSet<String>) 
     for f in repo.stream_files::<IndexFile>().map_err(|e| failed("index files", e))? {
         let (_, f) = f.map_err(|e| failed("index file", e))?;
         for p in f.packs_to_delete.iter().chain(&f.packs_to_recover).filter(|p| packs.contains(&*p.id.to_hex())) {
-            all.extend(p.blobs.iter().map(|b| b.id.to_string()));
+            all.extend(p.blobs.iter().map(|b| b.id.to_hex().to_string()));
         }
     }
     Ok(all)
@@ -304,9 +337,46 @@ fn lost<S: IndexedFull>(repo: &Repository<S>, packs: &HashSet<String>, n: &Node)
     n.content.as_ref().is_some_and(|c| c.iter().any(|b| repo.get_index_entry(b).map_or(true, |e| !packs.contains(&*e.pack.to_hex()))))
 }
 
-const FOLDER_LIST_GONE: &str = "(the files in a folder)";
+/// Everything below a folder in a backup, each folder before what is in it, with what `list` said
+/// when a folder's own list couldn't be had. Not rustic's own walk: after a list that is gone, that
+/// one gives the files that follow the wrong folder.
+struct Walk<F> {
+    list: F,
+    open: Vec<(PathBuf, std::vec::IntoIter<Node>)>,
+}
 
-/// One backup's damage: when it was made (its key in the settings file), the files lost, whether
+impl<F> Walk<F> {
+    fn new(top: Tree, list: F) -> Self {
+        Self { list, open: vec![(PathBuf::new(), top.nodes.into_iter())] }
+    }
+}
+
+impl<E, F: Fn(&TreeId) -> Result<Tree, E>> Iterator for Walk<F> {
+    type Item = (PathBuf, Node, Option<E>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let (at, nodes) = self.open.last_mut()?;
+            let Some(n) = nodes.next() else {
+                self.open.pop();
+                continue;
+            };
+            let path = at.join(n.name());
+            let no_list = match n.subtree.as_ref().map(|id| (self.list)(id)) {
+                Some(Ok(tree)) => {
+                    self.open.push((path.clone(), tree.nodes.into_iter()));
+                    None
+                }
+                Some(Err(e)) => Some(e),
+                None => None,
+            };
+            return Some((path, n, no_list));
+        }
+    }
+}
+
+/// One backup's damage: when it was made (its key in the settings file), the files lost (and the
+/// folders whose list is), whether
 /// its list of files itself is gone, and whether some of its pieces are among the waiting ones.
 struct Hurt {
     time: String,
@@ -321,59 +391,39 @@ impl Hurt {
     }
 }
 
-/// The backups with pieces the index or the disk doesn't have, also those that only wait.
-fn damage_in<S: IndexedFull>(repo: &Repository<S>, packs: &HashSet<String>) -> Result<Vec<Hurt>, String> {
+/// Those of `snaps` with pieces the index or the disk doesn't have, also those that only wait.
+fn damage_in<S: IndexedFull>(repo: &Repository<S>, packs: &HashSet<String>, snaps: &[SnapshotFile]) -> Result<Vec<Hurt>, String> {
     let waiting = waiting(repo, packs)?;
-    // A folder's list, or whether it is only waiting. Not rustic's own walk: after a list that is
-    // gone, that one gives the files that follow the wrong folder.
+    // A folder's list, or whether it is only waiting.
     let list = |id: &TreeId| -> Result<Tree, bool> {
         let there = repo.get_index_entry(id).is_ok_and(|e| packs.contains(&*e.pack.to_hex()));
         let tree = if there { repo.get_tree(id).map_err(|e| eprintln!("backup: folder list {id}: {e}")).ok() } else { None };
-        tree.ok_or_else(|| waiting.contains(&id.to_string()))
+        tree.ok_or_else(|| waiting.contains(&*id.to_hex()))
     };
     let mut hurt = Vec::new();
-    for sn in repo.get_all_snapshots().map_err(|e| failed("snapshots", e))? {
-        let mut h = Hurt { time: time_of(&sn), files: Vec::new(), unreadable: false, waits: false };
-        let mut todo = Vec::new();
-        match list(&sn.tree) {
-            Ok(top) => match top.nodes.iter().find(|n| Path::new("/").join(n.name()) == Path::new(AS_PATH)).and_then(|n| n.subtree) {
-                Some(files) => todo.push((PathBuf::new(), files)),
-                None => h.unreadable = true,
-            },
-            Err(true) => h.waits = true,
-            Err(false) => h.unreadable = true,
-        }
-        while let Some((at, id)) = todo.pop() {
-            let tree = match list(&id) {
-                Ok(tree) => tree,
-                Err(true) => {
-                    h.waits = true;
-                    continue;
-                }
-                Err(false) => {
-                    if at.as_os_str().is_empty() {
-                        h.unreadable = true;
-                    } else {
-                        h.files.push(FOLDER_LIST_GONE.into());
+    for sn in snaps {
+        let mut h = Hurt { time: time_of(sn), files: Vec::new(), unreadable: false, waits: false };
+        let files = list(&sn.tree).and_then(|top| {
+            let files = top.nodes.iter().find(|n| Path::new("/").join(n.name()) == Path::new(AS_PATH)).and_then(|n| n.subtree);
+            files.map_or(Err(false), |id| list(&id))
+        });
+        match files {
+            Ok(files) => {
+                for (path, n, no_list) in Walk::new(files, list) {
+                    let mut gone = no_list == Some(false);
+                    h.waits |= no_list == Some(true);
+                    for b in n.content.iter().flatten() {
+                        if !repo.get_index_entry(b).is_ok_and(|e| packs.contains(&*e.pack.to_hex())) {
+                            if waiting.contains(&*b.to_hex()) { h.waits = true } else { gone = true }
+                        }
                     }
-                    continue;
-                }
-            };
-            for n in &tree.nodes {
-                let path = at.join(n.name());
-                let mut gone = false;
-                for b in n.content.iter().flatten() {
-                    if !repo.get_index_entry(b).is_ok_and(|e| packs.contains(&*e.pack.to_hex())) {
-                        if waiting.contains(&b.to_string()) { h.waits = true } else { gone = true }
+                    if gone {
+                        h.files.push(path.to_string_lossy().into_owned());
                     }
-                }
-                if gone {
-                    h.files.push(path.to_string_lossy().into_owned());
-                }
-                if let Some(id) = n.subtree {
-                    todo.push((path, id));
                 }
             }
+            Err(true) => h.waits = true,
+            Err(false) => h.unreadable = true,
         }
         if h.lost() || h.waits {
             eprintln!("backup {}: {} files lost, list of files gone: {}, pieces waiting: {}", sn.id, h.files.len(), h.unreadable, h.waits);
@@ -385,9 +435,17 @@ fn damage_in<S: IndexedFull>(repo: &Repository<S>, packs: &HashSet<String>) -> R
 
 /// The part of a backup's mark in the settings that stays: what was lost when it was written over.
 /// A mark with `since` is what the last look found, and goes when the pieces are back; one without
-/// (all of them, before card 703) is of a backup that was written over.
-fn lasting(mark: &Value) -> &Value {
-    if mark["since"].is_null() { mark } else { &mark["lasting"] }
+/// (all of them, before card 703) is of a backup that was written over. `over` is the backup's id
+/// from just before that: the mark stays once that one isn't `there` any more, so a stop in between
+/// leaves no whole backup marked for good.
+fn lasting(mark: &Value, there: impl Fn(&str) -> bool) -> Value {
+    if mark["since"].is_null() {
+        mark.clone()
+    } else if mark["over"].as_str().is_some_and(|old| !there(old)) {
+        json!({ "files": mark["files"], "unreadable": mark["unreadable"] })
+    } else {
+        mark["lasting"].clone()
+    }
 }
 
 /// A lasting mark with what was found now added.
@@ -399,57 +457,104 @@ fn mark_with(lasting: &Value, h: &Hurt) -> Value {
     json!({ "files": files, "unreadable": h.unreadable || lasting["unreadable"] == true })
 }
 
+/// Whether damage marked like this was there long enough, and often enough, to be there for good: a
+/// week, and found on two days since the first, today being the second.
+fn for_good(mark: &Value, now: jiff::Timestamp) -> bool {
+    let since = mark["since"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok());
+    since.is_some_and(|t| (now - t).get_seconds() >= WAIT_DAYS * 86400) && mark["again"].as_str().is_some_and(|d| d != day(&now.to_string()))
+}
+
+/// The day (UTC) of a saved time.
+fn day(time: &str) -> &str {
+    time.get(..10).unwrap_or(time)
+}
+
 /// Before each nightly backup (card 212): notices pieces deleted outside Starbase. Mends the index
 /// (so the backup puts back what the live files still have) and marks the backups that can't be
 /// fully restored now in the settings file. One that stays damaged for a week is written over
 /// without what it lost, so that space can be freed again; not in a folder that holds others'
 /// backups too (card 703). Returns how many backups were newly found damaged this time.
 fn mend(base: &Path, to: &str, key: &str) -> Result<usize, String> {
+    let (new, over) = look(base, to, key)?;
+    if !over.is_empty() {
+        let mut opts = RepairSnapshotsOptions::default();
+        opts.delete = true;
+        opts.suffix = REPAIRED.to_string();
+        let repo = open(to, key)?.to_indexed().map_err(|e| failed("index", e))?;
+        repo.repair_snapshots(&opts, over, false).map_err(|e| failed("repair snapshots", e))?;
+    }
+    Ok(new)
+}
+
+/// [`mend`] without the writing over: how many are newly damaged, and the backups to write over.
+fn look(base: &Path, to: &str, key: &str) -> Result<(usize, Vec<SnapshotFile>), String> {
     let dir = Path::new(to);
     let full = || open(to, key)?.to_indexed().map_err(|e| failed("index", e));
     let packs = packs_on_disk(dir)?;
     let mut repo = full()?;
-    let mut hurt = damage_in(&repo, &packs)?;
+    let mut snaps = every_backup(&repo, dir)?;
+    let s = load(base);
+    let marked: BTreeMap<String, Value> = s.get("damaged").and_then(Value::as_object).map(|m| m.clone().into_iter().collect()).unwrap_or_default();
+    // Stopped while a backup was written over: the old one is still there too. Start again from that.
+    let half = |sn: &SnapshotFile| {
+        let over = marked.get(&time_of(sn))?["over"].as_str()?;
+        let old = snaps.iter().find(|old| old.id.to_string() == over)?;
+        (old.id != sn.id && old.original == sn.original).then_some(sn.id)
+    };
+    let halves: Vec<_> = snaps.iter().filter_map(half).collect();
+    let there: HashSet<String> = snaps.iter().map(|sn| sn.id.to_string()).collect();
+    if !halves.is_empty() {
+        repo.delete_snapshots(&halves).map_err(|e| failed("forget half", e))?;
+        snaps.retain(|sn| !halves.contains(&sn.id));
+    }
+    // A backup that was written over since the last look has only its lasting mark.
+    let old: BTreeMap<String, Value> = marked
+        .iter()
+        .map(|(t, m)| (t.clone(), if m["over"].as_str().is_some_and(|id| !there.contains(id)) { lasting(m, |_| false) } else { m.clone() }))
+        .collect();
+    let mut hurt = damage_in(&repo, &packs, &snaps)?;
     if !hurt.is_empty() {
         // Also when pieces only wait: an index that names a deleted piece keeps it from being stored
-        // again. A waiting piece that a backup does use is taken back at once: read anew, a pack
-        // loses its mark. Left to rustic that takes another waiting time, and until then backups
-        // that use it can't be restored, new ones too.
+        // again. Every pack is read anew: a waiting piece that a backup does use is taken back at
+        // once (left to rustic that takes another waiting time, and until then backups that use it
+        // can't be restored), and one marked before its own server had listed what is in it stays
+        // unknown otherwise.
         let mut opts = RepairIndexOptions::default();
-        opts.read_all = hurt.iter().any(|h| h.waits);
+        opts.read_all = true;
         open(to, key)?.repair_index(&opts, false).map_err(|e| failed("repair index", e))?;
         repo = full()?;
-        hurt = damage_in(&repo, &packs_on_disk(dir)?)?;
+        hurt = damage_in(&repo, &packs_on_disk(dir)?, &snaps)?;
         hurt.retain(Hurt::lost);
     }
-    let s = load(base);
-    let old: BTreeMap<String, Value> = s.get("damaged").and_then(Value::as_object).map(|m| m.clone().into_iter().collect()).unwrap_or_default();
     let now = jiff::Timestamp::now();
-    let long = |h: &Hurt| {
-        let since = old.get(&h.time).and_then(|m| m["since"].as_str()).and_then(|t| t.parse::<jiff::Timestamp>().ok());
-        since.is_some_and(|t| (now - t).get_seconds() >= WAIT_DAYS * 86400)
-    };
-    let mut snaps = repo.get_all_snapshots().map_err(|e| failed("snapshots", e))?;
     // rustic takes waiting pieces for lost ones, so not while any wait.
     let mut over: HashSet<&str> = HashSet::new();
     if all_own(&snaps, &made(&s)) {
-        over.extend(hurt.iter().filter(|h| !h.waits && long(h)).map(|h| h.time.as_str()));
+        over.extend(hurt.iter().filter(|h| !h.waits && old.get(&h.time).is_some_and(|m| for_good(m, now))).map(|h| h.time.as_str()));
     }
     if !over.is_empty() && packs_on_disk(dir)? != packs {
         over.clear();
     }
-    let mut marks: BTreeMap<String, Value> = old.iter().map(|(t, m)| (t.clone(), lasting(m).clone())).filter(|(_, m)| !m.is_null()).collect();
+    let mut marks: BTreeMap<String, Value> =
+        old.iter().map(|(t, m)| (t.clone(), lasting(m, |id| there.contains(id)))).filter(|(_, m)| !m.is_null()).collect();
     for h in &hurt {
         let stays = marks.get(&h.time).cloned().unwrap_or(Value::Null);
         let mut mark = mark_with(&stays, h);
-        if !over.contains(h.time.as_str()) {
-            let since = old.get(&h.time).map(|m| m["since"].clone()).filter(|t| !t.is_null());
-            mark["since"] = since.unwrap_or_else(|| json!(now.to_string()));
-            mark["lasting"] = stays;
+        // What an earlier look found.
+        let was = old.get(&h.time);
+        let now = now.to_string();
+        mark["since"] = was.map(|m| m["since"].clone()).filter(|t| !t.is_null()).unwrap_or_else(|| json!(now));
+        mark["again"] = was.map(|m| m["again"].clone()).unwrap_or_default();
+        if mark["again"].is_null() && mark["since"].as_str().map(day) != Some(day(&now)) {
+            mark["again"] = json!(day(&now));
+        }
+        mark["lasting"] = stays;
+        if over.contains(h.time.as_str()) {
+            mark["over"] = json!(snaps.iter().find(|sn| time_of(sn) == h.time).map(|sn| sn.id.to_string()));
         }
         marks.insert(h.time.clone(), mark);
     }
-    if marks != old {
+    if marks != marked {
         let saved = update(base, |s| {
             s.insert("damaged".into(), json!(marks));
         });
@@ -459,14 +564,9 @@ fn mend(base: &Path, to: &str, key: &str) -> Result<usize, String> {
             over.clear();
         }
     }
-    if !over.is_empty() {
-        snaps.retain(|sn| over.contains(time_of(sn).as_str()));
-        let mut opts = RepairSnapshotsOptions::default();
-        opts.delete = true;
-        opts.suffix = REPAIRED.to_string();
-        repo.repair_snapshots(&opts, snaps, false).map_err(|e| failed("repair snapshots", e))?;
-    }
-    Ok(hurt.iter().filter(|h| !old.contains_key(&h.time)).count())
+    let new = hurt.iter().filter(|h| !marked.contains_key(&h.time)).count();
+    snaps.retain(|sn| over.contains(time_of(sn).as_str()));
+    Ok((new, snaps))
 }
 
 /// Takes the one backup slot for work other than a backup (delete, start again).
@@ -506,7 +606,7 @@ pub fn frees(base: &Path, id: &str) -> Result<u64, String> {
     Ok(mine.difference(&others).filter_map(|b| repo.get_index_entry(b).ok()).map(|e| u64::from(e.location.length)).sum())
 }
 
-/// Deletes backup `id` (no Undo, card 212). The space only it used is free about a week later.
+/// Deletes backup `id` (no Undo, card 212). The space only it used is freed at a clean-up a week or more later.
 pub fn delete(base: &Path, id: &str) -> Result<(), String> {
     let _run = reserve(base, BUSY)?;
     let (to, key) = folder_and_key(base)?;
@@ -517,14 +617,17 @@ pub fn delete(base: &Path, id: &str) -> Result<(), String> {
     };
     let time = time_of(sn);
     repo.delete_snapshots(&[sn.id]).map_err(|e| went_wrong("The backup couldn't be deleted.", "forget", e))?;
-    prune(&repo);
     update(base, |s| {
         forget(s, std::slice::from_ref(&time));
-        // The next clean-up is when this one's pieces have waited long enough.
-        s.insert("pruned".into(), json!(jiff::Timestamp::now().to_string()));
         if let Some(d) = s.get_mut("damaged").and_then(Value::as_object_mut) {
             d.remove(&time);
         }
+    })
+    .ok();
+    // The next clean-up is when this one's pieces have waited long enough.
+    let cleaned = prune(base, Path::new(&to), &repo, true);
+    update(base, |s| {
+        s.insert("pruned".into(), json!(cleaned.to_string()));
     })
     .ok();
     Ok(())
@@ -780,9 +883,9 @@ fn run_inner(base: &Path, root: &Path, why: &str, left_out: &[String]) -> Result
     // Pieces left behind by a backup deleted by hand are freed within two weeks (card 212). Before
     // the backup: on a full disk that fails, and would never get to it.
     let pruned = s.get("pruned").and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok());
-    let prune_now = pruned.is_some_and(|t| (jiff::Timestamp::now() - t).get_seconds() > WAIT_DAYS * 86400);
-    if prune_now {
-        prune(&open(&to, &key)?);
+    let mut cleaned = None;
+    if pruned.is_some_and(|t| (jiff::Timestamp::now() - t).get_seconds() > WAIT_DAYS * 86400) {
+        cleaned = Some(prune(base, dir, &open(&to, &key)?, false));
     }
     let repo = open(&to, &key)?;
     let repo = repo.to_indexed_ids().map_err(|e| failed("index", e))?;
@@ -812,14 +915,17 @@ fn run_inner(base: &Path, root: &Path, why: &str, left_out: &[String]) -> Result
     }
     let gone = if listed.is_ok() { thin_out(&repo, &s, &own, &just_made)? } else { Vec::new() };
     let removed = gone.len();
+    if removed > 0 {
+        cleaned = Some(prune(base, dir, &repo, true));
+    }
     if jiff::Zoned::now().weekday() == jiff::civil::Weekday::Sunday {
         weekly_check(&to, &key);
     }
     let dev = device(dir);
     update(base, |s| {
         forget(s, &gone);
-        if removed > 0 || prune_now || pruned.is_none() {
-            s.insert("pruned".into(), json!(jiff::Timestamp::now().to_string()));
+        if cleaned.is_some() || pruned.is_none() {
+            s.insert("pruned".into(), json!(cleaned.unwrap_or_else(jiff::Timestamp::now).to_string()));
         }
         if let Some(d) = dev {
             s.insert("dev".into(), json!(d));
@@ -863,14 +969,28 @@ fn freeing() -> PruneOptions {
 }
 
 /// Frees the space no backup uses. A backup with lost pieces stops it, and nothing is freed: that
-/// goes to the log, for the backup just made or deleted is fine.
-fn prune<S: rustic_core::Open>(repo: &Repository<S>) {
-    let opts = freeing();
-    let _ = repo.prune_plan(&opts).map_err(|e| failed("prune plan", e)).and_then(|plan| repo.prune(&opts, plan).map_err(|e| failed("prune", e)));
+/// goes to the log, for the backup just made or deleted is fine. Every backup must be readable, and
+/// no backups at all where this server made some is no reason to throw away every piece. Returns
+/// when it was done: never (1970) when it didn't work, so that the next run tries again.
+/// `repack` also packs half-used packs together, which needs room first: not on a disk that may be full.
+fn prune<S: rustic_core::Open>(base: &Path, to: &Path, repo: &Repository<S>, repack: bool) -> jiff::Timestamp {
+    let mut opts = freeing();
+    if !repack {
+        opts.max_repack = LimitOption::Percentage(0);
+    }
+    let clean = || -> Result<(), String> {
+        let none = every_backup(repo, to)?.is_empty();
+        if none && !packs_on_disk(to)?.is_empty() && !made(&load(base)).is_empty() {
+            return Err(cant_read("clean-up", "no backups in the folder, but there are pieces, and this server made some"));
+        }
+        let plan = repo.prune_plan(&opts).map_err(|e| failed("prune plan", e))?;
+        repo.prune(&opts, plan).map_err(|e| failed("prune", e))
+    };
+    if clean().is_ok() { jiff::Timestamp::now() } else { jiff::Timestamp::UNIX_EPOCH }
 }
 
-/// Removes this server's `own` backups the keep rules no longer want, never the one `just_made`,
-/// and frees their space. Returns when the removed ones were made.
+/// Removes this server's `own` backups the keep rules no longer want, never the one `just_made`.
+/// Returns when the removed ones were made.
 fn thin_out<S: rustic_core::Open>(
     repo: &Repository<S>,
     s: &Map<String, Value>,
@@ -891,7 +1011,6 @@ fn thin_out<S: rustic_core::Open>(
         return Ok(Vec::new());
     }
     repo.delete_snapshots(&gone.iter().map(|sn| sn.id).collect::<Vec<_>>()).map_err(|e| failed("forget", e))?;
-    prune(repo);
     Ok(gone.into_iter().map(time_of).collect())
 }
 
@@ -1060,7 +1179,7 @@ pub fn restore_into(label: &str, whose: &str, asker: Option<&str>, exists: impl 
 /// All of it leaves out the server's own folders at the top (`.starsheets`: accounts, versions);
 /// Private mounts are also left in the repository: restoring them under a new parent would
 /// lose their account access boundary. Restic can recover both directly. Returns the file count
-/// and (card 212) the names of files left out because their pieces were deleted outside Starbase.
+/// and (card 212) the names of what was left out because its pieces are gone or can't be read.
 /// `closed` (card 407): the shared drive the asker is not in that a path in the files folder lies
 /// in, if any; nothing of it is copied, and only how many such drives there were is returned.
 pub fn restore_skipping(
@@ -1079,20 +1198,23 @@ pub fn restore_skipping(
     if dest.exists() {
         return Err("That folder exists already.".into());
     }
+    let packs = list_packs(Path::new(to), false)?;
     let repo = open(to, key)?.to_indexed().map_err(|e| unreadable("index", e))?;
     let time = repo.get_all_snapshots().ok().and_then(|v| v.into_iter().find(|sn| sn.id.to_string() == id)).map(|sn| sn.time.timestamp().to_string());
     let mark = time.map_or(Value::Null, |t| s.get("damaged").map_or(Value::Null, |d| d[&t].clone()));
     let no_list = || "That backup can't be restored: its list of files was deleted outside Starbase.".to_string();
+    let no_list_of = |who: &str| format!("That backup can't be restored for {who}: the list of those files is gone.");
     // What else is lost is looked up below: the pieces may be back since the mark was made.
-    let stays = lasting(&mark);
+    let stays = lasting(&mark, |old| old == id);
     if stays["unreadable"] == true {
         return Err(no_list());
     }
     let gone: HashSet<String> = stays["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-    let packs = packs_on_disk(Path::new(to))?;
     let (node, names) = top(&repo, id).map_err(|e| if mark["unreadable"] == true { no_list() } else { e })?;
     let node = if inside.is_empty() {
         node
+    } else if gone.contains(inside) {
+        return Err(no_list_of(inside));
     } else {
         // Looked up first: rustic's own answer for a missing folder is an internal error
         // (a new server whose owner has another name asked for a folder no backup has).
@@ -1103,6 +1225,8 @@ pub fn restore_skipping(
         let tree = node.subtree.ok_or_else(missing)?;
         repo.node_from_path(tree, Path::new(inside)).map_err(|e| unreadable(inside, e))?
     };
+    let sub = |id: &TreeId| repo.get_tree(id).map_err(|e| eprintln!("backup {id}: folder list: {e}"));
+    let start = node.subtree.and_then(|id| sub(&id).ok()).ok_or_else(|| if inside.is_empty() { no_list() } else { no_list_of(inside) })?;
     let all = inside.is_empty();
     let visible = move |p: &Path| {
         // Card 407: an old second copy of the files has its own: accounts, versions, the ids.
@@ -1120,7 +1244,7 @@ pub fn restore_skipping(
     let (repo_ref, gone, packs, skipped_ref) = (&repo, &gone, &packs, &skipped);
     let drives = std::cell::RefCell::new(BTreeSet::new());
     let drives_ref = &drives;
-    let whole = move |p: &Path, n: &Node| {
+    let whole = move |p: &Path, n: &Node, no_list: bool| {
         let mut name = format!("{prefix}{}", p.to_string_lossy());
         if let Some(drive) = closed(&name) {
             drives_ref.borrow_mut().insert(drive);
@@ -1129,18 +1253,15 @@ pub fn restore_skipping(
         if let Some(first) = name.strip_suffix(REPAIRED).filter(|f| gone.contains(*f)) {
             name = first.to_string();
         }
-        let bad = gone.contains(&name) || lost(repo_ref, packs, n);
+        let bad = no_list || gone.contains(&name) || lost(repo_ref, packs, n);
         if bad {
-            skipped_ref.borrow_mut().insert(name);
+            skipped_ref.borrow_mut().insert(if n.is_dir() { name + WHOLE_FOLDER } else { name });
         }
         !bad
     };
-    let ls = repo
-        .ls(&node, &LsOptions::default())
-        .map_err(|e| unreadable("list", e))?
-        .filter(move |r| r.as_ref().map_or(true, |(p, n)| visible(p) && whole(p, n)));
+    let ls = || Walk::new(start.clone(), sub).filter(|(p, n, no_list)| visible(p) && whole(p, n, no_list.is_some())).map(|(p, n, _)| Ok((p, n)));
     let dest_s = dest.to_string_lossy().into_owned();
-    let target = LocalDestination::new(&dest_s, true, !node.is_dir())
+    let target = LocalDestination::new(&dest_s, true, false)
         .map_err(|e| went_wrong("The folder for the restored files couldn't be made.", "restore folder", e))?;
     let opts = RestoreOptions::default();
     // rustic can panic on a piece that's gone (card 212): a plain message, never a crash.
@@ -1152,13 +1273,13 @@ pub fn restore_skipping(
     };
     let mut planned = None;
     guard(&mut || {
-        planned = Some(repo.prepare_restore(&opts, ls.clone(), &target, false).map_err(|e| unreadable("plan", e))?);
+        planned = Some(repo.prepare_restore(&opts, ls(), &target, false).map_err(|e| unreadable("plan", e))?);
         Ok(())
     })?;
     let plan = planned.ok_or("That backup couldn't be read.")?;
     let files = plan.stats.files.restore + plan.stats.files.unchanged + plan.stats.files.verified + plan.stats.files.modify;
     let mut plan = Some(plan);
-    guard(&mut || repo.restore(plan.take().ok_or("")?, &opts, ls.clone(), &target).map_err(|e| unreadable("restore", e)))?;
+    guard(&mut || repo.restore(plan.take().ok_or("")?, &opts, ls(), &target).map_err(|e| unreadable("restore", e)))?;
     let skipped: Vec<String> = skipped.borrow().iter().cloned().collect();
     let left_out = drives.borrow().len();
     Ok((files, skipped, left_out))
