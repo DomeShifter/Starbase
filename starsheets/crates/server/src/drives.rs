@@ -75,10 +75,10 @@ pub(crate) fn retired(store: &Store) -> Option<HashMap<String, i64>> {
 
 /// Account removal, first step (D13): `username` is retired now. A record that can't be read is
 /// never overwritten (its names would be lost): the error stops the removal's later steps.
-/// `owner` = the server owner.
-pub(crate) fn retire_name(store: &Store, username: &str, owner: &str) -> io::Result<()> {
+/// `owner` = the server owner. Returns how many drives fall to them now.
+pub(crate) fn retire_name(store: &Store, username: &str, owner: &str) -> io::Result<usize> {
     if username.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let mut all = retired(store).ok_or_else(|| io::Error::other("retired.json can't be read"))?;
     let (.., unread) = without(store, username)?;
@@ -103,7 +103,7 @@ pub(crate) fn retire_name(store: &Store, username: &str, owner: &str) -> io::Res
         crate::drive_activity::note_at(store, &folder[1..], at, json!({ "by": username, "kind": "left", "reason": "account" }));
     }
     if owner.is_empty() || owner == username {
-        return Ok(());
+        return Ok(0);
     }
     let mut told = Vec::new();
     for (id, rec) in all_records(store) {
@@ -112,7 +112,8 @@ pub(crate) fn retire_name(store: &Store, username: &str, owner: &str) -> io::Res
             told.push(json!({ "drive": id, "name": rec["name"], "at": at }));
         }
     }
-    if !told.is_empty() {
+    let left = told.len();
+    if left > 0 {
         // The handover itself needs no write (it is worked out from the record on every read),
         // so a failed notice never leaves a drive half handed over: it is logged and skipped.
         let told_owner = crate::spaces::try_update_prefs(store, owner, |prefs| {
@@ -126,7 +127,7 @@ pub(crate) fn retire_name(store: &Store, username: &str, owner: &str) -> io::Res
             eprintln!("shared drive: couldn't tell the server owner about drives handed to them: {e}");
         }
     }
-    Ok(())
+    Ok(left)
 }
 
 /// For the question before an account is removed (card 694): how many drives they are in, and the

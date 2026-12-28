@@ -353,6 +353,9 @@ fn every_body_id_read_is_counted() {
         // caller's own mounts list), not a file id: mounts::add_path_with_options finds the entry in
         // the signed-in user's own list and a file is judged by sharing::Access as before.
         ("accounts/library.rs", 1),
+        // 1: card 694 writes `["id"]`, the account's own id, into the list of people, for owners only. It reads
+        // no body and names no file.
+        ("accounts/people.rs", 1),
         // 4: names of lost files in the server's own notes about damaged backups (the settings file), never a
         // request body and never an id. Card 703 added one: what a mark keeps when its backup is whole again.
         ("backup.rs", 4),
@@ -373,7 +376,9 @@ fn every_body_id_read_is_counted() {
         ("main.rs", 5),
         // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
         // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
-        ("notes.rs", 7),
+        // 8: card 694, hand_over reads `["file"]` of the server's own notebook record of the removed person, to
+        // count the notebooks that came; it opens nothing.
+        ("notes.rs", 8),
         // 2: card 694, the albums of a removed account go to the owner who removes it: an album's `id` and `files`
         // in the server's own lists, never a body. Which pictures stay in is judged by sharing::Access there.
         // 3: and `files` of the server's own Bin records, to know which deleted pictures were that person's.
