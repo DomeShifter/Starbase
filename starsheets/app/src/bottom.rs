@@ -159,8 +159,9 @@ pub(crate) fn tabs(app: &SheetApp) -> (Vec<Tab>, usize) {
     (list, d.wb.active_sheet.get())
 }
 
+/// A number as Sheets' quick sum writes it, with the Locale's marks.
 fn fmt(v: f64) -> String {
-    if v.fract() == 0.0 && v.abs() < 1e15 {
+    let text = if v.fract() == 0.0 && v.abs() < 1e15 {
         // Thousands separators, Sheets style.
         let s = format!("{}", v.abs() as i64);
         let mut out = String::new();
@@ -173,7 +174,8 @@ fn fmt(v: f64) -> String {
         if v < 0.0 { format!("-{out}") } else { out }
     } else {
         format!("{v:.2}")
-    }
+    };
+    gridcraft_engine::core::parse::localize_number_text(&text).into_owned()
 }
 
 impl Bottom {
