@@ -346,9 +346,13 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   suggestions and are in the PDF as well. In the layout: page setup, a section break, merged cells, a new column,
   and a row, table or footnote put in and left empty. In the text: a contents list, a checklist box or its tick, a
   link on words that were there, the paragraph break where a table was put into a paragraph, and the style old text
-  takes when several paragraphs are pasted into it. A total (`=SUM`) updated after a suggestion keeps that sum, and
-  a contents list changed by hand or made for a part of the document stays as it stands. The other way round, a
-  table, row or footnote that was empty before, without an automatic number either, and only holds suggested words is
-  left out. A new paragraph before a table can leave an empty line.
+  takes when several paragraphs are pasted into it. A total (`=SUM`) updated after a suggestion keeps
+  that sum. The other way round, a table, row or footnote that was empty before, without an automatic number either,
+  and only holds suggested words is left out. A new paragraph before a table can leave an empty line.
+- **Docs, contents lists and suggestions:** while a document has suggestions, its contents list, lists of figures and
+  index are made again for the PDF, from the text without the suggestions. What you changed or formatted by hand in
+  such a list is then not in the PDF (the document keeps it), and a list of one part becomes one of the whole
+  document. Only the first contents list is made again: in a file from Word with more of them, the others can still
+  name a suggested heading. When the last suggestion is accepted or rejected, update the list yourself.
 - **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
   "(conflicted copy)" beside it, also when the other person only added a comment.
