@@ -1383,6 +1383,7 @@ mod tests {
                 false,
                 vec![
                     "Open",
+                    "Copy to my files…",
                     "Add to album…",
                     "Favourite",
                     "Download",
@@ -1398,6 +1399,7 @@ mod tests {
                 true,
                 vec![
                     "Open",
+                    "Copy to my files…",
                     "Add to album…",
                     "Favourite",
                     "Download",
