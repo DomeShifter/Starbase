@@ -25,6 +25,14 @@ pub fn migrated(store: &Store) -> bool {
     store.load_json(&layout_path(store)).get("layout").and_then(Value::as_str) == Some("spaces")
 }
 
+fn rename(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
+    #[cfg(test)]
+    if turn_on_tests::refuses(from) {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    fs::rename(from, to)
+}
+
 /// Makes `username`'s own folder if it isn't there.
 pub fn ensure_space(store: &Store, username: &str) -> io::Result<()> {
     if store.spaces && !username.is_empty() {
@@ -57,7 +65,7 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
     let staging = format!(".moving-{}", crate::store::random_hex(4));
     fs::create_dir_all(store.full(&staging))?;
     for name in &tops {
-        fs::rename(store.full(name), store.full(&staging).join(name))?;
+        rename(&store.full(name), &store.full(&staging).join(name))?;
     }
     for u in &names {
         ensure_space(store, u)?;
@@ -69,7 +77,7 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
         let who = old_owner.iter().find(|(_, p, _)| p == name).map_or(owner.clone(), |(_, _, o)| o.clone());
         let is_dir = store.full(&from).is_dir();
         let target = free_name(store, &who, name, is_dir)?;
-        fs::rename(store.full(&from), store.full(&join(&who, &target)))?;
+        rename(&store.full(&from), &store.full(&join(&who, &target)))?;
         moves.push((name.clone(), join(&who, &target)));
     }
     // All at once: a later move must not catch a path an earlier one produced.
@@ -84,7 +92,7 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
         let mut bins = store.load_json(&store.meta().join("bin.json"));
         for e in fs::read_dir(&old_bin)?.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            fs::rename(e.path(), new_bin.join(&name))?;
+            rename(&e.path(), &new_bin.join(&name))?;
             if let Some(mut info) = bins.remove(&name) {
                 if let Some(o) = info.get("original").and_then(Value::as_str) {
                     info["original"] = json!(join(&owner, o));
@@ -682,3 +690,7 @@ pub fn set_external(store: &Store, user: &User, file: &str, allowed: bool) -> io
 #[cfg(test)]
 #[path = "spaces_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "spaces_turn_on_tests.rs"]
+mod turn_on_tests;

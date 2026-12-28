@@ -635,6 +635,29 @@ async fn single_sign_on_sessions_are_short_and_renewed_at_the_provider() {
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
+/// Card 702: a disk with files in it stands in the way of the first owner's folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_owner_waits_for_files_in_the_way() {
+    let f = provider().await;
+    let mut cfg = config(&f.issuer);
+    cfg.owner_group = Some("admins".into());
+    let app = server(cfg);
+    let film = app.store.full("films/Film.txt");
+    std::fs::create_dir_all(film.parent().unwrap()).unwrap();
+    std::fs::write(&film, "f").unwrap();
+    crate::mounts::fake_mount(&app.store, "films");
+    let boss = person("sub-boss", "boss", &["admins"]);
+    let g = sign_in(&app, &f, &boss).await;
+    assert_eq!(g.location, "/folder?x=1&sso=files-in-the-way");
+    assert!(film.is_file() && !auth::any_users(&app.store));
+    let page = include_str!("../../../app/index.html");
+    assert!(page.contains("'files-in-the-way': \""), "the sign-in box has words for it");
+    crate::mounts::fake_unmount(&app.store, "films");
+    let g = sign_in(&app, &f, &boss).await;
+    assert_eq!(me(&app, &session(&g)).await["user"]["owner"], true);
+    assert!(app.store.full("boss/films/Film.txt").is_file());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn leaving_the_groups_ends_sessions() {
     let f = provider().await;
