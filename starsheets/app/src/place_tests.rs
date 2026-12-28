@@ -50,7 +50,17 @@ impl Room {
         assert!(self.ada.state().editor.is_none(), "{text}: entered");
         let (app, hers) = (self.ada.state(), cells(&wb(&self.ada.state().session)));
         assert_eq!(hers.get(&at).map(String::as_str), Some(text), "{at:?} on her screen");
-        self.sends();
+        self.sends_and_hears();
+    }
+
+    /// What she did goes out, and the server answers before anything else comes.
+    fn sends_and_hears(&mut self) {
+        let steps = self.ada.state_mut().session.sync_log.replace(Vec::new()).unwrap();
+        for st in steps {
+            for m in self.q.step(&mut self.ada.state_mut().session, (st, self.seq), true).send {
+                self.ada_is_answered(&m);
+            }
+        }
     }
 
     /// The file and her screen are `want`, and nothing else.
@@ -322,12 +332,7 @@ fn undo_takes_back_the_value_in_her_row() {
         // Her value goes out and is answered.
         room.keys("v2");
         room.key(Key::Enter);
-        let app = room.ada.state_mut();
-        let steps = app.session.sync_log.replace(Vec::new()).unwrap();
-        for st in steps {
-            let sent = room.q.step(&mut room.ada.state_mut().session, (st, room.seq), true).send;
-            room.ada_is_answered(&sent[0]);
-        }
+        room.sends_and_hears();
         let (after, at, bar) = (wb(&room.server), room.at(), crate::arrived::texts());
         assert_ne!(cells(&before), cells(&after), "control");
         // Undo is the server's: it answers with the state after it.
@@ -468,7 +473,7 @@ fn both_fill_the_list() {
         }
         if open {
             room.key(Key::Enter);
-            room.sends();
+            room.sends_and_hears();
         } else {
             room.fills(&text, Key::Enter);
         }
@@ -479,6 +484,7 @@ fn both_fill_the_list() {
         }
     }
     let file = cells(&wb(&room.server));
+    assert_eq!(cells(&wb(&room.ada.state().session)), file, "her screen");
     for row in ROWS {
         let want = mine.iter().find(|(r, _)| *r == row).map_or(format!("Price {row}"), |(_, t)| t.clone());
         assert_eq!(file[&room.key_of(row, "Price")], want, "{row}");
