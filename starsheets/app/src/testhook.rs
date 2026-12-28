@@ -65,6 +65,8 @@ pub struct Parts<'a> {
     pub share_notice: Value,
     /// The message box in the middle (card 580: what was typed when access ended).
     pub message: Value,
+    /// The print screen, `null` when closed.
+    pub print: Value,
 }
 
 impl TestHook {
@@ -360,7 +362,7 @@ fn with_settings(mut v: Value) -> Value {
 }
 
 fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
-    let others: Vec<Value> = crate::live::others().iter().map(|o| json!({ "username": o.username, "name": o.name })).collect();
+    let others: Vec<Value> = crate::live::others().iter().map(|o| json!({ "username": o.username, "name": o.name, "can": o.can })).collect();
     if crate::house::gallery_shown() {
         return json!({ "screen": "gallery", "gallery": crate::house::gallery_state(), "snackbar": crate::house::snackbar_state(), "targets": crate::house::targets(ctx), "label_clashes": crate::label_targets::clashes(ctx) });
     }
@@ -438,6 +440,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
     let linked = p.files.linked().filter(|(uid, _)| *uid == doc.uid);
     json!({
         "screen": "sheet",
+        "print": p.print,
         "place": crate::placemove::test_state(),
         // The top bar (card #51): the save icon's state and the word beside it.
         "header": ctx.data(|m| m.get_temp::<(String, Vec<String>, usize, usize, f32)>(egui::Id::unique(crate::shell::HEADER_STATE))).map(|(chip, more, shown, all, gap)| json!({"chip": chip, "more": more, "menus_shown": shown, "menus": all, "gap": gap})),

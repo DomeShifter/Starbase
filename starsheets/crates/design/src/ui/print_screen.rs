@@ -53,6 +53,9 @@ pub trait PrintSource {
     /// The page as it prints, `scale` pixels to the point. Asked for the page in view only, every
     /// frame: keep the last one.
     fn picture(&mut self, ctx: &egui::Context, page: usize, scale: f32) -> Option<TextureId>;
+    /// For an app that draws the page itself, letters and lines, instead of giving a picture: called
+    /// for the page in view, every frame, with the paper's place. The paper is white already.
+    fn paint(&mut self, _painter: &egui::Painter, _page: usize, _at: Rect) {}
     /// The document's name for itself when it changed since the screen opened ("presentation").
     fn changed(&self) -> Option<&'static str> {
         None
@@ -288,6 +291,7 @@ impl PrintScreen {
             if let Some(t) = picture {
                 p.image(t, at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
+            source.paint(ui.painter(), self.page, at);
             let r = ui.interact(at, ui.scope_id().with("sheet"), egui::Sense::hover());
             let name = format!("Preview of page {}", self.page + 1);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));

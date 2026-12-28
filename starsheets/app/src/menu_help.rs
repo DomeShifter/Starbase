@@ -40,7 +40,7 @@ const SENTENCES: &[(&str, &str)] = &[
     ("File › Version history", "Lists earlier saved versions of this spreadsheet so you can look at one."),
     ("File › Details", "Shows when it was last saved and how many sheets, formulas and charts it holds."),
     ("File › Settings", "Sets the region (how dates are read), the default formats and number style."),
-    ("File › Print", "Opens the print window with the sheet laid out as pages."),
+    ("File › Print", "Shows the pages first, so you can choose what prints and how."),
     ("Edit › Undo", "Takes back your last change."),
     ("Edit › Cut", "Takes the selected cells to the clipboard, to paste somewhere else."),
     ("Edit › Copy", "Copies the selected cells to the clipboard, to paste somewhere else."),

@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
-use super::half_written::{Agreed, Draft, SignOutQuestion, asks_on_leaving, half_written};
+use super::half_written::{Agreed, Draft, SignOutQuestion, asked_again, asks_on_leaving, half_written, press_closed_a_message};
 use crate::ui::{Look, text_area};
 use egui::{Event, Key, Modifiers, TextBuffer as _};
 use egui_kittest::Harness;
@@ -123,6 +123,47 @@ fn a_letter_after_the_answer_brings_the_question_back() {
         agreed.let_through_once();
         assert_eq!(asks_on_leaving(true), asks, "{event:?}");
     }
+}
+
+/// Card 583: closing a message ("Could not sign out") is a press, but nothing was typed by it. A letter before or
+/// after it still counts.
+#[test]
+fn closing_a_message_after_the_answer_does_not_bring_the_question_back() {
+    let press =
+        |pressed| Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let letter = || Event::Text("x".into());
+    for (events, asks) in [
+        (vec![press(true), press(false)], false),
+        (vec![letter(), press(true), press(false)], true),
+        (vec![press(true), press(false), letter()], true),
+        (vec![press(true), press(false), press(true), press(false)], true),
+    ] {
+        let mut h = page(Asked { unsaved: true, ..Default::default() });
+        choose(&mut h);
+        h.get_by_label("Sign out").click();
+        h.run();
+        let agreed = h.state_mut().yes.pop().unwrap();
+        h.input_mut().events.extend(events.clone());
+        h.run();
+        press_closed_a_message();
+        agreed.let_through_once();
+        assert_eq!(asks_on_leaving(true), asks, "{events:?}");
+    }
+}
+
+/// Card 583: "You are signed out. What you typed is only on this page." is for who chose to stay, not for who waits
+/// for a slow page.
+#[test]
+fn asked_again_only_when_the_browser_asked_after_the_yes() {
+    let mut d = Draft::empty("a comment");
+    d.replace_with("words");
+    assert!(asks_on_leaving(false), "a question without a sign-out");
+    agree(None, false).let_through_once();
+    assert!(!asked_again() && !asks_on_leaving(false) && !asked_again(), "let through");
+    let agreed = agree(None, false);
+    d.replace_with("words and more");
+    agreed.let_through_once();
+    assert!(asks_on_leaving(false) && asked_again());
 }
 
 /// The list follows a real box: typing, a paste, Undo, and all of it cut.
