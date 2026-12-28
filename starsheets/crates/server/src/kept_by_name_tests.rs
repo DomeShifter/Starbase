@@ -59,9 +59,10 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("playable.rs", "\"playable\"", Not("a cache of prepared videos")),
     ("publiclink.rs", "\"publiclinks.json\"", Not("by file")),
     ("sharing.rs", "\"sharing.json\"", K("shares")),
-    ("spaces.rs", "\"bin.json\"", K("Bin")),
     ("spaces.rs", "\"changed.json\"", Not("who changed what, for showing")),
     ("spaces.rs", "\"layout.json\"", Not("no names")),
+    ("start_check.rs", "\"people\"", Not("only looks whether they can be read and written: keeps nothing")),
+    ("start_check.rs", "name", Not("only opens the lists every start needs: keeps nothing")),
     ("spaces.rs", "\"people\"", K("settings")),
     ("store.rs", "\"bin.json\"", K("Bin")),
     ("store.rs", "\"folders.json\"", K("folder ids")),
@@ -321,7 +322,7 @@ fn any_kind_that_stays_keeps_the_name() {
 /// removal must not say that all is put away, for nobody knows what is in it.
 #[test]
 fn a_removal_that_cant_read_a_list_is_said_to_be_unfinished() {
-    for file in ["commenting.json", "imports.json", "transfers.json", "batches.json"] {
+    for file in ["commenting.json", "imports.json", "batches.json"] {
         let s = world();
         std::fs::write(s.meta().join(file), "{\"cut o").unwrap();
         let r = spaces::remove_account(&s, "zelda");

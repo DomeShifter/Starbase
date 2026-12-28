@@ -9,6 +9,7 @@
 //! isn't in these…" (only this person's face leaves the pictures).
 
 use serde_json::{Value as Json, json};
+use starbase_design::half_written::WindowField;
 use starbase_design::ui::plural;
 
 use super::super::albums::Card;
@@ -579,7 +580,7 @@ impl PhotoMode {
             if person {
                 ui.add_space(house::M);
                 ui.label(egui::RichText::new("Or say who they are (optional)").size(house::NOTE).color(theme::text_dim()));
-                let f = starbase_design::ui::text_field(ui, theme::look(), "people-not-name", &mut name, "Who are they?");
+                let f = starbase_design::ui::text_field(ui, theme::look(), "people-not-name", &mut WindowField(&mut name), "Who are they?");
                 house::target(ctx, "people:remove-name", f.rect);
             }
             ui.add_space(house::L);

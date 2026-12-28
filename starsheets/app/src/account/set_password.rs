@@ -5,6 +5,7 @@
 
 use egui::{RichText, Ui};
 use serde_json::{Value as Json, json};
+use starbase_design::half_written::WindowField;
 
 use crate::{house, theme};
 
@@ -57,28 +58,19 @@ pub(crate) fn more(ui: &mut Ui, username: &str, name: &str, password: bool, remo
     pick
 }
 
-/// The question before somebody is removed (it can't be undone). `heir`: who gets their files (`heir()`).
-pub(crate) fn ask_remove(ctx: &egui::Context, username: &str, name: &str, heir: &str) -> starbase_design::ui::Confirm {
+/// The question before somebody is removed (it can't be undone).
+pub(crate) fn ask_remove(ctx: &egui::Context, username: &str, name: &str) -> starbase_design::ui::Confirm {
     let name = shown(name, username);
-    house::confirm(ctx, "people:remove", &format!("Remove {name}?"), &what_remove_does(username, heir), "Remove")
+    house::confirm(ctx, "people:remove", &format!("Remove {name}?"), &what_remove_does(username), "Remove")
 }
 
-/// What the server does with what they had (`spaces::remove_account`).
-fn what_remove_does(username: &str, heir: &str) -> String {
+/// What the server does with what they had (`spaces::remove`): it goes to the owner who removes them.
+fn what_remove_does(username: &str) -> String {
     format!(
-        "Their files go to {heir}, in a folder called \u{201c}Removed – {username}\u{201d}, and their notebooks go to {heir} too. \
+        "Their files go to you, in a folder called \u{201c}Removed – {username}\u{201d}, and their notebooks go to you too. \
          Their albums, the names they gave in Photos, their settings and the files in their bin can't be brought back. \
          Pictures in their Locked folder stay hidden from everybody, you too: ask them to take out first what should be kept."
     )
-}
-
-/// Who gets the files of somebody who is removed: the first owner in the server's list. `people`: (username, name, owner), in that order.
-pub(crate) fn heir<'a>(me: &str, mut people: impl Iterator<Item = (&'a str, &'a str, bool)>) -> String {
-    match people.find(|(_, _, owner)| *owner) {
-        Some((username, _, _)) if username == me => "you".to_string(),
-        Some((username, name, _)) => shown(name, username).to_string(),
-        None => "the owner of this server".to_string(),
-    }
 }
 
 fn shown<'a>(name: &'a str, username: &'a str) -> &'a str {
@@ -248,7 +240,8 @@ impl NewPassword {
             house::note(ui, &what_it_does(&w.who, w.apps));
             house::gap(ui);
             let hint = "New password (8 characters or more)";
-            let r = if w.show { house::text_box(ui, BOX, &mut w.typed, hint) } else { house::password_box(ui, BOX, &mut w.typed, hint) };
+            let typed = &mut WindowField(&mut w.typed);
+            let r = if w.show { house::text_box(ui, BOX, typed, hint) } else { house::password_box(ui, BOX, typed, hint) };
             w.field = Some(r.id);
             if !w.focused {
                 r.request_focus();

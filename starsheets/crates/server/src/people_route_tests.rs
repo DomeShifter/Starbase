@@ -19,7 +19,6 @@ const ARMS: &[(&str, &str, &str, bool)] = &[
     ("POST", "/api/users", r#"{"username":"","name":"","password":""}"#, true),
     ("DELETE", "/api/users?username=s336pnone", "", true),
     ("POST", "/api/users/password", r#"{"username":"s336pnone","password":"x"}"#, true),
-    ("DELETE", "/api/users/password?username=s336pnone", "", true),
 ];
 
 async fn person(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
@@ -112,6 +111,8 @@ async fn a_method_no_people_arm_answers_is_not_answered() {
         ("PUT", "/api/users"),
         ("PATCH", "/api/users/password"),
         ("GET", "/api/users/password"),
+        // An account is removed at DELETE /api/users only (card 694).
+        ("DELETE", "/api/users/password?username=s336pnone"),
         ("GET", "/api/users/sso"),
         ("POST", "/api/users/sso"),
         ("GET", "/api/users/2fa"),

@@ -285,7 +285,7 @@ fn changes_offered(role: &str, may: bool) {
     let offered = d.home().head_shown["selection"].clone();
     assert_eq!(offered["count"], json!(2), "{role}: {offered}");
     for a in offered["actions"].as_array().expect("actions") {
-        let want = may || a["name"].as_str().is_some_and(|n| n.to_lowercase().contains("download"));
+        let want = may || matches!(a["name"].as_str(), Some("download" | "Download" | "copy-to-mine"));
         assert_eq!(a["enabled"], json!(want), "{role}: {a}");
     }
     d.key(egui::Key::Delete);

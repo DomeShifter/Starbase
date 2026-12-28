@@ -394,6 +394,11 @@ impl Driver {
         }
     }
 
+    /// Sets the test clock only, for a screen that has work to do at `t` (at_time waits for rest).
+    pub fn clock_to(&mut self, t: f64) {
+        self.clock.set(t);
+    }
+
     /// Clicks the one widget labelled `label` (fails if none or several), then one frame.
     pub fn click(&mut self, label: &str) {
         self.h.get_by_label(label).click();

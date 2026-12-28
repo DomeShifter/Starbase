@@ -197,6 +197,8 @@ pub(in crate::home) struct Albums {
     /// The opened album's member list (the owner first) and my role in it ("manager" for my own).
     pub(super) members: Vec<Member>,
     pub(super) role: String,
+    /// What the server says about my pictures in the opened album that not everyone in it sees.
+    pub(super) note: Option<String>,
     /// The album's Share dialog (share.rs).
     pub(super) share: super::share::AlbumShare,
     /// The opened album's ⋮ menu (Rename, Download all, Delete album) is open.
@@ -603,7 +605,7 @@ impl Albums {
         sel.sort();
         json!({
             "tab": self.tab.name(), "favourites": {"count": self.fav.count, "cover": self.fav.cover.as_ref().map(|c| &c.0)}, "albums": c(&self.albums), "places": c(&self.places), "events": c(&self.events),
-            "open": self.open.as_ref().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "role": self.role,
+            "open": self.open.as_ref().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "role": self.role, "note": self.note,
                 "members": self.members.iter().map(|m| json!([m.username, m.role])).collect::<Vec<_>>()})),
             "shared": self.shared.iter().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "owner_name": c.owner_name,
                 "role": c.role, "count": c.count, "people": c.people})).collect::<Vec<_>>(),
@@ -688,6 +690,7 @@ impl PhotoMode {
         if t == Tab::Albums {
             self.alb.members = members(v);
             self.alb.role = v["role"].as_str().unwrap_or("manager").to_string();
+            self.alb.note = v["note"].as_str().map(str::to_string);
         }
         self.loading = false;
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
@@ -722,6 +725,7 @@ impl PhotoMode {
         self.loading = true;
         let t = self.alb.tab;
         self.alb.members.clear();
+        self.alb.note = None;
         self.alb.role = if c.owner.is_empty() { "manager".into() } else { c.role.clone() };
         let url = match t {
             Tab::Albums => c.api(),
@@ -993,6 +997,13 @@ impl PhotoMode {
                 RichText::new(format!("Shared by {} · {}", c.owner_name, role_words(&self.alb.role))).size(house::NOTE).color(theme::text_dim()),
             );
             house::target(&ctx, "album:shared_by", r.rect);
+        }
+        if albums && let Some(note) = &self.alb.note {
+            let r = ui.scope(|ui| {
+                ui.set_max_width(visible_room(ui));
+                house::note(ui, note);
+            });
+            house::target(&ctx, "album:note", r.response.rect);
         }
     }
 

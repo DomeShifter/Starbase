@@ -45,7 +45,7 @@ fn method_name(m: Method) -> &'static str {
 }
 
 /// What a 401 means here: the device was removed on the server (and is forgotten here).
-const DISCONNECTED: &str =
+pub(crate) const DISCONNECTED: &str =
     "This computer is no longer connected to the server (it was removed from Your devices there). Connect to the server again to carry on.";
 
 // ------------------------------------------------------------ the Drive over the server

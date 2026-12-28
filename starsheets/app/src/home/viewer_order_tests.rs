@@ -381,14 +381,14 @@ fn card561_the_list_read_again_keeps_the_picture_and_the_typed_text() {
     let mut t = viewer(5, 1);
     t.pm().viewer.as_mut().expect("open").info = true;
     t.h.run_steps(3);
-    t.pm().info_edit = Some(("title".into(), "Grandma".into()));
+    t.pm().info_edit = Some(("title".into(), starbase_design::half_written::Draft::from_saved("x", "Grandma")));
     let mut full = vec![pic("new")];
     full.extend((0..5).map(|i| pic(&format!("p{i}"))));
     t.pm().shell.full = full;
     t.pm().refilter();
     t.h.run_steps(3);
     assert_eq!(t.open().as_deref(), Some("p1"), "the same picture is open");
-    assert_eq!(t.pm().info_edit.as_ref().map(|e| e.1.clone()).as_deref(), Some("Grandma"), "the text is kept");
+    assert_eq!(t.pm().info_edit.as_ref().map(|e| e.1.text()), Some("Grandma"), "the text is kept");
     t.pm().info_edit = None;
     t.keys(&[Key::Delete], true);
     assert_eq!(t.asked(), ["bin p1"]);
@@ -788,13 +788,13 @@ fn card570_undo_shows_the_picture_that_came_back() {
     t.send(undo());
     t.h.run_steps(2);
     t.undos(1);
-    t.pm().info_edit = Some(("title".into(), "Grandma".into()));
+    t.pm().info_edit = Some(("title".into(), starbase_design::half_written::Draft::from_saved("x", "Grandma")));
     t.h.step();
     t.undone(0, "p1");
     t.pm().pics.insert(1, pic("p1"));
     t.h.run_steps(3);
     assert_eq!(t.open().as_deref(), Some("p2"), "typing in Info");
-    assert_eq!(t.pm().info_edit.as_ref().map(|e| e.1.as_str()), Some("Grandma"));
+    assert_eq!(t.pm().info_edit.as_ref().map(|e| e.1.text()), Some("Grandma"));
     // Ctrl+Z and an arrow in one frame: the person has gone on.
     let mut t = viewer(5, 1);
     t.keys(&[Key::Delete], true);

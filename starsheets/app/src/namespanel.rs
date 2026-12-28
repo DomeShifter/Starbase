@@ -5,6 +5,7 @@
 use egui::{RichText, Ui};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+use starbase_design::half_written::WindowField;
 
 use crate::house;
 
@@ -161,10 +162,10 @@ impl NamesPanel {
     fn editor(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         let Some(d) = self.draft.as_mut() else { return };
         house::label(ui, "Name", "Letters, numbers and _ (no spaces), not like a cell (A1).");
-        house::text_box(ui, "names:name", &mut d.name, "");
+        house::text_box(ui, "names:name", &mut WindowField(&mut d.name), "");
         house::gap(ui);
         house::label(ui, "Range", "");
-        house::text_box(ui, "names:range", &mut d.range, "");
+        house::text_box(ui, "names:range", &mut WindowField(&mut d.range), "");
         let pick = ui.add(house::link("Use the selected cells"));
         house::target(ui.ctx(), "names:use_selection", pick.rect);
         if pick.clicked() {

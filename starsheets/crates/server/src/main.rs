@@ -41,6 +41,7 @@ mod binpurge_route_tests;
 #[cfg(test)]
 mod caller_who_tests;
 mod changesource;
+mod chown;
 mod clock;
 mod commenting;
 mod compress;
@@ -135,6 +136,8 @@ mod notes;
 mod oidc;
 mod old_previews;
 #[cfg(test)]
+mod once_route_tests;
+#[cfg(test)]
 mod own_format_tests;
 mod page_person;
 #[cfg(test)]
@@ -150,6 +153,11 @@ mod playable;
 mod preview;
 mod publicdeck;
 mod publiclink;
+#[cfg(test)]
+mod put_away_tests;
+mod removal;
+#[cfg(test)]
+mod removal_tests;
 mod respond;
 #[cfg(test)]
 mod role_first_tests;
@@ -165,6 +173,7 @@ mod spaces;
 #[cfg(test)]
 mod sso_devices_route_tests;
 mod start;
+mod start_check;
 mod starter;
 mod storage_api;
 mod store;
@@ -202,6 +211,7 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, Response, header};
+use futures_util::StreamExt as _;
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 
@@ -220,6 +230,9 @@ const SMALL_BYTES: u64 = 1024 * 1024;
 /// How long reading a request's body may take (a slow upload of a big file gets longer).
 const SMALL_WAIT: Duration = Duration::from_secs(30);
 const BIG_WAIT: Duration = Duration::from_secs(600);
+/// A body that sends nothing for this long is given up: its sender is gone (a phone that left the
+/// network says no goodbye), and it would keep one of the few places below from everyone.
+const QUIET: Duration = Duration::from_secs(30);
 /// Big bodies read at once (each can be MAX_BYTES in memory); more wait their turn.
 static BIG_AT_ONCE: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(3));
 /// Password hashes worked out at once (Argon2 is slow and uses memory on purpose).
@@ -708,17 +721,44 @@ fn template_upload(
     Ok((vec!["files".into()], q, Bytes::from_static(bytes)))
 }
 
-/// Reads a request's body: at most `limit` bytes, within `wait`.
+/// Reads a request's body: at most `limit` bytes, within `wait`, never silent for [`QUIET`].
 async fn read_body(body: Body, headers: &HeaderMap, limit: u64, wait: Duration) -> Result<Bytes, Response<Body>> {
+    read_body_within(body, headers, limit, wait, QUIET).await
+}
+
+/// [`read_body`] with the longest silence given.
+async fn read_body_within(body: Body, headers: &HeaderMap, limit: u64, wait: Duration, quiet: Duration) -> Result<Bytes, Response<Body>> {
     let length: u64 = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
     let too_big = || error(413, if limit == MAX_BYTES { "file too large" } else { "request too large" });
     if length > limit {
         return Err(too_big());
     }
-    match tokio::time::timeout(wait, axum::body::to_bytes(body, limit as usize)).await {
-        Ok(Ok(b)) => Ok(b),
-        Ok(Err(_)) => Err(too_big()),
-        Err(_) => Err(error(408, "The request took too long to arrive.")),
+    let ends = tokio::time::Instant::now() + wait;
+    let mut parts = body.into_data_stream();
+    // One part (nearly every small request) is handed on as it came.
+    let mut whole = Bytes::new();
+    let mut joined: Vec<u8> = Vec::new();
+    loop {
+        let until = ends.min(tokio::time::Instant::now() + quiet);
+        match tokio::time::timeout_at(until, parts.next()).await {
+            Err(_) => return Err(error(408, "The request took too long to arrive.")),
+            Ok(Some(Err(_))) => return Err(error(408, "The request was cut off on the way.")),
+            Ok(None) => return Ok(if joined.is_empty() { whole } else { joined.into() }),
+            Ok(Some(Ok(part))) => {
+                if (whole.len().max(joined.len()) + part.len()) as u64 > limit {
+                    return Err(too_big());
+                }
+                if whole.is_empty() && joined.is_empty() {
+                    whole = part;
+                    continue;
+                }
+                if joined.is_empty() {
+                    joined.reserve(length as usize);
+                    joined.extend_from_slice(&whole);
+                }
+                joined.extend_from_slice(&part);
+            }
+        }
     }
 }
 
@@ -1264,7 +1304,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 // A `.docx` made from a `.doc`/`.rtf` (card 340 S2d) carries that file's content.
                 || (p.len() == 3 && p[0] == "files" && (p[2] == "copy" || p[2] == "docx"))))
             // The last piece of an upload in pieces (card 193): a file from outside, as an upload.
-            || (m == "PUT" && p.len() == 3 && p[0] == "files" && p[1] == "uploads"));
+            || (m == "PUT" && p.len() == 3 && p[0] == "files" && p[1] == "uploads")
+            // Card 701: or the start that finds that upload finished (its last answer was lost).
+            || (m == "POST" && p.len() == 2 && p[0] == "files" && p[1] == "uploads"));
     let (m2, p2) = (m.clone(), p.clone());
     let act_q = q.clone();
     let app2 = app.clone();
@@ -1346,7 +1388,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                         v.get("id").and_then(Value::as_str).map(str::to_string)
                     }
                     // The last piece of an upload (card 193): a new file, like POST files.
-                    (Ok(Reply::Json(v, 201)), "PUT", [_, u, _]) if u == "uploads" => v.get("id").and_then(Value::as_str).map(str::to_string),
+                    (Ok(Reply::Json(v, 201)), "PUT", [_, u, _]) | (Ok(Reply::Json(v, 201)), "POST", [_, u]) if u == "uploads" => {
+                        v.get("id").and_then(Value::as_str).map(str::to_string)
+                    }
                     _ => None,
                 };
                 // Activity (Details): what was done, by whom.
@@ -1354,7 +1398,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                     let ev: Option<(String, &str, String)> = match (m2.as_str(), p2.as_slice()) {
                         ("PUT", [_, id]) => Some((id.clone(), "edited", String::new())),
                         ("POST", [_]) => v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", String::new())),
-                        ("PUT", [_, u, _]) if u == "uploads" => {
+                        ("PUT", [_, u, _]) | ("POST", [_, u]) if u == "uploads" => {
                             v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", String::new()))
                         }
                         ("POST", [_, _, c]) if c == "copy" => {
@@ -1371,16 +1415,35 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                     };
                     if let Some((fid, kind, detail)) = ev {
                         let who = me.username.clone();
-                        blocking(&app, move |a| activity::note(&a.store, &fid, &who, kind, &detail)).await;
+                        // Card 701: an answer given a second time (`once`) made nothing new; the first
+                        // may have been cut off before it was noted, or not.
+                        let again = kind == "created" && act_q.contains_key("once");
+                        blocking(&app, move |a| {
+                            if !(again && activity::has(&a.store, &fid, kind)) {
+                                activity::note(&a.store, &fid, &who, kind, &detail);
+                            }
+                        })
+                        .await;
                     }
                 }
                 if let Some(id) = made {
                     let who = me.username.clone();
+                    // Card 701: an answer that may be given a second time (`once`): what was noted since
+                    // the first (a colleague's save, "Allow") stays.
+                    let again = m2 == "POST" && p2.len() <= 2 && act_q.contains_key("once");
                     if from_outside {
                         let (u, id) = (me.clone(), id.clone());
-                        blocking(&app, move |a| spaces::set_external(&a.store, &u, &id, false)).await;
+                        blocking(&app, move |a| match again && spaces::external_chosen(&a.store, &u, &id).is_some() {
+                            true => Ok(()),
+                            false => spaces::set_external(&a.store, &u, &id, false),
+                        })
+                        .await;
                     }
-                    blocking(&app, move |a| spaces::note_changed(&a.store, &id, &who)).await;
+                    blocking(&app, move |a| match again && spaces::last_change(&a.store, &id).is_some() {
+                        true => Ok(()),
+                        false => spaces::note_changed(&a.store, &id, &who),
+                    })
+                    .await;
                 }
             }
             // When it was last saved and by whom (card 640), after the change was noted above.

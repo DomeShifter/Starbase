@@ -374,9 +374,11 @@ impl Home {
                     j.next_poll = now + POLL_EVERY * 3.0;
                 }
             }
+            (BatchAsk::Mine, Err(_)) => self.copies_not_found(now),
             (BatchAsk::Mine, Ok(v)) => {
+                self.copies_found(ctx, &v);
                 if self.batch.job.is_none()
-                    && let Some(r) = v.as_array().into_iter().flatten().find(|r| r["state"] == "running")
+                    && let Some(r) = v.as_array().into_iter().flatten().find(|r| r["state"] == "running" && r["op"] != "copy")
                 {
                     let mut j = Job { reloaded: true, photos: self.photos.on, next_poll: now + POLL_EVERY, ..Default::default() };
                     j.update(r, &mine);
@@ -402,8 +404,8 @@ impl Home {
             job.polling = true;
             let id = job.id.clone();
             self.batch_poll(ctx, id);
-            return;
         }
+        let Some(job) = self.batch.job.as_mut() else { return };
         if !running && !job.settled {
             job.settled = true;
             // As long as the shared Undo toast (Message: 8 s with an action, kept while hovered).

@@ -1,5 +1,6 @@
 //! A Kanban board uses Drive for file access and conditional saves.
 
+use starbase_design::half_written::{SavedAsTyped, WindowField};
 use std::{cell::RefCell, rc::Rc};
 
 use egui::{Color32, RichText, Ui, vec2};
@@ -407,14 +408,14 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
         let has_fields = !kanban_model::tags::live(f.board).is_empty();
         let label = |ui: &mut Ui, f: &mut CardFlow| {
             ui.label("Label");
-            house::text_box(ui, "kanban:card-label", &mut f.card.label, "");
+            house::text_box(ui, "kanban:card-label", &mut SavedAsTyped(&mut f.card.label), "");
             ui.add_space(house::S);
         };
         if !has_fields {
             label(ui, f);
         }
         ui.label("Due date");
-        house::text_box(ui, "kanban:card-due", &mut f.card.due, "YYYY-MM-DD or 5 Jan");
+        house::text_box(ui, "kanban:card-due", &mut SavedAsTyped(&mut f.card.due), "YYYY-MM-DD or 5 Jan");
         if f.board.columns.len() > 1 {
             ui.add_space(house::S);
             ui.label("Column");
@@ -1552,7 +1553,7 @@ impl Kanban {
                 ui.separator();
             }
             ui.label("Name");
-            house::text_box(ui, "kanban:column-name", &mut window.name, "");
+            house::text_box(ui, "kanban:column-name", &mut WindowField(&mut window.name), "");
             ui.horizontal(|ui| {
                 ui.label("Work in progress limit");
                 ui.add(egui::DragValue::new(&mut window.limit).range(0..=999));

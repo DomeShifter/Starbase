@@ -359,7 +359,8 @@ fn answered_words() -> Vec<(String, &'static str)> {
     for w in after(item(include_str!("accounts/device_api.rs"), "async fn device_api(", "\n}\n"), "\n        ([\"") {
         out.push((w, "accounts/device_api.rs"));
     }
-    let route = item(store, "    pub fn route(&self, method", "\n    }\n");
+    // Card 701: Store::route only looks for a repeated request; its words are in route_new.
+    let route = item(store, "    fn route_new(&self, asked", "\n    }\n");
     for w in after(route, "Some(\"").into_iter().chain(after(route, "p[0] == \"")) {
         out.push((w, "Store::route"));
     }
@@ -416,7 +417,7 @@ fn starts_with(r: &Route, w: &str) -> bool {
 #[test]
 fn store_rows_name_their_gate() {
     let store = include_str!("store.rs");
-    let route = item(store, "    pub fn route(&self, method", "\n    }\n");
+    let route = item(store, "    fn route_new(&self, asked", "\n    }\n");
     let words = after(route, "Some(\"");
     assert!(words.len() >= 5, "Store::route words: {words:?}");
     for (i, r) in ROUTES.iter().enumerate() {
@@ -568,8 +569,9 @@ fn people_rows() {
         (&["me", "settings"], &["GET", "POST"]),
         (&["me", "appearance"], &["POST"]),
         (&["users"], &["GET", "POST", "DELETE"]),
+        (&["users", "removal"], &["GET", "POST"]),
         (&["users", "sso"], &["DELETE"]),
-        (&["users", "password"], &["POST", "DELETE"]),
+        (&["users", "password"], &["POST"]),
     ];
     for (p, takes) in old_arms {
         for m in METHODS {
@@ -590,6 +592,7 @@ fn people_rows() {
         &["signup", "settings", "x"],
         &["users", "x"],
         &["users", "2fa", "x"],
+        &["users", "removal", "x"],
         &["users", "sso", "x"],
         &["users", "password", "x"],
     ] {

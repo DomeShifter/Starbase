@@ -25,12 +25,15 @@ pub(crate) fn why_not(app: &App, page: &[u8], me: &auth::User, saves: bool) -> O
     Some(refused(&me.name, owner.as_ref().map(|u| u.name.as_str()), saves))
 }
 
-/// The refusal of `/api/<p>` when it writes, came from somebody else's page, and is not one that
+/// The refusal of `/api/<p>` when it writes (or lists the person's unfinished uploads), came from somebody else's page, and is not one that
 /// works from any page (`Route::any_page`). No header (an old tab, the desktop app, a script),
 /// nobody signed in, or sign-in off: not refused here.
 pub(crate) fn refusal(app: &App, headers: &HeaderMap, me: Option<&auth::User>, m: &str, p: &[String]) -> Option<Response<Body>> {
     let me = me.filter(|_| app.auth)?;
-    if !routes::is_change(m, p) || routes::any_page(m, p) {
+    // Card 701: the unfinished uploads name a person's files and folders, and the page asks for them
+    // again by itself, long after it was opened.
+    let own_list = m == "GET" && matches!(p, [f, u] if f == "files" && u == "uploads");
+    if !(own_list || routes::is_change(m, p)) || routes::any_page(m, p) {
         return None;
     }
     // What carries a file, a note or a picture's edits is typed or made on the page; the rest is not.

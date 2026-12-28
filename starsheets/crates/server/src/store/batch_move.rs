@@ -18,6 +18,15 @@ use crate::store::transfer::MAX_RUNNING;
 /// How long the job waits for one of its transfers to finish before it tries again.
 pub(super) const WAIT_FOR_TRANSFER: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// Why a file of a move that a later start ended doesn't count as moved.
+const NOT_FINISHED: &str = "The server stopped during this move and could not finish it. Look for this file in both folders.";
+
+/// The files of the chunk in hand: (id, from, to).
+fn pending_of(rec: &Value) -> Vec<(String, String, String)> {
+    let all = rec["pending"].as_object().into_iter().flatten();
+    all.filter_map(|(id, p)| Some((id.clone(), p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect()
+}
+
 fn result(fid: &str, from: &str, to: &str) -> Value {
     json!({"from": from, "path": to, "name": base_of(to),
         "undo": {"id": fid, "folder": parent_of(from), "from": to, "as": base_of(from)}})
@@ -243,44 +252,79 @@ impl Store {
         // Card 303 S2 (I2, M1): only items that LANDED end their sharing (a failed item keeps
         // it), once the ids are saved there.
         let ended = crate::sharing::after_files_landed(self, &landed);
-        // Card 303 slice 7b-B: one line per drive per chunk, once everything above landed.
-        let moves: Vec<(String, String)> = landed.iter().map(|(_, from, to)| (from.clone(), to.clone())).collect();
-        crate::drive_activity::note_moves(self, &who, &moves);
+        self.note_landed(&who, &landed);
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);
         rec["waiting"] = json!(stop.is_some());
-        // Activity (Details): "moved it" per file, with its folder, as a single Move writes it.
-        let mut by_folder: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (fid, _, to) in landed {
-            by_folder.entry(parent_of(&to)).or_default().push(fid);
-        }
-        for (folder, fids) in by_folder {
-            crate::activity::note_many(self, &fids, &who, "moved", &folder);
-        }
         Ok(Some((stop.unwrap_or(next + ids.len()), saved.and(ended).and(given))))
     }
 
-    /// At start: a move chunk cut off by a restart. Moved before the stop: its id follows it now.
-    /// Not moved: the claimed name is freed and the next step tries it again.
+    /// The Activity of files a job moved, each (id, from, to), once everything else about them is saved.
+    fn note_landed(&self, who: &str, landed: &[(String, String, String)]) {
+        // Card 303 slice 7b-B: one line per drive per chunk.
+        let moves: Vec<(String, String)> = landed.iter().map(|(_, from, to)| (from.clone(), to.clone())).collect();
+        crate::drive_activity::note_moves(self, who, &moves);
+        // Details: "moved it" per file, with its folder, as a single Move writes it.
+        let mut by_folder: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (fid, _, to) in landed {
+            by_folder.entry(parent_of(to)).or_default().push(fid.clone());
+        }
+        for (folder, fids) in by_folder {
+            crate::activity::note_many(self, &fids, who, "moved", &folder);
+        }
+    }
+
+    /// At start: a move chunk cut off by a restart. Moved before the stop: its id follows it now, and
+    /// so does all that follows a move (Photos isn't running yet; its scan sees the move). Not moved:
+    /// the claimed name is freed and the next step tries it again. After an error the job waits for a later
+    /// start (`waited`). People have used the files by then, so that start only finishes what surely landed;
+    /// it moves nothing more, and the job ends. An id another file has now is never taken away.
     pub(super) fn recover_move_chunk(&self, rec: &mut Value) -> io::Result<()> {
         let mut index = self.load_index();
+        self.records_read()?;
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
-        let mut changed = false;
-        for (fid, p) in rec["pending"].as_object().cloned().unwrap_or_default() {
-            let (Some(from), Some(to)) = (p[0].as_str(), p[1].as_str()) else { continue };
-            if self.full(from).symlink_metadata().is_ok() {
-                self.free_reserved(to);
-            } else if self.full(to).symlink_metadata().is_ok() {
-                index.insert(fid.clone(), to.to_string());
-                results.insert(fid.clone(), result(&fid, from, to));
-                changed = true;
+        let pending = pending_of(rec);
+        let going: HashMap<&str, &str> = pending.iter().map(|(id, _, to)| (to.as_str(), id.as_str())).collect();
+        let taken: HashSet<String> =
+            index.iter().filter(|(id, p)| going.get(p.as_str()).is_some_and(|mine| mine != id)).map(|(_, p)| p.clone()).collect();
+        // The chunk began with no other id at its places and each file at `from`: else this is a later start,
+        // also when `waited` could not be saved.
+        let elsewhere = pending.iter().any(|(id, from, to)| index.get(id).is_some_and(|p| p != from && p != to));
+        let waited = rec["waited"] == json!(true) || !taken.is_empty() || elsewhere;
+        let mut landed: Vec<(String, String, String)> = Vec::new();
+        for (fid, from, to) in pending {
+            let left = self.full(&from).symlink_metadata().is_err();
+            let here = match index.get(&fid) {
+                Some(p) if *p == to => true,
+                Some(p) if *p != from => false,
+                _ => left && !taken.contains(&to),
+            };
+            if here && self.full(&to).symlink_metadata().is_ok() {
+                results.insert(fid.clone(), result(&fid, &from, &to));
+                landed.push((fid, from, to));
+            } else if !waited && !left {
+                self.free_reserved(&to);
             }
         }
-        if changed {
+        if !landed.is_empty() {
+            index.extend(landed.iter().map(|(id, _, to)| (id.clone(), to.clone())));
             self.save_index(&index)?;
+            crate::sharing::after_files_landed(self, &landed)?;
+            self.note_landed(s(rec, "who"), &landed);
+        }
+        if waited {
+            let ids = ids_of(rec, "ids");
+            let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
+            for id in ids.iter().filter(|id| !results.contains_key(*id)) {
+                failed.entry(id.clone()).or_insert_with(|| json!(NOT_FINISHED));
+            }
+            rec["failed"] = Value::Object(failed);
+            rec["next"] = json!(ids.len());
         }
         rec["results"] = Value::Object(results);
-        rec.as_object_mut().map(|o| o.remove("pending"));
+        for k in ["pending", "waited"] {
+            rec.as_object_mut().map(|o| o.remove(k));
+        }
         rec["chunk"] = json!(false);
         Ok(())
     }

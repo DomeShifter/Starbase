@@ -789,6 +789,7 @@ static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std
 mod batch;
 #[cfg(test)]
 mod bin_crash_tests;
+pub(crate) mod bin_handover;
 mod binroles;
 mod caller;
 pub(crate) mod claims;
@@ -813,6 +814,9 @@ mod kinds_tests;
 mod list_apply_tests;
 #[cfg(test)]
 mod list_unlocked_tests;
+mod once;
+#[cfg(test)]
+mod once_tests;
 mod origin;
 #[cfg(test)]
 mod path_of_tests;
@@ -966,9 +970,19 @@ pub(crate) mod job_test {
     };
 }
 
+/// Runs `f` and stops it (a panic, as if the server stopped) at its `step`-th [`crash_point`];
+/// true if it stopped.
+#[cfg(test)]
+pub(crate) fn stopped_at(step: usize, f: impl FnOnce()) -> bool {
+    CRASH_AT.with(|c| c.set(step));
+    let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err();
+    CRASH_AT.with(|c| c.set(0));
+    hit
+}
+
 /// Card 381 B tests: one step of a Delete forever / clean-up; panics at the step [`CRASH_AT`] names.
 #[cfg(test)]
-fn crash_point() {
+pub(crate) fn crash_point() {
     CRASH_AT.with(|c| match c.get() {
         0 => {}
         1 => {
@@ -4261,6 +4275,14 @@ impl Store {
     /// Answers one /api/ request (after the login check). `p` = path parts after "api"; `q` = what
     /// the person sent in the address; `by` = who asks, from the gate ([`Caller`]), never from `q`.
     pub fn route(&self, method: &str, p: &[String], q: &HashMap<String, String>, by: &Caller, if_match: Option<&str>, body: &[u8]) -> R<Reply> {
+        // Card 701: a request whose answer was lost and that is sent again makes nothing twice.
+        let asked = once::Asked::of(method, p, q, body)?;
+        self.once(by, asked, || self.route_new(Asked { method, p, q, by, body }, if_match))
+    }
+
+    /// [`Self::route`] for a request that was not answered before.
+    fn route_new(&self, asked: Asked, if_match: Option<&str>) -> R<Reply> {
+        let Asked { method, p, q, by, body } = asked;
         // Card 277: the name placeholders this request makes are filled (or handed to a job) by
         // the time it ends; their journal entries go then.
         let _claims = claims::Scope::enter();

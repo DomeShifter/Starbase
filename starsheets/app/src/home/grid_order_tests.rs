@@ -871,6 +871,69 @@ fn kittest_card539_photos_undo_of_add_to_album_waits_for_the_albums_answer() {
     early("api/photos/albums/*", json!({"added": 2, "ids": ["p2", "p3"]}), add, 1, |r| r.path() == "api/photos/albums/a1/remove");
 }
 
+/// The server took one of the two out (the other had gone before): Undo is for that one, and says it is an Undo.
+#[test]
+fn kittest_photos_undo_of_remove_from_album_asks_for_what_the_server_took_out() {
+    let remove = |t: &mut T| {
+        let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+        let photos = &mut t.d.home_mut().photos;
+        photos.alb.tab = Tab::Albums;
+        photos.alb.open = Some(super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), ..Default::default() });
+        photos.act(&ctx, &store, super::photos::Act::Remove, vec!["p2".into(), "p3".into()], None);
+        photos.alb.open = None;
+        photos.alb.tab = Tab::Favourites;
+    };
+    early("api/photos/albums/*", json!({"id": "a1", "ids": ["p2"]}), remove, 1, |r| {
+        let body = r.body.as_deref().and_then(|b| serde_json::from_slice::<Json>(b).ok());
+        r.path() == "api/photos/albums/a1/add" && body == Some(json!({"files": ["p2"], "undo": true}))
+    });
+}
+
+/// Adds p2 to the album bob shares.
+fn add_to_bobs(t: &mut T) {
+    let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+    let album = super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), owner: "bob".into(), ..Default::default() };
+    t.d.home_mut().photos.add_to(&ctx, &store, &album, vec!["p2".into()]);
+}
+
+/// Undo after adding to somebody else's album goes to that album.
+#[test]
+fn kittest_photos_undo_of_adding_to_anothers_album_goes_to_that_album() {
+    let answer = json!({"id": "a1", "name": "Trip", "added": 1, "ids": ["p2"], "note": null});
+    early("api/photos/albums/*", answer, add_to_bobs, 1, |r| r.path() == "api/photos/albums/bob/a1/remove");
+}
+
+/// And so does "Open album" in the note.
+#[test]
+fn kittest_photos_open_album_after_adding_to_anothers_album_opens_that_album() {
+    let mut t = grid(Tab::Favourites);
+    t.d.server.on(Method::Post, "api/photos/albums/*", json!({"id": "a1", "name": "Trip", "added": 1, "ids": ["p2"], "note": null}));
+    add_to_bobs(&mut t);
+    t.d.frames(4);
+    let album = t.d.home().photos.pick.note.clone().and_then(|n| n.album).expect("a note with its album");
+    assert_eq!((album.key().as_str(), album.name.as_str()), ("bob/a1", "Trip"));
+}
+
+/// What the server says about the added pictures stands in the note, which then stays longer.
+#[test]
+fn kittest_photos_adding_to_an_album_shows_what_the_server_says_about_the_pictures() {
+    let mut t = grid(Tab::Favourites);
+    let mut said = |note: serde_json::Value| {
+        t.d.server.on(Method::Post, "api/photos/albums/*", json!({"id": "a1", "name": "Trip", "added": 1, "ids": ["p2"], "note": note}));
+        let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+        let album = super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), ..Default::default() };
+        t.d.home_mut().photos.add_to(&ctx, &store, &album, vec!["p2".into()]);
+        t.d.frames(4);
+        let n = t.d.home().photos.pick.note.clone().expect("a note");
+        assert!(n.undo.is_some());
+        (n.text.clone(), n.left(&ctx))
+    };
+    let (plain, short) = said(json!(null));
+    let (told, long) = said(json!("Only some people see it."));
+    assert_eq!((plain.as_str(), told.as_str()), ("Added 1 to Trip", "Added 1 to Trip. Only some people see it."));
+    assert!(long > short + 6.0, "{short} and {long}");
+}
+
 /// The note of an earlier action must not stand there with its Undo while a delete is on its way.
 #[test]
 fn kittest_card539_photos_a_delete_takes_the_older_note_away() {

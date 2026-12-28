@@ -96,6 +96,8 @@ pub struct MoveFlow {
     /// (Drive: display names, "me" for yourself). Default: the username, "someone" for none
     /// or a card 252 stand-in (`~<id>`).
     pub person: Box<dyn Fn(&str) -> String>,
+    /// What to know about the folder that would be used ([`Self::target`]); the host sets it (card 586).
+    pub note: Option<String>,
 }
 
 /// How the owner question names a person: "me" for the account itself, the display name when the
@@ -140,7 +142,24 @@ impl MoveFlow {
             what: what.to_string(),
             asking: None,
             person: Box::new(|u: &str| if u.is_empty() || u.starts_with('~') { "someone".to_string() } else { u.to_string() }),
+            note: None,
         }
+    }
+
+    /// A copy of things that lie somewhere else (`now_in`, words): it opens INSIDE `at`, and no folder
+    /// is the one they are in now (card 586). `title` is the window's.
+    pub fn copy_into(title: &str, prefix: &str, places: Vec<Place>, at: &str, now_in: &str) -> Self {
+        let mut flow = Self::new("", false, prefix, places.clone(), at);
+        let (place, inside) = start_at(&places, at);
+        flow.pick = FolderBrowse::new(title, "Copy to", prefix, places, &place, &inside);
+        flow.now_in = now_in.to_string();
+        flow.current = String::new();
+        flow
+    }
+
+    /// The folder the main button would use now: the picked row, else the one being looked at.
+    pub fn target(&self) -> String {
+        self.selected.clone().unwrap_or_else(|| self.looking_at())
     }
 
     /// After a "+ New folder": pick `full` (and let Move here go into it) as soon as an answer lists it.
@@ -271,7 +290,8 @@ impl MoveFlow {
         } else {
             "Copy here"
         };
-        let heading = self.pick.crumbs().last().cloned().unwrap_or_default();
+        // The whole way to it, as "Now in" has it: two folders of one name are told apart (card 586).
+        let heading = self.pick.crumbs().join(" \u{203a} ");
         let view = PickView {
             title: &self.pick.title,
             now_in: &self.now_in,
@@ -287,6 +307,7 @@ impl MoveFlow {
                 && !self.pick.loading
                 && matches!(self.pick.here_blocked.as_deref(), None | Some(ALREADY_HERE)),
             error: self.error.as_deref(),
+            note: self.note.as_deref().filter(|_| self.error.is_none() && !self.pick.loading),
         };
         let mut search = std::mem::take(&mut self.search);
         let out = folder_picker(ctx, look, &mut search, &view, icon);

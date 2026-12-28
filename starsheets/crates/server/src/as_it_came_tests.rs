@@ -659,6 +659,9 @@ fn a_spreadsheet_edited_in_its_room_is_kept_as_it_came() {
         let folder = app.store.meta().join("versions").join(&id);
         for (i, t) in ["one", "two", "three"].into_iter().enumerate() {
             if i == 2 {
+                // The room writes the file and notes it as ours under one hold of the store lock; the file is
+                // changed a moment before the note. Taken here, this waits for the note, and is not between.
+                let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 age(&folder, 2);
             }
             let before = std::fs::read(&at).unwrap();

@@ -10,7 +10,8 @@ use std::time::Duration;
 use crate::store::Store;
 use crate::{App, Shared, chosen_root, env, router, setting};
 use crate::{
-    auth, backup, changesource, drives, folderlive, imports, kanbanbin, listcache, live, log, mounts, notes, oidc, photos, spaces, store, storemove,
+    auth, backup, changesource, drives, folderlive, imports, kanbanbin, listcache, live, log, mounts, notes, oidc, photos, spaces, start_check,
+    store, storemove,
 };
 
 /// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
@@ -224,6 +225,38 @@ pub(crate) fn way_in() -> ! {
     std::process::exit(0)
 }
 
+/// What a stop cut off is finished, before anything walks the folders. Call under the store lock.
+pub(crate) fn finish_stopped(store: &Store) {
+    // Card 702: files hidden by an earlier version that stopped half way come back first.
+    for line in spaces::put_back(store) {
+        println!("{line}");
+    }
+    // Card 276: id-list lines a crash left in a journal go into the file before anything reads it.
+    match store.fold_journals() {
+        Ok(0) => {}
+        Ok(n) => println!("Folded {n} journal(s) into their files."),
+        Err(e) => eprintln!("Could not fold the journals: {e}"),
+    }
+    // Card 694: before anything walks, or the files would get new ids.
+    spaces::finish_removals(store);
+    // Card 277: empty name placeholders a stop left (journaled, still untouched) go first.
+    match store.sweep_claims() {
+        0 => {}
+        n => println!("Removed {n} empty placeholder(s) a stop left behind."),
+    }
+    // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
+    store.recover_transfers();
+    // Card 303 S3: a shared drive delete a stop cut short is finished.
+    drives::finish_deletes(store);
+    // Many-file jobs (card 189) carry on from the chunk a restart cut off.
+    store.recover_batches();
+    // Uploads in pieces nobody carried on for a day (card 193).
+    let n = store.sweep_upload_records();
+    if n > 0 {
+        println!("Removed {n} unfinished upload(s) left for over a day.");
+    }
+}
+
 #[tokio::main]
 pub(crate) async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
@@ -235,40 +268,23 @@ pub(crate) async fn serve() {
     if let Some(said) = storemove::recover(&base) {
         println!("{said}");
     }
-    let root = root_in(&base);
-    let _ = std::fs::create_dir_all(&root);
-    let store = Store { root, keep: env("KEEP", "100").parse().unwrap_or(100), spaces: sign_in_on() };
-    // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
+    let auth = sign_in_on();
+    // Card 702: before anything is read or written there.
+    let mut said = Vec::new();
+    let checked = start_check::check(&base, auth, &mut said);
+    for line in said {
+        println!("{line}");
+    }
+    let root = checked.unwrap_or_else(|why| {
+        eprintln!("{why}");
+        std::process::exit(1)
+    });
+    let store = Store { root, keep: env("KEEP", "100").parse().unwrap_or(100), spaces: auth };
     {
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // Card 702: files hidden by an earlier version that stopped half way come back first.
-        for line in spaces::put_back(&store) {
-            println!("{line}");
-        }
-        // Card 276: id-list lines a crash left in a journal go into the file before anything reads it.
-        match store.fold_journals() {
-            Ok(0) => {}
-            Ok(n) => println!("Folded {n} journal(s) into their files."),
-            Err(e) => eprintln!("Could not fold the journals: {e}"),
-        }
-        // Card 277: empty name placeholders a stop left (journaled, still untouched) go first.
-        match store.sweep_claims() {
-            0 => {}
-            n => println!("Removed {n} empty placeholder(s) a stop left behind."),
-        }
-        store.recover_transfers();
-        // Card 303 S3: a shared drive delete a stop cut short is finished.
-        drives::finish_deletes(&store);
-        // Many-file jobs (card 189) carry on from the chunk a restart cut off.
-        store.recover_batches();
-        // Uploads in pieces nobody carried on for a day (card 193).
-        let n = store.sweep_upload_records();
-        if n > 0 {
-            println!("Removed {n} unfinished upload(s) left for over a day.");
-        }
+        finish_stopped(&store);
     }
     let port: u16 = env("PORT", "8080").parse().unwrap_or(8080);
-    let auth = sign_in_on();
     if let Some(why) = auth::given_setup_code().and_then(|c| auth::weak_setup_code(&c)) {
         eprintln!("{why}");
         std::process::exit(1);
@@ -312,10 +328,6 @@ pub(crate) async fn serve() {
         #[cfg(test)]
         tmp: None,
     });
-    if let Err(e) = std::fs::create_dir_all(app.store.meta()) {
-        eprintln!("Can't use the folder {}: {e}", app.store.root.display());
-        std::process::exit(1);
-    }
     rewalk_in_background(app.clone());
     println!("Starbase server {}: {} on :{port}, keeping {} versions", env!("CARGO_PKG_VERSION"), app.store.root.display(), app.store.keep);
     if !auth {
@@ -326,6 +338,7 @@ pub(crate) async fn serve() {
         } else {
             println!("No accounts yet. Open Starbase and create the owner account with this setup code: {}", auth::setup_code(&app.store));
         }
+        println!("{}: make no account, connect or copy it first.", start_check::HAD_ACCOUNTS);
     } else {
         println!("Sign-in is on ({} accounts).", auth::users(&app.store).len());
         let moved = {
@@ -362,8 +375,8 @@ pub(crate) async fn serve() {
         // Card 702: said in the log only; a slow or silent disk holds up nothing.
         let app = app.clone();
         std::thread::spawn(move || {
-            let known = photos::service(&app.store).map(|p| p.cache_dir().to_path_buf());
-            for line in spaces::left_behind(&app.store, known.as_deref()) {
+            for line in start_check::people(&app.store).into_iter().chain(spaces::left_behind(&app.store, &crate::photolink::own_folders(&app.store)))
+            {
                 println!("{line}");
             }
         });

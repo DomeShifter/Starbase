@@ -100,6 +100,54 @@ fn cancel_beside_resume_names_the_files_too() {
     h.get_by_label("Left out (you cancelled before it was sent): Films/film.mkv");
 }
 
+/// Its request went out and the answer was lost: "before it was sent" would be untrue.
+#[test]
+fn a_cancel_says_when_the_file_may_be_there() {
+    let lost = || Err("no connection".to_string());
+    let list = || reply(200, serde_json::json!({"uploads": []}));
+    // A small file, and one of which was never asked anything.
+    let mut b = UploadBatch { listed: true, ..Default::default() };
+    for n in ["a.jpg", "b.jpg", "c.jpg"] {
+        b.add("ada/Trip", n.into(), vec![1; 10], 0, false);
+    }
+    let s = b.next_to_send(0.0);
+    b.answer(s[0].id, lost(), 0.0);
+    b.answer(s[1].id, reply(401, serde_json::json!({"error": "sign in"})), 0.0);
+    b.cancel();
+    let h = harness(b);
+    h.get_by_label("Left out (you cancelled; it may be there already): Trip/a.jpg");
+    h.get_by_label("Left out (you cancelled before it was sent): Trip/b.jpg, Trip/c.jpg");
+    // The last piece can have finished a big file, an earlier one can't.
+    for (sent, there) in [(4, false), (8, true)] {
+        let (mut b, id) = half_sent();
+        b.next_to_send(0.0);
+        if sent == 8 {
+            b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10})), 0.0);
+            b.next_to_send(0.0);
+        }
+        b.answer(id, lost(), 0.0);
+        b.next_to_send(1.0);
+        b.answer(LIST, list(), 1.0);
+        if there {
+            // Asked again, the server still has it as unfinished: then it is not there.
+            let mut c = half_sent().0;
+            c.next_to_send(0.0);
+            c.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10})), 0.0);
+            c.next_to_send(0.0);
+            c.answer(id, lost(), 0.0);
+            c.next_to_send(1.0);
+            c.answer(LIST, list(), 1.0);
+            assert!(c.next_to_send(5.0)[0].url.starts_with("api/files/uploads?"));
+            c.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10})), 5.0);
+            c.cancel();
+            assert_eq!(c.refused[0].why, "you cancelled before it was sent");
+        }
+        b.cancel();
+        let want = if there { "you cancelled; it may be there already" } else { "you cancelled before it was sent" };
+        assert_eq!(b.refused[0].why, want, "{sent} of 10 sent");
+    }
+}
+
 /// Past the lines with a button of their own the names go on, by reason.
 #[test]
 fn a_very_long_list_still_names_every_file() {
@@ -120,4 +168,28 @@ fn a_very_long_list_still_names_every_file() {
     for i in 0..260 {
         assert!(h.query_all_by_label_contains(&format!("Trip/p{i:03}.jpg")).next().is_some(), "p{i:03}.jpg is named");
     }
+}
+
+/// Ten answers lost: the file failed, and can be there all the same. One the server refused is not.
+#[test]
+fn a_failed_file_says_when_it_may_be_there() {
+    let mut b = UploadBatch { listed: true, ..Default::default() };
+    b.add("ada/Trip", "a.jpg".into(), vec![1; 10], 0, false);
+    b.add("ada/Trip", "b.jpg".into(), vec![2; 10], 0, false);
+    for t in 0..400 {
+        for s in b.next_to_send(f64::from(t)) {
+            let a = if s.id == LIST {
+                reply(200, serde_json::json!({"uploads": []}))
+            } else if s.url.contains("a.jpg") {
+                Err("no connection".to_string())
+            } else {
+                reply(403, serde_json::json!({"error": "You can only view that."}))
+            };
+            b.answer(s.id, a, f64::from(t));
+        }
+    }
+    assert_eq!(b.failed(), 2);
+    let h = harness(b);
+    h.get_by_label("failed (no connection; it may be there already)");
+    h.get_by_label("failed (You can only view that.)");
 }

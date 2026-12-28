@@ -1218,8 +1218,26 @@ pub fn purge_all(store: &Store) -> (usize, usize) {
     (total, notes)
 }
 
+/// How many notebooks [`hand_over`] would bring, those in the Notes Bin not counted (card 694).
+/// Only looks: no folder is made and no list saved. What can't be read is an error, never "none".
+pub(crate) fn count(store: &Store, username: &str) -> io::Result<usize> {
+    if !store.spaces || username.is_empty() {
+        return Ok(0);
+    }
+    // An unmounted share is not an account without notebooks.
+    fs::metadata(&store.root)?;
+    let dir = store.root.join(username).join(DIR);
+    match plain_dir(&dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Ok(true) => {}
+        Ok(false) => return Err(io::Error::other("their notebook folder is not a folder")),
+        Err(e) => return Err(e),
+    }
+    files_in(&dir).map(|f| f.len()).ok_or_else(|| io::Error::other("their notebook folder can't be read"))
+}
+
 /// A removed account's notebooks (live ones and its Notes Bin, with the days they have left)
-/// come to the server owner `to`, named "<name> (from <person>)". All or nothing: every notebook
+/// come to the owner `to` who removes them, named "<name> (from <person>)". All or nothing: every notebook
 /// is copied, flushed and read back byte for byte first; only then are the owner's list and Bin
 /// list saved and the shares moved (the owner's record moves with the notebook). If anything
 /// fails (a store that can't be read, a copy that doesn't match, a list that can't be saved),
