@@ -127,6 +127,9 @@ def three(p, s):
     p.half()
     answers = {"error": lambda r: r.fulfill(status=500, body="no"), "no answer": lambda r: r.abort(), "silence": lambda r: None}
     for how, answer in answers.items():
+        if "message-bar:close" in p.targets():  # the last one's message
+            s.click_text("message-bar:close"); time.sleep(1)
+        s.need("could not sign out" not in p.says().lower(), "no message yet")
         s.ctx.route("**/api/logout", answer)
         p.seen.clear()
         answer_yes(p, s)
@@ -210,8 +213,14 @@ def seven(p, s):
 def eight(p, s):
     p.stay = True
     no_saves(s)
-    s.pg.keyboard.type("a few words", delay=25); p.watch(4)
-    s.need(s.snapshot("dirty"), "the document has a change")
+    for _ in range(40):
+        if s.snapshot("caret") and s.snapshot("pages"):
+            break
+        time.sleep(0.5)
+    x, y = s.snapshot("pages")[0][:2]
+    s.click_xy(x + 120, y + 150); time.sleep(1)
+    s.pg.keyboard.type("A few words", delay=60); p.watch(4)
+    s.need("A few words" in str(s.snapshot("text")), "the words are in the document", s.snapshot("text"))
     unsaved(8, p, s)
 
 
