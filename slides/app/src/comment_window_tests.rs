@@ -823,6 +823,11 @@ fn signed_out(h: &Deck) -> bool {
     h.ctx.data(|d| d.get_temp(egui::Id::unique("signed out"))).unwrap_or(false)
 }
 
+/// As after a save: what isn't saved has a question of its own.
+fn saved(h: &mut Deck) {
+    deckcraft_engine::cmd::file::mark_saved(&mut h.state_mut().0.app.session, None).unwrap();
+}
+
 fn sign_out(h: &mut Deck) {
     let ctx = h.ctx.clone();
     h.state_mut().0.shell.sign_out.chosen(&ctx);
@@ -833,6 +838,7 @@ fn sign_out(h: &mut Deck) {
 fn sign_out_asks_before_a_comment_is_lost() {
     let asks = |h: &Deck| h.query_by_label("You are still writing a comment. Sign out and lose it?").is_some();
     let mut h = typed("half");
+    saved(&mut h);
     send(&mut h, [tap(Key::Escape, Modifiers::NONE)]);
     for no in ["Cancel", "Escape"] {
         sign_out(&mut h);
@@ -855,6 +861,7 @@ fn sign_out_asks_before_a_comment_is_lost() {
 #[test]
 fn sign_out_with_nothing_half_written_asks_nothing() {
     let mut h = deck();
+    saved(&mut h);
     sign_out(&mut h);
     assert!(signed_out(&h) && h.query_by_label("Sign out?").is_none());
 }
@@ -863,7 +870,6 @@ fn sign_out_with_nothing_half_written_asks_nothing() {
 #[test]
 fn sign_out_asks_before_a_change_is_lost() {
     let mut h = deck();
-    run(&mut h, "slide.new", json!({}));
     sign_out(&mut h);
     assert!(!signed_out(&h) && h.query_by_label("Your last changes aren't saved yet. Sign out and lose them?").is_some());
     click(&mut h, "signout:Sign out");
@@ -877,6 +883,7 @@ fn sign_out_asks_before_a_change_is_lost() {
 fn the_let_through_is_only_for_the_words() {
     for (dirty, server) in [(true, false), (false, true), (false, false)] {
         let mut h = typed("half");
+        saved(&mut h);
         sign_out(&mut h);
         click(&mut h, "signout:Sign out");
         assert_eq!(asks_on_leaving(dirty, server), dirty || server, "changed {dirty}, on its way {server}");
