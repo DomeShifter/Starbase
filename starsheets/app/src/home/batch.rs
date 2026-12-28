@@ -44,6 +44,8 @@ pub(super) struct Back {
     /// Whose Bin ("" = my own), and there its file id: what the server tells it by.
     pub space: String,
     pub id: String,
+    /// The RAW file of a picture: the [`Back::key`] of that picture, with which it counts as one ("" = its own).
+    pub part_of: String,
 }
 
 impl Back {
@@ -90,8 +92,15 @@ pub(super) struct Job {
     pub reloaded: bool,
     /// File id → name, for listing refused items.
     pub names: HashMap<String, String>,
-    /// Others' pictures: every file asked to go.
-    pub ids: std::collections::HashSet<String>,
+    /// Sent with the start of a Bin job of others' pictures, and named by the server's record of it: a job whose
+    /// start got no answer is known by it.
+    pub mark: String,
+    /// RAW files that go with their picture: file id (an undo: key in the Bin) → the picture's. Both count as one.
+    pub with: HashMap<String, String>,
+    /// How many files went, each RAW file counted too.
+    pub files: usize,
+    /// What failed only for the moment, so that it can be asked for again (keys as in `handled`).
+    pub again: std::collections::HashSet<String>,
     pub polling: bool,
     pub next_poll: f64,
     /// When the finished bar goes.
@@ -119,8 +128,6 @@ pub(super) struct Batches {
     pub(super) checked: bool,
     /// Its start was sent and the answer lost ([`Home::lost_found`]).
     lost: Option<Job>,
-    /// The server's jobs this page has had on the bar: a lost one is none of them.
-    known: std::collections::HashSet<String>,
 }
 
 impl Job {
@@ -158,6 +165,10 @@ impl Job {
         }
         if bar.action.as_deref() == Some("Undo") && (self.undo_of.is_some() || (self.back.is_empty() && self.back_move.is_empty())) {
             bar.action = None;
+        }
+        // An undo that ended, with something that can be asked for once more.
+        if self.state == "done" && self.rest().is_some() {
+            bar.action = Some("Try again".into());
         }
         if bar.state == JobState::Running {
             return bar;
@@ -202,16 +213,18 @@ impl Job {
         }
     }
 
-    /// An undo that was cancelled or broke off: what it hasn't put back yet can be asked for again.
+    /// What of an undo can be asked for again: all it hasn't put back when it was cancelled or broke off, and
+    /// what failed only for the moment when it went to its end.
     fn rest(&self) -> Option<undo::Action> {
-        let mut a = self.undo_of.clone().filter(|_| self.state != "done")?;
+        let mut a = self.undo_of.clone()?;
+        let open = |key: &str| if self.state == "done" { self.again.contains(key) } else { !self.handled.contains(key) };
         let left = match a.steps.as_mut_slice() {
             [undo::Step::Batch { items, .. }] => {
-                items.retain(|i| !self.handled.contains(&i.key()));
+                items.retain(|i| open(&i.key()));
                 items.len()
             }
             [undo::Step::BatchMove { items }] => {
-                items.retain(|i| i["id"].as_str().is_none_or(|id| !self.handled.contains(id)));
+                items.retain(|i| i["id"].as_str().map_or(self.state != "done", open));
                 items.len()
             }
             _ => 0,
@@ -222,21 +235,19 @@ impl Job {
     /// What undoes this job (None: nothing it did can be undone from here).
     fn step(&self) -> Option<undo::Step> {
         if !self.back.is_empty() {
-            return Some(undo::Step::Batch { items: self.back.clone(), elsewhere: self.moved.saturating_sub(self.back.len()) });
+            return Some(undo::Step::Batch { items: self.back.clone(), elsewhere: self.files.saturating_sub(self.back.len()) });
         }
         (!self.back_move.is_empty()).then(|| undo::Step::BatchMove { items: self.back_move.clone() })
     }
 
-    /// Whether the server's job `r` is this one: the same operation on as many files, and none that isn't mine.
+    /// Whether the server's job `r` is the one this start began.
     fn is_this(&self, r: &Json) -> bool {
-        let mut rows = ["results", "failed"].into_iter().flat_map(|k| r[k].as_array().into_iter().flatten()).peekable();
-        // An old one has only its counts left.
-        if rows.peek().is_none() && r["state"] != "running" {
-            return false;
-        }
-        r["op"] == self.op.as_str()
-            && r["total"].as_u64() == Some(self.total as u64)
-            && rows.all(|x| x["id"].as_str().is_some_and(|i| self.ids.contains(i)))
+        !self.mark.is_empty() && r["mark"] == self.mark.as_str()
+    }
+
+    /// How many pictures these files are: one and its RAW file are one.
+    fn pictures<'a>(&'a self, files: impl Iterator<Item = &'a String>) -> usize {
+        files.map(|f| self.with.get(f).unwrap_or(f)).collect::<std::collections::HashSet<_>>().len()
     }
 
     /// Takes in a status answer (`GET api/files/batch/<job>`); `mine` is the caller's own space
@@ -250,6 +261,7 @@ impl Job {
         let results = v["results"].as_array().cloned().unwrap_or_default();
         // The server's count: a job read long after its end has only counts, no items (card 271).
         self.moved = v["moved"].as_u64().map_or(results.len(), |n| n as usize);
+        self.files = self.moved;
         self.back = results
             .iter()
             .filter(|_| self.op == "bin")
@@ -257,7 +269,10 @@ impl Job {
                 let s = |k: &str| r[k].as_str().map(str::to_string);
                 let space = s("space").filter(|w| w != mine).unwrap_or_default();
                 let id = if space.is_empty() { String::new() } else { s("id")? };
-                Some(Back { bin: s("bin")?, original: s("original")?, space, id })
+                let raw = r["id"].as_str().and_then(|i| self.with.get(i));
+                let of = raw.and_then(|main| results.iter().find(|m| m["id"] == main.as_str()));
+                let part_of = of.and_then(|m| Some(bin_key(&space, m["bin"].as_str()?))).unwrap_or_default();
+                Some(Back { bin: s("bin")?, original: s("original")?, space, id, part_of })
             })
             .collect();
         self.back_move =
@@ -268,7 +283,8 @@ impl Job {
             None => r["id"].as_str().map(str::to_string),
         };
         self.handled = results.iter().filter_map(key).collect();
-        self.already = if restore { results.iter().filter(|r| r["already"] == true).count() } else { 0 };
+        let already: Vec<String> = results.iter().filter(|r| restore && r["already"] == true).filter_map(key).collect();
+        self.already = self.pictures(already.iter());
         self.renamed = results
             .iter()
             .filter(|_| restore)
@@ -277,16 +293,29 @@ impl Job {
                 (was != is).then(|| (was.clone(), is.to_string()))
             })
             .collect();
-        self.refused = v["failed"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let failed = v["failed"].as_array().map_or(&[][..], Vec::as_slice);
+        self.again = failed.iter().filter(|f| f["again"] == true).filter_map(key).collect();
+        let both = |f: &&Json| {
+            // Its picture failed too: one line for the two.
+            let of = key(f).and_then(|k| self.with.get(&k));
+            of.is_none_or(|main| !failed.iter().any(|m| key(m).as_ref() == Some(main)))
+        };
+        self.refused = failed
+            .iter()
+            .filter(both)
             .filter_map(|f| {
                 let id = key(f)?;
                 let name = self.names.get(&id).cloned().unwrap_or_else(|| name_of(&id).to_string());
                 Some((name, f["why"].as_str().unwrap_or("").to_string()))
             })
             .collect();
+        // Counted in pictures, as the question did, as long as the server names the files.
+        if !self.with.is_empty() && results.len() == self.files {
+            let no: Vec<String> = failed.iter().filter_map(key).collect();
+            self.total = self.total.saturating_sub(self.with.len());
+            self.moved = self.pictures(self.handled.iter());
+            self.done = self.pictures(self.handled.iter().chain(&no));
+        }
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -369,12 +398,14 @@ impl Home {
     /// Others' pictures to the Bins that were said in the question (photo_bin.rs): always one job, whose bar has the Undo.
     pub(super) fn bin_theirs_as_job(&mut self, ctx: &egui::Context, go: photo_bin::Go) {
         let group = Some(self.undo.start(String::new(), 1, false));
-        let body = serde_json::json!({"op": "bin", "ids": go.ids, "bins": go.spaces}).to_string().into_bytes();
+        let mark = format!("{:013x}", kanban_model::random_52_bits());
+        let body = serde_json::json!({"op": "bin", "ids": go.ids, "bins": go.spaces, "mark": mark}).to_string().into_bytes();
         self.batch.job = Some(Job {
             op: "bin".into(),
             place: go.place,
-            total: go.ids.len(),
-            ids: go.ids.iter().cloned().collect(),
+            total: go.pictures,
+            mark,
+            with: go.with,
             state: "running".into(),
             photos: true,
             names: go.names,
@@ -412,7 +443,9 @@ impl Home {
             [undo::Step::Batch { items, elsewhere }] => {
                 job.elsewhere = *elsewhere;
                 job.op = "restore".into();
-                job.total = items.len();
+                let keys: std::collections::HashSet<String> = items.iter().map(Back::key).collect();
+                job.with = items.iter().filter(|i| keys.contains(&i.part_of)).map(|i| (i.key(), i.part_of.clone())).collect();
+                job.total = items.len() - job.with.len();
                 job.names = items.iter().map(|i| (i.key(), name_of(&i.original).to_string())).collect();
                 restore_body(items)
             }
@@ -438,7 +471,6 @@ impl Home {
             (BatchAsk::Started, Ok(v)) => {
                 if let Some(j) = self.batch.job.as_mut() {
                     j.id = v["job"].as_str().unwrap_or("").to_string();
-                    self.batch.known.insert(j.id.clone());
                     j.next_poll = now + POLL_EVERY / 2.0;
                     // Cancel clicked before the server named the job: send it now.
                     if j.cancelling && !j.id.is_empty() {
@@ -452,7 +484,7 @@ impl Home {
                 let theirs = |j: &mut Job| j.op == "bin" && !j.place.is_empty();
                 if lost && let Some(j) = self.batch.job.take_if(theirs) {
                     // Others' pictures may be gone from here now, and the Undo is what brings them back: the server
-                    // is asked which jobs it has (below), and this one is known by its files.
+                    // is asked which jobs it has (below), and this one is known by its mark.
                     self.batch.lost = Some(j);
                 }
                 if let Some(j) = self.batch.job.take() {
@@ -519,7 +551,6 @@ impl Home {
                 {
                     let mut j = Job { reloaded: true, photos: self.photos.on, next_poll: now + POLL_EVERY, ..Default::default() };
                     j.update(r, &mine);
-                    self.batch.known.insert(j.id.clone());
                     self.batch.job = Some(j);
                 }
             }
@@ -531,17 +562,11 @@ impl Home {
     /// A start whose answer was lost: did it run after all? Its bar comes back with its Undo, ended or not.
     fn lost_found(&mut self, jobs: &Json, mine: &str, now: f64) {
         let Some(lost) = self.batch.lost.as_ref() else { return };
-        let ran = jobs
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|r| r["job"].as_str().is_some_and(|id| !self.batch.known.contains(id)) && lost.is_this(r))
-            .max_by_key(|r| r["started"].as_i64());
+        let ran = jobs.as_array().into_iter().flatten().find(|r| lost.is_this(r));
         let (Some(r), true) = (ran, self.batch.job.is_none()) else { return self.lost_not_found(now) };
         let Some(mut j) = self.batch.lost.take() else { return };
         j.next_poll = now + POLL_EVERY;
         j.update(r, mine);
-        self.batch.known.insert(j.id.clone());
         self.batch.job = Some(j);
         self.error.take_if(|e| e == LOST);
     }
@@ -625,9 +650,9 @@ impl Home {
                     self.batch_call(ctx, Method::Post, url, None, BatchAsk::Cancel);
                 }
             } else if let Some(job) = self.batch.job.take() {
-                // This bar's own job, whatever was done since. One of another tab becomes an action
-                // of this one only now, by the click.
-                let which = job.group.or_else(|| self.undo.record(bar.title.clone(), job.step().into_iter().collect()));
+                // This bar's own job, whatever was done since (an undo: what is left of it, `rest`). One of
+                // another tab becomes an action of this one only now, by the click.
+                let which = job.undo_of.as_ref().map(|a| a.serial).or(job.group).or_else(|| self.undo.record(bar.title.clone(), job.step().into_iter().collect()));
                 if which.is_some() {
                     self.undo_one(ctx, which);
                 }
@@ -667,7 +692,7 @@ mod tests {
         assert_eq!(bar.detail.as_deref(), Some("1 couldn't be moved: you can only view it"));
         assert_eq!(bar.refused, vec![("Receipts 2026.pdf".to_string(), "You can only view it".to_string())]);
         // Someone else's file went to their own Bin: the Undo says whose, and which file (card 586).
-        let anns = Back { bin: "b.jpg".into(), original: "ann/b.jpg".into(), space: "ann".into(), id: "f2".into() };
+        let anns = Back { bin: "b.jpg".into(), original: "ann/b.jpg".into(), space: "ann".into(), id: "f2".into(), ..Default::default() };
         assert_eq!(j.back, vec![Back::mine("a.jpg", "me/A/a.jpg"), anns, Back::mine("c.jpg", "me/A/c.jpg")]);
         let sent: Json = serde_json::from_slice(&restore_body(&j.back)).unwrap();
         assert_eq!(sent["items"][1], serde_json::json!({"bin": "b.jpg", "original": "ann/b.jpg", "space": "ann", "id": "f2"}));

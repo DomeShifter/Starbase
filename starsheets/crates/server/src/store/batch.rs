@@ -634,6 +634,9 @@ impl Store {
             },
             "results": done_results, "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
         });
+        if rec["mark"].is_string() {
+            v["mark"] = rec["mark"].clone();
+        }
         if s(rec, "op") == "copy" {
             copies::status(rec, &mut v);
             v["folder"] = json!(self.copy_folder_now(rec));
@@ -704,7 +707,11 @@ impl Store {
                 if ask {
                     return self.ask_bin(by, &ids);
                 }
-                let extra = if v["bins"].is_array() { json!({"bins": ids_of(&v, "bins")}) } else { json!({}) };
+                let mut extra = if v["bins"].is_array() { json!({"bins": ids_of(&v, "bins")}) } else { json!({}) };
+                // The page's own word for this start: it finds the job by it when the answer got lost.
+                if let Some(mark) = v["mark"].as_str().filter(|m| m.len() <= 64) {
+                    extra["mark"] = json!(mark);
+                }
                 let id = self.new_batch(who, "bin", &ids, by.checked()?, extra)?;
                 self.spawn_batch(&id);
                 Ok(Reply::Json(json!({"job": id, "total": ids.len()}), 202))

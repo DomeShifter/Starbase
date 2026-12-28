@@ -34,15 +34,20 @@ pub(super) struct Go {
     /// "Ann's Bin", as the bar names it.
     pub place: String,
     pub names: HashMap<String, String>,
+    /// RAW file → the picture it goes with.
+    pub with: HashMap<String, String>,
 }
+
+/// The page the pictures were chosen on.
+type Here = (bool, Option<String>, photos::albums::Tab);
 
 /// One question at a time.
 #[derive(Default)]
 pub(super) enum Asking {
     #[default]
     No,
-    /// The server is asked.
-    Server(Wanted),
+    /// The server is asked, from this page.
+    Server(Wanted, Here),
     /// The person is asked: (title, line).
     Person(Go, String, String),
 }
@@ -66,6 +71,7 @@ fn question(want: Wanted, may: &Json, mine: &str, name: impl Fn(&str) -> String)
             Some([space, ..]) => {
                 *bins.entry(space.to_string()).or_default() += 1;
                 go.pictures += 1;
+                go.with.extend(files[1..].iter().map(|raw| (raw.clone(), files[0].clone())));
                 go.ids.extend(files);
             }
             _ => go.left_out += 1,
@@ -108,6 +114,11 @@ fn question(want: Wanted, may: &Json, mine: &str, name: impl Fn(&str) -> String)
 }
 
 impl Home {
+    fn bin_here(&self) -> Here {
+        let p = &self.photos;
+        (p.on, p.folder.clone(), p.alb.tab)
+    }
+
     /// Move to bin was clicked on others' pictures: asks the server what may go.
     pub(super) fn ask_bin(&mut self, ctx: &egui::Context, want: Wanted) {
         if !matches!(self.bin_asking, Asking::No) {
@@ -125,12 +136,16 @@ impl Home {
         call_any(&self.store, &self.inbox, ctx, Method::Post, "api/files/batch".into(), Some(body), |r| {
             Reply::AskBin(r.map(|b| serde_json::from_slice(&b).unwrap_or_default()).map_err(|e| e.1))
         });
-        self.bin_asking = Asking::Server(want);
+        self.bin_asking = Asking::Server(want, self.bin_here());
     }
 
     /// What may go. Until the question is answered nothing has changed, whatever went wrong here.
     pub(super) fn ask_bin_reply(&mut self, ctx: &egui::Context, r: Result<Json, String>) {
-        let Asking::Server(want) = std::mem::take(&mut self.bin_asking) else { return };
+        let Asking::Server(want, asked_on) = std::mem::take(&mut self.bin_asking) else { return };
+        // Gone to another page meanwhile: a question there would be about pictures nobody sees.
+        if asked_on != self.bin_here() {
+            return;
+        }
         match r {
             Ok(v) if v["may"].is_object() => {
                 let mine = self.space.clone();

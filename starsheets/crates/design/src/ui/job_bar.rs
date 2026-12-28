@@ -103,6 +103,9 @@ pub fn thousands(n: usize) -> String {
     out
 }
 
+/// Why an item isn't among those that went: it was in the Bin before.
+const ALREADY: &str = "It was already in the Bin";
+
 /// One refusal reason from the server in the bar's words ("You can only view it").
 pub fn refusal_words(why: &str) -> String {
     if why.contains("only view") { "You can only view it".into() } else { why.trim_end_matches('.').to_string() }
@@ -192,15 +195,22 @@ pub fn job_words(
                 JobKind::Restore => format!("{} back", are(moved, noun)),
                 _ => format!("{} moved {to}", count(moved, noun)),
             };
-            let n = refused_rows.len();
-            let detail = (n > 0).then(|| {
+            // Somebody else's work, or another tab's: nothing went wrong with these.
+            let was = refused_rows.iter().filter(|(_, w)| w == ALREADY).count();
+            let was_there = (was > 0).then(|| format!("{} already in the Bin", if was == 1 { "1 was".into() } else { format!("{} were", thousands(was)) }));
+            let n = refused_rows.len() - was;
+            let no = (n > 0).then(|| {
                 let verb = if *kind == JobKind::Restore { "put back" } else { "moved" };
-                if refused_rows.iter().all(|(_, w)| w == "You can only view it") {
+                if refused_rows.iter().filter(|(_, w)| w != ALREADY).all(|(_, w)| w == "You can only view it") {
                     format!("{n} couldn't be {verb}: you can only view {}", if n == 1 { "it" } else { "them" })
                 } else {
                     format!("{n} couldn't be {verb}")
                 }
             });
+            let detail = match (was_there, no) {
+                (Some(a), Some(b)) => Some(format!("{a}. {b}")),
+                (a, b) => a.or(b),
+            };
             let undo = (moved > 0 && *kind != JobKind::Restore).then(|| "Undo".to_string());
             JobBar {
                 state,
@@ -626,6 +636,20 @@ mod tests {
         assert_eq!(one.title, "1 picture is back");
         let one = job_words(&JobKind::Move("Ann\u{2019}s Bin".into()), JobState::Cancelled, 2, 1, 1, &[], "pictures", "Photos", false);
         assert_eq!(one.detail.as_deref(), Some("1 picture is in Ann\u{2019}s Bin. 1 stayed where it was."));
+    }
+
+    /// Card 586: what was in the Bin before is an answer of its own, not a failure.
+    #[test]
+    fn what_was_in_the_bin_already_is_said_as_such() {
+        let words = |why: &[&str]| {
+            let refused: Vec<_> = why.iter().map(|w| ("a.jpg".to_string(), w.to_string())).collect();
+            let b = job_words(&JobKind::Bin, JobState::Finished, 9, 9, 9 - why.len(), &refused, "pictures", "Photos", false);
+            (b.detail.unwrap_or_default(), b.warn)
+        };
+        let (was, look) = ("It was already in the Bin.", "You can only view that.");
+        assert_eq!(words(&[was]), ("1 was already in the Bin".into(), false));
+        assert_eq!(words(&[was, was]), ("2 were already in the Bin".into(), false));
+        assert_eq!(words(&[was, look]), ("1 was already in the Bin. 1 couldn't be moved: you can only view it".into(), true));
     }
 
     #[test]
