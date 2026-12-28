@@ -131,7 +131,7 @@ mod tests {
         p.upload_add("ann/Trip", "b.jpg".into(), vec![0; 2048], 0);
         let first = p.up.batch.next_to_send(0.0);
         let first = first.iter().find(|s| s.url.starts_with("api/files?")).unwrap();
-        p.upload_answer(first.id, Ok((201, b"{}".to_vec())), 0.0);
+        p.upload_answer(first.id, Ok((201, br#"{"id":"f1"}"#.to_vec())), 0.0);
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(900.0, 700.0))
             .with_accessibility_check(false)

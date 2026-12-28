@@ -92,7 +92,7 @@ fn only_the_same_content_in_my_own_library_is_a_duplicate() {
 
 #[test]
 fn an_error_or_an_odd_answer_uploads_everything() {
-    for a in [Err("down".to_string()), Ok((500, b"{}".to_vec())), Ok((200, b"not json".to_vec())), ok_json(json!({"have": "x"})), Ok((404, vec![]))] {
+    for a in [Ok((500, b"{}".to_vec())), Ok((200, b"not json".to_vec())), ok_json(json!({"have": "x"})), Ok((404, vec![]))] {
         let (mut b, q) = asked_batch(&[("a.jpg", b"abc"), ("b.jpg", b"hello")]);
         b.answer(q, a, 0.0);
         assert_eq!(b.items.iter().filter(|u| u.status == Status::Waiting).count(), 2);
@@ -186,7 +186,7 @@ fn the_same_file_picked_twice_goes_once_and_comes_back_if_that_one_fails() {
     for round in 0..3 {
         let t = 100.0 * round as f64;
         let s = if round == 0 { up.iter().map(|s| s.id).collect::<Vec<_>>() } else { b.next_to_send(t).iter().map(|s| s.id).collect() };
-        b.answer(s[0], Err("down".into()), t);
+        b.answer(s[0], Ok((500, vec![])), t);
     }
     assert_eq!(b.failed(), 1);
     let again = b.next_to_send(1000.0);

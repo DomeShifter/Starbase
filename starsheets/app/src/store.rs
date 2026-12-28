@@ -373,6 +373,12 @@ pub(crate) fn page_bytes(wb: &Workbook, file: Option<&str>) -> Result<Vec<u8>, S
     xlsx(wb, file.unwrap_or("book.xlsx"))
 }
 
+/// Whether a request with a body of `len` bytes is sent on when the tab closes (`keepalive`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn outlives_page(_url: &str, len: usize) -> bool {
+    len < 60_000
+}
+
 /// The server, on the same site as the web app.
 #[cfg(target_arch = "wasm32")]
 pub(crate) struct ServerStore;

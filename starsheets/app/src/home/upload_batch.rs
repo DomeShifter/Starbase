@@ -1068,6 +1068,9 @@ mod dups_tests;
 mod missing;
 #[cfg(test)]
 mod missing_tests;
+pub(in crate::home) mod pause;
+#[cfg(test)]
+mod pause_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1075,7 +1078,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     fn saved() -> Answer {
-        Ok((201, b"{}".to_vec()))
+        Ok((201, br#"{"id":"f1"}"#.to_vec()))
     }
     fn dup() -> Answer {
         Ok((200, br#"{"duplicate":true}"#.to_vec()))
@@ -1130,7 +1133,7 @@ mod tests {
         for round in 0..3 {
             let s = b.next_to_send(100.0 * round as f64);
             assert_eq!(s.len(), 1, "try {}", round + 1);
-            b.answer(s[0].id, Err("down".into()), 100.0 * round as f64);
+            b.answer(s[0].id, reply(500, serde_json::json!({})), 100.0 * round as f64);
         }
         assert_eq!((b.failed(), b.busy()), (1, false));
         assert!(b.next_to_send(1000.0).is_empty());
@@ -1140,7 +1143,7 @@ mod tests {
         // A wait between tries: not before the time.
         let mut c = batch(1, 10);
         let s = c.next_to_send(0.0);
-        c.answer(s[0].id, Err("x".into()), 0.0);
+        c.answer(s[0].id, reply(500, serde_json::json!({})), 0.0);
         assert!(c.next_to_send(1.0).is_empty() && c.retry_pending(1.0));
         assert_eq!(c.next_to_send(2.5).len(), 1);
     }
@@ -1230,11 +1233,11 @@ mod tests {
         let mut b = batch(2, 10);
         let s = b.next_to_send(0.0);
         b.answer(s[1].id, saved(), 0.0);
-        b.answer(s[0].id, Err("the server said 500".into()), 0.0);
+        b.answer(s[0].id, reply(500, serde_json::json!({})), 0.0);
         for r in 1..3 {
             let t = 100.0 * r as f64;
             let again = b.next_to_send(t);
-            b.answer(again[0].id, Err("the server said 500".into()), t);
+            b.answer(again[0].id, reply(500, serde_json::json!({})), t);
         }
         b.add("ann/Trip", "late.jpg".into(), vec![0; 10], 0, true);
         let mut h = harness(b);
@@ -1336,7 +1339,8 @@ mod tests {
         assert_eq!(s.url, "api/files/uploads/u1?offset=4");
         // The connection drops: the answer is lost (the piece did arrive at the server).
         b.answer(id, Err("network down".into()), 1.0);
-        assert!(b.next_to_send(1.5).is_empty(), "waits a moment");
+        assert_eq!(one(&mut b, 1.5).url, "api/files/uploads", "waits, and asks whether the server is there");
+        b.answer(LIST, reply(200, serde_json::json!({"uploads": []})), 1.6);
         let s = one(&mut b, 10.0);
         assert!(s.url.starts_with("api/files/uploads?"), "asks again how far it got: {}", s.url);
         b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10})), 10.0);
@@ -1355,7 +1359,7 @@ mod tests {
         for round in 0..TRIES {
             let s = one(&mut b, 100.0 * round as f64);
             assert!(s.url.starts_with("api/files/uploads?"));
-            b.answer(id, Err("offline".into()), 100.0 * round as f64);
+            b.answer(id, reply(500, serde_json::json!({})), 100.0 * round as f64);
         }
         assert_eq!((b.resumable(), b.failed()), (1, 0));
         let t = 100.0 * (TRIES - 1) as f64;
