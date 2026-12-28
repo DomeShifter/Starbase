@@ -627,7 +627,9 @@ async fn the_pages_pretend_server_says_what_this_one_says() {
         v["results"].as_array_mut().unwrap().iter_mut().for_each(|r| r["new_id"] = json!("new"));
     }
     let mut got = json!({"status": status, "replies": replies}).to_string();
-    for (id, name) in ids.iter().zip(["a", "b", "x", "single"]).chain([(&asked, "job"), (&plain, "job"), (&refused, "job"), (&dead, "job"), (&more, "job2")]) {
+    for (id, name) in
+        ids.iter().zip(["a", "b", "x", "single"]).chain([(&asked, "job"), (&plain, "job"), (&refused, "job"), (&dead, "job"), (&more, "job2")])
+    {
         got = got.replace(&format!("\"{id}\""), &format!("\"{name}\""));
     }
     let got: Value = serde_json::from_str(&got).unwrap();
