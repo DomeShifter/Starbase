@@ -206,7 +206,10 @@ def main(browser):
             return "share: save" in U.targets(u)
 
         def open_members(d):
-            u.click_text(f"drive:tree:row:d:+{ids[d]}")
+            # The folder list scrolls by itself: a row below its edge has a place, but the menu under the list takes the click.
+            t = U.targets(u)
+            u.click_text(f"drive:tree:row:d:+{ids[d]}", clip=(0, t["Find a folder"][1] + 35, 290, t["drive:recent"][1] - 85))
+            setup(u.wait_for(lambda: "drive:bar:members-button" in U.targets(u), 20), "the shared drive opens", sorted(U.targets(u))[:60])
             u.click_text("drive:bar:members-button")
             setup(u.wait_for(lambda: "share: role bob" in U.targets(u), 20), "the Members window loads", sorted(U.targets(u))[:60])
 
