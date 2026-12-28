@@ -21,7 +21,7 @@ pub(crate) fn ui(ui: &mut Ui, had: bool) {
         return;
     }
     house::note(ui, "This server has no accounts yet. Make yours: you'll be its owner and can add other people afterwards.");
-    let id = ui.id().with("had-accounts");
+    let id = egui::Id::unique("setup-had-accounts");
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let r = ui.link(RichText::new(ASK).size(house::NOTE)).on_hover_cursor(egui::CursorIcon::Default);
     house::target(ui.ctx(), "setup:had-accounts", r.rect);
