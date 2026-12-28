@@ -13,6 +13,7 @@
 
 use super::{Look, menu_row, menu_style, primary_button, secondary_button, side_panel_on_top};
 use crate::current::{space, text};
+use crate::half_written::WindowField;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 /// The side panel id (width and open state are remembered under it).
@@ -690,7 +691,7 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
     let y2 = rect.center().y + 2.0;
     if let Some((v, name)) = st.naming.as_mut().filter(|n| n.0 == r.v) {
         let field = Rect::from_min_size(pos2(rect.left() + TEXT_X, y2 - 2.0), vec2(width, 28.0));
-        let f = super::line_field_at(ui, look, field, name, egui::Id::unique("history-name"), text::BODY, "Name this version");
+        let f = super::line_field_at(ui, look, field, &mut WindowField(name), egui::Id::unique("history-name"), text::BODY, "Name this version");
         out.target("history:name-field", f.rect);
         // Its window is the list: a press on the page beside it gives the keyboard to the page.
         super::keep_keys(ui, &f, ui.clip_rect(), false);

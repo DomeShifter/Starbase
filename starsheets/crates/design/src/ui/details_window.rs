@@ -2,6 +2,7 @@
 //! numbers. It knows no app: the caller says what the fields are and keeps what is typed.
 
 use super::*;
+use crate::half_written::WindowField;
 use egui::text::CharIndex;
 use egui::{Context, TextBuffer};
 
@@ -162,7 +163,7 @@ fn field(ui: &mut Ui, look: &Look, f: &mut DetailField<'_>, salt: u64) -> Respon
     ui.spacing_mut().item_spacing.y = space::XS;
     let name = ui.label(RichText::new(f.name).size(text::BODY).color(look.text)).id;
     let r = if f.editable {
-        text_field(ui, look, &format!("details_{salt}_{}", f.id), &mut OneLine(f.typed), "").labelled_by(name)
+        text_field(ui, look, &format!("details_{salt}_{}", f.id), &mut WindowField(&mut OneLine(f.typed)), "").labelled_by(name)
     } else {
         let (words, ink) = if f.typed.is_empty() { ("None", look.dim) } else { (f.typed.as_str(), look.text) };
         ui.add(copyable(RichText::new(words).size(text::BODY).color(ink)).wrap())

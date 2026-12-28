@@ -13,6 +13,7 @@ use egui::{Color32, Pos2, Rect, RichText, Stroke, Ui, vec2};
 
 use super::format;
 use super::{Pos, append_runs, chars, delete_range, insert, split_runs};
+use crate::half_written::WindowField;
 use crate::link_address::clean_url;
 use crate::note::{Link, Note, Run};
 use crate::ui::word_menu::{WORD_MENU_WIDTH, WordAct};
@@ -368,11 +369,11 @@ pub fn form_ui(
         egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
             ui.set_width(width - 24.0);
             ui.label(RichText::new("Text").size(13.0).color(look.dim));
-            let r = text_field(ui, look, "link-text", &mut f.text, "Words to show");
+            let r = text_field(ui, look, "link-text", &mut WindowField(&mut f.text), "Words to show");
             targets.push(("link-text".into(), r.rect));
             ui.add_space(4.0);
             ui.label(RichText::new("Address").size(13.0).color(look.dim));
-            let r2 = text_field(ui, look, "link-url", &mut f.url, "https://…");
+            let r2 = text_field(ui, look, "link-url", &mut WindowField(&mut f.url), "https://…");
             targets.push(("link-url".into(), r2.rect));
             if f.fresh {
                 if f.text.is_empty() {

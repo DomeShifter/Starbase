@@ -4,6 +4,7 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "used by the web-only dialogs"))]
 use egui::{Response, Ui};
+use starbase_design::half_written::Kept;
 use starbase_design::ui::{self, Look};
 
 thread_local! {
@@ -20,8 +21,9 @@ pub fn look() -> &'static Look {
     Look::pick(DARK.with(|d| d.get()))
 }
 
-/// A one-line text box the shared way. `salt` names it for tests and keeps two boxes apart.
-pub fn text_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+/// A one-line text box the shared way. `salt` names it for tests and keeps two boxes apart. Who calls it says what
+/// becomes of the words.
+pub fn text_box(ui: &mut Ui, salt: &str, text: &mut dyn Kept, hint: &str) -> Response {
     let r = ui::text_field(ui, look(), salt, text, hint);
     crate::shell::target(ui.ctx(), salt, r.rect);
     r
@@ -61,6 +63,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+    use starbase_design::half_written::Search;
 
     /// Card 91: Cancel sits left of the main button, a greyed main button does nothing, and the
     /// text box and buttons are named targets.
@@ -69,7 +72,7 @@ mod tests {
         let hit = std::cell::Cell::new(None);
         let mut text = String::new();
         let mut h = Harness::builder().with_size(egui::vec2(500.0, 300.0)).build_ui(|ui| {
-            super::text_box(ui, "Search your images", &mut text, "Search");
+            super::text_box(ui, "Search your images", &mut Search(&mut text), "Search");
             if let Some(i) = super::footer(ui, &["Cancel", "Done"], !text.is_empty()) {
                 hit.set(Some(i));
             }

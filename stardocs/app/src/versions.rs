@@ -16,6 +16,7 @@
 use std::ops::{Deref, DerefMut};
 
 use egui::Ui;
+use starbase_design::half_written::WindowField;
 use starbase_design::ui::version_client::Client;
 pub use starbase_design::ui::version_client::{CURRENT, Listing, Req};
 use starbase_design::ui::version_history as vh;
@@ -157,7 +158,7 @@ impl History {
             crate::looks::title(ui, title);
             ui.add_space(16.0);
             let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-            let r = starbase_design::ui::text_field(ui, look, "version_name", &mut text, "Version name");
+            let r = starbase_design::ui::text_field(ui, look, "version_name", &mut WindowField(&mut text), "Version name");
             crate::shell::target(ui.ctx(), "version name: field", r.rect);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Version name"));
             if focus {
