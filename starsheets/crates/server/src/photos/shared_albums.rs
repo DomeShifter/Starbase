@@ -267,10 +267,13 @@ pub(super) fn people(a: &App, owner: &str, al: &Value) -> Value {
     json!(std::iter::once(person(owner, Role::Manager)).chain(members_of(al).iter().map(|(u, r)| person(u, *r))).collect::<Vec<_>>())
 }
 
+/// An album opened: itself, my role, its people, the pictures I see and which of them my note is about.
+type Opened = (Value, Role, Value, Vec<Seen>, HashSet<String>);
+
 pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id: String) -> Response<Body> {
     let stars = stars_of(app, me.as_ref()).await;
     let mine = me.as_ref().is_some_and(|u| u.username == owner);
-    let got = blocking(app, move |a| -> Result<(Value, Role, Value, Vec<Seen>, HashSet<String>), Response<Body>> {
+    let got = blocking(app, move |a| -> Result<Opened, Response<Body>> {
         let (mut all, at, role) = find(a, &me, &owner, &id)?;
         let al = all.swap_remove(at);
         let mut sight = Sight::new(a, &owner, me.as_ref());
