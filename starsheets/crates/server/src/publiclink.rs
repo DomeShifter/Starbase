@@ -4,7 +4,7 @@
 //! signed in with the link" setting (sharing.rs) is separate.
 
 use crate::store::{Store, now, random_hex};
-use crate::{auth, preview};
+use crate::{auth, kept_by_name, preview};
 use serde_json::{Map, Value, json};
 
 fn path(store: &Store) -> std::path::PathBuf {
@@ -89,6 +89,60 @@ pub fn forget_within(store: &Store, root: &str) -> std::io::Result<()> {
     // Card 514: ids or links that could not be read are an error, never "nothing to end".
     store.records_read()?;
     forget_files(store, &ids)
+}
+
+/// The ids of what a person has (card 694). What can't be read or is damaged is an error, never
+/// "no files".
+#[derive(Default)]
+pub(crate) struct Theirs {
+    /// The files in their folder.
+    pub folder: std::collections::HashSet<String>,
+    /// The files in their Bin: a file put back keeps its id, so its links belong to what they have.
+    pub bin: std::collections::HashSet<String>,
+}
+
+pub(crate) fn ids_of_person(store: &Store, username: &str) -> std::io::Result<Theirs> {
+    let mut ids = Theirs::default();
+    if !store.spaces || username.is_empty() {
+        return Ok(ids);
+    }
+    let index = kept_by_name::whole(store, "index.json")?;
+    ids.folder.extend(index.into_iter().filter(|(_, p)| p.as_str().is_some_and(|p| crate::mounts::within(p, username))).map(|(id, _)| id));
+    let bin = kept_by_name::whole(store, "bin.json")?;
+    for (_, rec) in bin.iter().filter(|(key, _)| crate::mounts::within(key, username)) {
+        ids.bin.extend(rec["files"].as_object().into_iter().flatten().filter_map(|(_, id)| id.as_str()).map(str::to_string));
+    }
+    Ok(ids)
+}
+
+/// How many public links that haven't run out they have: on the files in their folder, and on
+/// those in their Bin.
+pub(crate) fn count_of(store: &Store, theirs: &Theirs) -> std::io::Result<(usize, usize)> {
+    let (t, all) = (now(), kept_by_name::whole(store, "publiclinks.json")?);
+    let files = || all.values().filter(|v| !v["expires"].as_f64().is_some_and(|e| t >= e)).filter_map(|v| v["file"].as_str());
+    let folder = files().filter(|f| theirs.folder.contains(*f)).count();
+    Ok((folder, files().filter(|f| theirs.bin.contains(*f) && !theirs.folder.contains(*f)).count()))
+}
+
+/// The whole list of links as it was before [`end`].
+pub(crate) struct Before(Map<String, Value>);
+
+/// [`forget_files`] for all they have, with what to give [`put_back`] when the step after it fails. `None`: nothing ended.
+pub(crate) fn end(store: &Store, theirs: Theirs) -> std::io::Result<Option<Before>> {
+    let mut ids = theirs.folder;
+    ids.extend(theirs.bin);
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    // Strict: a damaged list is an error.
+    let before = kept_by_name::whole(store, "publiclinks.json")?;
+    forget_files(store, &ids)?;
+    Ok(Some(Before(before)))
+}
+
+/// Under the same hold of the store lock as [`end`], so nobody's later link is lost.
+pub(crate) fn put_back(store: &Store, before: Before) -> std::io::Result<()> {
+    store.save_json(&path(store), &Value::Object(before.0))
 }
 
 /// Removes every public link to these files.

@@ -35,6 +35,7 @@ pub(crate) const WORDS: &[&str] = &[
     "me/settings",
     "me/appearance",
     "users/2fa",
+    "users/removal",
     "users/sso",
     "users/password",
     "oidc",
@@ -162,9 +163,11 @@ me/appearance          bare   off 404 401 404 404 404 404 | out 401 401 401 401 
 me/appearance          longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
 users/2fa              bare   off 404 404 404 404 403 404 | out 401 401 401 401 403 401 | in 404 404 404 404 400 404
 users/2fa              longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
+users/removal          bare   off 403 404 404 404 404 404 | out 403 401 401 401 401 401 | in 404 404 404 404 404 404
+users/removal          longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
 users/sso              bare   off 404 404 404 404 403 404 | out 401 401 401 401 403 401 | in 404 404 404 404 400 404
 users/sso              longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
-users/password         bare   off 404 403 404 404 403 404 | out 401 401 401 401 401 401 | in 404 400 404 404 400 404
+users/password         bare   off 404 403 404 404 404 404 | out 401 401 401 401 401 401 | in 404 400 404 404 404 404
 users/password         longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
 oidc                   bare   off 404 404 404 404 404 404 | out 404 404 404 404 404 404 | in 404 404 404 404 404 404
 oidc                   longer off 404 404 404 404 404 404 | out 404 404 404 404 404 404 | in 404 404 404 404 404 404
