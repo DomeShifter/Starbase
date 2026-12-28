@@ -352,7 +352,7 @@ fn whole_workbooks_and_patches_round_trip_as_raw_text() {
     assert_eq!(fingerprint(&workbook_from_json(&workbook.unwrap(), None).unwrap()), fingerprint(&before));
     a.execute("cell.set", json!({"cell": "C3", "input": "x"})).unwrap();
     let after = a.active().unwrap().wb.clone();
-    let m = ToClient::Applied { seq: 5, client: String::new(), cseq: 0, change: Change::State { patch: make_patch(&before, &after) } };
+    let m = ToClient::Applied { seq: 5, client: String::new(), cseq: 0, change: Change::State { patch: make_patch(&before, &after) }, undo: None };
     let t = serde_json::to_string(&m).unwrap();
     let ToClient::Applied { change: Change::State { patch }, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
     assert_eq!(fingerprint(&apply_patch(&before, &patch).unwrap()), fingerprint(&after));

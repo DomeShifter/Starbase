@@ -1732,20 +1732,6 @@ fn named(ui: &Ui, r: &egui::Response, name: &str) {
     target(ui.ctx(), &format!("tool:{name}"), r.rect);
 }
 
-/// Every command id the menus use (the tests check that each one exists).
-/// Whether leaving the page now would lose something: a presentation with unsaved changes, or a
-/// save not yet on the server. All saved: never prompt.
-#[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn should_guard_unload(dirty: bool, server_unsaved: bool) -> bool {
-    dirty || server_unsaved
-}
-
-/// The browser's question before the page is left: [`should_guard_unload`], or something is half written.
-#[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn asks_on_leaving(dirty: bool, server_unsaved: bool) -> bool {
-    starbase_design::half_written::asks_on_leaving(should_guard_unload(dirty, server_unsaved))
-}
-
 /// A presentation in this page has changes that aren't saved.
 pub(crate) fn unsaved_here(app: &SlideApp) -> bool {
     app.session.documents().iter().any(|d| d.is_dirty())

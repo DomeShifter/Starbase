@@ -9,6 +9,7 @@
 
 use std::{cell::RefCell, collections::HashMap, ops::Range};
 
+use starbase_design::half_written::{SavedAsTyped, edit_lines};
 use starbase_design::ui::word_menu::{WORD_MENU_WIDTH, WordHere};
 
 use egui::{Pos2, Rect, Ui, text::CCursor, vec2};
@@ -178,9 +179,9 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
         state.store(ui.ctx(), id);
     }
     let output = match kind {
-        Kind::Line => house::field(text, house::BODY).id(id).desired_width(f32::INFINITY).show(ui),
-        Kind::Title => house::field(text, 20.0).id(id).desired_width(f32::INFINITY).show(ui),
-        Kind::Fill(fill) => egui::TextEdit::multiline(text)
+        Kind::Line => house::field(&mut SavedAsTyped(text), house::BODY).id(id).desired_width(f32::INFINITY).show(ui),
+        Kind::Title => house::field(&mut SavedAsTyped(text), 20.0).id(id).desired_width(f32::INFINITY).show(ui),
+        Kind::Fill(fill) => edit_lines(&mut SavedAsTyped(text))
             .id(id)
             .font(egui::FontId::proportional(house::BODY))
             .margin(vec2(house::S, house::XS))

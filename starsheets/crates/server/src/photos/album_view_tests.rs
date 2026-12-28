@@ -6,6 +6,9 @@ use super::*;
 use crate::sharing::{self, Item, Role};
 use crate::{Shared, auth, mounts};
 
+#[path = "album_handover_tests.rs"]
+mod album_handover_tests;
+
 const DISK: &str = "ann/starbase-mounts/Disk";
 
 fn picture(w: u32) -> Vec<u8> {
@@ -486,7 +489,7 @@ async fn undo_of_a_removal_is_for_whoever_did_it_and_may_still_change_the_album(
     // She had put it in, bob took it out, and her account is gone: it comes back as the album owner's.
     post(&w.app, &url("add"), "deb", undo.clone()).await;
     post(&w.app, &url("remove"), "bob", look.clone()).await;
-    shared_albums::forget_person(&w.app.store, "deb").unwrap();
+    crate::photolink::hand_over_albums(&w.app.store, &auth::users(&w.app.store), "deb", "boss").unwrap();
     assert!(!json!(albums::load_for(&w.app, "bob")).to_string().contains("\"deb\""));
     post(&w.app, &url("add"), "bob", undo.clone()).await;
     assert_eq!((w.seen("cy", &al).await, w.note("bob", &id).await), ("look".into(), json!(ONE_HERE)));
@@ -551,7 +554,7 @@ async fn a_picture_whose_adder_is_gone_is_not_called_the_owners() {
         if undone {
             post(&w.app, &url("remove"), "cy", look.clone()).await;
         }
-        shared_albums::forget_person(&w.app.store, "deb").unwrap();
+        crate::photolink::hand_over_albums(&w.app.store, &auth::users(&w.app.store), "deb", "boss").unwrap();
         if undone {
             post(&w.app, &url("add"), "cy", json!({"files": w.files(&["look"]), "undo": true})).await;
         }

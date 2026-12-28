@@ -67,8 +67,9 @@ pub(crate) fn ask_remove(ctx: &egui::Context, username: &str, name: &str) -> sta
 /// What the server does with what they had (`spaces::remove`): it goes to the owner who removes them.
 fn what_remove_does(username: &str) -> String {
     format!(
-        "Their files go to you, in a folder called \u{201c}Removed – {username}\u{201d}, and their notebooks go to you too. \
-         Their albums, the names they gave in Photos, their settings and the files in their bin can't be brought back. \
+        "Their files go to you, in a folder called \u{201c}Removed – {username}\u{201d}. Their notebooks, their albums and what is in \
+         their Bin go to you too. Pictures that other people only shared with them may drop out of those albums. \
+         The names they gave in Photos and their settings can't be brought back. \
          Pictures in their Locked folder stay hidden from everybody, you too: ask them to take out first what should be kept."
     )
 }

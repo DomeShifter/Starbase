@@ -170,7 +170,7 @@ impl CopyTo {
                 house::note(ui, "Pick the spreadsheet to add this sheet to. It goes in as a new tab at the end.");
                 ui.add_space(house::S);
                 let r = ui.add(
-                    house::field(&mut self.search, house::BODY)
+                    house::field(&mut starbase_design::half_written::Search(&mut self.search), house::BODY)
                         .hint_text("Search spreadsheets")
                         .return_key(None)
                         .desired_width(f32::INFINITY)

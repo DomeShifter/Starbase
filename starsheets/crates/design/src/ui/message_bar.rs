@@ -305,8 +305,9 @@ pub fn on_notice_bar(ctx: &egui::Context) -> bool {
 /// It never takes a key or the keyboard, has no timer, and goes only when the caller drops it
 /// (`closed`). It sits inside `inside` (a sheet's cells), on its bottom edge or, with `top`, on its
 /// top one, and takes at most half of its height: longer words scroll, so Close is always on screen.
+/// `action`: a button before Close ("Copy text"), for the mouse as Close is; it leaves the message.
 /// Menus and dialogs are drawn over it.
-pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str; 3], inside: Rect, top: bool) -> MessageBarOut {
+pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str; 3], action: Option<&str>, inside: Rect, top: bool) -> MessageBarOut {
     let (bg, fg, act) = colours(look);
     let width = message_bar_width(inside.width());
     let gap = if top { space::S } else { MESSAGE_BAR_MARGIN };
@@ -343,15 +344,25 @@ pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str;
             out.words = Some(scroll.inner_rect);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW / 2.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding = vec2(ACTION_PAD, space::XS);
-                let label = RichText::new("Close").font(crate::header::bold(ui.ctx(), text::BODY)).color(act);
                 // Clicks only: with the keyboard on it, Enter or the space bar would press it.
-                let close = closing_button(ui, egui::Button::new(label).frame(false).sense(egui::Sense::CLICK));
+                let button = |ui: &Ui, label: &str| {
+                    let label = RichText::new(label).font(crate::header::bold(ui.ctx(), text::BODY)).color(act);
+                    egui::Button::new(label).frame(false).sense(egui::Sense::CLICK)
+                };
+                let close = button(ui, "Close");
+                let close = closing_button(ui, close);
                 out.close = Some(close.rect);
                 // The second click of a double-click would close the next message unread.
                 out.closed = close.clicked() && !close.double_clicked() && !close.triple_clicked();
                 if out.closed {
                     // The next message may have the same words: it is read from its first line.
                     egui::scroll_area::State::default().store(ui.ctx(), scroll.id);
+                }
+                if let Some(label) = action {
+                    ui.add_space(ACTION_GAP);
+                    let r = button(ui, label);
+                    let r = ui.add(r);
+                    (out.action, out.action_clicked) = (Some(r.rect), r.clicked());
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(line(RichText::new(foot).size(text::NOTE))));
             });
@@ -565,6 +576,9 @@ fn show_now(ctx: &egui::Context, look: &Look, inside: Option<Rect>) -> MessageBa
         && let Some(end) = firm_end(ctx, m)
     {
         m.until = m.until.min(end);
+    }
+    if out.closed {
+        crate::half_written::press_closed_a_message();
     }
     if out.action_clicked || out.second_clicked || out.closed {
         m = None;

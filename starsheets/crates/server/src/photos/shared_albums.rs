@@ -133,7 +133,7 @@ impl<'a> Sight<'a> {
             // A removed account sees nothing (never the "no sign-in" everything).
             let acc = self.accs.entry(who.clone()).or_insert_with(|| user_named(a, &who).map(|u| sharing::Access::new(&a.store, a.auth, Some(&u))));
             let Some(acc) = acc else { continue };
-            if let Some(p) = albums::openable(a, acc, file) {
+            if let Some(p) = albums::openable(&a.store, acc, file) {
                 if acc.may_pass_on(file) {
                     return Some((p, true));
                 }
@@ -661,7 +661,7 @@ pub type Lists = Vec<(std::path::PathBuf, serde_json::Map<String, Value>)>;
 
 /// Every album of `people` put through `change` (true = it changed): the files that differ, not
 /// saved yet. A file that can't be read is an error, never "no albums" (card 512).
-fn edited(store: &crate::store::Store, people: &[String], change: impl Fn(&mut Value) -> bool) -> std::io::Result<Lists> {
+pub(super) fn edited(store: &crate::store::Store, people: &[String], change: impl Fn(&mut Value) -> bool) -> std::io::Result<Lists> {
     let mut out = Vec::new();
     for who in people {
         let path = albums::path_for(store, who);
@@ -680,7 +680,7 @@ fn edited(store: &crate::store::Store, people: &[String], change: impl Fn(&mut V
     Ok(out)
 }
 
-fn drop_member(al: &mut Value, username: &str) -> bool {
+pub(super) fn drop_member(al: &mut Value, username: &str) -> bool {
     let Some(Value::Array(m)) = al.get_mut("members") else { return false };
     let before = m.len();
     m.retain(|x| x[0].as_str() != Some(username));
@@ -688,7 +688,7 @@ fn drop_member(al: &mut Value, username: &str) -> bool {
 }
 
 /// `username` no longer stands as the one who added a picture, nor in the list of what was taken out.
-fn drop_adder(al: &mut Value, username: &str) -> bool {
+pub(super) fn drop_adder(al: &mut Value, username: &str) -> bool {
     let mut changed = false;
     if let Some(Value::Object(m)) = al.get_mut("added") {
         let before = m.len();
@@ -731,18 +731,6 @@ pub fn save_lists(store: &crate::store::Store, lists: Lists) -> std::io::Result<
         out = out.and(store.save_json(&path, &Value::Object(all)));
     }
     out
-}
-
-/// After `username`'s account is removed: off every album's member list (and no longer the one
-/// who added a picture), and their own albums go, so a new account with that name starts empty.
-pub fn forget_person(a: &crate::store::Store, username: &str) -> std::io::Result<()> {
-    let own = match std::fs::remove_file(albums::path_for(a, username)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        r => r,
-    };
-    let people: Vec<String> = auth::users(a).into_iter().map(|u| u.username).collect();
-    let others = edited(a, &people, |al| drop_member(al, username) | drop_adder(al, username)).and_then(|lists| save_lists(a, lists));
-    own.and(others)
 }
 
 /// Turns the album's link on or off: its owner's own switch. The value it already has changes

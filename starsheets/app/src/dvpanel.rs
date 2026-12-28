@@ -15,7 +15,7 @@ use egui::{Color32, RichText, Sense, Stroke, Ui, vec2};
 use gridcraft_engine::model::{CfOperator, CfRule, DropdownDisplay, ErrorStyle, Validation, ValidationKind};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
-use starbase_design::half_written::WindowField;
+use starbase_design::half_written::{self, WindowField};
 use starsheets_sync::InputLocale;
 
 use crate::cfpanel::{c32, hex, rgb_of};
@@ -130,7 +130,6 @@ struct Orig {
     tick_box: bool,
 }
 
-#[derive(Clone, PartialEq)]
 struct Draft {
     /// The Locale its boxes are written in.
     locale: InputLocale,
@@ -143,7 +142,8 @@ struct Draft {
     v2: String,
     items: Vec<Item>,
     help_on: bool,
-    help: String,
+    /// On the sheet as soon as the rule is whole; until then only here.
+    help: half_written::Draft,
     reject: bool,
     /// Display style, an index into DISPLAY.
     display: usize,
@@ -155,6 +155,8 @@ struct Draft {
 /// new drop-down, as in Sheets.
 const DISPLAY: [(&str, &str); 3] = [("Chip", "chip"), ("Arrow", "arrow"), ("Plain text", "plain")];
 const PLAIN: usize = 2;
+
+const HELP: &str = "a help text";
 
 impl Draft {
     fn new(range: String) -> Draft {
@@ -168,7 +170,7 @@ impl Draft {
             v2: String::new(),
             items: vec![Item::default(), Item::default()],
             help_on: false,
-            help: String::new(),
+            help: half_written::Draft::empty(HELP),
             reject: true,
             display: 0,
             multiple: false,
@@ -290,7 +292,7 @@ impl DvPanel {
                     // Done: keep what is applied, back to the list.
                     Some(true) => {
                         self.tried = true;
-                        self.update_preview(app, &d);
+                        self.update_preview(app, &mut d);
                         if self.error.is_none() {
                             self.preview = None;
                             self.applied = None;
@@ -314,7 +316,7 @@ impl DvPanel {
                         }
                     }
                     None => {
-                        self.update_preview(app, &d);
+                        self.update_preview(app, &mut d);
                         self.draft = Some(d);
                     }
                 }
@@ -410,7 +412,7 @@ impl DvPanel {
             ui.checkbox(&mut d.help_on, "Show help text for a selected cell");
             if d.help_on {
                 let hint = default_help(d);
-                crate::house::text_box(ui, "dv:help", &mut WindowField(&mut d.help), &hint);
+                crate::house::text_box(ui, "dv:help", &mut d.help, &hint);
             }
             ui.add_space(6.0);
             ui.label(RichText::new("If the data is invalid:").color(theme::text_dim()));
@@ -445,7 +447,14 @@ impl DvPanel {
 
     /// Applies the draft as it stands (Sheets applies a rule as you build it), replacing what is
     /// on the sheet for it. An incomplete draft changes nothing and says what is missing.
-    fn update_preview(&mut self, app: &mut SheetApp, d: &Draft) {
+    fn update_preview(&mut self, app: &mut SheetApp, d: &mut Draft) {
+        self.apply(app, d);
+        if self.error.is_none() && d.help.typed() {
+            d.help = half_written::Draft::from_saved(HELP, d.help.text());
+        }
+    }
+
+    fn apply(&mut self, app: &mut SheetApp, d: &Draft) {
         let (plan, key) = plan(app, d);
         if self.preview.as_ref() == Some(&key) {
             self.error = plan.err();
@@ -502,7 +511,7 @@ fn criterion_inputs(ui: &mut Ui, d: &mut Draft) {
                 ui.horizontal(|ui| {
                     chip_colour(ui, i, &mut it.colour);
                     let field = ui.add(
-                        egui::TextEdit::singleline(&mut it.text)
+                        starbase_design::half_written::edit_line(&mut WindowField(&mut it.text))
                             .hint_text(format!("Option {}", i + 1))
                             .desired_width(PANEL_W - 84.0)
                             .margin(vec2(8.0, 6.0)),
@@ -758,7 +767,7 @@ fn commands(d: &Draft) -> Result<Commands, String> {
         p[k] = v.clone();
     }
     if d.help_on {
-        p["inputMessage"] = json!(if d.help.trim().is_empty() { default_help(d) } else { d.help.trim().to_string() });
+        p["inputMessage"] = json!(if d.help.text().trim().is_empty() { default_help(d) } else { d.help.text().trim().to_string() });
     }
     p["errorTitle"] = json!("There was a problem");
     p["errorMessage"] = json!(format!("This cell's contents break its rule. Input must be: {}.", lower_first(&describe(d))));
@@ -991,7 +1000,7 @@ fn draft_from(
         }
     }
     d.help_on = !dv.input_message.is_empty();
-    d.help = dv.input_message.clone();
+    d.help = half_written::Draft::from_saved(HELP, dv.input_message.as_str());
     d.reject = dv.error_style == ErrorStyle::Stop;
     if dv.kind == ValidationKind::List {
         d.multiple = dv.multiple;
@@ -1052,6 +1061,35 @@ mod tests {
         d.v1 = v1.into();
         d.v2 = v2.into();
         d
+    }
+
+    fn same(a: &Draft, b: &Draft) -> bool {
+        let choices = |d: &Draft| (d.orig.clone(), d.range.clone(), d.crit, d.when, d.help_on, d.reject, d.display, d.multiple);
+        choices(a) == choices(b) && (&a.v1, &a.v2, &a.items, a.help.text()) == (&b.v1, &b.v2, &b.items, b.help.text())
+    }
+
+    /// Card 583: the help text of a rule that isn't whole yet is only in the panel, so leaving asks about it; from
+    /// the moment the rule is on the sheet it is the file's.
+    #[test]
+    fn dvpanel_help_text_is_half_written_until_the_rule_is_whole() {
+        let mut app = SheetApp::new(Session::new(), Default::default());
+        app.session.execute("file.new", json!({})).unwrap();
+        let mut panel = DvPanel::default();
+        let mut d = draft(Crit::TextContains, "", "");
+        d.help_on = true;
+        egui::TextBuffer::replace_with(&mut d.help, "Pick the nearest one");
+        panel.update_preview(&mut app, &mut d);
+        assert!(panel.error.is_some(), "the rule has no text to look for");
+        assert_eq!(half_written::half_written(), Some(HELP));
+        d.v1 = "cat".into();
+        panel.update_preview(&mut app, &mut d);
+        assert_eq!((panel.error.as_deref(), half_written::half_written()), (None, None));
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().validations[0].input_message, "Pick the nearest one");
+        egui::TextBuffer::replace_with(&mut d.help, "Another");
+        assert_eq!(half_written::half_written(), Some(HELP), "typed since");
+        panel.draft = Some(d);
+        panel.close();
+        assert_eq!(half_written::half_written(), None, "the words went with the panel");
     }
 
     /// Puts a draft on a fresh sheet and checks typed input against it at B3.
@@ -1126,7 +1164,7 @@ mod tests {
         let mut dd = draft(Crit::Dropdown, "", "");
         dd.items = vec![Item { text: "Open".into(), colour: Some(0xD9EAD3) }, Item { text: "Closed".into(), colour: None }];
         dd.help_on = true;
-        dd.help = "Pick one".into();
+        dd.help = half_written::Draft::from_saved(HELP, "Pick one");
         dd.reject = false;
         cases.push(dd);
         for want in cases {
@@ -1139,7 +1177,7 @@ mod tests {
             let sh = doc.wb.active().unwrap().clone();
             let mut got = draft_from(&sh.validations[0], &sh.cond_formats, &doc.wb.theme, None);
             got.orig = None;
-            assert!(got == want, "{} came back as {} ({:?} / {:?})", describe(&want), describe(&got), got.v1, got.v2);
+            assert!(same(&got, &want), "{} came back as {} ({:?} / {:?})", describe(&want), describe(&got), got.v1, got.v2);
         }
     }
 
@@ -1221,10 +1259,9 @@ mod tests {
         let sh = back.active().unwrap().clone();
         let mut got = draft_from(&sh.validations[0], &sh.cond_formats, &back.theme, None);
         got.orig = None;
-        assert!(got == d, "came back as {} / multiple {} / display {}", describe(&got), got.multiple, got.display);
+        assert!(same(&got, &d), "came back as {} / multiple {} / display {}", describe(&got), got.multiple, got.display);
         // Each display style comes back.
         for style in 0..DISPLAY.len() {
-            let mut d = d.clone();
             d.display = style;
             d.multiple = false;
             let mut s = Session::new();

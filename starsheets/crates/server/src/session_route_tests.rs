@@ -59,3 +59,41 @@ async fn signup_is_refused_until_it_is_turned_on() {
     assert!(who(&app));
     assert!(!cookie_of(&on).is_empty());
 }
+
+/// Card 702: the window for the first account warns only when the server had accounts for sure.
+#[tokio::test]
+async fn setup_says_when_the_server_had_accounts() {
+    let ip = accounts_handover_tests::fresh_ip();
+    let new = async |put: &[(&str, &str)], auth: bool| {
+        let app = testapp::TestApp::new().named("had-accounts").auth(auth).build();
+        std::fs::create_dir_all(app.store.meta().join("people")).unwrap();
+        for (file, text) in put {
+            std::fs::write(app.store.root.join(file), text).unwrap();
+        }
+        let got = info(&app, &ip, "").await.json;
+        assert_eq!(got["setup"], auth, "{put:?}");
+        got["had_accounts"].clone()
+    };
+    let users = ".starsheets/users.json";
+    for new_one in [
+        &[][..],
+        &[("budget.csv", "a"), (".starsheets/index.json", "{}"), (".starsheets/setup-code", "x")],
+        // Used with sign-in off; a first account that was taken back.
+        &[(".starsheets/people/local.json", "{}"), (".starsheets/sharing.json", "{}")],
+        &[(users, r#"{"users": []}"#)],
+    ] {
+        assert_eq!(new(new_one, true).await, false, "{new_one:?}");
+    }
+    for had in [(".starsheets/sessions.json", "{}"), (".starsheets/layout.json", r#"{"layout": "spaces"}"#), (users, ""), (users, r#"{"users": [{"#)]
+    {
+        assert_eq!(new(&[had], true).await, true, "{had:?}");
+        assert_eq!(new(&[had], false).await, false, "no sign-in, no window: {had:?}");
+    }
+    // With an owner there is nothing to say; when their list goes away under the running server there is.
+    let (app, ip, _) = owned().await;
+    let before = info(&app, &ip, "").await.json;
+    assert_eq!((&before["setup"], &before["had_accounts"]), (&json!(false), &json!(false)));
+    std::fs::remove_dir_all(app.store.meta()).unwrap();
+    let after = info(&app, &ip, "").await.json;
+    assert_eq!((&after["setup"], &after["had_accounts"]), (&json!(true), &json!(true)));
+}

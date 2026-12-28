@@ -374,6 +374,10 @@ fn every_body_id_read_is_counted() {
         // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
         // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
         ("notes.rs", 7),
+        // 2: card 694, the albums of a removed account go to the owner who removes it: an album's `id` and `files`
+        // in the server's own lists, never a body. Which pictures stay in is judged by sharing::Access there.
+        // 3: and `files` of the server's own Bin records, to know which deleted pictures were that person's.
+        ("photos/album_handover.rs", 3),
         // 9 (was 10): taking pictures out of an album is one function for both routes, in shared_albums.rs.
         // It and its Undo only touch ids the album holds, or held by its own record of what was taken out.
         ("photos/albums.rs", 9),

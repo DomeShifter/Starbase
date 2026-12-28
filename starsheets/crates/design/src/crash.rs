@@ -184,8 +184,6 @@ mod web {
         let reload = Closure::<dyn FnMut()>::new(|| {
             let Some(window) = web_sys::window() else { return };
             RELOADING.set(true);
-            // Sheets' page has a guard of its own (index.html).
-            let _ = js_sys::Reflect::set(&window, &"__sbReloading".into(), &true.into());
             let _ = window.location().reload();
         });
         button.add_event_listener_with_callback("click", reload.as_ref().unchecked_ref()).ok()?;

@@ -17,6 +17,10 @@ mod account;
 mod account_backups;
 #[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[path = "account/had_accounts.rs"]
+mod account_had_accounts;
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[path = "account/paths.rs"]
 mod account_paths;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -89,7 +93,7 @@ mod smartfill_setting_tests;
 mod stale_change_tests;
 #[cfg(test)]
 mod suggest_switches_tests;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod unload_guard;
 // The web app's "continue to" after sign-in; its check is also tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
@@ -192,6 +196,8 @@ mod pdf_wait;
 #[cfg(test)]
 mod pdf_wait_tests;
 mod pivotpanel;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod place;
 mod placemove;
 mod prefetch;
 #[cfg(target_arch = "wasm32")]

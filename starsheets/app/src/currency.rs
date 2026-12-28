@@ -79,7 +79,7 @@ impl CustomCurrency {
         let mut quit = false;
         let mut apply = false;
         house::dialog(ctx, "starsheets_custom_currency", WIDTH, "Custom currencies", Some(&mut closed), |ui| {
-            ui.add(house::field(&mut self.search, house::BODY).hint_text("Search").desired_width(WIDTH));
+            ui.add(house::field(&mut starbase_design::half_written::Search(&mut self.search), house::BODY).hint_text("Search").desired_width(WIDTH));
             ui.add_space(house::S);
             let needle = self.search.trim().to_lowercase();
             ui.visuals_mut().widgets.inactive.bg_fill = house::SCROLL_HANDLE;
