@@ -12,6 +12,11 @@ const FILE: &str = include_str!("../../../app/src/account/removal_answers.json")
 /// ann has a notebook, a shared drive for herself, a file with a public link and one in the Bin.
 async fn anns_world() -> (W, String) {
     let w = world().await;
+    crate::lockstat::as_request(|| {
+        let mut users = auth::load(&w.app.store);
+        users.iter_mut().find(|u| u["username"] == "ann").unwrap().insert("name".into(), json!("Ann"));
+        auth::save(&w.app.store, &users).unwrap();
+    });
     let ann = cookie_of(&post(&w.app, &w.ip, "/api/login", "", json!({"username": "ann", "password": "longpassword"})).await);
     ok(&post(&w.app, &w.ip, "/api/notes", &ann, json!({"name": "Diary"})).await, "a notebook");
     ok(&post(&w.app, &w.ip, "/api/drives", &ann, json!({"name": "Team"})).await, "a drive");

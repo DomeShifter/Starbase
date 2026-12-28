@@ -5,7 +5,7 @@ use super::*;
 
 pub(crate) fn full() -> Json {
     json!({"username": "ann", "name": "Ann", "id": "a1", "notebooks": 12, "albums": 3, "album_pictures_left": 40, "albums_damaged": false,
-        "links": 4, "links_in_bin": 2, "drives": 2, "drives_unread": 1,
+        "links": 4, "links_in_bin": 2, "drives": 2, "drives_unread": ["+a1"],
         "drives_left": {"names": ["Plans", "Trips", "Taxes", "Garden"], "to": "olga", "to_name": "Olga"}})
 }
 
@@ -65,9 +65,9 @@ fn the_links_stand_under_what_happens_to_them() {
 fn nobody_is_called_he_or_she() {
     let mut all = vec![first_lines("Ann"), locked("Ann"), put_away_does("ann")];
     for links in [0, 1, 4] {
-        for n in [0, 1, 3] {
+        for n in [0_usize, 1, 3] {
             let p = with(
-                &json!({"links": links, "links_in_bin": n, "notebooks": n, "albums": n, "album_pictures_left": n, "drives": n, "drives_unread": n}),
+                &json!({"links": links, "links_in_bin": n, "notebooks": n, "albums": n, "album_pictures_left": n, "drives": n, "drives_unread": vec!["+a1"; n]}),
             );
             all.extend([text(&p.lines("ada", false)), text(&p.lines("ada", true))]);
             all.extend(p.switch().map(|(a, b)| format!("{a} {b}")));

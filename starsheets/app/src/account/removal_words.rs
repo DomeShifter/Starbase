@@ -77,10 +77,11 @@ impl Preview {
             (&mut p.links, "links"),
             (&mut p.links_in_bin, "links_in_bin"),
             (&mut p.drives, "drives"),
-            (&mut p.drives_unread, "drives_unread"),
         ] {
             *into = v[from].as_u64()?;
         }
+        // Which ones, by id: nobody can read their names.
+        p.drives_unread = v["drives_unread"].as_array()?.len() as u64;
         p.albums_damaged = v["albums_damaged"].as_bool()?;
         let left = &v["drives_left"];
         p.drives_left = left["names"].as_array()?.iter().map(text).collect::<Option<_>>()?;

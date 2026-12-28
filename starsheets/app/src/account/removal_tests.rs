@@ -38,7 +38,7 @@ fn page(height: f32) -> H {
 
 fn preview() -> Json {
     json!({"username": "ann", "name": "Ann", "id": "a1", "notebooks": 1, "albums": 1, "album_pictures_left": 0, "albums_damaged": false,
-        "links": 4, "links_in_bin": 0, "drives": 0, "drives_unread": 0, "drives_left": {"names": [], "to": "ada", "to_name": "Ada"}})
+        "links": 4, "links_in_bin": 0, "drives": 0, "drives_unread": [], "drives_left": {"names": [], "to": "ada", "to_name": "Ada"}})
 }
 
 fn open(h: &mut H, preview: Json) {
