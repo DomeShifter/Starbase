@@ -690,7 +690,7 @@ fn column(ui: &mut Ui, dark: bool) {
                 if error {
                     mark_error(ui);
                 }
-                let r = super::text_box(ui, &t("field"), &mut field, "Folder name");
+                let r = super::text_box(ui, &t("field"), &mut starbase_design::half_written::WindowField(&mut field), "Folder name");
                 target(&ctx, &t("field"), r.rect);
             });
             field_error(ui, if error { "Enter a folder name" } else { "" });
