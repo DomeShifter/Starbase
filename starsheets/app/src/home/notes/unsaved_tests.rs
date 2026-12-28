@@ -742,6 +742,7 @@ fn random_pages(first_seed: u64) {
         let mut words: Vec<String> = ["words", "six", "milk", "eggs", "ham"].map(String::from).into();
         // Who deleted a note or brought it back, and what was done last.
         let mut bins: Vec<(String, Vec<usize>, bool)> = vec![];
+        let mut forgotten = vec![];
         for step in 0..45 {
             let who = dice(3);
             let n = &mut pages[who];
@@ -847,6 +848,7 @@ fn random_pages(first_seed: u64) {
                 (6, State::Binned) => {
                     forget(n, &id);
                     log.push(format!("{who} forgets {id}: {text}"));
+                    forgotten.push(id.clone());
                     words.retain(|w| !text.contains(w));
                 }
                 (6, State::Active) => {
@@ -883,8 +885,9 @@ fn random_pages(first_seed: u64) {
         for w in &words {
             assert!(there(w), "seed {first_seed}, round {round}: {w} is lost {log:?} {notes:?}");
         }
-        // Only one of them deleted it or brought it back: it is where that page's last click put it.
-        for (id, who, binned) in bins.iter().filter(|b| b.1.iter().all(|w| *w == b.1[0])) {
+        // Only one of them deleted it or brought it back: it is where that page's last click put it. (Deleted for good, it
+        // comes back with what somebody else typed in it.)
+        for (id, who, binned) in bins.iter().filter(|b| b.1.iter().all(|w| *w == b.1[0]) && !forgotten.contains(&b.0)) {
             if let Some(x) = notes.iter().find(|x| x["id"] == id.as_str()) {
                 assert_eq!(x["state"] == "binned", *binned, "seed {first_seed}, round {round}: {id} of page {} {log:?} {notes:?}", who[0]);
                 held += 1;
