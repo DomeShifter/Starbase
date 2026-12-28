@@ -432,7 +432,7 @@ impl Connect {
                     house::gap(ui);
                     house::label(ui, "Server address", "As you open it in your browser.");
                     let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.address)
+                        starbase_design::half_written::edit_line(&mut starbase_design::half_written::WindowField(&mut self.address))
                             .hint_text("https://files.example.org")
                             .desired_width(f32::INFINITY)
                             .margin(vec2(house::M, house::S + 1.0)),

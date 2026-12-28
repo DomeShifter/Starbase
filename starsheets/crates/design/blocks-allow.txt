@@ -2,7 +2,6 @@
 # Lower a number when you replace old code with starbase_design::ui pieces; never raise one.
 slides/app/src/connect.rs raw-button 5
 slides/app/src/connect.rs raw-radius 1
-slides/app/src/connect.rs raw-textbox 1
 slides/app/src/connect.rs text-size 10
 slides/app/src/dialogs.rs raw-loading 1
 slides/app/src/shell.rs raw-radius 2
@@ -11,10 +10,7 @@ slides/app/src/theme.rs raw-colour 1
 stardocs/app/src/connect.rs raw-button 5
 stardocs/app/src/connect.rs raw-colour 1
 stardocs/app/src/connect.rs raw-radius 1
-stardocs/app/src/connect.rs raw-textbox 1
 stardocs/app/src/connect.rs text-size 10
-stardocs/app/src/emoji.rs raw-button 1
-stardocs/app/src/emoji.rs text-size 2
 stardocs/app/src/looks.rs ok-button 1
 stardocs/app/src/looks.rs raw-colour 9
 stardocs/app/src/looks.rs raw-radius 4
@@ -24,7 +20,6 @@ stardocs/app/src/pasting.rs text-size 2
 stardocs/app/src/shell.rs raw-button 17
 stardocs/app/src/shell.rs raw-colour 2
 stardocs/app/src/shell.rs raw-radius 6
-stardocs/app/src/shell.rs raw-textbox 1
 stardocs/app/src/shell.rs text-size 9
 stardocs/app/src/theme.rs raw-colour 2
 stardocs/app/src/theme.rs raw-radius 4
@@ -39,13 +34,9 @@ starsheets/app/src/bottom.rs raw-button 2
 starsheets/app/src/bottom.rs raw-colour 2
 starsheets/app/src/bottom.rs raw-radius 1
 starsheets/app/src/bottom.rs raw-shadow 1
-starsheets/app/src/bottom.rs raw-textbox 1
 starsheets/app/src/bottom.rs text-size 2
-starsheets/app/src/calcpreview.rs raw-colour 1
-starsheets/app/src/calcpreview.rs text-size 1
 starsheets/app/src/cfpanel.rs raw-button 2
 starsheets/app/src/cfpanel.rs raw-colour 3
-starsheets/app/src/cfpanel.rs raw-textbox 1
 starsheets/app/src/chartpanel.rs raw-button 4
 starsheets/app/src/chartpanel.rs raw-colour 4
 starsheets/app/src/colourpicker.rs raw-colour 1
@@ -54,14 +45,11 @@ starsheets/app/src/copyto.rs raw-radius 1
 starsheets/app/src/copyto.rs text-size 2
 starsheets/app/src/currency.rs raw-button 1
 starsheets/app/src/customdate.rs ok-button 1
-starsheets/app/src/customdate.rs raw-textbox 1
 starsheets/app/src/customnumber.rs ok-button 1
-starsheets/app/src/dvpanel.rs raw-textbox 1
 starsheets/app/src/emacs_keys.rs raw-textbox 1
 starsheets/app/src/errortip.rs raw-loading 1
 starsheets/app/src/filebrowser.rs raw-button 6
 starsheets/app/src/filebrowser.rs raw-loading 2
-starsheets/app/src/filebrowser.rs raw-textbox 1
 starsheets/app/src/filebrowser.rs text-size 9
 starsheets/app/src/folderpick.rs raw-loading 1
 starsheets/app/src/home/actions.rs raw-button 1
@@ -84,14 +72,11 @@ starsheets/app/src/home/kanban.rs raw-button 5
 starsheets/app/src/home/kanban.rs raw-colour 2
 starsheets/app/src/home/kanban.rs raw-loading 1
 starsheets/app/src/home/kanban.rs raw-radius 3
-starsheets/app/src/home/kanban.rs raw-textbox 1
 starsheets/app/src/home/kanban.rs text-size 1
-starsheets/app/src/home/kanban_spell.rs raw-textbox 1
 starsheets/app/src/home/notes/app.rs raw-radius 1
 starsheets/app/src/home/notes/wall.rs raw-button 1
 starsheets/app/src/home/notes/wall.rs raw-colour 1
 starsheets/app/src/home/notes/wall.rs raw-radius 1
-starsheets/app/src/home/notes/wall.rs raw-textbox 2
 starsheets/app/src/home/photo_edit/crop.rs raw-colour 4
 starsheets/app/src/home/photo_edit/light.rs raw-colour 3
 starsheets/app/src/home/photo_edit/mod.rs raw-colour 1
@@ -103,7 +88,6 @@ starsheets/app/src/home/photos/albums.rs raw-loading 1
 starsheets/app/src/home/photos/locked.rs raw-loading 2
 starsheets/app/src/home/photos/map.rs text-size 1
 starsheets/app/src/home/photos/people.rs raw-loading 1
-starsheets/app/src/home/photos/people_naming.rs raw-textbox 1
 starsheets/app/src/home/photos/pick.rs raw-colour 4
 starsheets/app/src/home/photos/pick.rs raw-loading 1
 starsheets/app/src/home/photos/pick.rs text-size 1
@@ -120,7 +104,6 @@ starsheets/app/src/house.rs raw-button 5
 starsheets/app/src/house.rs raw-colour 5
 starsheets/app/src/house.rs raw-loading 1
 starsheets/app/src/house.rs raw-shadow 4
-starsheets/app/src/house.rs raw-textbox 1
 starsheets/app/src/house.rs text-size 2
 starsheets/app/src/house_kit.rs raw-button 2
 starsheets/app/src/icons.rs raw-colour 1
@@ -128,17 +111,14 @@ starsheets/app/src/importbar.rs raw-loading 3
 starsheets/app/src/linkcard.rs raw-radius 1
 starsheets/app/src/live.rs text-size 1
 starsheets/app/src/notes.rs raw-colour 2
-starsheets/app/src/notes.rs raw-textbox 1
 starsheets/app/src/notes.rs text-size 2
 starsheets/app/src/pivotpanel.rs text-size 1
-starsheets/app/src/remote.rs raw-textbox 1
 starsheets/app/src/remote.rs text-size 1
 starsheets/app/src/settings.rs raw-colour 1
 starsheets/app/src/shell.rs raw-button 7
 starsheets/app/src/shell.rs raw-colour 2
 starsheets/app/src/shell.rs raw-radius 2
-starsheets/app/src/shell.rs raw-textbox 1
-starsheets/app/src/shell.rs text-size 6
+starsheets/app/src/shell.rs text-size 5
 starsheets/app/src/shell/filterviews.rs raw-button 1
 starsheets/app/src/shell/filterviews.rs raw-radius 1
 starsheets/app/src/smartfill.rs raw-button 1
@@ -146,6 +126,7 @@ starsheets/app/src/smartfill.rs text-size 1
 starsheets/app/src/textmenu.rs raw-button 2
 starsheets/app/src/theme.rs raw-colour 2
 starsheets/app/src/versions.rs raw-loading 1
+starsheets/crates/design/src/half_written.rs raw-textbox 2
 starsheets/crates/design/src/header.rs raw-textbox 4
 starsheets/crates/design/src/typing.rs raw-textbox 2
 starsheets/crates/design/src/ui.rs raw-textbox 8

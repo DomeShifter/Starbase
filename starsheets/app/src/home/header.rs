@@ -282,7 +282,8 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
             ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
         }
         ui.add_space(house::S);
-        let field = house::field(text, house::SEARCH_TEXT)
+        let mut words = starbase_design::half_written::Search(text);
+        let field = house::field(&mut words, house::SEARCH_TEXT)
             .id(field_id)
             .hint_text(RichText::new(hint).size(house::SEARCH_TEXT))
             .frame(egui::Frame::NONE)

@@ -947,3 +947,19 @@ fn card570_a_loading_picture_does_not_keep_the_page_busy() {
     t.h.step();
     assert_eq!(next(&t), 0.0, "the preview is drawn: one more frame, so that the next Delete counts");
 }
+
+/// Card 583: the words typed in Info go with the picture when the page takes it away (Locked closes by itself), so
+/// leaving doesn't ask about words nobody can see any more. While the picture is there it does.
+#[test]
+fn viewer_order_info_words_go_when_the_page_takes_the_picture_away() {
+    use starbase_design::half_written::{Draft, half_written};
+    let mut t = viewer(3, 1);
+    let mut words = Draft::empty("a description");
+    egui::TextBuffer::replace_with(&mut words, "Grandma");
+    t.pm().info_edit = Some(("description".into(), words));
+    t.h.run_steps(2);
+    assert_eq!(half_written(), Some("a description"));
+    t.pm().viewer = None;
+    t.h.run_steps(2);
+    assert_eq!((half_written(), t.pm().info_edit.is_none()), (None, true));
+}

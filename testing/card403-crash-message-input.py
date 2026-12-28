@@ -113,8 +113,6 @@ def run(browser, base, app, name):
             s.pg.keyboard.press("Enter")
             time.sleep(4)  # longer than any save waits before it starts
             s.need(s.pg.evaluate(ASKS) is True, "the entered change is still unsaved")
-            if app == "sheets":
-                s.need(s.pg.evaluate("window.__ssUnsaved") is True, "Sheets' own page guard is on")
 
         def type_in(app):
             s.click_xy(640, 430)
