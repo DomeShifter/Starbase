@@ -243,29 +243,37 @@ impl Store {
         // Card 303 S2 (I2, M1): only items that LANDED end their sharing (a failed item keeps
         // it), once the ids are saved there.
         let ended = crate::sharing::after_files_landed(self, &landed);
-        // Card 303 slice 7b-B: one line per drive per chunk, once everything above landed.
-        let moves: Vec<(String, String)> = landed.iter().map(|(_, from, to)| (from.clone(), to.clone())).collect();
-        crate::drive_activity::note_moves(self, &who, &moves);
+        self.note_landed(&who, &landed);
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);
         rec["waiting"] = json!(stop.is_some());
-        // Activity (Details): "moved it" per file, with its folder, as a single Move writes it.
-        let mut by_folder: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (fid, _, to) in landed {
-            by_folder.entry(parent_of(&to)).or_default().push(fid);
-        }
-        for (folder, fids) in by_folder {
-            crate::activity::note_many(self, &fids, &who, "moved", &folder);
-        }
         Ok(Some((stop.unwrap_or(next + ids.len()), saved.and(ended).and(given))))
     }
 
-    /// At start: a move chunk cut off by a restart. Moved before the stop: its id follows it now.
-    /// Not moved: the claimed name is freed and the next step tries it again.
+    /// The Activity of files a job moved, each (id, from, to), once everything else about them is saved.
+    fn note_landed(&self, who: &str, landed: &[(String, String, String)]) {
+        // Card 303 slice 7b-B: one line per drive per chunk.
+        let moves: Vec<(String, String)> = landed.iter().map(|(_, from, to)| (from.clone(), to.clone())).collect();
+        crate::drive_activity::note_moves(self, who, &moves);
+        // Details: "moved it" per file, with its folder, as a single Move writes it.
+        let mut by_folder: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (fid, _, to) in landed {
+            by_folder.entry(parent_of(to)).or_default().push(fid.clone());
+        }
+        for (folder, fids) in by_folder {
+            crate::activity::note_many(self, &fids, who, "moved", &folder);
+        }
+    }
+
+    /// At start: a move chunk cut off by a restart. Moved before the stop: its id follows it now, and
+    /// so does all that follows a move (Photos isn't running yet; its scan sees the move). Not moved:
+    /// the claimed name is freed and the next step tries it again. An error: `rec` is as it was, and
+    /// all of this can be done again.
     pub(super) fn recover_move_chunk(&self, rec: &mut Value) -> io::Result<()> {
         let mut index = self.load_index();
+        self.records_read()?;
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
-        let mut changed = false;
+        let mut landed: Vec<(String, String, String)> = Vec::new();
         for (fid, p) in rec["pending"].as_object().cloned().unwrap_or_default() {
             let (Some(from), Some(to)) = (p[0].as_str(), p[1].as_str()) else { continue };
             if self.full(from).symlink_metadata().is_ok() {
@@ -273,11 +281,13 @@ impl Store {
             } else if self.full(to).symlink_metadata().is_ok() {
                 index.insert(fid.clone(), to.to_string());
                 results.insert(fid.clone(), result(&fid, from, to));
-                changed = true;
+                landed.push((fid, from.to_string(), to.to_string()));
             }
         }
-        if changed {
+        if !landed.is_empty() {
             self.save_index(&index)?;
+            crate::sharing::after_files_landed(self, &landed)?;
+            self.note_landed(s(rec, "who"), &landed);
         }
         rec["results"] = Value::Object(results);
         rec.as_object_mut().map(|o| o.remove("pending"));

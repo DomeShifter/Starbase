@@ -722,7 +722,9 @@ impl Store {
                 }
             } else if rec["chunk"] == json!(true) && s(&rec, "op") == "move" {
                 if let Err(e) = self.recover_move_chunk(&mut rec) {
-                    eprintln!("batch {id}: couldn't finish a cut-off chunk: {e}");
+                    // Going on would take what was moved for gone: left for the next start.
+                    eprintln!("batch {id}: couldn't finish a cut-off chunk, left as it is: {e}");
+                    continue;
                 }
                 let _ = self.save_batch(&id, &rec);
             } else if rec["chunk"] == json!(true) && s(&rec, "op") == "restore" {
