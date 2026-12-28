@@ -190,6 +190,8 @@ mod undo_jobs_tests;
 mod upload_arrives_tests;
 #[cfg(test)]
 mod upload_leave_tests;
+#[cfg(test)]
+mod upload_pause_tests;
 mod video;
 mod viewer;
 mod viewopts;
@@ -2698,11 +2700,14 @@ impl Home {
 
     /// Drive's uploads: two at a time; one refresh when the batch is through.
     fn uploads_pump(&mut self, ctx: &egui::Context) {
+        self.uploads.leave_to(&self.photos.up.batch);
+        self.photos.up.batch.leave_to(&self.uploads);
         let (inbox, c2) = (self.inbox.clone(), ctx.clone());
         self.uploads.pump(ctx, &self.store, ctx.input(|i| i.time), move |id, r| {
             inbox.borrow_mut().push(Reply::Uploaded(id, r));
             c2.request_repaint();
         });
+        self.make_folders(ctx);
         if self.uploads.take_saved() {
             self.refresh(ctx);
         }
