@@ -25,7 +25,7 @@ use serde_json::Value as Json;
 use crate::house;
 use crate::store::{Answer, Backend, Method, enc};
 use crate::theme;
-use pause::said;
+use pause::{Halt, NOT_UNDERSTOOD, said};
 
 const AT_ONCE: usize = 2;
 const TRIES: u32 = 3;
@@ -146,6 +146,8 @@ pub(in crate::home) struct Item {
     breaks: u32,
     /// How often the server refused it since it last got further.
     refusals: u32,
+    /// The answer to the request that finishes it was lost: it can be on the server already.
+    maybe_there: bool,
     retry_at: f64,
     key: String,
     /// The key sent to the server: `key` + this item's mark ([`server_key_of`]).
@@ -206,6 +208,7 @@ impl Item {
             tries: 0,
             breaks: 0,
             refusals: 0,
+            maybe_there: false,
             retry_at: 0.0,
             key: String::new(),
             server_key: String::new(),
@@ -648,7 +651,9 @@ impl UploadBatch {
             let (_, mut d) = self.dropping.remove(i);
             // 423: another page still holds the part (its lease runs out by itself); no answer or
             // a server error: try again later. Anything else (deleted, or already gone) is done.
-            if halt.is_some() || matches!(a, Err(_) | Ok((423 | 500.., _))) {
+            if matches!(halt, Some(Halt::SignedOut)) {
+                self.drops.push(d); // goes as soon as somebody is signed in again
+            } else if halt.is_some() || matches!(a, Err(_) | Ok((423 | 500.., _))) {
                 d.tries += 1;
                 if d.tries < DROP_TRIES {
                     d.at = now + DROP_WAIT;
@@ -681,7 +686,7 @@ impl UploadBatch {
             (Step::Whole, Ok((200, b))) if json(&b)["duplicate"] == true => Next::Finished(true),
             // Only an answer that names the file: a hotel's sign-in page answers 200 too.
             (Step::Whole, Ok((200 | 201, b))) if json(&b)["id"].is_string() => Next::Finished(false),
-            (Step::Whole, Ok((200 | 201, _))) => Next::Error("the server's answer was not understood".into()),
+            (Step::Whole, Ok((200 | 201, _))) => Next::Error(NOT_UNDERSTOOD.into()),
             // Its last piece had arrived and only the answer was lost.
             (Step::Start, Ok((200 | 201, b))) if json(&b)["id"].is_string() => Next::Finished(false),
             (Step::Start, Ok((200, b))) => {
@@ -702,7 +707,7 @@ impl UploadBatch {
                         u.upload = Some(up.to_string());
                         Next::Restart
                     }
-                    _ => Next::Error("the server's answer was not understood".into()),
+                    _ => Next::Error(NOT_UNDERSTOOD.into()),
                 }
             }
             (Step::Piece(..), Ok((200 | 201, b))) => {
@@ -711,7 +716,7 @@ impl UploadBatch {
                     _ if v["id"].is_string() => Next::Finished(false),
                     Some(off) if off <= size => Next::Go(Step::Piece(u.upload.clone().unwrap_or_default(), off)),
                     Some(_) => Next::Restart,
-                    None => Next::Error("the server's answer was not understood".into()),
+                    None => Next::Error(NOT_UNDERSTOOD.into()),
                 }
             }
             (Step::Check(up, off, _), Ok((200, b))) => match ranges(&json(&b), *off) {
@@ -779,6 +784,8 @@ impl UploadBatch {
                     (u.tries, u.breaks, u.refusals) = (0, 0, 0);
                     u.error = None;
                 }
+                // The server named it as unfinished.
+                u.maybe_there &= !matches!(step, Step::Piece(..) | Step::Check(..));
                 u.sent = off;
                 u.step = step;
                 u.status = Status::Waiting;

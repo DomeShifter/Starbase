@@ -5,7 +5,8 @@
   bar says it waits; when the browser is online again everything goes on by itself. Every file is there once.
 2 The same with every fifth answer lost on the way back though the server did what was asked. Every file is there once,
   every folder was made once.
-3 A Wi-Fi sign-in page answers instead of the server: nothing is counted as uploaded, and the file is named.
+3 A Wi-Fi sign-in page answers instead of the server, also for "Upload folder": nothing is counted as uploaded and no
+  folder is left out; once the page is gone everything is saved.
 4 The sign-in ends while files wait. The bar says so; after signing in again they are saved.
 The clicks, the picked folder, the server and "offline" are real; lost answers and the sign-in page are put in between."""
 import json, os, sys, time
@@ -111,18 +112,22 @@ def main(browser, theme):
 
         # 3
         def portal(route):
-            if route.request.method == "POST":
-                return route.fulfill(status=200, content_type="text/html", body="<html>Welcome to our hotel</html>")
-            route.continue_()
-        s.pg.route("**/api/files?*", portal)
+            route.fulfill(status=200, content_type="text/html", body="<html>Welcome to our hotel</html>")
+        # The page's own list of files stays readable: the window must not look broken for another reason.
+        hotel = ("**/api/files?*", "**/api/folders?*", "**/api/files/uploads*")
         open_box()
-        hotel = os.path.join(disk, "hotel.txt")
-        open(hotel, "wb").write(b"hotel")
-        s.upload([hotel], target="Upload file", opener="New")
-        s.wait_for(lambda: up().get("failed") == 1, 40)
-        check((up().get("done"), up().get("failed")) == (0, 1), f"{tag} 3: a sign-in page is no saved file", up())
+        for what in hotel:
+            s.pg.route(what, portal)
+        top, want = folder_of("Hotel", 10)
+        s.upload([top], target="Upload folder", opener="New")
+        check(s.wait_for(lambda: up().get("waits_for") == "waiting for the connection, goes on by itself", 30), f"{tag} 3: the bar says that it waits", up())
+        s.pg.wait_for_timeout(20000)
+        check((up().get("done"), up().get("failed"), up().get("left_out")) == (0, 0, []), f"{tag} 3: nothing saved, nothing given up", up())
         s.shot(f"701-{tag}-5-portal")
-        s.pg.unroute("**/api/files?*")
+        for what in hotel:
+            s.pg.unroute(what)
+        s.wait_for(lambda: up().get("done") == 10, 90)
+        check(of("Hotel") == want, f"{tag} 3: without the page all 10 are saved", (of("Hotel"), up()))
 
         # 4
         s.pg.on("dialog", lambda d: d.accept())

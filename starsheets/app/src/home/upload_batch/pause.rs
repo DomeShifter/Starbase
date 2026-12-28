@@ -12,6 +12,8 @@ pub(in crate::home) const BREAKS: u32 = 10;
 const ASK_AGAIN: f64 = 15.0;
 /// The server leaves a part out of the list for 120 s after its page last sent some of it.
 const LIST_AGAIN: f64 = 125.0;
+/// Why a file failed whose answers name no file.
+pub(super) const NOT_UNDERSTOOD: &str = "the server's answer was not understood";
 
 /// Whether requests can go out now.
 #[derive(Debug, Default, PartialEq)]
@@ -67,7 +69,12 @@ impl UploadBatch {
             Err(e) => Some(Halt::NoAnswer(e.clone())),
             Ok((401, _)) => Some(Halt::SignedOut),
             Ok((code, body)) if crate::signin_again::says_other_person(*code, body) => Some(Halt::SignedOut),
-            Ok((code @ (408 | 502..=504), body)) => Some(Halt::NoAnswer(said(*code, body))),
+            // 502 and on: a proxy without its server (520 to 524 are Cloudflare's); 511: a network's sign-in.
+            Ok((code @ (408 | 502..=504 | 511 | 520..=524), body)) => Some(Halt::NoAnswer(said(*code, body))),
+            // The Wi-Fi's own sign-in page answers everything with 200. The server says what it did.
+            Ok((200 | 201, body)) if !serde_json::from_slice::<Json>(body).is_ok_and(|v| v.is_object()) => {
+                Some(Halt::NoAnswer(NOT_UNDERSTOOD.into()))
+            }
             Ok(_) => None,
         }
     }
@@ -124,8 +131,16 @@ impl UploadBatch {
     /// The request of file `id` was not answered, or not as this page's person.
     pub(super) fn broke(&mut self, id: usize, why: Halt, now: f64) {
         self.halted(&why, now);
+        let piece = self.piece() as u64;
         let Some(u) = self.items.iter_mut().find(|u| u.id == id && u.status == Status::Sending) else { return };
         u.tries = u.tries.saturating_sub(1);
+        // What went out last can have made the file, and only its answer got lost.
+        u.maybe_there |= matches!(why, Halt::NoAnswer(_))
+            && match &u.step {
+                Step::Whole => true,
+                Step::Piece(_, at) => at + piece >= u.size,
+                _ => false,
+            };
         // The answer may be lost and not the bytes: the server is asked how far it got.
         if matches!(u.step, Step::Piece(..) | Step::Check(..)) {
             u.step = Step::Start;
@@ -180,14 +195,7 @@ impl UploadBatch {
     /// earlier list goes when it is not in this one: it was finished, removed, or another page sends it.
     pub(super) fn listed_answer(&mut self, a: Answer, now: f64) {
         self.list_out = false;
-        let halt = match &a {
-            // A hotel's sign-in page answers everything: that is not the server.
-            Ok((200, b)) if !serde_json::from_slice::<Json>(b).is_ok_and(|v| v["uploads"].is_array()) => {
-                Some(Halt::NoAnswer("the server's answer was not understood".into()))
-            }
-            a => self.halt(a),
-        };
-        match halt {
+        match self.halt(&a) {
             Some(Halt::NoAnswer(_)) => {
                 match &mut self.link {
                     Link::Lost(at) => *at = now + ASK_AGAIN,
@@ -196,9 +204,12 @@ impl UploadBatch {
                 return;
             }
             Some(why) => {
-                if self.held() > 0 {
+                if self.held() > 0 || !self.drops.is_empty() {
                     ask_sign_in(&a);
                     self.halted(&why, now);
+                } else if let Link::Lost(at) = &mut self.link {
+                    // Nothing here needs the sign-in.
+                    *at = now + ASK_AGAIN;
                 }
                 return;
             }

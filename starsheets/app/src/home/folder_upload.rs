@@ -40,6 +40,9 @@ struct Job {
     made: HashMap<String, String>,
     /// Folders that could not be made, and why in the server's words.
     failed: Vec<(String, String)>,
+    /// Each folder's number in its token, from the first time it was asked for. A count of the folders
+    /// made won't do: one that was made, its answer lost, may be asked for again after another one.
+    numbers: HashMap<String, usize>,
     /// A folder is being made.
     asking: bool,
     /// How often the answer about that folder was lost.
@@ -132,6 +135,7 @@ impl Home {
             files: BTreeMap::new(),
             made,
             failed: Vec::new(),
+            numbers: HashMap::new(),
             asking: false,
             breaks: 0,
             ask_at: 0.0,
@@ -203,7 +207,9 @@ impl Home {
             let (parent, leaf) = split_name(&dir);
             let parent = job.made.get(&parent).unwrap_or(&job.base);
             // The same token until it is answered: made once, however often it is asked for.
-            let token = self.uploads.token(&format!("d{}.{}", job.key, job.made.len() + job.failed.len()));
+            let next = job.numbers.len();
+            let n = *job.numbers.entry(dir.clone()).or_insert(next);
+            let token = self.uploads.token(&format!("d{}.{n}", job.key));
             let url = format!("api/folders?path={}&name={}&once={token}", enc(parent), enc(&leaf));
             let (inbox, ctx2, key) = (self.inbox.clone(), ctx.clone(), job.key);
             let done = Box::new(move |answer| {

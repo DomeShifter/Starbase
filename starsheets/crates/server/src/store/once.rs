@@ -10,11 +10,13 @@
 //!   (route, folder, name, size) is kept with it, and must be the same.
 //! - An upload in pieces is kept when it is finished, under the token of the start that sent it.
 //!   A later start with that token answers with the file's `id`.
+//! - An answer whose file or folder is gone by now is not given again: it is made anew.
 //! - In memory only, the newest [`KEEP`] per person: a restart forgets them.
 //! - Kept and looked up under the store lock (inside [`Store::route`]), so a repeat that comes
 //!   while the first is still at work waits for it, and a lost connection can't come between.
 
 use std::collections::{HashMap, VecDeque};
+use std::io;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
@@ -65,11 +67,25 @@ impl Asked {
 }
 
 impl Store {
-    /// The answer this person got before to the very same request.
+    /// The answer this person got before to the very same request, while what it names is there.
     pub(super) fn answered_before(&self, by: &str, asked: &Asked) -> Option<Reply> {
-        let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-        let mine = kept.get(&(self.root.clone(), by.to_string()))?;
-        mine.iter().rev().find(|(a, ..)| a == asked).map(|(_, v, code)| Reply::Json(v.clone(), *code))
+        let (v, code) = {
+            let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+            let mine = kept.get(&(self.root.clone(), by.to_string()))?;
+            mine.iter().rev().find(|(a, ..)| a == asked).map(|(_, v, code)| (v.clone(), *code))?
+        };
+        (!self.is_gone(asked, &v)).then_some(Reply::Json(v, code))
+    }
+
+    /// The file or folder an answer names was deleted since: "saved" would be untrue now. What can't
+    /// be looked at (a network folder that dropped out) is not gone.
+    fn is_gone(&self, asked: &Asked, answer: &Value) -> bool {
+        if asked.route == "folders" {
+            let Some(path) = answer["path"].as_str() else { return false };
+            return self.lstat(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+        }
+        let Some(id) = answer["id"].as_str().or(answer["existing"].as_str()) else { return false };
+        !self.held('f', id) && matches!(self.path_of(id), Ok(None)) && !self.held('f', id)
     }
 
     /// Keeps the answer to a request that made something (a refusal is not kept: a new try may do

@@ -174,7 +174,10 @@ fn an_answer_whose_file_or_folder_is_gone_is_not_given_again() {
     let id = first.1["id"].as_str().unwrap();
     // Moved or renamed it is still there.
     fs::rename(s.root.join("ann/Up/a.txt"), s.root.join("ann/Other/b.txt")).unwrap();
-    assert_eq!(file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one"), first);
+    failed_reads::lock_taken(); // as in the server: every request that writes has the store lock
+    let again = file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one");
+    failed_reads::lock_released();
+    assert_eq!(again, first);
     assert_eq!(names(&s, "ann/Up").len(), 0);
     let gone = ask(&s, "DELETE", &["files", id], &[("who", "ann")], b"");
     assert_eq!(gone.0, 200, "{gone:?}");
