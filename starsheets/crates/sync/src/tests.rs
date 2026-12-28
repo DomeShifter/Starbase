@@ -288,6 +288,19 @@ fn undo_is_refused_when_someone_changed_those_cells_or_the_layout() {
     assert!(undo_cells(&b3, &a3, &wb(&s)).is_ok());
 }
 
+/// Card 668: how a .csv writes a number stays in that file; in another one it would stand in front of a word.
+#[test]
+fn a_sheet_copied_out_of_a_csv_leaves_its_spellings_there() {
+    let src = gridcraft_engine::io::open_bytes("t.csv", b"a,b\r\n- 5,1.50\r\n").unwrap().0;
+    let mut s = gridcraft_engine::Session::new();
+    s.execute("file.new", serde_json::json!({})).unwrap();
+    let mut dst = (*s.active().unwrap().wb).clone();
+    crate::copy_sheet_into(&src, 0, &mut dst).unwrap();
+    let copied = dst.sheets.last().unwrap();
+    let code = |col| dst.styles.get(copied.style_id(gridcraft_engine::core::CellRef { row: 1, col })).num_fmt.as_str().to_string();
+    assert_eq!((code(0), code(1)), ("General".into(), "0.00".into()));
+}
+
 #[test]
 fn a_sheet_copied_to_another_workbook_keeps_its_look() {
     use gridcraft_engine::Session;

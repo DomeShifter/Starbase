@@ -71,8 +71,12 @@ fn the_page_sends_nothing_for_a_file_that_was_cut_on_opening() {
     let wide = format!("a{}last\r\n1,2\r\n", ",".repeat(gridcraft_engine::core::MAX_COLS as usize));
     let s = changed("Budget.csv", &wide);
     assert_eq!(page_bytes(&s.active().unwrap().wb, Some("Budget.csv")).unwrap_err(), gridcraft_engine::io::CUT_FILE);
-    assert!(crate::liveline::cut_on_opening(&s), "and it opens to read only");
-    assert!(!crate::liveline::cut_on_opening(&changed("Budget.csv", "a,b\r\n")));
+    let cut = crate::liveline::cut_on_opening;
+    assert!(cut(&s, Some("Budget.csv")), "and it opens to read only");
+    assert!(!cut(&changed("Budget.csv", "a,b\r\n"), Some("Budget.csv")));
+    // Dropped into an empty tab it becomes an .xlsx, which is saved and can be changed.
+    assert!(!cut(&s, None) && !cut(&s, Some("Budget.xlsx")));
+    assert!(page_bytes(&s.active().unwrap().wb, None).is_ok());
 }
 
 /// Card 668: the columns of a .csv are as wide as its dates need. That comes with the file: nothing to save or to undo.
@@ -86,4 +90,13 @@ fn a_csv_opens_with_room_for_its_dates_and_nothing_to_save() {
     assert!(sheet.col_width(0) > 75.0 && sheet.col_width(1) == sheet.default_col_width, "{:?}", sheet.cols);
     assert!(!d.is_dirty() && d.undo.is_empty());
     assert_eq!(page_bytes(&d.wb, Some("Budget.csv")).unwrap(), text.as_bytes());
+}
+
+/// Card 668: neither does the page's own save change any other field.
+#[test]
+fn the_pages_own_save_keeps_the_text_of_every_other_field() {
+    let text = "Code,Cost,Account,Share,Size,Note\r\n007,x,12345678901234567890,12.50%,5 13/32,\"Smith, \"\"Jo\"\"\"\r\n0800,\"1,200.00\",1e5,-0,true, spaced \r\n";
+    let s = changed("Budget.csv", text);
+    let sent = page_bytes(&s.active().unwrap().wb, Some("Budget.csv")).unwrap();
+    assert_eq!(String::from_utf8_lossy(&sent), text.replacen(",x,", ",850,", 1));
 }
