@@ -935,6 +935,14 @@ fn notes_typed_then_deleted_at_random() {
                     let line = [Line::Fine, Line::Fine, Line::Away, Line::Lost][dice(4)];
                     let went = frame(&mut n, &mut s, line, now);
                     log.push(format!("{went} {}", ["fine", "away", "lost"][line as usize]));
+                    // A note deleted forever may stay in the Bin after a lost answer: the person sees it there again.
+                    for (id, state, words) in want.iter_mut().filter(|w| w.1.is_none()) {
+                        if let Some(x) = n.book.as_ref().unwrap().get(id) {
+                            assert_eq!(x.state, State::Binned, "round {round}: {id} {log:?}");
+                            (*state, *words) = (Some(State::Binned), x.text.clone());
+                            stayed += 1;
+                        }
+                    }
                 }
             }
         }
