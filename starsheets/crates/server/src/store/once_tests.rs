@@ -172,13 +172,11 @@ fn an_answer_whose_file_or_folder_is_gone_is_not_given_again() {
     let (dir, s) = store();
     let first = file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one");
     let id = first.1["id"].as_str().unwrap();
-    // Moved or renamed it is still there.
-    fs::rename(s.root.join("ann/Up/a.txt"), s.root.join("ann/Other/b.txt")).unwrap();
-    failed_reads::lock_taken(); // as in the server: every request that writes has the store lock
-    let again = file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one");
-    failed_reads::lock_released();
-    assert_eq!(again, first);
-    assert_eq!(names(&s, "ann/Up").len(), 0);
+    // Moved it is still there.
+    let moved = ask(&s, "POST", &["files", id, "move"], &[("to", "ann/Other"), ("who", "ann")], b"");
+    assert_eq!((moved.0, names(&s, "ann/Other")), (200, vec!["a.txt".to_string()]), "{moved:?}");
+    assert_eq!(file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one"), first);
+    assert!(names(&s, "ann/Up").is_empty());
     let gone = ask(&s, "DELETE", &["files", id], &[("who", "ann")], b"");
     assert_eq!(gone.0, 200, "{gone:?}");
     let anew = file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one");
@@ -196,6 +194,21 @@ fn an_answer_whose_file_or_folder_is_gone_is_not_given_again() {
     ask(&s, "DELETE", &["files", done.1["id"].as_str().unwrap()], &[("who", "ann")], b"");
     let again = start(&s, "tab.3", "film.mkv", 4);
     assert!(again.0 == 200 && again.1["id"].is_null() && again.1["offset"] == 0, "{again:?}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A folder that is empty all at once may be a network folder that dropped out: its files keep their ids,
+/// and are not made a second time.
+#[test]
+fn a_file_in_a_folder_that_dropped_out_is_not_gone() {
+    let (dir, s) = store();
+    file(&s, "ann", "", "ann/Other", "x.txt", b"x");
+    let first = file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one");
+    fs::remove_file(s.root.join("ann/Up/a.txt")).unwrap();
+    failed_reads::lock_taken(); // as in the server: every request that writes has the store lock
+    let again = file(&s, "ann", "tab.1", "ann/Up", "a.txt", b"one");
+    failed_reads::lock_released();
+    assert_eq!(again, first);
     let _ = fs::remove_dir_all(dir);
 }
 
