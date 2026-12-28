@@ -336,14 +336,17 @@ fn ask_for(h: &mut Sheets, way: Way) {
 
 /// Every font comes, and the screen draws in it.
 pub(super) fn fonts_come(h: &mut Sheets) {
-    let fonts = h.state().waits.1.clone();
-    for name in h.state().app.used_fonts() {
+    fonts_are_there(&h.state().waits.1, &h.state().app.used_fonts());
+    h.run_steps(3);
+}
+
+pub(super) fn fonts_are_there(fonts: &crate::pdf_wait::WebFonts, names: &[String]) {
+    for name in names {
         for face in crate::pdf_wait::Face::ALL {
-            fonts.answered(&name, face, 200);
+            fonts.answered(name, face, 200);
             fonts.on_screen.borrow_mut().get_or_insert_default().push((name.clone(), face));
         }
     }
-    h.run_steps(3);
 }
 
 /// What was typed is entered by the press, not when the font has come: by then another cell may be open, and it was

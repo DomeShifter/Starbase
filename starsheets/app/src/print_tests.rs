@@ -1,6 +1,6 @@
 //! Card 648: the print screen of a spreadsheet, on the page as web.rs draws it.
 
-use super::print_key::{ctrl_p, fonts_come, let_go, printing, waiting_for_a_font};
+use super::print_key::{ctrl_p, fonts_are_there, fonts_come, let_go, printing, waiting_for_a_font};
 use super::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -342,6 +342,77 @@ fn a_change_underneath_waits_for_refresh() {
     assert!(holds(&got.borrow()[1], "theirs"));
 }
 
+/// Somebody else's command, as the server passes it on.
+fn arrives(h: &mut Sheets, sheet: usize, id: &str, params: serde_json::Value) {
+    let (sel, locale) = (doc(h).selection.clone(), starsheets_sync::InputLocale::current());
+    let change = starsheets_sync::Change::Cmd { sheet, sel, id: id.into(), params, locale, fp: String::new() };
+    starsheets_sync::apply(&mut h.state_mut().app.session, &change).unwrap();
+    h.run_steps(3);
+}
+
+/// Two sheets with something on them; the first is in view.
+fn two_sheets() -> (Sheets, Got) {
+    let (mut h, got) = table(3);
+    run(&mut h, "home.insertSheet", json!({}));
+    run(&mut h, "range.setValues", json!({"range": "A1", "values": [["Elsewhere", "Elsewhere"], ["Elsewhere", "Elsewhere"]]}));
+    h.state_mut().app.session.active_mut().unwrap().wb.set_active_sheet(0);
+    select(&mut h, "A1:B2");
+    (h, got)
+}
+
+/// Applying a change from another sheet makes that sheet the active one for a moment.
+#[test]
+fn a_change_on_another_sheet_leaves_mine_on_the_paper() {
+    let ways: [(&str, &[(&str, &str)]); 3] =
+        [("as opened", &[]), ("selected cells", &[("What to print", "Selected cells")]), ("a choice made afterwards", &[("Direction", "Landscape")])];
+    for (name, choices) in ways {
+        let (mut h, got) = two_sheets();
+        let saved = saving(&mut h);
+        open(&mut h);
+        arrives(&mut h, 1, "cell.set", json!({"cell": "A5", "input": "theirs"}));
+        assert!(says(&h, "The spreadsheet has changed."), "{name}");
+        for (field, choice) in choices {
+            pick(&mut h, field, choice);
+        }
+        push(&mut h, "print");
+        push(&mut h, "save");
+        push(&mut h, "refresh");
+        push(&mut h, "print");
+        let page = on_the_page(&h);
+        assert!(page.contains("Head0") && !page.contains("Elsewhere"), "{name}: {page}");
+        let (got, saved) = (got.borrow(), saved.borrow());
+        for (what, pdf) in [("print", &got[0]), ("save", &saved[0].1), ("print after Refresh", &got[1])] {
+            assert_eq!((holds(pdf, "Head0"), holds(pdf, "Elsewhere")), (true, false), "{name}, {what}: mine and not the other sheet");
+        }
+        assert_eq!(doc(&h).wb.active_sheet(), 0, "{name}");
+    }
+}
+
+/// With all sheets a ticked box can stand for "some have it": it can be taken off and put on for every sheet.
+#[test]
+fn a_tick_that_some_sheets_have_can_be_put_on_for_all() {
+    let (mut h, got) = two_sheets();
+    run(&mut h, "pageLayout.pageSetup", json!({"gridlines": true}));
+    open(&mut h);
+    pick(&mut h, "What to print", "All sheets");
+    push(&mut h, "print");
+    tick(&mut h, "Lines between cells");
+    push(&mut h, "print");
+    tick(&mut h, "Lines between cells");
+    push(&mut h, "print");
+    push(&mut h, "back");
+    // The file itself says so for both.
+    h.state_mut().app.session.active_mut().unwrap().wb.set_active_sheet(1);
+    run(&mut h, "pageLayout.pageSetup", json!({"gridlines": true}));
+    h.state_mut().file = Some("another".into());
+    open(&mut h);
+    pick(&mut h, "What to print", "All sheets");
+    push(&mut h, "print");
+    let got = got.borrow();
+    assert!(got[0] != got[1] && got[0] != got[3], "control: on one sheet, on none and on both differ");
+    assert!(got[2] == got[3], "on for all");
+}
+
 #[test]
 fn a_pdf_that_cannot_be_handed_over_is_said() {
     let (mut h, _) = table(3);
@@ -464,6 +535,21 @@ fn a_font_that_is_coming_is_waited_for_and_one_that_never_comes_is_named() {
     push(&mut h, "print");
     assert_eq!(got.borrow().len(), 1);
     assert!(message_bar::current(&h.ctx).is_some_and(|m| m.text.contains("Georgia")), "{:?}", message_bar::current(&h.ctx).map(|m| m.text));
+}
+
+/// It isn't on these pages.
+#[test]
+fn a_font_that_somebody_adds_meanwhile_is_not_waited_for() {
+    let (mut h, _) = waiting_for_a_font();
+    open(&mut h);
+    assert_eq!(state(&h)["waiting"], true);
+    let mine = h.state().app.used_fonts();
+    arrives(&mut h, 0, "home.fontName", json!({"range": "C9", "name": "Lobster"}));
+    let fonts = h.state().waits.1.clone();
+    fonts.ask("Lobster");
+    fonts_are_there(&fonts, &mine);
+    h.run_steps(30);
+    assert_eq!(state(&h)["waiting"], false);
 }
 
 /// The browser takes dropped files itself (web.rs) and asks here first.
