@@ -24,7 +24,7 @@ fn a_restore_says_how_many_shared_drives_were_left_out() {
         format!(
             "{copied} 2 shared drives were left out: you are not in them, or they no longer exist. \
              To get their files, ask one of each drive's Managers to add you, then restore again. A deleted drive can be put back by hand: see the install guide. \
-             1 file couldn't be restored because their backup pieces were deleted: ann/Box/Beach.csv"
+             1 item couldn't be restored, because pieces of this backup are missing or can't be read: ann/Box/Beach.csv"
         )
     );
 }

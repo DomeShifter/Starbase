@@ -28,5 +28,5 @@ pub fn logic(app: &mut SheetApp, ctx: &egui::Context) {
     let _ = js_sys::Reflect::set(&w, &"__ssPickedImage".into(), &JsValue::NULL);
     let arr = js_sys::Array::from(&v);
     let (Some(b64), Some(mime), Some(placement)) = (arr.get(0).as_string(), arr.get(1).as_string(), arr.get(2).as_string()) else { return };
-    app.run_or_alert("insert.picture", json!({ "base64": b64, "mime": mime, "placement": placement }));
+    app.run_beside_or_alert("insert.picture", json!({ "base64": b64, "mime": mime, "placement": placement }));
 }

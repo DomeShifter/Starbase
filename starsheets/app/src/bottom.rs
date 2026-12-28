@@ -730,15 +730,9 @@ fn icon_button(ui: &mut Ui, name: &str, tip: &str) -> egui::Response {
     r
 }
 
-/// Goes to another sheet. Like Sheets, a cell being typed into is saved first (GridCraft keeps
-/// the edit open across sheets, and the next click then jumps back to finish it). A formula
-/// being typed stays open, so cells on the other sheet can still be clicked into it.
+/// Goes to another sheet. Like Sheets, a cell being typed into is saved first; a formula being typed stays open, so
+/// cells on the other sheet can still be clicked into it (`gridcraft_ui_egui::open_cell_rule`).
 pub fn switch_to(app: &mut SheetApp, sheet: usize) {
-    let formula = app.editor.as_ref().is_some_and(|e| e.text.trim_start().starts_with('='));
-    if app.editor.is_some() && !formula && !app.commit_edit(0, 0, false, false) {
-        // The entry was refused (GridCraft shows why); stay on this sheet.
-        return;
-    }
     app.run_or_alert("sheet.activate", json!({ "sheet": sheet }));
 }
 

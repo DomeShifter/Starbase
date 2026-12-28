@@ -814,6 +814,8 @@ const NAME_TEXT_KEY: &str = "starbase_header_name_text";
 /// The open name box: missing before all of its name was selected, `false` once it is, `true` from the first move or
 /// letter in it.
 const NAME_PICKED_KEY: &str = "starbase_header_name_picked";
+/// The open box while a window lies over it: it gets the keyboard back the moment that is gone.
+const NAME_UNDER_KEY: &str = "starbase_header_name_under";
 /// The name as the open box began.
 const NAME_FROM_KEY: &str = "starbase_header_name_from";
 
@@ -822,7 +824,8 @@ const NAME_FROM_KEY: &str = "starbase_header_name_from";
 /// box that keeps the keyboard until Enter, Escape or a click elsewhere (the page must not get
 /// the letters: Docs' page took them while its box only asked for focus once). `draft` is the
 /// open rename (`Some` = renaming; the app may set it to start one, e.g. from a menu). Returns
-/// the new name when a rename is confirmed and differs from `name`.
+/// the new name when a rename is confirmed and differs from `name`. Under a window (`ui::is_covered`) it reads
+/// nothing: what was typed so far is there again when the window has gone.
 pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, may_rename: bool, colour: Color32) -> Option<String> {
     let Some(text) = draft.as_mut() else {
         let shown = fit_name(ui, name, room);
@@ -836,12 +839,18 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         ui.data_mut(|d| {
             d.remove_temp::<bool>(egui::Id::unique(NAME_PICKED_KEY));
             d.remove_temp::<String>(egui::Id::unique(NAME_FROM_KEY));
+            d.remove_temp::<Option<egui::Id>>(egui::Id::unique(NAME_UNDER_KEY));
         });
         return None;
     };
     // The file can get its real name under the open box (it was still opening, or somebody renamed it): a box in which
     // nobody typed anything must not put the old one back.
     let from = ui.data_mut(|d| d.get_temp_mut_or_insert_with(egui::Id::unique(NAME_FROM_KEY), || text.clone()).clone());
+    let covered = crate::ui::is_covered(ui);
+    // Before the box is drawn: a letter typed in this very frame is for the name.
+    if !covered && let Some(id) = ui.data_mut(|d| d.remove_temp::<Option<egui::Id>>(egui::Id::unique(NAME_UNDER_KEY))).flatten() {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
     // The box hugs the name (it grows as you type): 6 px margins, a 2 px accent outline.
     let font = font(ui.ctx(), NAME_TEXT);
     let width = (text_width(ui, text, NAME_TEXT) + 18.0).clamp(40.0, room.max(40.0));
@@ -870,15 +879,22 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
     // A press anywhere outside the box ends it too, even when the page grabs the keyboard in the
     // same frame (then the box never sees `lost_focus` together with the press).
     // Not a press on a message that came by itself, nor on a special character, which goes into the name.
-    let pressed = ui.input(|i| i.pointer.any_pressed())
+    let pressed = !covered
+        && ui.input(|i| i.pointer.any_pressed())
         && !crate::ui::message_bar::on_notice_bar(ui.ctx())
         && !crate::ui::character_picker::beside_search(ui.ctx());
     let pressed_elsewhere = pressed && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| !r.rect.contains(p)));
-    let ended = (r.lost_focus() && (pressed || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab)))) || pressed_elsewhere;
+    let ended = (!covered && r.lost_focus() && (pressed || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab))))
+        || pressed_elsewhere;
     // So `ui::keep_keys`, which leaves the keyboard to another box, is not for this one.
-    let asked = !r.has_focus() && !ended && !crate::ui::is_covered(ui);
+    let asked = !r.has_focus() && !ended && !covered;
     if asked {
         r.request_focus();
+    }
+    if covered {
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(NAME_UNDER_KEY), Some(r.id)));
+        // Nothing says when the window above closes.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
     if r.has_focus() {
         ui.memory_mut(|m| {
@@ -899,7 +915,7 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         state.store(ui.ctx(), r.id);
         ui.data_mut(|d| d.insert_temp(picked, false));
     }
-    let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let cancel = !covered && ui.input(|i| i.key_pressed(egui::Key::Escape));
     if ended || cancel {
         // The Enter that confirms the name is used up here, or the page/grid would read it too.
         ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })));
@@ -1312,6 +1328,45 @@ mod tests {
             }
             assert_eq!((draft.as_deref(), above.as_str()), (Some("Report"), "xx"), "page {page}");
         }
+    }
+
+    /// Card 648: what is done in a window above it neither renames the file nor throws away what was typed, and the
+    /// first letter after it goes on in the name.
+    #[test]
+    fn a_name_half_typed_waits_under_a_window() {
+        let ctx = egui::Context::default();
+        let (mut draft, mut renamed) = (Some("Report".to_string()), None);
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let at = Pos2::new(400.0, 300.0);
+        let press = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        let mut frame = |events: Vec<egui::Event>, above: bool| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                renamed = name_box(ui, "Report", &mut draft, 300.0, true, Color32::BLACK).or(renamed.take());
+                if above {
+                    if let Some(id) = ui.ctx().memory(|m| m.focused()) {
+                        ui.ctx().memory_mut(|m| m.surrender_focus(id));
+                    }
+                    egui::Modal::new(egui::Id::unique("above")).show(ui.ctx(), |ui| ui.label("above"));
+                }
+            });
+            out.textures_delta.clear();
+            (draft.clone(), renamed.clone())
+        };
+        let half = (Some("Bud".to_string()), None);
+        for events in [vec![], vec![], vec![], vec![egui::Event::Text("Bud".into())]] {
+            frame(events, false);
+        }
+        for _ in 0..3 {
+            frame(vec![], true);
+        }
+        for events in [vec![egui::Event::PointerMoved(at), press], vec![key(egui::Key::Enter)], vec![key(egui::Key::Escape)]] {
+            assert_eq!(frame(events.clone(), true), half, "{events:?}");
+        }
+        frame(vec![], false);
+        assert_eq!(frame(vec![egui::Event::Text("get".into())], false).0.as_deref(), Some("Budget"));
+        frame(vec![key(egui::Key::Enter)], false);
+        assert_eq!(frame(vec![], false), (None, Some("Budget".into())), "control: now the keys are its own");
     }
 
     /// Card "shared header" (real input on #383): while the name box is open it owns the

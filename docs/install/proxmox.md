@@ -63,6 +63,11 @@ docker logs starbase   # shows the setup code
 Use your own time zone in `TZ` (it sets the hour backups run; without it, UTC). Open
 `http://<container address>:8080` and make the owner's account with the setup code. Starbase Docs is at `/docs/`.
 
+**The owner can't sign in** (forgotten password, lost phone): with a version newer than 0.5.0, open the
+container's **Console** in Proxmox, make a one-time code as the
+[Docker guide](docker.md#the-owner-cant-sign-in) shows, and use it on the sign-in page. Update first if
+yours is older.
+
 ## Backups
 
 - **Proxmox backups** of the container include your files only if they live inside it (step 3,

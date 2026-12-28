@@ -329,10 +329,28 @@ fn stamp() -> String {
 /// `current` describes the file as it is now until the next save makes it a version.
 const VERSIONS_META: &str = "versions.json";
 
-/// The name of the version kept of a Word file as it came from outside (card 499). Docs drops some
-/// of Word's tracked changes when it saves (rows, cells, styles), so what they were stays findable:
-/// a named version is never thinned out ([`thin`]).
-const AS_IT_CAME: &str = "As it came";
+/// The name of the version kept of a file as it came from outside (cards 499 and 690). Our apps don't
+/// keep everything another program can put in a file, so what it was stays findable: a named version is
+/// never thinned out ([`thin`]). That is one more copy of the file, for as long as the file is there.
+/// Only shown: nothing goes by the words, so versions called "As it came" by earlier releases are kept as well.
+const AS_IT_CAME: &str = "Original, as uploaded";
+/// The key in a file's `versions.json` with the SHA-256 of what Starbase last wrote to the file, and its size
+/// and time then, for one that can't say so itself (origin.rs); empty when the last writing says so, or
+/// somebody put another file there.
+const WROTE: &str = "wrote";
+/// Set on every version there when the names were damaged ([`Store::version_meta`]): any may have had one.
+const HELD: &str = "held";
+
+/// Who is about to write over a file ([`Store::keep_version_before`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writer {
+    /// Sheets, Docs or Slides, or the server for them: [`Store::note_wrote`] follows the writing.
+    App,
+    /// A person who puts another file in its place ("Upload new version").
+    Upload,
+    /// An earlier version put back.
+    Restore,
+}
 /// The longest version name.
 const MAX_VERSION_NAME: usize = 100;
 /// Biggest file (bytes) whose versions get a change summary.
@@ -347,11 +365,18 @@ const GAP_UNIT: i64 = 60;
 
 /// The versions in a versions folder, oldest first (their names sort by when they were made).
 fn version_names(folder: &Path) -> Vec<String> {
-    let mut names: Vec<String> =
-        fs::read_dir(folder).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    list_versions(folder).unwrap_or_default()
+}
+
+/// [`version_names`] for a change: a folder that can't be listed is an error, never one without versions.
+fn list_versions(folder: &Path) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for e in fs::read_dir(folder)? {
+        names.push(e?.file_name().to_string_lossy().into_owned());
+    }
     names.retain(|n| !n.starts_with('.') && !n.ends_with(".json") && !n.ends_with(".tmp"));
     names.sort();
-    names
+    Ok(names)
 }
 
 /// A version's name without its extension (".xlsx", ".docx", …).
@@ -383,15 +408,16 @@ fn named_already(folder: &Path, meta: &Map<String, Value>, path: &Path) -> bool 
 /// one goes first (the oldest of equals), so what is kept stays spread over the file's life.
 /// Gaps are compared in whole minutes: save times are whole seconds, so a burst of saves that
 /// happens to straddle a second boundary must not keep an older one over a newer one.
+/// `meta` is from [`Store::version_meta`]: a version without its name would be cleared away here.
 fn thin(folder: &Path, meta: &mut Map<String, Value>, keep: usize, now: i64) -> io::Result<()> {
     let mut seen = BTreeSet::new();
     let mut kept: Vec<(String, i64, bool)> = Vec::new();
     let mut gone = Vec::new();
-    for n in version_names(folder).into_iter().rev() {
+    for n in list_versions(folder)?.into_iter().rev() {
         let e = meta.get(&n);
         let saved = e.and_then(|e| e["saved"].as_i64()).or_else(|| fs::metadata(folder.join(&n)).ok().map(|m| mtime(&m).0)).unwrap_or(0);
         // Named versions and the automatic "Before restore" copies are never thinned out.
-        let named = e.is_some_and(|e| ["name", "auto"].iter().any(|k| e[*k].as_str().is_some_and(|s| !s.is_empty())));
+        let named = e.is_some_and(|e| e[HELD] == true || ["name", "auto"].iter().any(|k| e[*k].as_str().is_some_and(|s| !s.is_empty())));
         let age = now - saved;
         let bucket = if age < DAY {
             None
@@ -422,7 +448,7 @@ fn thin(folder: &Path, meta: &mut Map<String, Value>, keep: usize, now: i64) -> 
         fs::remove_file(folder.join(n))?;
     }
     let names: BTreeSet<String> = kept.into_iter().map(|k| k.0).collect();
-    meta.retain(|k, _| k == "current" || k == COUNTER || names.contains(k));
+    meta.retain(|k, _| ["current", COUNTER, WROTE].contains(&k.as_str()) || names.contains(k));
     Ok(())
 }
 
@@ -668,7 +694,7 @@ fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
         }
     }
     // Never a copy across disks here: callers send those to a transfer job ([`crosses`]).
-    let moved = if copy { fs::copy(src, dst).map(|_| ()) } else { fs::rename(src, dst) };
+    let moved = if copy { fs::copy(src, dst).map(|_| ()) } else { rename(src, dst) };
     if let Err(e) = moved {
         if let Some(to) = carried {
             let _ = if copy { fs::remove_file(&to) } else { move_new(&to, side) };
@@ -920,6 +946,9 @@ thread_local! {
     pub(crate) static CRASH_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Tests: pretend every Bin move crosses disks.
     static FORCE_CROSS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: this folder is another mount of the same disk: st_dev is equal, and a rename into it or out of it
+    /// fails with EXDEV.
+    static OWN_MOUNT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     /// Tests: stop right after the Bin record is written, as a crash would.
     static CRASH_AFTER_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests: every account has its server folders granted (no real mounts in a test).
@@ -933,9 +962,10 @@ thread_local! {
 /// Card 275 Photos tests: Moves as transfer jobs (as across disks), paused and waited on.
 #[cfg(test)]
 pub(crate) mod job_test {
+    pub(crate) use super::batch::copies::tests::planted;
     pub(crate) use super::batch::tests::{job_state, slim_job};
     pub(crate) use super::transfer::tests::{
-        Knobs, MOVE_KILL_POINTS, move_as_job, move_killed_at, next_job, pause_next, progress, resume_job, wait_job, wait_job_copying,
+        Knobs, MOVE_KILL_POINTS, move_as_job, move_killed_at, next_job, pause_every, pause_next, progress, resume_job, wait_job, wait_job_copying,
     };
 }
 
@@ -962,6 +992,10 @@ fn lock_cross() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
 }
 #[cfg(test)]
 impl Store {
+    /// Tests: these files lie on another disk than every folder.
+    pub(crate) fn test_across(&self, paths: &[String]) {
+        lock_cross().extend(paths.iter().map(|p| self.full(p)));
+    }
     /// Tests: `name` in `space`'s own bin is put back by copying (as from another disk), and its
     /// record is `days` old.
     pub(crate) fn test_old_cross_disk_bin_item(&self, space: &str, name: &str, days: i64) {
@@ -998,6 +1032,15 @@ fn same_disk(a: &Path, dir: &Path) -> bool {
     }
 }
 
+/// `fs::rename`; in tests a folder can be a mount of its own ([`OWN_MOUNT`]).
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if OWN_MOUNT.with(|m| m.borrow().as_ref().is_some_and(|m| from.starts_with(m) != to.starts_with(m))) {
+        return Err(io::Error::from_raw_os_error(libc::EXDEV));
+    }
+    fs::rename(from, to)
+}
+
 /// Moving `a` into the folder `dir` can't be one rename: another disk, or another mount of the
 /// same disk (two server folders on one NAS share are separate binds: rename gives EXDEV though
 /// st_dev is equal). Probed with an empty folder renamed across and removed again.
@@ -1011,7 +1054,7 @@ fn crosses(a: &Path, dir: &Path) -> bool {
     if fs::create_dir(&here).is_err() {
         return true;
     }
-    let moved = fs::rename(&here, &there);
+    let moved = rename(&here, &there);
     let _ = fs::remove_dir(if moved.is_ok() { &there } else { &here });
     moved.is_err()
 }
@@ -1455,6 +1498,12 @@ fn set_side_gen(path: &Path, generation: u64) -> io::Result<()> {
 thread_local! {
     /// Tests: the order of flushes, renames and journal removals in the last writes.
     static EVENTS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Tests: those events since the last call.
+#[cfg(test)]
+pub(crate) fn take_events() -> Vec<&'static str> {
+    EVENTS.with(|v| std::mem::take(&mut *v.borrow_mut()))
 }
 
 fn event(_e: &'static str) {
@@ -3742,13 +3791,11 @@ impl Store {
     /// Copies the file as it is now into its versions folder ([`thin`] says which are kept). The
     /// copy remembers when that content was saved, who saved it (`spaces::last_change`, noted
     /// after every save) and the name it was given while it was the current version.
-    pub fn keep_version(&self, fid: &str, path: &Path) -> io::Result<()> {
-        self.keep_version_before(fid, path, &[])
-    }
-
-    /// [`Self::keep_version`] when `incoming` is about to replace the file: a Word file from outside
-    /// that Docs saves over is kept as [`AS_IT_CAME`] (origin.rs says who wrote a file).
-    pub fn keep_version_before(&self, fid: &str, path: &Path, incoming: &[u8]) -> io::Result<()> {
+    ///
+    /// The one place that says which file is kept as [`AS_IT_CAME`]: one Sheets, Docs or Slides opens,
+    /// that is from outside (origin.rs), before anything of ours takes its place. One upload over another
+    /// names only the first, or a file replaced every week would keep every one of them for good.
+    pub fn keep_version_before(&self, fid: &str, path: &Path, who: Writer) -> io::Result<()> {
         let saved = match fs::metadata(path) {
             Ok(m) if m.len() > 0 => mtime(&m).0,
             Ok(_) => return Ok(()),
@@ -3761,7 +3808,7 @@ impl Store {
         // Names sort in the order the versions were made, also several within one millisecond:
         // a name that wouldn't sort after the newest one takes the newest name plus "z".
         let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(0);
-        let existing = version_names(&folder);
+        let existing = list_versions(&folder)?;
         let mut stem = format!("{}-{ms:03}0", stamp());
         if let Some(last) = existing.last().map(|l| version_stem(l))
             && stem.as_str() <= last
@@ -3771,7 +3818,7 @@ impl Store {
         let lower = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
         let (_, ext) = splitext(&lower);
         let file = format!("{stem}{}", if ext.is_empty() { ".xlsx" } else { &ext });
-        let mut meta = self.load_json(&folder.join(VERSIONS_META));
+        let mut meta = self.version_meta(&folder)?;
         // Numbered before the new copy exists, so older unnumbered versions come first.
         let number = take_number(&folder, &mut meta);
         // What this save changed since the version before it ("Edited 14 cells"); none for other
@@ -3784,10 +3831,8 @@ impl Store {
             }
             crate::summary::summarize(&fs::read(&prev).ok()?, &fs::read(path).ok()?, &ext)
         });
-        let current = match meta.remove("current") {
-            Some(Value::Object(m)) => m,
-            _ => Map::new(),
-        };
+        // Taken out at the very end: a copy that fails leaves the name for the next save.
+        let current = meta.get("current").and_then(Value::as_object).cloned().unwrap_or_default();
         let mut entry = Map::new();
         entry.insert("n".into(), json!(number));
         entry.insert("saved".into(), json!(saved));
@@ -3800,33 +3845,76 @@ impl Store {
                 entry.insert(key.into(), v.clone());
             }
         }
-        // A Word file from outside is kept by name before Docs first saves over it (or anyone, when
-        // nothing is kept yet), whoever saves and whatever they may do. Put back and saved over
-        // again it has its name already.
-        let came = [".docx", ".docm", ".dotx", ".dotm"].contains(&ext.as_str())
-            && (existing.is_empty() || origin::docs_wrote(io::Cursor::new(incoming)))
-            && origin::from_outside(path)
-            && !named_already(&folder, &meta, path);
-        if came {
-            // A name the person gave it stays: it keeps the version just as well.
-            entry.entry("name").or_insert_with(|| json!(AS_IT_CAME));
-            // The name is on disk before the version is, and the version appears whole: after a
-            // crash there is a named original, or none yet and the next save keeps it.
-            meta.insert(file.clone(), Value::Object(entry));
-            self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta.clone()))?;
-            let half = folder.join(".as-it-came.tmp");
-            let _ = fs::remove_file(&half);
-            let kept = fs::copy(path, &half).and_then(|_| fs::File::open(&half)?.sync_all()).and_then(|()| fs::rename(&half, folder.join(&file)));
-            if kept.is_err() {
-                let _ = fs::remove_file(&half);
+        if is_editable(&lower) {
+            let outside = origin::from_outside(path, meta.get(WROTE), &self.version_of(path)?, existing.is_empty());
+            entry.insert("ours".into(), json!(!outside));
+            if outside && (existing.is_empty() || who != Writer::Upload) && !named_already(&folder, &meta, path) {
+                // A name the person gave it stays: it keeps the version just as well.
+                entry.entry("name").or_insert_with(|| json!(AS_IT_CAME));
+                // The name is on disk before the version is: after a crash there is a named original,
+                // or none yet and the next save keeps it.
+                meta.insert(file.clone(), Value::Object(entry.clone()));
+                self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta.clone()))?;
             }
-            kept?;
-        } else {
-            fs::copy(path, folder.join(&file))?;
-            meta.insert(file, Value::Object(entry));
+            if who == Writer::Upload {
+                // What comes now is not our writing, also when it can't say so.
+                meta.entry(WROTE).or_insert_with(|| json!(""));
+            }
         }
+        // The version appears whole, or not at all.
+        let half = folder.join(".as-it-came.tmp");
+        let _ = fs::remove_file(&half);
+        let flushed = || if entry.contains_key("name") { fs::File::open(&half)?.sync_all() } else { Ok(()) };
+        let kept = fs::copy(path, &half).and_then(|_| flushed()).and_then(|()| fs::rename(&half, folder.join(&file)));
+        if kept.is_err() {
+            let _ = fs::remove_file(&half);
+        }
+        kept?;
+        meta.insert(file, Value::Object(entry));
+        meta.remove("current");
         thin(&folder, &mut meta, self.keep, now() as i64)?;
         self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta))
+    }
+
+    /// The names and all else noted of a file's versions, for a change to them. No names read = nothing deleted
+    /// or written over: a read that fails is an error, and when they are damaged every version there is held.
+    fn version_meta(&self, folder: &Path) -> io::Result<Map<String, Value>> {
+        let path = folder.join(VERSIONS_META);
+        let (mut meta, bytes) = self.try_load_json_with_bytes(&path)?;
+        if meta.is_empty() && fs::symlink_metadata(&path).is_ok() && serde_json::from_slice::<Map<String, Value>>(&bytes).is_err() {
+            eprintln!("{} is damaged: every version there is kept from now on.", path.display());
+            meta.extend(list_versions(folder)?.into_iter().map(|v| (v, json!({HELD: true}))));
+        }
+        Ok(meta)
+    }
+
+    /// [`Self::keep_version_before`] an app's save.
+    #[cfg(test)]
+    pub fn keep_version(&self, fid: &str, path: &Path) -> io::Result<()> {
+        self.keep_version_before(fid, path, Writer::App)
+    }
+
+    /// Notes that Starbase wrote `bytes` to the file at `path`, under the same lock as the writing itself.
+    /// When that can't be noted the file is taken for one from outside at its next save: a version too many.
+    pub fn note_wrote(&self, fid: &str, path: &Path, bytes: &[u8]) {
+        self.note_wrote_as(fid, path, bytes, None);
+    }
+
+    /// [`Self::note_wrote`] with the SHA-256 of `bytes`, by who worked it out before taking the lock.
+    pub fn note_wrote_as(&self, fid: &str, path: &Path, bytes: &[u8], sha: Option<&str>) {
+        if !is_editable(&base_of(&path.to_string_lossy())) {
+            return;
+        }
+        let folder = self.versions().join(fid);
+        if fs::create_dir_all(&folder).is_err() {
+            return;
+        }
+        let (Ok(mut meta), Ok(at)) = (self.version_meta(&folder), self.version_of(path)) else { return };
+        let wrote = origin::note_of(bytes, sha, &at);
+        if meta.get(WROTE) != Some(&wrote) {
+            meta.insert(WROTE.into(), wrote);
+            let _ = self.save_json_unrelated(&folder.join(VERSIONS_META), &Value::Object(meta));
+        }
     }
 
     /// A file's earlier versions, newest first: id, when that content was saved, who saved it,
@@ -3862,7 +3950,7 @@ impl Store {
         }
         let name: String = name.trim().chars().filter(|c| !c.is_control()).take(MAX_VERSION_NAME).collect();
         fs::create_dir_all(&folder)?;
-        let mut meta = self.load_json(&folder.join(VERSIONS_META));
+        let mut meta = self.version_meta(&folder)?;
         if let Value::Object(e) = meta.entry(v.to_string()).or_insert_with(|| json!({})) {
             if name.is_empty() {
                 e.remove("name");
@@ -4548,7 +4636,7 @@ impl Store {
                 let autosaved = path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban") || ext.eq_ignore_ascii_case("notes"));
                 if !autosaved {
                     if is_editable(&path) || fs::metadata(&fpath).map_or(0, |m| m.len()) <= MAX_VERSIONED_OTHER {
-                        self.keep_version_before(fid, &fpath, body)?;
+                        self.keep_version_before(fid, &fpath, if replace { Writer::Upload } else { Writer::App })?;
                     } else {
                         self.copy_to_bin(&path, by.who.as_str())?;
                     }
@@ -4580,10 +4668,13 @@ impl Store {
                 // Card 448: "Upload new version" over a board: what was there is kept first (not when the
                 // same upload is sent again: then it is there already).
                 if autosaved && replace && fs::read(&fpath)? != written {
-                    self.keep_version_before(fid, &fpath, written)?;
+                    self.keep_version_before(fid, &fpath, Writer::Upload)?;
                 }
                 if !self.write_over(&fpath, written, Some(&seen))? {
                     return changed();
+                }
+                if !replace {
+                    self.note_wrote(fid, &fpath, written);
                 }
                 let mut answer = json!({"version": self.version_of(&fpath)?, "name": base_of(&path), "folder": parent_of(&path)});
                 // Review round 3 (2g): the stored Bin's stamps come back with the save (no read back).
@@ -4778,8 +4869,10 @@ impl Store {
                 }
                 let data = fs::read(vdir.join(v))?;
                 let seen = self.version_of(&fpath)?;
-                let mut meta = self.load_json(&vdir.join(VERSIONS_META));
+                let mut meta = self.version_meta(&vdir)?;
                 let from = meta.get(*v).and_then(|e| e["saved"].as_i64());
+                // Kept before this was noted: only what can't say itself whose it is counts as ours.
+                let ours = meta.get(*v).and_then(|e| e["ours"].as_bool()).unwrap_or_else(|| !origin::is_package(&data));
                 // The file as it was just before the restore is kept as a "Before restore"
                 // version (never thinned), so the app's Undo restores that one.
                 if let Value::Object(c) = meta.entry("current").or_insert_with(|| json!({})) {
@@ -4787,13 +4880,16 @@ impl Store {
                 }
                 fs::create_dir_all(&vdir)?;
                 self.save_json(&vdir.join(VERSIONS_META), &Value::Object(meta))?;
-                self.keep_version_before(fid, &fpath, &data)?;
+                self.keep_version_before(fid, &fpath, Writer::Restore)?;
                 if !self.write_over(&fpath, &data, Some(&seen))? {
                     return Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path), "folder": parent_of(&path)}), 409));
                 }
-                let mut meta = self.load_json(&vdir.join(VERSIONS_META));
+                let mut meta = self.version_meta(&vdir)?;
                 meta.insert("current".into(), json!({"restored_from": from}));
                 self.save_json(&vdir.join(VERSIONS_META), &Value::Object(meta))?;
+                if ours {
+                    self.note_wrote(fid, &fpath, &data);
+                }
                 ok(json!({"version": self.version_of(&fpath)?, "name": base_of(&path), "folder": parent_of(&path)}))
             }
             _ => Err(Bad::new(404, "not found")),

@@ -353,7 +353,9 @@ fn every_body_id_read_is_counted() {
         // caller's own mounts list), not a file id: mounts::add_path_with_options finds the entry in
         // the signed-in user's own list and a file is judged by sharing::Access as before.
         ("accounts/library.rs", 1),
-        ("backup.rs", 3),
+        // 4: names of lost files in the server's own notes about damaged backups (the settings file), never a
+        // request body and never an id. Card 703 added one: what a mark keeps when its backup is whole again.
+        ("backup.rs", 4),
         // 2: card 379 B4 moved the backup API out of main.rs unchanged (main.rs 10 -> 8). Both read the
         // `["id"]` of a backup in the server's OWN list (backup::list): a backup's id, never a file's and
         // never from a body. One finds the backup to restore; the other (card 407 part 3b) is GET
@@ -372,7 +374,9 @@ fn every_body_id_read_is_counted() {
         // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
         // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
         ("notes.rs", 7),
-        ("photos/albums.rs", 10),
+        // 9 (was 10): taking pictures out of an album is one function for both routes, in shared_albums.rs.
+        // It and its Undo only touch ids the album holds, or held by its own record of what was taken out.
+        ("photos/albums.rs", 9),
         ("photos/dups_keep.rs", 6),
         ("photos/export.rs", 2),
         // (was 5; see S8 below) card 319 S1b writes the stamp-checked subset back into `others`; it only narrows the
@@ -409,7 +413,8 @@ fn every_body_id_read_is_counted() {
         // the reader's own stored notice key (never a request body). It returns a name only when the reader
         // is a listed member of that album (the same member list role_in uses), else None; an unreadable
         // file is None too. It reads no picture bytes and gives out no picture id.
-        ("photos/shared_albums.rs", 8),
+        // 9: the removal both album routes share (see photos/albums.rs above) writes the album's `files`.
+        ("photos/shared_albums.rs", 9),
         // 5: the link store's own "file" field, never a request body: lookup by file, the card 303 S6
         // lists, and `live_path` (card 355 S3a folded the two copies in serve_for/the unlock check into
         // it, 6 -> 5). It only finds the path after the token lookup; no byte is read before the expiry,

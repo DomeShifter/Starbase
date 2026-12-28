@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Card 499: a new document starts in the person's usual English, and a Word file from outside is kept "As it came".
+"""Card 499: a new document starts in the person's usual English, and a Word file from outside is kept "Original, as uploaded".
 Real input, plain http, Chromium and Firefox (one per run; 4 and 5 in a fresh browser):
 1 new document (the New popup's own call): inside the file en-GB and Roboto; the bar below says English (UK); smoke:
   click into the page, type "color colour", wheel-scroll; right-click "color" = marked wrong (the menu has Ignore All),
   right-click "colour" = not marked.
 2 American chosen in the account: the next new document says en-US there, and "colour" is the marked one (the control
   that shows both checks can say the opposite); the first document still says en-GB.
-3 a Word file with a tracked row and a tracked cell is uploaded and typed in once: Version history shows "As it came";
+3 a Word file with a tracked row and a tracked cell is uploaded and typed in once: Version history shows "Original, as uploaded";
   that version, downloaded, is byte for byte the upload (row mark and cell mark inside); clicking it opens it. Typed in
-  again: still one "As it came". Control: a new document typed in has an earlier version without that name.
+  again: still one "Original, as uploaded". Control: a new document typed in has an earlier version without that name.
 4 an essay made in Docs and saved twice; the tutor's file over it through Drive > Version history > Upload new version;
-  typed in: that file is the one named "As it came", byte for byte, marks inside.
+  typed in: that file is the one named "Original, as uploaded", byte for byte, marks inside.
 5 the same essay open in Docs while its file is replaced on the server's disk (a synced folder): typing makes a
   conflicted copy; typed in, the copy has no such version. The essay opened again and typed in: the second file is
   named too.
@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, context_menu, drive_search  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-CAME = "As it came"
+CAME = "Original, as uploaded"
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 MARK = 'w:author="Tutor" w:date="2026-12-01T10:00:00Z"'
 
@@ -236,7 +236,7 @@ def cases(browser, base, half):
                 s.pg.keyboard.type(words, delay=50)
 
             def came_of(fid):
-                """What the versions named "As it came" hold, oldest first."""
+                """What the versions named "Original, as uploaded" hold, oldest first."""
                 return [api.get(f"{s.base}/api/files/{fid}/versions/{v['v']}").body() for v in reversed(versions(fid)) if v["name"] == CAME]
 
             essay = new_doc()

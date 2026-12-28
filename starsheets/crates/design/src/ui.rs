@@ -10,6 +10,7 @@
 //! builds raw buttons / text boxes instead of using these.
 
 use crate::current::{house, radius, size, space, text};
+use crate::half_written::Kept;
 use egui::{Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Sense, Stroke, Ui, vec2};
 
 #[cfg(test)]
@@ -65,6 +66,8 @@ mod list_heading;
 pub use list_heading::*;
 pub mod find_step;
 pub use find_step::{FindStepLook, FindStepOut, MATCH_TIPS, find_step_row};
+mod print_screen;
+pub use print_screen::*;
 mod proof_panel;
 pub use proof_panel::*;
 mod selection_bar;
@@ -635,28 +638,29 @@ fn edit_of<'t>(edit: egui::TextEdit<'t>, id: egui::Id, font: f32, family: egui::
         .align(egui::Align2::LEFT_CENTER)
 }
 
-/// A one-line text field: rounded, padded, [`text::BODY`] text, the placeholder in the dim colour.
+/// A one-line text field: rounded, padded, [`text::BODY`] text, the placeholder in the dim colour. `value` says
+/// what becomes of the words ([`crate::half_written`]).
 /// `id_salt` keeps two fields on one page apart. Returns the text box's response.
-pub fn text_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+pub fn text_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn Kept, hint: &str) -> Response {
     let id = ui.scope_id().with(("starbase_field", id_salt));
-    framed_field(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::FIELD)
+    framed_field(ui, look, egui::TextEdit::singleline(value.buffer()), id, text::BODY, hint, radius::FIELD)
 }
 
 /// [`text_field`] for a password: the typed text shows as dots.
-pub fn password_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+pub fn password_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn Kept, hint: &str) -> Response {
     let id = ui.scope_id().with(("starbase_field", id_salt));
-    framed_field(ui, look, egui::TextEdit::singleline(value).password(true), id, text::BODY, hint, radius::FIELD)
+    framed_field(ui, look, egui::TextEdit::singleline(value.buffer()).password(true), id, text::BODY, hint, radius::FIELD)
 }
 
 /// A text box that grows with what is typed (a note, a comment): like [`text_field`], several lines.
-pub fn text_area(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+pub fn text_area(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn Kept, hint: &str) -> Response {
     text_area_rows(ui, look, id_salt, value, hint, 1)
 }
 
 /// [`text_area`], at least `rows` lines high from the start.
-pub fn text_area_rows(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str, rows: usize) -> Response {
+pub fn text_area_rows(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn Kept, hint: &str, rows: usize) -> Response {
     let id = ui.scope_id().with(("starbase_area", id_salt));
-    let edit = egui::TextEdit::multiline(value).desired_rows(rows);
+    let edit = egui::TextEdit::multiline(value.buffer()).desired_rows(rows);
     let focused = ui.memory(|m| m.has_focus(id));
     let shown = field_frame(look, focused, radius::PANEL).show(ui, |ui| {
         ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);
@@ -671,7 +675,8 @@ pub fn text_area_rows(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn e
 /// frame, fill and focus ring, the text clipped inside it. Nothing is allocated in `ui`'s layout,
 /// so a wrapped grid keeps every tile (and every row) where it was while someone types. `id` is
 /// the text box's own id; `font` its text size. The response's rect is the whole field.
-pub fn text_field_at(ui: &mut Ui, look: &Look, rect: Rect, edit: egui::TextEdit<'_>, id: egui::Id, font: f32, hint: &str) -> Response {
+pub fn line_field_at(ui: &mut Ui, look: &Look, rect: Rect, value: &mut dyn Kept, id: egui::Id, font: f32, hint: &str) -> Response {
+    let edit = egui::TextEdit::singleline(value.buffer());
     let focused = ui.memory(|m| m.has_focus(id));
     let stroke = if focused { Stroke::new(2.0, look.accent) } else { Stroke::new(1.0, look.edge) };
     ui.painter().rect(rect, CornerRadius::same(radius::FIELD), look.card, stroke, egui::StrokeKind::Inside);
@@ -687,12 +692,6 @@ pub fn text_field_at(ui: &mut Ui, look: &Look, rect: Rect, edit: egui::TextEdit<
     r.rect = rect;
     r.interact_rect = rect;
     r
-}
-
-/// [`text_field_at`] for plain one-line text (a name typed in place on a tree row or a tile):
-/// the caller hands over the text, the house builds the box.
-pub fn line_field_at(ui: &mut Ui, look: &Look, rect: Rect, value: &mut dyn egui::TextBuffer, id: egui::Id, font: f32, hint: &str) -> Response {
-    text_field_at(ui, look, rect, egui::TextEdit::singleline(value), id, font, hint)
 }
 
 /// True while another window lies over this one (a question, the sign-in box). A box that asks for the
@@ -2278,6 +2277,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::half_written::WindowField;
 
     /// Card 198: a name box on one tile of a wrapped grid (even with a very long name typed) keeps
     /// the tile's width and moves no other tile or row.
@@ -2299,7 +2299,7 @@ mod tests {
                                 if edit_on == Some(i) {
                                     let at = Rect::from_min_size(r.min + vec2(0.0, 132.0), vec2(144.0, 26.0));
                                     let id = egui::Id::unique("name");
-                                    let f = text_field_at(ui, &Look::DARK, at, egui::TextEdit::singleline(text), id, 14.0, "Name");
+                                    let f = line_field_at(ui, &Look::DARK, at, &mut WindowField(text), id, 14.0, "Name");
                                     field = Some(f.rect);
                                 }
                             }
@@ -2368,8 +2368,8 @@ mod tests {
                 rects.push(("section", section_title(ui, look, "Recent").rect));
                 rects.push(("primary", ui.add(primary_button(look, "New")).rect));
                 rects.push(("secondary", ui.add(secondary_button(look, "Cancel")).rect));
-                rects.push(("field", text_field(ui, look, "a", &mut a, "Name").rect));
-                rects.push(("area", text_area(ui, look, "b", &mut b, "Take a note…").rect));
+                rects.push(("field", text_field(ui, look, "a", &mut WindowField(&mut a), "Name").rect));
+                rects.push(("area", text_area(ui, look, "b", &mut WindowField(&mut b), "Take a note…").rect));
                 rects.push(("search", search_field(ui, look, "c", &mut c, "Search").rect));
                 rects.push(("row", list_row(ui, look, "Board", Some("Folder"), false).rect));
                 assert!(empty_state(ui, look, "Nothing yet", "Make one.", Some("New")).is_some());

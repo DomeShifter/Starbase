@@ -32,6 +32,10 @@ Click the container's icon › **Logs** to see the setup code, then **WebUI**. M
 account with the code; add other people from your
 avatar › People. Starbase Docs is at `/docs/`.
 
+**The owner can't sign in** (forgotten password, lost phone): with a version newer than 0.5.0, click the
+container's icon › **Console**, run `starsheets-server way-in`, and use the code on the sign-in page.
+[How it works](docker.md#the-owner-cant-sign-in); update first if yours is older.
+
 ## Backups
 
 Fill in the *Backups* path (container already made without it? Docker › starbase › **Edit**, fill

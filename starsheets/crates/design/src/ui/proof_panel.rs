@@ -8,6 +8,7 @@
 //! a key or click that was meant for the mistake shown before.
 
 use super::*;
+use crate::half_written::WindowField;
 use egui::text::{CCursor, CCursorRange};
 use egui::{Event, Id, Key};
 use std::ops::Range;
@@ -728,7 +729,7 @@ impl Draw<'_> {
             let salt = format!("change to {}", self.st.turn);
             let field = ui
                 .allocate_ui_with_layout(vec2(room, size::FIELD_HEIGHT), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    text_field(ui, look, &salt, &mut self.st.typed, "Change to")
+                    text_field(ui, look, &salt, &mut WindowField(&mut self.st.typed), "Change to")
                 })
                 .inner;
             // Coming in by pointer selects the words as well, unless some of them were marked by dragging.

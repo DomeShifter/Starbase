@@ -23,6 +23,7 @@ use crate::user_once_tests::{account, png, streaming, until_resolved};
 pub(crate) const WORDS: &[&str] = &[
     "info",
     "setup",
+    "way-in",
     "signup",
     "login",
     "logout",
@@ -137,6 +138,8 @@ const PINNED: &str = r#"info                   bare   off 200 404 404 404 404 40
 info                   longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
 setup                  bare   off 404 400 404 404 404 404 | out 401 400 401 401 401 401 | in 404 400 404 404 404 404
 setup                  longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
+way-in                 bare   off 404 400 404 404 404 404 | out 401 400 401 401 401 401 | in 404 400 404 404 404 404
+way-in                 longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
 signup                 bare   off 404 400 404 404 404 404 | out 401 403 401 401 401 401 | in 404 403 404 404 404 404
 signup                 longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
 login                  bare   off 404 200 404 404 404 404 | out 401 401 401 401 401 401 | in 404 401 404 404 404 404
@@ -161,7 +164,7 @@ users/2fa              bare   off 404 404 404 404 403 404 | out 401 401 401 401 
 users/2fa              longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
 users/sso              bare   off 404 404 404 404 403 404 | out 401 401 401 401 403 401 | in 404 404 404 404 400 404
 users/sso              longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
-users/password         bare   off 404 403 404 404 403 404 | out 401 403 401 401 403 401 | in 404 400 404 404 400 404
+users/password         bare   off 404 403 404 404 403 404 | out 401 401 401 401 401 401 | in 404 400 404 404 400 404
 users/password         longer off 404 404 404 404 404 404 | out 401 401 401 401 401 401 | in 404 404 404 404 404 404
 oidc                   bare   off 404 404 404 404 404 404 | out 404 404 404 404 404 404 | in 404 404 404 404 404 404
 oidc                   longer off 404 404 404 404 404 404 | out 404 404 404 404 404 404 | in 404 404 404 404 404 404
@@ -226,7 +229,7 @@ async fn account_family_status_table_is_unchanged() {
 async fn account_rest_rows_say_sign_in_when_signed_out_and_fall_through_when_signed_in() {
     let (app, _, _) = owned().await;
     let boss = sign_in_boss(&app).await;
-    for w in ["info", "setup", "signup", "login", "logout", "me", "users"] {
+    for w in ["info", "setup", "way-in", "signup", "login", "logout", "me", "users"] {
         for m in ["GET", "PUT", "DELETE"] {
             let uri = format!("/api/{w}/zz");
             let out = send(&app, &fresh_ip(), m, &uri, "", &[], vec![]).await;

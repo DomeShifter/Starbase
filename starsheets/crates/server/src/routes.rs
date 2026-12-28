@@ -272,6 +272,7 @@ pub static ROUTES: &[Route] = &[
     // family rows after them keep answering every other method and longer path as before.
     row(GET, &[Lit("info")], Owner::Session, Before, Small),
     sign_in_row(&[Lit("setup")]),
+    sign_in_row(&[Lit("way-in")]),
     sign_in_row(&[Lit("signup")]),
     sign_in_row(&[Lit("login")]),
     sign_in_row(&[Lit("logout")]),
@@ -289,6 +290,7 @@ pub static ROUTES: &[Route] = &[
     row(&["POST", "DELETE"], &[Lit("users"), Lit("password")], People, Before, Small),
     row(ANY, &[Lit("info"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("setup"), Rest], Accounts, Before, Small),
+    row(ANY, &[Lit("way-in"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("signup"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("login"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("logout"), Rest], Accounts, Before, Small),

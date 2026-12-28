@@ -492,6 +492,10 @@ pub struct Shell {
     shortcuts_key: bool,
     /// Ctrl+Alt+Shift+H was pressed: Version history.
     history_key: bool,
+    /// Ctrl+P was: File › Print.
+    print_key: bool,
+    /// The print screen (card 648).
+    pub(crate) print: crate::print::Print,
     /// Help › Keyboard shortcuts, the window every app shares.
     pub(crate) shortcuts: starbase_design::ui::ShortcutsWindow,
     /// An Esc for that window, kept from DeckCraft.
@@ -500,6 +504,8 @@ pub struct Shell {
     pub(crate) typed_after: Vec<egui::Event>,
     /// The window in which a comment is written (card 645).
     pub(crate) comment: crate::comment_window::CommentWindow,
+    /// Asks before Sign out loses something half written (card 583).
+    pub(crate) sign_out: starbase_design::half_written::SignOutQuestion,
     /// The Find bar (card 645).
     pub(crate) find: crate::find::Find,
     /// Keeps the keys from the slides while a window of ours lies over them.
@@ -613,12 +619,15 @@ impl Shell {
             self.search_key = false;
             self.shortcuts_key = false;
             self.history_key = false;
+            self.print_key = false;
+            self.print.close();
             self.shortcuts.open = false;
             self.under = crate::under_window::UnderWindow::default();
             self.find.close(app, &ctx);
             return;
         }
         self.under.begin(app, &ctx, self.keys_rest);
+        self.print.come(app, &ctx);
         if !self.compact_loaded {
             self.compact_loaded = true;
             self.compact = starbase_design::browser::load_compact(COMPACT_APP).unwrap_or(false);
@@ -631,6 +640,7 @@ impl Shell {
         }
         // Alt+/ opens the menu search and Ctrl+/ the shortcuts, as in Docs and Sheets, but never on top
         // of another window.
+        let print = std::mem::take(&mut self.print_key);
         let covered = self.covered(app, &ctx);
         if std::mem::take(&mut self.search_key) && !covered {
             self.run(app, drive, "app.palette", json!({}));
@@ -643,11 +653,13 @@ impl Shell {
         if std::mem::take(&mut self.history_key) && !shown && !covered && !self.search.is_open() && self.allowed(app, drive, "slides.history") {
             self.run(app, drive, "slides.history", json!({}));
         }
+        if print && !covered && !self.search.is_open() {
+            self.run(app, drive, "slides.print", json!({}));
+        }
         self.shortcuts_ui(&ctx, pal.dark);
         // Ctrl+Shift+F hides or shows the menus, as in Docs and Google Slides.
         let flip = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F);
-        let about = starbase_design::about::is_open(&ctx);
-        if !about && ctx.input_mut(|i| i.consume_shortcut(&flip)) {
+        if ctx.input_mut(|i| i.consume_shortcut(&flip)) && !self.window_over(app, &ctx) {
             self.set_compact(!self.compact);
         }
         egui::Panel::top("slides_head").frame(starbase_design::header::frame(pal.head, 6)).show(ui, |ui| {
@@ -665,7 +677,7 @@ impl Shell {
             look: starbase_design::ui::Look::pick(pal.dark),
             file: drive.and_then(|d| d.file_id()),
             can_replace: !self.keys_rest,
-            covered: covered || self.covered(app, &ctx) || self.search.is_open() || self.comment.is_open() || self.new_popup.is_some(),
+            covered: covered || self.window_over(app, &ctx),
             away: no_slides(app, drive),
         };
         self.find.ui(app, ui, around);
@@ -692,11 +704,18 @@ impl Shell {
         }
         self.menu_search(app, &ctx, drive, &pal);
         self.comment_ui(app, &ctx, drive, pal.dark);
+        if self.print.is_open() {
+            let name = format!("{}.pdf", self.stem(app, drive));
+            self.print.ui(app, &ctx, pal.dark, &name);
+        }
         if std::mem::take(&mut self.about) {
             starbase_design::about::open(&ctx);
         }
         for (name, rect) in starbase_design::about::ui(&ctx, starbase_design::ui::Look::pick(pal.dark), "../") {
             target(&ctx, &name, rect);
+        }
+        if let Some(agreed) = self.sign_out.ui(&ctx, starbase_design::ui::Look::pick(pal.dark), None, unsaved(app), target) {
+            starbase_design::browser_file::sign_out(&ctx, agreed);
         }
         self.under.end(app, &ctx);
     }
@@ -718,6 +737,13 @@ impl Shell {
         if about {
             starbase_design::about::take_over(ctx);
         }
+        // Its Print page too: every way to it comes to our screen.
+        if let Some(file) = app.backstage.as_mut().filter(|b| b.page == Page::Print) {
+            file.page = Page::Home;
+            app.close_backstage();
+            self.print_key = true;
+            ctx.request_discard("our print screen instead of DeckCraft's");
+        }
         self.find.after_page(ctx);
         if let Some(d) = app.dialog.take_if(|d| d.id == "find") {
             // Not over the File view, which has no slides to search.
@@ -738,17 +764,37 @@ impl Shell {
     /// Whether a window lies over the slides (the menu search doesn't count: its own key works in it).
     fn covered(&self, app: &SlideApp, ctx: &egui::Context) -> bool {
         !self.search.is_open()
-            && (app.dialog.is_some() || self.shortcuts.open || starbase_design::about::is_open(ctx) || ctx.memory(|m| m.top_modal_layer()).is_some())
+            && (app.dialog.is_some()
+                || self.shortcuts.open
+                || self.print.is_open()
+                || self.print.is_coming()
+                || self.print_key
+                || starbase_design::about::is_open(ctx)
+                || ctx.memory(|m| m.top_modal_layer()).is_some())
     }
 
-    /// Alt+/, Ctrl+/, Ctrl+Alt+Shift+H and the shortcuts window's Esc, in `raw_input_hook`: DeckCraft reads the keys before
+    /// A window covers the slides: what starts a show, leaves the page or changes what is behind it does nothing.
+    pub(crate) fn window_over(&self, app: &SlideApp, ctx: &egui::Context) -> bool {
+        self.covered(app, ctx) || self.search.is_open() || self.comment.is_open() || self.new_popup.is_some()
+    }
+
+    /// Alt+/, Ctrl+/, Ctrl+P, Ctrl+Alt+Shift+H and the shortcuts window's Esc, in `raw_input_hook`: DeckCraft reads the keys before
     /// this window is drawn. What was typed after such a key in the same frame waits for the next frame, so
     /// it lands where that key puts the keyboard.
     pub fn help_keys(&mut self, app: &SlideApp, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
+        if self.print.is_coming() || self.print_key {
+            self.typed_after.extend(crate::comment_window::split_keys(events, 0));
+            // A press would be for what is about to be covered.
+            events.retain(|e| !matches!(e, egui::Event::PointerButton { pressed: true, .. }));
+            return ctx.request_repaint();
+        }
         if !self.typed_after.is_empty() {
             let mut all = std::mem::take(&mut self.typed_after);
             all.append(events);
             *events = all;
+        }
+        if self.comment.is_open() && take_print(events) {
+            starbase_design::ui::message_bar::say(ctx, "slides print", crate::print::COMMENT_FIRST, None);
         }
         let free = app.show.is_none() && !self.covered(app, ctx);
         let after = self.comment.keys(events, free, ctx.input(|i| i.time));
@@ -771,7 +817,7 @@ impl Shell {
         }
         let taken = if self.shortcuts.open && app.show.is_none() { take_esc(events).map(|at| (Help::Esc, at)) } else { None };
         // Over another window, and in a show, the keys do nothing.
-        let taken = match take_help(events) {
+        let taken = match take_help(events, app.show.is_none()) {
             Some((which, at)) if taken.is_none() && app.show.is_none() && !self.covered(app, ctx) => Some((which, at)),
             _ => taken,
         };
@@ -780,13 +826,23 @@ impl Shell {
             Help::Search => self.search_key = true,
             Help::Shortcuts => self.shortcuts_key = true,
             Help::History => self.history_key = true,
+            Help::Print => self.print_key = true,
             Help::Esc => self.shortcuts_esc = true,
         }
-        let (mut typed, rest): (Vec<_>, Vec<_>) = events.split_off(at.min(events.len())).into_iter().partition(starbase_design::ui::is_typing);
+        // Also a key let go: DeckCraft takes the V of a Ctrl+V for a paste when it saw no press.
+        let mut typed = crate::comment_window::split_keys(events, at);
         typed.append(&mut self.typed_after);
         self.typed_after = typed;
-        events.extend(rest);
         ctx.request_repaint();
+    }
+
+    /// Files dropped on the window, before anything else sees them: not on the slides behind the print screen.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(crate) fn drops(&self, ctx: &egui::Context, files: &mut Vec<egui::DroppedFileHandle>) {
+        if !files.is_empty() && (self.print.is_open() || self.print.is_coming() || self.print_key) {
+            files.clear();
+            starbase_design::ui::message_bar::say(ctx, "slides print", crate::print::NOT_ADDED, None);
+        }
     }
 
     /// Help › Keyboard shortcuts (Ctrl+/). Drawn before the slides, which get no keys while it is open.
@@ -962,15 +1018,15 @@ impl Shell {
         });
         // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
         // (Settings, People…) open in Drive for now.
+        let action = out.account.action;
+        if action == Some(starbase_design::account::Action::SignOut) {
+            self.sign_out.chosen(ui.ctx());
+        }
         #[cfg(target_arch = "wasm32")]
-        match out.account.action {
-            Some(starbase_design::account::Action::SignOut) => crate::server::sign_out(),
-            Some(action) => {
-                if let Some(w) = web_sys::window() {
-                    let _ = w.location().set_href(&starbase_design::account::drive_address(action));
-                }
-            }
-            None => {}
+        if let Some(action) = action.filter(|a| *a != starbase_design::account::Action::SignOut)
+            && let Some(w) = web_sys::window()
+        {
+            let _ = w.location().set_href(&starbase_design::account::drive_address(action));
         }
         if let (Some(slug), Some(d)) = (out.switch, drive) {
             go_app(d, slug);
@@ -1225,6 +1281,15 @@ impl Shell {
         }
     }
 
+    /// The same by its key: behind a window it does nothing. The menu search takes its own key itself.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+    pub(crate) fn door_key(&mut self, app: &mut SlideApp, drive: &dyn Drive, door: starbase_design::own_doc::Door, ctx: &egui::Context) {
+        let own = door == starbase_design::own_doc::Door::Search && self.search.is_open();
+        if own || !self.window_over(app, ctx) {
+            self.door(app, drive, door);
+        }
+    }
+
     /// Our own commands.
     fn own(&mut self, app: &mut SlideApp, drive: Option<&dyn Drive>, id: &str, p: Value) -> Result<Value, String> {
         match id {
@@ -1246,25 +1311,13 @@ impl Shell {
             "driveImage" => drive.filter(|d| !d.desktop()).ok_or("the Drive's pictures need a presentation opened from Starbase")?.pick_image(),
             "share" => drive.filter(|d| d.file_id().is_some()).ok_or("sharing needs a presentation saved on a Starbase server")?.share(),
             "history" => drive.filter(|d| d.file_id().is_some()).ok_or("version history needs a presentation saved on a Starbase server")?.history(),
+            "print" => self.print.start(app, drive.and_then(|d| d.file_id()))?,
             "bin" => {
                 let d = drive.filter(|d| d.file_id().is_some()).ok_or("Move to bin needs a presentation saved on a Starbase server")?;
-                if self.comment.unsent() {
-                    d.say_not_binned(&starbase_design::to_bin::half_written("a comment"));
+                if let Some(what) = starbase_design::half_written::half_written() {
+                    d.say_not_binned(&starbase_design::to_bin::half_written(what));
                 } else {
                     d.move_to_bin(app);
-                }
-            }
-            "print" => {
-                let doc = app.session.active().map(|d| d.doc.clone()).ok_or("no presentation open")?;
-                let bytes = deckcraft_engine::cmd::file::save_bytes(&doc, "pdf").map_err(|e| e.to_string())?;
-                // The browser's own PDF viewer prints it, one slide per page; the desktop program saves it.
-                #[cfg(target_arch = "wasm32")]
-                starbase_design::browser_print::in_tab(&bytes);
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let name = format!("{}.pdf", self.stem(app, drive));
-                    let download = app.services.download.as_mut().ok_or("printing is unavailable here")?;
-                    download(&name, &bytes);
                 }
             }
             "openRecent" => {
@@ -1347,6 +1400,7 @@ impl Shell {
             "compact": self.compact,
             "comment": self.comment.state(app),
             "find": self.find.state(app),
+            "print": self.print.state(),
             "fullscreen": starbase_design::browser::is_fullscreen(),
             "toolbar": {"groupsInBar": self.tools_split.0, "groupsInMoreMenu": self.tools_split.1},
         })
@@ -1676,10 +1730,24 @@ pub(crate) fn should_guard_unload(dirty: bool, server_unsaved: bool) -> bool {
     dirty || server_unsaved
 }
 
-/// Something in this page would be lost with it: changes not saved, or a comment not sent.
+/// The browser's question before the page is left: [`should_guard_unload`], or something is half written.
 #[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn unsaved_here(app: &SlideApp, shell: &Shell) -> bool {
-    app.session.documents().iter().any(|d| d.is_dirty()) || shell.comment.unsent()
+pub(crate) fn asks_on_leaving(dirty: bool, server_unsaved: bool) -> bool {
+    starbase_design::half_written::asks_on_leaving(should_guard_unload(dirty, server_unsaved))
+}
+
+/// A presentation in this page has changes that aren't saved.
+pub(crate) fn unsaved_here(app: &SlideApp) -> bool {
+    app.session.documents().iter().any(|d| d.is_dirty())
+}
+
+/// Signing out now would lose a change: the same things the browser asks about.
+fn unsaved(app: &SlideApp) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if crate::spelling::unsent() || crate::server::unsaved() {
+        return true;
+    }
+    unsaved_here(app)
 }
 
 /// The keys [`Shell::help_keys`] takes out of the raw input.
@@ -1688,6 +1756,7 @@ enum Help {
     Search,
     Shortcuts,
     History,
+    Print,
     Esc,
 }
 
@@ -1699,11 +1768,25 @@ fn take_esc(events: &mut Vec<egui::Event>) -> Option<usize> {
     Some(at)
 }
 
-/// Takes Alt+/ (and the "/" the browser types before it), Ctrl+/ and Ctrl+Alt+Shift+H out of this pass's raw input: which
+/// Takes Ctrl+P out of this pass's raw input: was it pressed? A held key counts once.
+fn take_print(events: &mut Vec<egui::Event>) -> bool {
+    let mut asked = false;
+    events.retain(|e| match e {
+        egui::Event::Key { key: egui::Key::P, modifiers: m, pressed, repeat, .. } if (m.ctrl || m.command) && !m.alt && !m.shift => {
+            asked |= *pressed && !repeat;
+            false
+        }
+        _ => true,
+    });
+    asked
+}
+
+/// Takes Alt+/ (and the "/" the browser types before it), Ctrl+/, Ctrl+P (`print`: not in a show, where it is the pen)
+/// and Ctrl+Alt+Shift+H out of this pass's raw input: which
 /// was pressed first, and where it stood. Done in `raw_input_hook`, before DeckCraft's slide editor sees
 /// the keys: after a click on the slide or thumbnail area the editor took them, so a check in `Shell::ui`
 /// never fired (card 52). Ctrl+/ may have Shift with it: some keyboards have "/" on a shifted key.
-fn take_help(events: &mut Vec<egui::Event>) -> Option<(Help, usize)> {
+fn take_help(events: &mut Vec<egui::Event>, print: bool) -> Option<(Help, usize)> {
     let mut hit = None;
     let mut i = 0;
     while i < events.len() {
@@ -1713,6 +1796,10 @@ fn take_help(events: &mut Vec<egui::Event>) -> Option<(Help, usize)> {
                 (false, true) => Some((Help::Shortcuts, *pressed)),
                 _ => None,
             },
+            // A held key counts once.
+            egui::Event::Key { key: egui::Key::P, modifiers: m, pressed, repeat, .. } if print && (m.ctrl || m.command) && !m.alt && !m.shift => {
+                Some((Help::Print, *pressed && !repeat))
+            }
             egui::Event::Key { key: egui::Key::H, modifiers: m, pressed, .. } if m.alt && m.shift && (m.ctrl || m.command) => {
                 Some((Help::History, *pressed))
             }
@@ -1795,7 +1882,7 @@ mod slash_tests {
     #[test]
     fn alt_slash_is_taken_with_its_text() {
         let mut ev = vec![Event::Text("/".into()), key(true, Modifiers::ALT), key(false, Modifiers::ALT)];
-        assert_eq!(take_help(&mut ev), Some((Help::Search, 0)));
+        assert_eq!(take_help(&mut ev, true), Some((Help::Search, 0)));
         assert!(ev.is_empty());
     }
 
@@ -1803,17 +1890,17 @@ mod slash_tests {
     fn ctrl_slash_is_taken_with_shift_but_not_with_alt() {
         for m in [Modifiers::CTRL, Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
             let mut ev = vec![Event::Text("a".into()), key(true, m), Event::Text("b".into()), key(false, m)];
-            assert_eq!(take_help(&mut ev), Some((Help::Shortcuts, 1)), "{m:?}");
+            assert_eq!(take_help(&mut ev, true), Some((Help::Shortcuts, 1)), "{m:?}");
             assert_eq!(ev, [Event::Text("a".into()), Event::Text("b".into())]);
         }
         let mut ev = vec![key(true, Modifiers::CTRL | Modifiers::ALT)];
-        assert_eq!((take_help(&mut ev), ev.len()), (None, 1));
+        assert_eq!((take_help(&mut ev, true), ev.len()), (None, 1));
     }
 
     #[test]
     fn plain_slash_is_left_alone() {
         let mut ev = vec![Event::Text("/".into()), key(true, Modifiers::NONE)];
-        assert_eq!(take_help(&mut ev), None);
+        assert_eq!(take_help(&mut ev, true), None);
         assert_eq!(ev.len(), 2);
     }
 }

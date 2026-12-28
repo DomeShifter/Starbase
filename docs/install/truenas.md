@@ -47,6 +47,10 @@ Port 8080 is taken on your NAS? Change the left number only, e.g. `"8095:8080"`.
 **Apps › starbase › Workloads › Logs** shows the setup code (look for `setup code:`). Open `http://<your NAS>:8080`, make the owner's account
 with it, then add other people from your avatar › People. Starbase Docs is at `/docs/`.
 
+**The owner can't sign in** (forgotten password, lost phone): with a version newer than 0.5.0, open
+**Apps › starbase › Workloads › Shell**, run `starsheets-server way-in`, and use the code on the sign-in
+page. [How it works](docker.md#the-owner-cant-sign-in); update first if yours is older.
+
 ## Backups
 
 - **Snapshots** of the `starbase` dataset (Data Protection › Periodic Snapshot Tasks) give you

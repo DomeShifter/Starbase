@@ -10,11 +10,11 @@ use serde_json::{Value, json};
 
 use crate::guard::{self, LIMITS, ip_key};
 use crate::{
-    Ask, LINK_FRESH_SECS, Shared, auth, blocking, cookie_reply, cookie_token, error, field, opt_field, please_sign_in, same, send_json,
-    session_reply, slow, spaces, store, too_many, twostep, wrong,
+    Ask, LINK_FRESH_SECS, Shared, auth, blocking, cookie_reply, cookie_token, error, field, log, opt_field, please_sign_in, same, send_json,
+    session_reply, slow, spaces, store, too_many, twostep, way_in, wrong,
 };
 
-/// `info`, `setup`, `signup`, `login`, `logout` and `me` (POST). `me` is the request's person.
+/// `info`, `setup`, `way-in`, `signup`, `login`, `logout` and `me` (POST). `me` is the request's person.
 #[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
 pub(crate) async fn route(
     app: &Shared,
@@ -89,15 +89,54 @@ pub(crate) async fn route(
                 if auth::any_users(&app.store) {
                     return Err((400, "This server already has an owner. Sign in instead.".to_string()));
                 }
-                let user = auth::add_hashed(&app.store, &username, &name, hash).map_err(|e| (400, e))?;
+                // Files already in the folder become the new owner's, or there is no account (card 702).
+                let make = || auth::add_hashed(&app.store, &username, &name, hash).map_err(|e| (400, e));
+                let wanted = auth::clean_username(&username).unwrap_or_default();
+                let user = spaces::first_owner(&app.store, &wanted, make, |e| (400, e))?;
+                // Only now: until the account is there the code is needed to try again.
                 let _ = std::fs::remove_file(app.store.meta().join("setup-code"));
-                // Files already in the folder become the new owner's.
-                spaces::migrate(&app.store).map_err(|e| (500, e.to_string()))?;
                 Ok(session_reply(app, &user, secure))
             })
             .await;
             match r {
                 Some(Ok(resp)) => resp,
+                Some(Err((code, why))) => error(code, &why),
+                None => error(500, "server error"),
+            }
+        }
+        // Card 695: an owner's one-time code, made on the machine (way_in.rs), and a new password.
+        (["way-in"], "POST") => {
+            if !on {
+                return Some(error(400, "Sign-in is off on this server."));
+            }
+            if !LIMITS.take(&ip_key("way-in", ask.ip), guard::WAY_IN_IP) {
+                return Some(too_many());
+            }
+            let (code, password) = (field(&json, "code"), field(&json, "password"));
+            // Before the code is looked at: every try costs the same, and a password that is too
+            // short gets the same answer whether or not a code waits.
+            let hash = match slow(move || auth::hash_new(&password)).await {
+                Some(Ok(h)) => h,
+                Some(Err(why)) => return Some(error(400, &why)),
+                None => return Some(error(500, "server error")),
+            };
+            let r = blocking(app, move |app| {
+                let user = way_in::enter(&app.store, &code, hash)?;
+                log::note(&app.store, &format!("{:?} set a new password with a one-time code; two-step sign-in is off", user.username));
+                let ended = auth::end_all_sessions(&app.store, &user.username);
+                // The link stays (it may be the only other way in), so who else it lets in is shown.
+                let link = app.oidc.as_ref().and_then(|o| {
+                    let l = auth::link_of(&app.store, &user.username).filter(|l| l.iss == o.cfg.issuer)?;
+                    Some(json!({ "provider": o.cfg.provider, "who": l.known() }))
+                });
+                let note = ended.is_err().then_some(way_in::NOT_ENDED);
+                let t = auth::new_session(&app.store, &user.username).map_err(|_| (500, way_in::only_saved(note, link.as_ref())))?;
+                Ok(cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "ok": true, "user": user.json(), "link": link, "note": note }), secure))
+            })
+            .await;
+            match r {
+                Some(Ok(resp)) => resp,
+                Some(Err((401, why))) => wrong(401, &why).await,
                 Some(Err((code, why))) => error(code, &why),
                 None => error(500, "server error"),
             }
@@ -156,6 +195,7 @@ pub(crate) async fn route(
             }
             let found = blocking(app, move |app| auth::login_hash(&app.store, &username)).await.flatten();
             let (hash, user) = found.map_or((None, None), |(u, h)| (Some(h), Some(u)));
+            let checked = hash.clone();
             let right = slow(move || auth::verify(&password, hash.as_deref())).await.unwrap_or(false);
             // STARBASE_OIDC_ONLY: passwords only for owners (a way in when the provider is down).
             // A right password for anyone else gets exactly the answer a wrong one gets, so the
@@ -180,7 +220,15 @@ pub(crate) async fn route(
                             return Some(wrong(401, "That code isn't right.").await);
                         }
                     }
-                    blocking(app, move |app| session_reply(app, &user, secure)).await.unwrap_or_else(|| error(500, "server error"))
+                    // The check ran outside the store lock: a password changed meanwhile is a wrong one.
+                    let made = blocking(app, move |app| {
+                        (auth::password_now(&app.store, &user.username) == checked).then(|| session_reply(app, &user, secure))
+                    });
+                    match made.await {
+                        Some(Some(answer)) => answer,
+                        Some(None) => wrong(401, "That username or password isn't right.").await,
+                        None => error(500, "server error"),
+                    }
                 }
                 None => {
                     LIMITS.take(&user_key, guard::LOGIN_USER);
@@ -214,7 +262,7 @@ pub(crate) async fn route(
         }
         (["me"], "POST") => {
             let Some(me) = me else { return Some(please_sign_in(app, headers)) };
-            let mut new_hash = None;
+            let (mut new_hash, mut checked) = (None, None);
             // A save from older name/colour values (If-Match) is refused: the account was changed on another device.
             if let Some(v) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok())
                 && (opt_field(&json, "name").is_some() || opt_field(&json, "colour").is_some())
@@ -229,12 +277,13 @@ pub(crate) async fn route(
                 }
                 let (current, who, token) = (field(&json, "current_password"), me.username.clone(), cookie_token(headers).unwrap_or_default());
                 let found = blocking(app, move |app| {
-                    let stored = auth::login_hash(&app.store, &who).map(|(_, h)| h).filter(|h| !h.is_empty());
+                    let stored = auth::password_now(&app.store, &who);
                     let fresh = auth::fresh_sso_session_made(&app.store, &token).is_some_and(|made| store::now() - made < LINK_FRESH_SECS);
                     (stored, fresh)
                 })
                 .await;
                 let Some((stored, fresh)) = found else { return Some(error(500, "server error")) };
+                checked = stored.clone();
                 if stored.is_none() {
                     // An account made through single sign-on has no password: setting its first
                     // one needs a fresh sign-in at the provider (as linking another sign-in does),
@@ -258,15 +307,20 @@ pub(crate) async fn route(
             let token = cookie_token(headers).unwrap_or_default();
             let r = blocking(app, move |app| {
                 let changed_password = new_hash.is_some();
+                // The check ran outside the store lock.
+                if changed_password && auth::password_now(&app.store, &me.username) != checked {
+                    return Err("Your password was changed somewhere else just now. Sign in again first.".to_string());
+                }
                 // A password changed in a session made through single sign-on keeps the link
                 // (whoever did it can sign in at the provider); otherwise the link goes, so
                 // someone who learned the old password and linked their own sign-in is cut off.
-                let via_sso = auth::sso_session_made(&app.store, &token).is_some();
+                // It also stays where nobody could sign in without it (sso::may_lose_link).
+                let keep_link = auth::sso_session_made(&app.store, &token).is_some() || super::sso::may_lose_link(app, &me, true).is_err();
                 auth::update_hashed(&app.store, &me.username, opt_field(&json, "name").as_deref(), opt_field(&json, "colour").as_deref(), new_hash)
                     .and_then(|u| {
                         if changed_password {
                             // Card 514: this tab gets its new session whatever could not be ended.
-                            let ended = auth::sign_out_after_password(&app.store, &u.username, via_sso);
+                            let ended = auth::sign_out_after_password(&app.store, &u.username, keep_link);
                             match auth::new_session(&app.store, &u.username) {
                                 Ok(t) => Ok((u, Some((t, ended)))),
                                 Err(e) => Err(ended.err().unwrap_or(e.to_string())),

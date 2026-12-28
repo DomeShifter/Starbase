@@ -123,6 +123,8 @@ mod lockstat;
 #[cfg(test)]
 mod lockstat_route_tests;
 mod log;
+#[cfg(test)]
+mod long_jobs_tests;
 mod media;
 mod members;
 mod mounts;
@@ -165,6 +167,7 @@ mod spaces;
 #[cfg(test)]
 mod sso_devices_route_tests;
 mod start;
+mod starter;
 mod storage_api;
 mod store;
 mod storemove;
@@ -187,6 +190,7 @@ mod user_once_socket_tests;
 mod user_once_tests;
 #[cfg(test)]
 mod watcher_leak_tests;
+mod way_in;
 mod words;
 mod zipdl;
 
@@ -1544,13 +1548,16 @@ fn router(app: Shared) -> Router {
 fn main() {
     // A child that reads one picture for the photo index (photos/decode.rs), before anything
     // else starts: no async runtime, no threads, its own limits.
-    if std::env::args().nth(1).as_deref() == Some("photo-worker") {
-        photos::decode::child_main();
+    let word = std::env::args().nth(1);
+    match word.as_deref() {
+        Some("photo-worker") => photos::decode::child_main(),
+        Some("photos-decisions") => start::photos_decisions(),
+        Some("way-in") => start::way_in(),
+        // `serve` answers `healthcheck` itself.
+        None | Some("healthcheck") => start::serve(),
+        // Card 695: anything else used to start a second server on the live one's files.
+        Some(word) => start::help(word),
     }
-    if std::env::args().nth(1).as_deref() == Some("photos-decisions") {
-        start::photos_decisions();
-    }
-    start::serve();
 }
 
 #[cfg(test)]

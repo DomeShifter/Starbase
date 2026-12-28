@@ -65,6 +65,11 @@ pub(crate) fn load(store: &Store) -> Vec<Map<String, Value>> {
     accounts(&store.load_json_kept(&users_path(store)))
 }
 
+/// The accounts for a change: unreadable is an error, never "no accounts" (card 514).
+pub(crate) fn load_to_change(store: &Store) -> Result<Vec<Map<String, Value>>, String> {
+    store.try_load_json(&users_path(store)).map(|all| accounts(&all)).map_err(|e| e.to_string())
+}
+
 /// The accounts in `all`, what users.json holds.
 pub(crate) fn accounts(all: &Map<String, Value>) -> Vec<Map<String, Value>> {
     all.get("users").and_then(Value::as_array).cloned().unwrap_or_default().into_iter().filter_map(|u| u.as_object().cloned()).collect()
@@ -155,14 +160,15 @@ pub fn colour_of(store: &Store, username: &str) -> String {
 /// account's name can be given to a new person). Accounts from before the id existed get
 /// "c" + their creation stamp. "" when there is no such account.
 pub fn account_id(store: &Store, username: &str) -> String {
-    load(store)
-        .iter()
-        .find(|u| u.get("username").and_then(Value::as_str) == Some(username))
-        .map(|u| match u.get("id").and_then(Value::as_str) {
-            Some(id) => id.to_string(),
-            None => format!("c{}", u.get("created").and_then(Value::as_i64).unwrap_or(0)),
-        })
-        .unwrap_or_default()
+    load(store).iter().find(|u| u.get("username").and_then(Value::as_str) == Some(username)).map(id_of).unwrap_or_default()
+}
+
+/// [`account_id`] of an account at hand.
+pub(crate) fn id_of(u: &Map<String, Value>) -> String {
+    match u.get("id").and_then(Value::as_str) {
+        Some(id) => id.to_string(),
+        None => format!("c{}", u.get("created").and_then(Value::as_i64).unwrap_or(0)),
+    }
 }
 
 pub fn users(store: &Store) -> Vec<User> {
@@ -227,6 +233,12 @@ pub fn login_hash(store: &Store, username: &str) -> Option<(User, String)> {
     let users = load(store);
     let u = users.iter().find(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str()))?;
     Some((to_user(u), u.get("hash").and_then(Value::as_str)?.to_string()))
+}
+
+/// The hash of `username`'s password, None without one. A new password always gives another hash:
+/// comparing two tells whether what was checked outside the store lock still holds inside it.
+pub fn password_now(store: &Store, username: &str) -> Option<String> {
+    login_hash(store, username).map(|(_, h)| h).filter(|h| !h.is_empty())
 }
 
 /// Checks a username and password (slow on purpose: Argon2).
@@ -374,6 +386,18 @@ pub fn remove_from(store: &Store, mut all: Map<String, Value>, username: &str) -
     store.save_json(&users_path(store), &Value::Object(all)).map_err(|e| e.to_string())
 }
 
+/// Card 702: the server's first account goes again, because the files folder couldn't be made ready
+/// for it. Only while it is the only one.
+pub(crate) fn forget_first(store: &Store, username: &str) -> std::io::Result<()> {
+    let mut all = store.try_load_json(&users_path(store))?;
+    let users = accounts(&all);
+    if users.len() != 1 || users[0].get("username").and_then(Value::as_str) != Some(username) {
+        return Err(std::io::Error::other("it isn't the only account"));
+    }
+    all.insert("users".into(), json!([]));
+    store.save_json(&users_path(store), &Value::Object(all))
+}
+
 #[cfg(test)]
 pub fn remove(store: &Store, username: &str) -> Result<(), String> {
     remove_from(store, store.load_json(&users_path(store)), username)?;
@@ -413,6 +437,13 @@ pub struct Link {
     pub username: String,
 }
 
+impl Link {
+    /// What the provider called the person at their last sign-in: the email, else the username.
+    pub fn known(&self) -> &str {
+        if self.email.is_empty() { &self.username } else { &self.email }
+    }
+}
+
 /// The provider's sign-in `username` is linked to.
 pub fn link_of(store: &Store, username: &str) -> Option<Link> {
     let users = load(store);
@@ -448,7 +479,7 @@ pub fn note_link_names(store: &Store, username: &str, iss: &str, sub: &str, emai
 
 /// Whether `username` has a password (accounts made through single sign-on have none).
 pub fn has_password(store: &Store, username: &str) -> bool {
-    login_hash(store, username).is_some_and(|(_, h)| !h.is_empty())
+    password_now(store, username).is_some()
 }
 
 /// Removes `username`'s single sign-on link, whatever it is (a new password was set, so the

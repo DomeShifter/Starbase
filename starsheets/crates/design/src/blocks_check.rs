@@ -27,6 +27,18 @@ const APP_DIRS: [&str; 3] = ["starsheets/app/src", "stardocs/app/src", "slides/a
 /// Where only the person-palette kind is checked (the server hands out colours too).
 const SERVER_DIR: &str = "starsheets/crates/server/src";
 
+/// Where only hand-made text boxes are counted (card 583): the shared fields ask what becomes of the words.
+const DESIGN_DIR: &str = "starsheets/crates/design/src";
+
+/// What is counted in the file `rel`.
+fn count_file(rel: &str, source: &str) -> BTreeMap<&'static str, usize> {
+    let mut n = count_source(source);
+    if rel.starts_with(DESIGN_DIR) {
+        n.retain(|kind, _| *kind == "raw-textbox" && !rel.ends_with("/blocks_check.rs"));
+    }
+    n
+}
+
 /// Kinds that count only when a number follows the needle (`.size(14.0)`, not `.size(BODY)`).
 const NUMBER_ONLY: [&str; 2] = ["text-size", "raw-radius"];
 
@@ -132,6 +144,13 @@ fn line_counting() {
 }
 
 #[test]
+fn a_hand_made_box_in_the_design_crate_is_seen() {
+    let n = |rel: &str| count_file(rel, "ui.add(egui::TextEdit::multiline(&mut s)); ui.button(\"x\");").into_iter().collect::<Vec<_>>();
+    assert_eq!(n("starsheets/crates/design/src/ui/x.rs"), [("raw-textbox", 1)]);
+    assert_eq!(n("slides/app/src/x.rs"), [("raw-button", 1), ("raw-textbox", 1)]);
+}
+
+#[test]
 fn no_new_hand_made_ui() {
     let root = repo_root();
     let allow_text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("blocks-allow.txt")).expect("blocks-allow.txt");
@@ -143,7 +162,7 @@ fn no_new_hand_made_ui() {
     }
     assert!(root.join(APP_DIRS[0]).is_dir(), "Sheets app sources not found from {}", root.display());
     let mut files = Vec::new();
-    for dir in APP_DIRS {
+    for dir in APP_DIRS.into_iter().chain([DESIGN_DIR]) {
         rust_files(&root.join(dir), &mut files);
     }
     let mut server = Vec::new();
@@ -163,7 +182,7 @@ fn no_new_hand_made_ui() {
         }
         let Ok(source) = std::fs::read_to_string(&file) else { continue };
         checked += 1;
-        for (kind, n) in count_source(&source) {
+        for (kind, n) in count_file(&rel, &source) {
             let allowed = allow.get(&(rel.clone(), kind.to_string())).copied().unwrap_or(0);
             if n > allowed {
                 over.push(format!("{rel}: {n} {kind} (allowed {allowed})"));

@@ -725,6 +725,10 @@ pub mod copy_out;
 #[cfg(all(test, feature = "egui"))]
 mod copy_out_tests;
 #[cfg(feature = "egui")]
+pub mod half_written;
+#[cfg(all(test, feature = "egui"))]
+mod half_written_tests;
+#[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
 /// What a typed address becomes (Docs' Link window, links in notes), pure.
@@ -804,6 +808,11 @@ pub mod drive_reason;
 pub mod page_dark;
 /// Card 424: every request says whose page it comes from; no egui.
 pub mod page_person;
+/// "2-4, 7" in a print screen (card 648); no egui.
+pub mod page_range;
+/// Letter or A4 where nobody has chosen (card 648); no egui.
+#[cfg(feature = "settings")]
+pub mod paper_region;
 /// Card 355 S3c: the public-link viewer's header (View only badge or Download).
 #[cfg(feature = "egui")]
 pub mod public_bar;

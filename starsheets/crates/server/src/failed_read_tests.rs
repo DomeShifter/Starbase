@@ -322,6 +322,43 @@ fn a_failed_read_leaves_journaled_and_damaged_files_as_they_were() {
     assert_eq!(s.load_json(&path).len(), 6);
 }
 
+/// Card 690: nor is a version deleted by it: without the names the file as it came from outside, and any a
+/// person named, would be an ordinary old version of the same day as the next one.
+#[test]
+fn a_failed_read_deletes_no_named_version() {
+    use crate::lockstat::as_request;
+    let s = store();
+    let file = s.root.join("A.csv");
+    let folder = s.meta().join("versions").join("f1");
+    let held = || {
+        let mut all: Vec<Vec<u8>> = std::fs::read_dir(&folder)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "csv"))
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect();
+        all.sort();
+        all
+    };
+    for text in [b"came\n", b"mine\n"] {
+        std::fs::write(&file, text).unwrap();
+        s.keep_version("f1", &file).unwrap();
+        s.note_wrote("f1", &file, b"last\n");
+    }
+    std::fs::write(&file, b"last\n").unwrap();
+    // Both of one day, more than a week ago.
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 86_400);
+    for e in std::fs::read_dir(&folder).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "csv")) {
+        std::fs::File::options().write(true).open(e.path()).unwrap().set_modified(then).unwrap();
+    }
+    assert_eq!(held(), [b"came\n", b"mine\n"]);
+    crate::store::fail_next_read(&folder.join("versions.json"));
+    assert!(as_request(|| s.keep_version("f1", &file)).is_err());
+    assert_eq!(held(), [b"came\n", b"mine\n"], "the names could not be read, so nothing was cleared away");
+    as_request(|| s.keep_version("f1", &file)).unwrap();
+    assert!(held().contains(&b"came\n".to_vec()));
+}
+
 /// The version list and the albums go through the same place.
 #[test]
 fn a_failed_read_keeps_version_names() {

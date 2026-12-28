@@ -14,14 +14,14 @@ pub fn restored_words(v: &Json) -> String {
             " {n} shared drives were left out: you are not in them, or they no longer exist. To get their files, ask one of each drive's Managers to add you, then restore again. A deleted drive can be put back by hand: see the install guide."
         )),
     }
-    // Card 212: files whose backup pieces were deleted outside Starbase are named.
+    // Card 212: files (and whole folders) whose backup pieces are gone are named.
     let left = v["skipped_count"].as_u64().unwrap_or(0);
     if left > 0 {
         let names: Vec<&str> = v["skipped"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
         let more = if left as usize > names.len() { ", \u{2026}" } else { "" };
         said.push_str(&format!(
-            " {left} {} couldn't be restored because their backup pieces were deleted: {}{more}",
-            if left == 1 { "file" } else { "files" },
+            " {left} {} couldn't be restored, because pieces of this backup are missing or can't be read: {}{more}",
+            if left == 1 { "item" } else { "items" },
             names.join(", ")
         ));
     }
