@@ -52,7 +52,7 @@ fn a_refused_note_request_saves_the_unsaved_draft() {
     let at = |a: &SheetApp, cell| At::in_front(a, cell).unwrap();
     let draft = |a: &SheetApp, was: &str, text: &str| {
         let mut w = Writing { at: at(a, CellRef::new(1, 3)), text: Draft::from_saved("a note", was) };
-        w.text.replace_with(text);
+        egui::TextBuffer::replace_with(&mut w.text, text);
         Notes { editing: Some(w), ..Default::default() }
     };
     let ask = |a: &mut SheetApp, notes: &mut Notes, cell: &str| {
