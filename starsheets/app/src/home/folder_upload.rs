@@ -3,6 +3,8 @@
 //! folders it needs are made, one after the other (each needs its parent's real path), and it is sent.
 //! So a file that takes long, or can't be read, keeps no other file waiting (card 675).
 
+use super::upload_batch::TRIES;
+use super::upload_batch::pause::{BREAKS, Halt, last_word};
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 
@@ -39,8 +41,17 @@ struct Job {
     made: HashMap<String, String>,
     /// Folders that could not be made, and why in the server's words.
     failed: Vec<(String, String)>,
+    /// Each folder's number in its token, from the first time it was asked for. A count of the folders
+    /// made won't do: one that was made, its answer lost, may be asked for again after another one.
+    numbers: HashMap<String, usize>,
     /// A folder is being made.
     asking: bool,
+    /// How often the answer about that folder was lost.
+    breaks: u32,
+    /// How often it was refused in a way that may pass.
+    refusals: u32,
+    /// Not before this time.
+    ask_at: f64,
 }
 
 #[derive(Default)]
@@ -121,7 +132,18 @@ impl Home {
     pub(super) fn take_folder(&mut self, ctx: &egui::Context, base: &str, files: Vec<crate::store::PickedFile>) {
         self.folder_jobs.next += 1;
         let made = HashMap::from([(String::new(), base.to_string())]);
-        let mut job = Job { key: self.folder_jobs.next, base: base.to_string(), files: BTreeMap::new(), made, failed: Vec::new(), asking: false };
+        let mut job = Job {
+            key: self.folder_jobs.next,
+            base: base.to_string(),
+            files: BTreeMap::new(),
+            made,
+            failed: Vec::new(),
+            numbers: HashMap::new(),
+            asking: false,
+            breaks: 0,
+            refusals: 0,
+            ask_at: 0.0,
+        };
         let mut reads = Vec::new();
         for file in files {
             let (dir, leaf) = split_name(&file.name);
@@ -156,24 +178,46 @@ impl Home {
     }
 
     pub(super) fn folder_made(&mut self, ctx: &egui::Context, key: usize, dir: String, answer: crate::store::Answer) {
+        // No answer: it is asked for again, once there is a connection (or a sign-in). So is one refused
+        // for the moment, or by a proxy: everything in it would be left out.
+        let now = ctx.input(|i| i.time);
+        let halt = self.uploads.held_up(&answer, now);
         if let Some(job) = self.folder_jobs.jobs.iter_mut().find(|j| j.key == key) {
-            job.folder_answer(dir, answer, &mut self.uploads);
+            job.breaks += u32::from(matches!(halt, Some(Halt::NoAnswer(_))));
+            let passing = halt.is_none() && matches!(&answer, Ok((code @ 400.., body)) if !last_word(*code, body));
+            job.refusals += u32::from(passing);
+            if halt.is_some() && job.breaks < BREAKS || passing && job.refusals < TRIES {
+                job.asking = false;
+                job.ask_at = now + 2.0 * f64::from(if passing { job.refusals } else { job.breaks });
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(job.ask_at - now + 0.01));
+            } else {
+                (job.breaks, job.refusals, job.ask_at) = (0, 0, 0.0);
+                job.folder_answer(dir, answer, &mut self.uploads);
+            }
         }
         self.make_folders(ctx);
     }
 
     /// Asks for the next folder of each picked folder, one at a time.
-    fn make_folders(&mut self, ctx: &egui::Context) {
+    pub(super) fn make_folders(&mut self, ctx: &egui::Context) {
         if self.uploads.reading() == 0 {
             self.folder_jobs.jobs.clear(); // all are through, or cancelled
         }
         self.folder_jobs.jobs.retain(|j| !j.files.is_empty());
-        for job in self.folder_jobs.jobs.iter_mut().filter(|j| !j.asking) {
+        if self.uploads.paused() {
+            return; // uploads_pump asks again
+        }
+        let now = ctx.input(|i| i.time);
+        for job in self.folder_jobs.jobs.iter_mut().filter(|j| !j.asking && j.ask_at <= now) {
             let Some(dir) = job.next_dir(&self.uploads) else { continue };
             job.asking = true;
             let (parent, leaf) = split_name(&dir);
             let parent = job.made.get(&parent).unwrap_or(&job.base);
-            let url = format!("api/folders?path={}&name={}", enc(parent), enc(&leaf));
+            // The same token until it is answered: made once, however often it is asked for.
+            let next = job.numbers.len();
+            let n = *job.numbers.entry(dir.clone()).or_insert(next);
+            let token = self.uploads.token(&format!("d{}.{n}", job.key));
+            let url = format!("api/folders?path={}&name={}&once={token}", enc(parent), enc(&leaf));
             let (inbox, ctx2, key) = (self.inbox.clone(), ctx.clone(), job.key);
             let done = Box::new(move |answer| {
                 inbox.borrow_mut().push(Reply::FolderMade(key, dir, answer));

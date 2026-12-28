@@ -149,8 +149,6 @@ pub struct Files {
     to_bin: starbase_design::to_bin::ToBin,
     saves: starbase_design::to_bin::Saves,
     copies: u32,
-    /// A note or a comment is being written (web.rs says so every frame).
-    pub writing_note: bool,
     /// A big file that arrived and is opened next frame, after "Opening …" has been drawn once:
     /// reading it keeps the page busy for a few seconds (two million cells: about three).
     opening: Option<(Reply, bool)>,
@@ -514,7 +512,7 @@ impl Files {
                     app.message = Some(("Move to bin".into(), "This spreadsheet hasn't been saved yet.".into()));
                     return;
                 };
-                if crate::shell::settle_for_bin(app, self.writing_note) {
+                if crate::shell::settle_for_bin(app) {
                     self.start_bin(ctx, &l);
                 }
             }
@@ -1663,7 +1661,7 @@ async fn fetch_send(
     });
     if let Some(b) = body {
         // A small save survives the tab closing straight after (the browser's keepalive limit is 64 KB).
-        if b.len() < 60_000 {
+        if crate::store::outlives_page(url, b.len()) {
             let _ = js_sys::Reflect::set(init, &"keepalive".into(), &true.into());
         }
         init.set_body(&js_sys::Uint8Array::from(b.as_slice()));

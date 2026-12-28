@@ -4,6 +4,7 @@
 //! their own account, when the owner allows it).
 //! No sign-in through other companies (docs/decisions.md).
 
+use starbase_design::half_written::WindowField;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -415,14 +416,8 @@ fn address_request() -> Option<String> {
 
 /// The other people with this file open.
 pub fn others_ui(ui: &mut Ui) {
-    let others = crate::live::others();
-    for p in others.iter().rev().take(5) {
-        crate::avatar::show(ui, &p.username, &p.name, &p.colour, 30.0).on_hover_text(format!("{} is here", p.name));
-        ui.add_space(2.0);
-    }
-    if others.len() > 5 {
-        ui.label(RichText::new(format!("+{}", others.len() - 5)).size(house::NOTE).color(theme::text_dim()))
-            .on_hover_text(others[5..].iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("\n"));
+    for (name, rect) in starbase_design::ui::people_here(ui, theme::look(), &crate::live::others(), crate::avatar::picture) {
+        house::target(ui.ctx(), &name, rect);
     }
 }
 
@@ -462,8 +457,6 @@ enum Reply {
     /// Signed in (a new account): go on to the link that was opened (`?next=`), else start the
     /// page again.
     SignedIn,
-    /// Signed out: go to the identity provider's sign-out page (single sign-on), or reload.
-    SignedOut(Option<String>),
     Saved(Me),
     /// Everyone, and (owner) whom each is linked to at the identity provider.
     People(Vec<Person>),
@@ -523,7 +516,6 @@ impl Reply {
             Reply::Signup { .. } => A::Signup,
             Reply::Reload => A::Reload,
             Reply::SignedIn => A::SignedIn,
-            Reply::SignedOut(..) => A::SignedOut,
             Reply::Saved(..) => A::Saved,
             Reply::People(..) => A::People,
             Reply::Go(..) => A::Go,
@@ -777,6 +769,7 @@ thread_local! {
 #[derive(Default)]
 pub struct Account {
     inbox: Rc<RefCell<Vec<Reply>>>,
+    sign_out: starbase_design::half_written::SignOutQuestion,
     booted: bool,
     auth: bool,
     /// The server lets people make their own account (and whether that needs a code).
@@ -1204,17 +1197,6 @@ impl Account {
                     }
                     None => reload(),
                 },
-                Reply::SignedOut(to) => {
-                    // This browser's copy of the account's settings goes first (card 142).
-                    starbase_design::settings_sync::forget();
-                    match (to, web_sys::window()) {
-                        (Some(url), Some(w)) => {
-                            crate::files::clear_unsaved_flag();
-                            let _ = w.location().set_href(&url);
-                        }
-                        _ => reload(),
-                    }
-                }
                 Reply::Saved(me) => {
                     ME.with(|m| *m.borrow_mut() = Some(me));
                     self.dialog = Dialog::None;
@@ -1467,9 +1449,7 @@ impl Account {
                     self.open(ctx, Dialog::People);
                     call(&self.inbox, ctx, Method::Get, "api/users", None, people_from);
                 }
-                "signout" => call(&self.inbox, ctx, Method::Post, "api/logout", None, |v| {
-                    Reply::SignedOut(v["logout_url"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://")).map(str::to_string))
-                }),
+                "signout" => self.sign_out.chosen(ctx),
                 "sso-unlink" => call(&self.inbox, ctx, Method::Post, "api/oidc/unlink", None, |_| Reply::Reload),
                 _ => {}
             }
@@ -1679,6 +1659,7 @@ impl Account {
     }
 
     fn field(ui: &mut Ui, text: &mut String, hint: &str, password: bool) -> egui::Response {
+        let text = &mut WindowField(text);
         if password { house::password_box(ui, hint, text, hint) } else { house::text_box(ui, hint, text, hint) }
     }
 
@@ -1710,6 +1691,10 @@ impl Account {
             let tab = settings_labels(owner).iter().position(|l| *l == label).unwrap_or(0);
             let req = ["settings", "photos-settings", "folders", "backups"][tab].to_string();
             ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), req));
+        }
+        let unsaved = crate::unload_guard::unsaved() || HOLDS.with(std::cell::Cell::get);
+        if let Some(agreed) = self.sign_out.ui(ctx, theme::look(), crate::unload_guard::engine(), unsaved, house::target) {
+            starbase_design::browser_file::sign_out_from(ctx, agreed, "", crate::files::clear_unsaved_flag);
         }
         self.app_part_ended(ctx);
         self.sign_in_dom(ctx);
@@ -3790,9 +3775,7 @@ impl Account {
     fn remove_ask_ui(&mut self, ctx: &egui::Context) {
         use starbase_design::ui::Confirm;
         let Some((who, name)) = &self.remove_ask else { return };
-        let me = me().unwrap_or_default();
-        let heir = set_password::heir(&me.username, self.people.iter().map(|p| (p.me.username.as_str(), p.me.name.as_str(), p.me.owner)));
-        match set_password::ask_remove(ctx, who, name, &heir) {
+        match set_password::ask_remove(ctx, who, name) {
             Confirm::Open => {}
             Confirm::Cancel => self.remove_ask = None,
             Confirm::Yes => {

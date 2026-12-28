@@ -171,6 +171,8 @@ fn questions(w: &World, own: &Own) -> Vec<(String, String)> {
         let own_words = match pattern.as_str() {
             "/api/find-path" => format!("?path={boss}/Own.csv"),
             "/api/folders/sharing" => format!("?path={boss}/Stuff"),
+            // Ann is in the drive with others, so its name is not told either.
+            "/api/users/removal" => "?username=ann".to_string(),
             _ => String::new(),
         };
         let mut u = pattern.replace("/thumb/{file}/{x}", "/thumb/{file}/256").replace("{token}/{x}", "{token}/download").replace("{x}", &first);

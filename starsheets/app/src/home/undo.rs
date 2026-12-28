@@ -65,9 +65,12 @@ impl Step {
             Step::AlbumAdd { album, ids } => {
                 (Method::Post, format!("api/photos/albums/{}/remove", crate::home::photos::albums::album_path(album)), files(ids))
             }
-            Step::AlbumRemove { album, ids } => {
-                (Method::Post, format!("api/photos/albums/{}/add", crate::home::photos::albums::album_path(album)), files(ids))
-            }
+            // `undo`: the server puts back what it wrote down when they were taken out, who had added each one too.
+            Step::AlbumRemove { album, ids } => (
+                Method::Post,
+                format!("api/photos/albums/{}/add", crate::home::photos::albums::album_path(album)),
+                Some(serde_json::json!({ "files": ids, "undo": true }).to_string().into_bytes()),
+            ),
             _ => {
                 let (m, u) = self.drive_request();
                 (m, u, None)
@@ -842,6 +845,9 @@ mod tests {
         assert_eq!((u.as_str(), b), ("api/files/f1/star", Some(b"{\"on\":false}".to_vec())));
         let (_, u, b) = (Step::AlbumAdd { album: "a1".into(), ids: vec!["x".into()] }).undo_request();
         assert_eq!((u.as_str(), b), ("api/photos/albums/a1/remove", Some(b"{\"files\":[\"x\"]}".to_vec())));
+        let (_, u, b) = (Step::AlbumRemove { album: "a1".into(), ids: vec!["x".into()] }).undo_request();
+        let b: serde_json::Value = serde_json::from_slice(&b.unwrap()).unwrap();
+        assert_eq!((u.as_str(), b), ("api/photos/albums/a1/add", serde_json::json!({"files": ["x"], "undo": true})));
         let moved = Step::File { id: "f1".into(), was: "me/A/a.xlsx".into(), now: "me/B/a (2).xlsx".into() };
         assert_eq!(req(moved), "api/files/f1/move?folder=me%2FA&from=me%2FB%2Fa%20(2).xlsx&as=a.xlsx");
         let renamed = Step::File { id: "f1".into(), was: "me/A/a.xlsx".into(), now: "me/A/b.xlsx".into() };

@@ -137,6 +137,8 @@ impl Home {
             "error": self.error,
             "undo": self.undo.done.iter().map(|a| a.label.clone()).collect::<Vec<_>>(),
             "note": self.note_text(),
+            // "Copy to my files" (card 586): the bars, and what its windows show.
+            "copies": self.copies_state(),
             "batch": self.batch.job.as_ref().map(|j| j.snapshot()),
             "bigMessage": self.big.message.as_ref().map(|(m, _)| m.text.clone()),
             "bigMove": self.big.jobs.first().map(|j| j.snapshot()),

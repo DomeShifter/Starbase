@@ -663,6 +663,8 @@ pub(super) mod maproute_tests;
 #[path = "watch_default_tests.rs"]
 mod watch_default_tests;
 
+#[path = "album_view_tests.rs"]
+mod album_view_tests;
 #[path = "albums_rows_read_tests.rs"]
 mod albums_rows_read_tests;
 #[path = "albums_tests.rs"]

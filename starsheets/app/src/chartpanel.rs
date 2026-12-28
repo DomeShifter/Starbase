@@ -8,6 +8,7 @@ use egui::{Color32, RichText, Stroke, Ui, vec2};
 use gridcraft_engine::model::{Chart, ChartKind, LegendPos, ObjKind, ObjRef, Trendline, TrendlineKind};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+use starbase_design::half_written::{SavedAsTyped, WindowField};
 
 use crate::{house, theme};
 
@@ -353,7 +354,7 @@ impl ChartPanel {
         house::label(ui, "Data range", "");
         let source = plain_range(app, c.source.as_deref().unwrap_or_default());
         let draft = self.range_draft.get_or_insert_with(|| source.clone());
-        let r = house::text_box(ui, "chart:range", draft, "e.g. A1:D10");
+        let r = house::text_box(ui, "chart:range", &mut WindowField(draft), "e.g. A1:D10");
         if r.lost_focus() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
             let want = draft.trim().to_string();
             if !want.is_empty() && want != source {
@@ -367,7 +368,7 @@ impl ChartPanel {
         house::label(ui, "X-axis", "The labels along the bottom (a range, or empty for none).");
         let cats = plain_range(app, c.series.first().and_then(|s| s.categories.as_deref()).unwrap_or_default());
         let draft = self.x_draft.get_or_insert_with(|| cats.clone());
-        let r = house::text_box(ui, "chart:xaxis", draft, "e.g. A2:A10");
+        let r = house::text_box(ui, "chart:xaxis", &mut WindowField(draft), "e.g. A2:A10");
         if r.lost_focus() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
             let want = draft.trim().to_string();
             if want != cats {
@@ -452,7 +453,7 @@ impl ChartPanel {
             };
             house::label(ui, "Title text", "");
             let mut text = now.clone().unwrap_or_default();
-            let r = house::text_box(ui, "chart:title", &mut text, "Type a title");
+            let r = house::text_box(ui, "chart:title", &mut SavedAsTyped(&mut text), "Type a title");
             if r.changed() {
                 // Live, as in Sheets; an emptied title is removed.
                 let v = if text.is_empty() { serde_json::Value::Null } else { json!(text) };
@@ -569,8 +570,8 @@ impl ChartPanel {
 /// A Min or Max box: the bound as typed (empty = automatic). Returns what to set when the text
 /// changed to a number or to nothing: a number, or null for automatic.
 fn axis_bound(ui: &mut Ui, salt: &str, draft: &mut Option<String>, now: Option<f64>) -> Option<serde_json::Value> {
-    let mut text = draft.clone().unwrap_or_else(|| now.map(|v| v.to_string()).unwrap_or_default());
-    let r = house::text_box(ui, salt, &mut text, "Auto");
+    let mut text = draft.clone().unwrap_or_else(|| now.map(crate::typed::number_text).unwrap_or_default());
+    let r = house::text_box(ui, salt, &mut SavedAsTyped(&mut text), "Auto");
     if r.lost_focus() {
         *draft = None;
     }
@@ -587,7 +588,7 @@ fn axis_value(text: &str) -> Option<serde_json::Value> {
     if t.is_empty() {
         return Some(serde_json::Value::Null);
     }
-    t.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| json!(v))
+    crate::typed::number(t).map(|v| json!(v))
 }
 
 /// Sheets' trendline options under the Trendline tick: type, degree or period, label, R².
@@ -792,6 +793,10 @@ mod tests {
         assert_eq!(axis_value(""), Some(serde_json::Value::Null));
         assert_eq!(axis_value(" 2.5 "), Some(json!(2.5)));
         assert_eq!(axis_value("-"), None, "half-typed: nothing set yet");
+        {
+            let _l = crate::testregion::region(crate::testregion::GERMANY).enter();
+            assert_eq!(axis_value("2,5"), Some(json!(2.5)), "card 691: a decimal comma");
+        }
         let mut s = gridcraft_engine::Session::new();
         s.execute("file.new", json!({})).unwrap();
         for (c, v) in [("A1", "x"), ("B1", "y"), ("A2", "a"), ("B2", "1"), ("A3", "b"), ("B3", "50")] {

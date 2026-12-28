@@ -27,7 +27,7 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use super::albums::{Seen, cover, index_for, rows_from, seen_in};
+use super::albums::{Seen, cover, index_for, index_in_album, rows_from, seen_in};
 use super::library::Unreadable;
 use super::{media_of, service};
 use crate::store::failed_reads;
@@ -170,9 +170,10 @@ pub(super) fn build(
             let mut need: Vec<&str> = page.iter().map(|s| s.path.as_str()).collect();
             if first {
                 need.extend(folders.iter().flat_map(|f| f.seen.iter()).map(|(_, p, _)| p.as_str()));
-                need.extend(albums.iter().flat_map(|(_, v)| v.iter()).map(|(_, p, _)| p.as_str()));
             }
-            pick(svc, need)?
+            let mut rows = pick(svc, need)?;
+            rows.extend(index_in_album(svc, albums.iter().flat_map(|(_, v)| v.iter()).map(|(_, p, _)| p.as_str()))?);
+            rows
         }
         None => HashMap::new(),
     };

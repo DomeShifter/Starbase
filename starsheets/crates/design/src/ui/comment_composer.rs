@@ -10,7 +10,8 @@
 
 use super::{Look, SuggestRow, suggest_keys, suggest_list, text_button};
 use crate::current::{space, text};
-use egui::{Align, Id, Key, Layout, Modifiers, Rect, Ui, vec2};
+use crate::half_written::Draft;
+use egui::{Align, Id, Key, Layout, Modifiers, Rect, TextBuffer, Ui, vec2};
 
 /// Most names the list shows.
 pub const SHOWN: usize = 6;
@@ -124,7 +125,7 @@ struct Memory {
 }
 
 /// Draws the box (and its buttons when `view.open`) for `text`; `id` keeps the list's state.
-pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut String, view: &ComposerView) -> ComposerOut {
+pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut Draft, view: &ComposerView) -> ComposerOut {
     let mut out = ComposerOut::default();
     let mut mem: Memory = ui.data(|d| d.get_temp(id).unwrap_or_default());
     let box_id = id.with("box");
@@ -134,13 +135,14 @@ pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut String, vie
     let mut picked = false;
     if had_focus
         && mem.open
-        && let Some((at, query)) = typing(text)
+        && let Some((at, query)) = typing(text.text())
     {
         let rows = matching(view.people, query);
         if suggest_keys(ui, rows.len(), &mut mem.pick, true)
             && let Some(p) = rows.get(mem.pick)
         {
-            *text = insert(text, at, &p.name);
+            let new = insert(text.text(), at, &p.name);
+            text.replace_with(&new);
             picked = true;
         }
     }
@@ -170,7 +172,7 @@ pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut String, vie
     }
     out.changed = r.changed() || picked;
     // The list, while a name is being typed and the box (or the list being clicked) has the attention.
-    let typed = typing(text).map(|(at, q)| (at, q.to_string()));
+    let typed = typing(text.text()).map(|(at, q)| (at, q.to_string()));
     let rows: Vec<&Person> = typed.as_ref().map_or_else(Vec::new, |(_, q)| matching(view.people, q));
     let on_list = mem.area.is_some_and(|a| ui.input(|i| i.pointer.any_down() && i.pointer.interact_pos().is_some_and(|p| a.contains(p))));
     mem.area = None;
@@ -198,7 +200,8 @@ pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut String, vie
         });
         out.targets.extend(shown.rows.iter().map(|r| ("comment:mention-row", *r)));
         if let Some(i) = shown.picked {
-            *text = insert(text, at, &rows[i].name);
+            let new = insert(text.text(), at, &rows[i].name);
+            text.replace_with(&new);
             out.changed = true;
             picked = true;
         } else {
@@ -215,12 +218,12 @@ pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut String, vie
         r.request_focus();
         // The text changed under the box: the cursor goes after the inserted "@Name ".
         let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
-        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count()))));
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(text.text().chars().count()))));
         st.store(ui.ctx(), r.id);
     }
     out.has_focus = !escape && (r.has_focus() || mem.refocus > 0);
     mem.focused = out.has_focus;
-    let ready = !text.trim().is_empty();
+    let ready = !text.text().trim().is_empty();
     if view.open {
         ui.allocate_ui_with_layout(vec2(view.width, crate::current::size::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
             let b = ui.add_enabled(ready, super::primary_button(look, view.send));
@@ -234,7 +237,7 @@ pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut String, vie
         });
     }
     if send && ready && !escape {
-        out.event = Some(ComposerEvent::Sent { text: text.trim().to_string(), named: named(text, view.people) });
+        out.event = Some(ComposerEvent::Sent { text: text.text().trim().to_string(), named: named(text.text(), view.people) });
     }
     ui.data_mut(|d| d.insert_temp(id, mem));
     out

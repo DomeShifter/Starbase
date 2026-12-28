@@ -4,6 +4,7 @@
 //! `GET people/ID/faces?copies=1&from=&limit=200&sort=` (at most 3 asks at once), and pages far from the
 //! view are dropped, so a person with 300,000 faces never holds more than a few hundred.
 
+use starbase_design::half_written::WindowField;
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{Rect, Sense, Ui, pos2, vec2};
@@ -492,7 +493,7 @@ impl PhotoMode {
                         ui,
                         look,
                         "faces-jump-to",
-                        &mut t,
+                        &mut WindowField(&mut t),
                         &format!("Face number (1–{})", vscroll::thousands(total as u64)),
                     );
                     house::target(ctx, "people:faces-jump-field", f.rect);

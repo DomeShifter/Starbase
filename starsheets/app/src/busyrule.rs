@@ -19,7 +19,6 @@ pub enum Answer {
     Signup,
     Reload,
     SignedIn,
-    SignedOut,
     Saved,
     People,
     Go,
@@ -65,9 +64,9 @@ pub fn is_background(a: Answer) -> bool {
     match a {
         PathChecked | MeFresh | Info | Check | LinkPreview | Signup | Backup | FaceSettings | TagSettings | LibraryRoots | PathFolders
         | BackupList | BackupListFailed | BackupPeopleFailed | BackupPeople | BackupFrees | Devices | Files | PersonApps | PersonPassword => true,
-        ServerFolders | Conflict | Reload | SignedIn | SignedOut | Saved | People | Go | Error | Done | Storage | SetUp | Restarting
-        | TagSettingsSaved | Paths | FaceSettingsChanged | FaceModels | Forgot | BackupEnabled | SettingsSaved | BackupKey | BackupDone
-        | DeviceGone | TwoStepState | TwoStepSetup | TwoStepCodes => false,
+        ServerFolders | Conflict | Reload | SignedIn | Saved | People | Go | Error | Done | Storage | SetUp | Restarting | TagSettingsSaved
+        | Paths | FaceSettingsChanged | FaceModels | Forgot | BackupEnabled | SettingsSaved | BackupKey | BackupDone | DeviceGone | TwoStepState
+        | TwoStepSetup | TwoStepCodes => false,
     }
 }
 
@@ -139,7 +138,6 @@ mod tests {
             Answer::Signup,
             Answer::Reload,
             Answer::SignedIn,
-            Answer::SignedOut,
             Answer::Saved,
             Answer::People,
             Answer::Go,

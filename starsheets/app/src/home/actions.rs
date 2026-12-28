@@ -785,6 +785,7 @@ impl Home {
                     self.delete_saying(ctx, ids.into_iter().map(Item::File).collect(), bin_note(n, "pictures", "the Bin"));
                 }
                 photos::Out::Info(id) => self.show_details(ctx, Item::File(id)),
+                photos::Out::CopyToMine(want) => self.open_copy_window(ctx, want),
                 photos::Out::Copy(ids) => self.set_clipboard(ctx, ids.into_iter().map(Item::File).collect(), false),
                 photos::Out::NewFolder => {
                     if let Some(folder) = self.photo_folder() {

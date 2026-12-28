@@ -9,6 +9,7 @@ use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::{Comment, Sheet};
 use gridcraft_ui_egui::{Services, SheetApp};
 use serde_json::json;
+use starbase_design::half_written::half_written;
 
 use crate::bottom::Bottom;
 use crate::linkcard::{LinkCard, cell_rect};
@@ -332,13 +333,31 @@ fn own_sheet_note_beside_a_comment() {
 /// What closing the page asks about.
 #[test]
 fn own_sheet_typed_text_is_known_to_the_page() {
-    assert!(!app().state().notes.typed());
-    assert!(!note("").state().notes.typed());
-    assert!(note("x").state().notes.typed());
+    for (text, asks) in [("", None), ("x", Some("a note"))] {
+        let _h = note(text);
+        assert_eq!(half_written(), asks, "{text:?}");
+    }
     let mut h = remark("x");
-    assert!(h.state().notes.typed());
+    assert_eq!(half_written(), Some("a comment"));
     tab(&mut h, "Two");
-    assert!(h.state().notes.typed(), "also while it waits");
+    assert_eq!(half_written(), Some("a comment"), "also while it waits");
+    drop(h);
+    // The description of a protected range: every way out of it ends the asking.
+    for out in ["Cancel", "Done", "protect:close"] {
+        let mut h = app();
+        h.ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::protectpanel::REQUEST), 0_i64));
+        h.run_steps(6);
+        press(&mut h, "protect:desc");
+        assert_eq!(half_written(), None, "only opened");
+        typing(&mut h, "Totals");
+        assert_eq!(half_written(), Some("a description"));
+        if out == "protect:close" {
+            press(&mut h, out)
+        } else {
+            button(&mut h, out)
+        }
+        assert_eq!(half_written(), None, "{out}");
+    }
 }
 
 // ---------------------------------------------------------------- comments
@@ -595,7 +614,7 @@ fn own_sheet_comment_and_the_right_to_edit_goes() {
         h.state_mut().app.session.read_only = true;
         h.run_steps(4);
         says(&h, &["your comment on D3", "a long thought"]);
-        assert!(!h.state().notes.typed(), "closing the page asks nothing more");
+        assert!(half_written().is_none(), "closing the page asks nothing more");
     }
 }
 
@@ -607,7 +626,7 @@ fn own_sheet_comment_while_the_file_is_moved() {
         h.state_mut().notes.moving = on;
         h.state_mut().app.session.read_only = on;
         h.run_steps(4);
-        assert!(h.query_by_label("Not entered").is_none() && h.state().notes.typed(), "moving {on}");
+        assert!(h.query_by_label("Not entered").is_none() && half_written().is_some(), "moving {on}");
     }
     button(&mut h, "Comment");
     assert_eq!(text(&h, "One", "D3").as_deref(), Some("a long thought"));

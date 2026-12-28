@@ -72,6 +72,13 @@ These never leave the machine, and happen only when you use the feature:
   when you rest the pointer on a link, makes no request at all: it shows only the address
   already in the cell, with a plain globe instead of the site's own icon, and no page preview.
 
+## What other people on the same server see
+
+Everybody who has a spreadsheet open sees who else has it open: their name, picture and whether they can
+edit it. That goes for people who may only view it too. Somebody who opens a file through a public link,
+without signing in, isn't shown to others and isn't shown who is there. On a server without sign-in,
+people are called "Guest 1", "Guest 2" and so on.
+
 ## Checking it yourself
 
 The update checks live in `stardocs/app/src/updates.rs`, `starsheets/app/src/updates.rs` and

@@ -226,12 +226,10 @@ fn secret(answer: fn() -> Reply) -> Rc<FakeServer> {
 
 #[test]
 fn a_folder_that_cant_be_made_stops_its_branch_only_and_names_its_files() {
-    let refusals: [(fn() -> Reply, &str); 5] = [
+    let refusals: [(fn() -> Reply, &str); 3] = [
         (|| Reply::Json(403, json!({"error": "You can only view that."})), "You can only view that"),
-        (|| Reply::Json(500, json!({"error": "The disk is full.", "path": "Secret"})), "The disk is full"),
         (|| Reply::Json(200, json!({"path": ""})), "gave no folder"),
         (|| Reply::Json(200, json!({})), "gave no folder"),
-        (|| Reply::Fail("The server didn't answer.".into()), "The server didn't answer"),
     ];
     for (answer, words) in refusals {
         let s = secret(answer);
@@ -253,6 +251,47 @@ fn a_folder_that_cant_be_made_stops_its_branch_only_and_names_its_files() {
         d.expect_text("P/Secret/a.txt, P/Secret/deep/b.txt");
         d.expect_text("the folder P/Secret couldn't be made");
         d.expect_text(words);
+    }
+}
+
+/// A refusal that may pass (a busy server, a proxy's own page) doesn't leave out all that is in the folder
+/// at the first try. The third time it stands; the server's own word about the folder stands at once.
+#[test]
+fn a_folder_refused_in_passing_is_asked_for_again() {
+    let busy: [(fn() -> Reply, &str); 5] = [
+        (|| Reply::Json(500, json!({"error": "The disk is full.", "path": "Secret"})), "The disk is full"),
+        (|| Reply::Json(429, json!({"error": "Not so fast."})), "Not so fast"),
+        (|| Reply::Bytes(403, b"<html>Forbidden</html>".to_vec()), "the server answered 403"),
+        (|| Reply::Bytes(404, b"<html>Not found</html>".to_vec()), "the server answered 404"),
+        (|| Reply::Json(403, json!({"error": "You can only view that."})), "You can only view that"),
+    ];
+    for (n, (answer, words)) in busy.into_iter().enumerate() {
+        for passes in [true, false] {
+            let s = server();
+            let asked = Rc::new(std::cell::Cell::new(0));
+            let a = asked.clone();
+            s.on_fn(Method::Post, "api/folders", move |r| {
+                let (parent, name) = (r.query("path").unwrap_or_default().replace("%2F", "/"), r.query("name").unwrap_or_default());
+                a.set(a.get() + u32::from(name == "Secret"));
+                if name == "Secret" && !(passes && a.get() == 3) { answer() } else { Reply::Json(201, json!({"path": format!("{parent}/{name}")})) }
+            });
+            let mut d = Driver::at_folder(&s, "ada/A");
+            upload_folder(&mut d, "ada/A", &[("P/Secret/a.txt", some(b"2")), ("P/Open/d.txt", some(b"5"))]);
+            d.frames(900);
+            if n == 4 {
+                assert_eq!(asked.get(), 1, "the server's own word");
+            } else {
+                assert_eq!(asked.get(), 3, "{words}, passes {passes}");
+            }
+            if passes && n != 4 {
+                assert_eq!(saved(&s), ["ada/A/P/Open/d.txt", "ada/A/P/Secret/a.txt"], "{words}");
+                d.expect_text("Uploaded 2 of 2");
+            } else {
+                assert_eq!(saved(&s), ["ada/A/P/Open/d.txt"], "{words}");
+                d.expect_text("Uploaded 1 of 2 · 1 left out");
+                d.expect_text(words);
+            }
+        }
     }
 }
 

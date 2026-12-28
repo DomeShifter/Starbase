@@ -374,8 +374,8 @@ fn every_move_path_calls_after_move_landed() {
         .iter()
         .map(|(_, s)| s.matches("sharing::after_move_landed(").count() + s.matches("sharing::after_files_landed(").count())
         .sum::<usize>();
-    // store.rs file move + folder move, batch_move.rs, transfer.rs.
-    assert_eq!(landed, 4, "a move path was added or lost its after-landing step");
+    // store.rs file move + folder move, batch_move.rs (a chunk, and one a stop cut off), transfer.rs.
+    assert_eq!(landed, 5, "a move path was added or lost its after-landing step");
     let (gate, main) = (include_str!("gate.rs"), include_str!("main.rs"));
     assert!(gate.contains("a.file_move(") && gate.contains("a.drive_move("), "the reader does not see the gate");
     for src in [gate, main] {

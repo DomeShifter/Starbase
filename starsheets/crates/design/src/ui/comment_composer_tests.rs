@@ -1,8 +1,9 @@
 //! Card 113 slice 2: the shared comment box with the "@" list. The people are shaped as the
 //! server's `api/files/<id>/sharing` reply gives them (`people[].username`, `people[].name`).
 use super::comment_composer::*;
+use crate::half_written::{Draft, half_written};
 use crate::ui::Look;
-use egui::{Id, Key, Modifiers, vec2};
+use egui::{Id, Key, Modifiers, TextBuffer, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -47,9 +48,8 @@ fn picking_writes_the_name_and_sending_names_the_people() {
 }
 
 /// The box's text, what it sent, what the "@" list showed, whether the panel around it saw Escape.
-#[derive(Default)]
 struct State {
-    text: String,
+    text: Draft,
     open: bool,
     events: Vec<ComposerEvent>,
     list: Option<(String, Vec<String>)>,
@@ -85,7 +85,15 @@ fn harness_with(text: &str, people: Vec<Person>) -> Harness<'static, State> {
             // The card or panel around the box: Escape would close it.
             st.panel_escape |= ui.input(|i| i.key_pressed(Key::Escape));
         },
-        State { text: text.into(), ..Default::default() },
+        State {
+            text: Draft::from_saved("a comment", text),
+            open: false,
+            events: Vec::new(),
+            list: None,
+            panel_escape: false,
+            frames: 0,
+            rows: Vec::new(),
+        },
     );
     h.run_steps(3);
     h
@@ -111,7 +119,8 @@ fn at_pri_lists_priya_enter_picks_ctrl_enter_sends() {
     assert_eq!(h.state().list, Some(("Pri".to_string(), vec!["Priya".to_string()])));
     assert_eq!(h.state().rows.len(), 1, "one row: Priya");
     press(&mut h, Key::Enter, Modifiers::NONE);
-    assert_eq!(h.state().text, "Thanks! Adding @Priya ", "Enter picks, never adds a line");
+    assert_eq!(h.state().text.text(), "Thanks! Adding @Priya ", "Enter picks, never adds a line");
+    assert_eq!(half_written(), Some("a comment"), "on the tab's list");
     assert_eq!(h.state().list, None, "the list closes after the pick");
     assert!(h.state().events.is_empty(), "picking sends nothing");
     type_text(&mut h, "can you check?");
@@ -130,7 +139,7 @@ fn reply_button_sends_and_empty_box_cannot() {
     h.get_by_label("Reply").click();
     h.run_steps(2);
     assert!(h.state().events.is_empty(), "blank text is not sent");
-    h.state_mut().text = "Looks fine".into();
+    h.state_mut().text.replace_with("Looks fine");
     h.run_steps(2);
     h.get_by_label("Reply").click();
     h.run_steps(2);
@@ -163,7 +172,7 @@ fn arrows_and_click_pick_a_row() {
     assert_eq!(h.state().list.as_ref().map(|l| l.1.len()), Some(3));
     press(&mut h, Key::ArrowDown, Modifiers::NONE);
     press(&mut h, Key::Tab, Modifiers::NONE);
-    assert_eq!(h.state().text, "@Tom ");
+    assert_eq!(h.state().text.text(), "@Tom ");
     type_text(&mut h, "and @Sa");
     assert_eq!(h.state().list.as_ref().map(|l| l.1.clone()), Some(vec!["Sam Ode".to_string()]));
     // Click the row: the press takes the focus off the box; the list must stay until it lands.
@@ -175,7 +184,7 @@ fn arrows_and_click_pick_a_row() {
     h.run_steps(1);
     h.input_mut().events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: m });
     h.run_steps(3);
-    assert_eq!(h.state().text, "@Tom and @Sam Ode ");
+    assert_eq!(h.state().text.text(), "@Tom and @Sam Ode ");
 }
 
 /// Card 575: the "@" list shows a name once; "(username)" only for two of one name or when the

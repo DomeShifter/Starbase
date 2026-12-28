@@ -5,6 +5,8 @@
 //! `PUT api/files/uploads/ID?offset=N` adds the next piece; a piece at the wrong place is refused
 //! with 409 and the right `offset`, a piece sent twice changes nothing. The last piece puts the
 //! file in place and gives it its id (one journal line, card 276), answering like `POST api/files`.
+//! With `once=<token>` a start whose file is already in place (the last answer was lost) answers
+//! as that last piece did, with the file's `id` (card 701, once.rs).
 //! `GET` tells how far it got; `DELETE` gives it up. `GET api/files/uploads` lists the person's
 //! own unfinished ones (card 193 S4: "n uploads waiting to resume" after a page reload).
 //!
@@ -34,8 +36,9 @@ pub const PARTS_COUNT_IN_STORAGE: bool = false;
 pub const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 /// Unfinished uploads one person may have at once.
 pub const MAX_OPEN_PER_PERSON: usize = 50;
-/// Longest key a client may name an upload by.
-const MAX_KEY: usize = 512;
+/// Longest key a client may name an upload by (it holds the folder and the name: a deep folder
+/// with long names, and a letter can be four bytes).
+const MAX_KEY: usize = 5000;
 /// Card 193 S4 review: how much of the bytes already received a new sender must send again (the
 /// first, the middle and the last piece before the offset) before it may add to a part.
 pub const CHECK_LEN: u64 = 1024 * 1024;
@@ -121,13 +124,19 @@ pub(super) struct Upload {
     seen: u64,
     /// Ranges of the bytes received that the tab must send again and match before adding more.
     checks: Vec<[u64; 2]>,
+    /// Card 701: the `once` token of the start that is sending it now (store/once.rs).
+    once: String,
 }
 
 impl Upload {
     fn json(&self) -> Value {
         json!({"who": self.who, "key": self.key, "folder": self.folder, "name": self.name, "as_is": self.as_is,
                "size": self.size, "done": self.done, "placed": self.placed, "how": self.how,
-               "tab": self.tab, "seen": self.seen, "checks": self.checks})
+               "tab": self.tab, "seen": self.seen, "checks": self.checks, "once": self.once})
+    }
+    /// What its start asked for, as store/once.rs keeps it.
+    fn asked(&self) -> once::Asked {
+        once::Asked { token: self.once.clone(), route: "uploads", folder: self.folder.clone(), name: self.name.clone(), size: self.size }
     }
     fn parse(id: &str, v: &Value) -> Option<Upload> {
         Some(Upload {
@@ -144,6 +153,7 @@ impl Upload {
             tab: v["tab"].as_str().unwrap_or("").to_string(),
             seen: v["seen"].as_u64().unwrap_or(0),
             checks: serde_json::from_value(v["checks"].clone()).unwrap_or_default(),
+            once: v["once"].as_str().unwrap_or("").to_string(),
         })
     }
 }
@@ -456,6 +466,13 @@ impl Store {
         }
         let name = clean_name(qs(q, "name"));
         let as_is = qs(q, "as_is") == Some("1");
+        let once = once::token(q)?;
+        // Card 701: that very upload is finished already, only its last answer got lost: here is
+        // the file, and nothing is sent again.
+        let asked = once::Asked { token: once.clone(), route: "uploads", folder: folder.clone(), name: name.clone(), size };
+        if let Some(done) = self.answered_before(who, &asked) {
+            return Ok(done);
+        }
         let mine: Vec<Upload> = self.all_uploads().into_iter().map(|(u, _)| u).filter(|u| u.who == who).collect();
         let mut open = mine.len();
         // The same person's same key: carry on where it got to (a different file under that key
@@ -474,7 +491,7 @@ impl Store {
             // completes it (never a second upload, never "film (2)").
             if same && u.placed.is_some() {
                 if self.placement_holds(&u) {
-                    (u.tab, u.seen) = (tab.to_string(), now_secs());
+                    (u.tab, u.seen, u.once) = (tab.to_string(), now_secs(), once);
                     self.save_upload(&u)?;
                     return ok(json!({"upload": u.id, "offset": size, "size": size}));
                 }
@@ -494,7 +511,7 @@ impl Store {
                         // (two same-key files in one page; card 193 S4 data review 2, blocker 1).
                         // Nothing is ever appended to held bytes without this comparison.
                         u.checks = check_ranges(have);
-                        (u.tab, u.seen) = (tab.to_string(), now_secs());
+                        (u.tab, u.seen, u.once) = (tab.to_string(), now_secs(), once);
                         self.save_upload(&u)?;
                         return ok(json!({"upload": u.id, "offset": have, "size": size, "check": u.checks}));
                     }
@@ -529,6 +546,7 @@ impl Store {
             tab: tab.to_string(),
             seen: now_secs(),
             checks: Vec::new(),
+            once,
         };
         // The record before the bytes: a part file always has a record the sweep can find.
         self.save_upload(&u)?;
@@ -792,11 +810,13 @@ impl Store {
             }
         };
         crash_point("journal")?;
-        self.drop_upload(u);
         let version = self.version_of(&self.full(&path))?;
-        Ok(Reply::Json(
+        self.drop_upload(u);
+        let answer = Ok(Reply::Json(
             json!({"id": fid, "name": base_of(&path), "folder": u.folder, "version": version, "upload": u.id, "offset": u.size, "size": u.size}),
             201,
-        ))
+        ));
+        self.keep_answer(&u.who, u.asked(), &answer);
+        answer
     }
 }

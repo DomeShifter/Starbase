@@ -168,7 +168,7 @@ async fn shared_page_album_drops_a_picture_whose_folder_is_no_longer_shared() {
     let fid = folders.iter().find(|(_, f)| **f == trip).unwrap().0.clone();
     let id = |p: &str| files.iter().find(|(_, f)| *f == p).unwrap_or_else(|| panic!("no file {p}")).0.clone();
     let (x, y) = (id(&format!("{trip}/x.jpg")), id("carl/Mine/y.jpg"));
-    sharing::update(&s, Item::Folder(&fid), &trip, &json!({"people": {"carl": "view"}}), Role::Owner).unwrap();
+    sharing::update(&s, Item::Folder(&fid), &trip, &json!({"people": {"carl": "edit"}}), Role::Owner).unwrap();
     let app = app_of(s, root);
 
     // carl puts zoe's picture and his own in an album and shares it with bob.

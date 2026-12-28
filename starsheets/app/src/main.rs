@@ -71,7 +71,6 @@ mod restore_words;
 mod rowwrapfit_tests;
 #[cfg(test)]
 mod settings_frame_tests;
-#[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod signin_again;
 #[cfg(test)]
@@ -90,7 +89,7 @@ mod smartfill_setting_tests;
 mod stale_change_tests;
 #[cfg(test)]
 mod suggest_switches_tests;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(target_arch = "wasm32")]
 mod unload_guard;
 // The web app's "continue to" after sign-in; its check is also tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
@@ -184,6 +183,8 @@ mod own_sheet_tests;
 mod ownsheet;
 #[cfg(test)]
 mod page_format_tests;
+#[cfg(test)]
+mod panel_number_tests;
 mod panels;
 mod pasteprompt;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -226,9 +227,12 @@ mod store_kinds_tests;
 mod tabicon;
 #[cfg(target_arch = "wasm32")]
 mod testhook;
+#[cfg(test)]
+mod testregion;
 #[cfg(target_arch = "wasm32")]
 mod textmenu;
 mod theme;
+mod typed;
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;
 // File › Version history: the web app's (files keep their versions on the server); also built

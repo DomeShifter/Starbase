@@ -1,5 +1,6 @@
 //! Card 702: turning accounts on, the one-time move of what is at the top into people's own
-//! folders (see the top of spaces.rs). It happens whole or not at all: whatever can't be moved is
+//! folders (see the top of spaces.rs). It happens whole or not at all, except for a power cut in the
+//! middle ([`put_back`]: every file is kept, versions and shares may not be): whatever can't be moved is
 //! named, everything goes back to its place and no account is made, so it can be tried again.
 //! Before, one disk connected inside the files folder stopped it half way: the account was made,
 //! some files were left hidden in `.moving-…`, and the server never started again.
@@ -9,6 +10,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::chown::{give_it, mend};
 use crate::store::whole_change::twice;
 
 /// Where things wait while they are moved (`.moving-` and 8 letters of a random number).
@@ -17,7 +19,7 @@ const WAITING: &str = ".moving-";
 /// Folders a NAS, Windows or the disk itself keeps at the top of a share: nobody's files.
 const SYSTEM: [&str; 7] = ["@eaDir", "#recycle", "#snapshot", "@Recycle", "lost+found", "$RECYCLE.BIN", "System Volume Information"];
 
-fn system(name: &str) -> bool {
+pub(crate) fn system(name: &str) -> bool {
     SYSTEM.iter().any(|s| s.eq_ignore_ascii_case(name))
 }
 
@@ -210,8 +212,8 @@ pub(super) struct Steps {
 /// A rename that never replaces something.
 fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(test)]
-    if super::turn_on_tests::refuses(from) {
-        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    if let Some(e) = super::turn_on_tests::refuses(from) {
+        return Err(e);
     }
     match fs::symlink_metadata(to) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
@@ -277,11 +279,18 @@ const TAKE_OUT: &str = "out of your Docker command or Compose file (-v or volume
 /// place things have to go to. Returns what moves and what to say about what stays. Changes nothing.
 pub(super) fn what_moves(store: &Store, owner: &str) -> io::Result<(Vec<OsString>, Vec<String>)> {
     let mounts = crate::mounts::below(&store.root);
-    let (mut out, mut left) = (Vec::new(), Vec::new());
+    let (mut out, mut left, mut nas) = (Vec::new(), Vec::new(), BTreeSet::new());
     for e in fs::read_dir(&store.root)? {
         let name = e?.file_name();
         let shown = name.to_string_lossy();
-        if shown.starts_with('.') || system(&shown) {
+        if shown.starts_with('.') {
+            continue;
+        }
+        if system(&shown) {
+            // Only said, so no error counts here.
+            if matches!(look(store, &shown, &mounts), Ok(Look::Files)) {
+                nas.insert(format!("\"{shown}\""));
+            }
             continue;
         }
         if let Some(at) = mounts.iter().find(|m| crate::mounts::within(m, &shown)) {
@@ -305,6 +314,13 @@ pub(super) fn what_moves(store: &Store, owner: &str) -> io::Result<(Vec<OsString
         }
         out.push(name);
     }
+    if !nas.is_empty() {
+        left.push(format!(
+            "Left {} in {} where they are: a NAS or disk keeps its own things there. Drive no longer shows the files in them, now that everyone has a folder of their own. Is one of them yours? Copy it into a person's folder.",
+            nas.into_iter().collect::<Vec<_>>().join(", "),
+            store.root.display()
+        ));
+    }
     out.sort();
     let old_bin = store.full(".bin");
     let binned = match fs::read_dir(&old_bin) {
@@ -315,8 +331,9 @@ pub(super) fn what_moves(store: &Store, owner: &str) -> io::Result<(Vec<OsString
     let in_the_way =
         |m: &&String| (**m == owner && (binned || !out.is_empty())) || (binned && (crate::mounts::within(m, ".bin") || **m == join(owner, ".bin")));
     if let Some(at) = mounts.iter().find(in_the_way) {
+        let easy = if at == owner && !crate::auth::any_users(store) { "The easy way: choose another username. Or take" } else { "Take" };
         return Err(io::Error::other(format!(
-            "A disk or folder from outside is connected at {at}. The files that are here already go into the owner's own folder, and Starbase can't move them across that. Nothing was changed. Take the line for {at} {TAKE_OUT}",
+            "A disk or folder from outside is connected at {at}. The files that are here already go into the owner's own folder, and Starbase can't move them across that. Nothing was changed. {easy} the line for {at} {TAKE_OUT}",
             at = store.full(at).display()
         )));
     }
@@ -341,7 +358,10 @@ fn look(store: &Store, rel: &str, mounts: &BTreeSet<String>) -> io::Result<Look>
     let unsure = |e: io::Error| match e.kind() {
         io::ErrorKind::NotFound => Ok(Look::Empty),
         io::ErrorKind::PermissionDenied => Ok(Look::Closed(full.clone())),
-        _ => Err(io::Error::new(e.kind(), format!("{} can't be looked at: {e}. Nothing was changed.", full.display()))),
+        _ => Err(io::Error::new(
+            e.kind(),
+            format!("{} can't be looked at: {e}. Nothing was changed. Check that disk or connection, then try again.", full.display()),
+        )),
     };
     let kind = match fs::symlink_metadata(&full) {
         Ok(m) => m.file_type(),
@@ -378,23 +398,25 @@ fn look(store: &Store, rel: &str, mounts: &BTreeSet<String>) -> io::Result<Look>
 
 fn open(dir: &Path) -> io::Result<fs::ReadDir> {
     #[cfg(test)]
-    if super::turn_on_tests::closed(dir) {
-        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    if let Some(e) = super::turn_on_tests::closed(dir) {
+        return Err(e);
     }
     fs::read_dir(dir)
 }
 
 fn closed(at: &Path) -> String {
-    format!("Starbase can't look into {}, so nobody sees the files that may be in it.{} Then start Starbase again.", at.display(), give_it())
+    format!("Starbase can't look into {}, so nobody sees the files that may be in it.{} Then start Starbase again.", at.display(), give_it(at))
 }
 
 /// At a start, once everyone has a folder: what is at the top all the same, where nobody sees it,
-/// for the log. `known` = a folder of the server's own (the photo index). Changes nothing; it can
+/// for the log. `known` = folders of the server's own (photo index, models). Changes nothing; it can
 /// take a while on a slow disk, so nothing waits for it.
-pub(crate) fn left_behind(store: &Store, known: Option<&Path>) -> Vec<String> {
+pub(crate) fn left_behind(store: &Store, known: &[PathBuf]) -> Vec<String> {
     if !store.spaces || !migrated(store).unwrap_or(false) {
         return Vec::new();
     }
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let known: Vec<PathBuf> = known.iter().map(|k| real(k)).collect();
     let Ok(all) = fs::read_dir(&store.root) else { return Vec::new() };
     let mut names: Vec<OsString> = all.flatten().map(|e| e.file_name()).collect();
     names.sort();
@@ -406,7 +428,7 @@ pub(crate) fn left_behind(store: &Store, known: Option<&Path>) -> Vec<String> {
         let shown = name.to_string_lossy();
         // "+" and an id: a shared drive.
         let ours = shown.starts_with(['.', '+']) || system(&shown) || users.iter().any(|u| u.username == *shown);
-        if ours || known.is_some_and(|k| k.starts_with(store.root.join(&name))) {
+        if ours || known.iter().any(|k| k.starts_with(real(&store.root.join(&name)))) {
             continue;
         }
         match look(store, &shown, &mounts) {
@@ -428,6 +450,24 @@ pub(crate) fn left_behind(store: &Store, known: Option<&Path>) -> Vec<String> {
     said
 }
 
+/// Card 694: the folders at the top that were somebody's (the server's lists know what is in them)
+/// and have no account now, for an owner to put away. Not a disk or folder from outside, nor one of the
+/// server's own (`known`).
+pub(crate) fn without_account(store: &Store, known: &[PathBuf]) -> io::Result<Vec<String>> {
+    let whole = |name: &str| crate::kept_by_name::whole(store, name);
+    let accounts = crate::auth::accounts(&whole("users.json")?);
+    let (index, folders, bins) = (whole("index.json")?, whole("folders.json")?, whole("bin.json")?);
+    let paths = index.values().chain(folders.values()).filter_map(Value::as_str).chain(bins.keys().map(String::as_str));
+    let mut names: BTreeSet<&str> = paths.filter(|p| p.contains('/')).map(crate::store::space_of).collect();
+    let mounts = crate::mounts::below(&store.root);
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    names.retain(|n| {
+        let outside = mounts.iter().any(|m| crate::mounts::within(m, n)) || known.iter().any(|k| real(k).starts_with(real(&store.full(n))));
+        !n.starts_with('+') && !system(n) && !outside && store.plain_space(n) && !accounts.iter().any(|u| u.get("username") == Some(&json!(n)))
+    });
+    Ok(names.into_iter().map(str::to_string).collect())
+}
+
 /// The owner's folder was there already (Docker makes it, as root, for a folder connected inside
 /// it): an owner who can't save anything there is no use.
 fn can_write(dir: &Path) -> io::Result<()> {
@@ -441,11 +481,14 @@ fn can_write(dir: &Path) -> io::Result<()> {
 }
 
 fn cant_write(dir: &Path, e: &io::Error) -> io::Error {
-    io::Error::new(e.kind(), format!("Starbase can't write in {} ({e}). Nothing was changed.{}", dir.display(), whose(e)))
+    io::Error::new(e.kind(), format!("Starbase can't write in {} ({e}). Nothing was changed.{}", dir.display(), whose(dir, e)))
 }
 
 fn cant_move(from: &Path, e: &io::Error) -> io::Error {
-    io::Error::new(e.kind(), format!("{} can't be moved into its owner's folder ({e}). Nothing was changed.{}", from.display(), whose(e)))
+    // What has to be writable to take it away: the folder it is in, and it when it is one.
+    let inside = |p: &&Path| from.is_dir() && p.file_name() != Some(OsStr::new(".bin"));
+    let at = from.parent().filter(|p| !inside(p)).unwrap_or(from);
+    io::Error::new(e.kind(), format!("{} can't be moved into its owner's folder ({e}). Nothing was changed.{}", from.display(), whose(at, e)))
 }
 
 fn cant_save(e: io::Error) -> io::Error {
@@ -453,42 +496,13 @@ fn cant_save(e: io::Error) -> io::Error {
 }
 
 /// What to do about an error, when there is something.
-fn whose(e: &io::Error) -> String {
+fn whose(at: &Path, e: &io::Error) -> String {
     match e.kind() {
-        io::ErrorKind::PermissionDenied => format!("{} Then try again.", give_it()),
-        io::ErrorKind::CrossesDevices => " One of the two is on another disk or in a folder connected from outside.".to_string(),
+        io::ErrorKind::PermissionDenied => format!("{} Then try again.", give_it(at)),
+        io::ErrorKind::ReadOnlyFilesystem => format!("{} Then try again.", mend(at, at, e)),
+        io::ErrorKind::CrossesDevices => " One of the two is on another disk or in a folder connected from outside. Take it out of Starbase's data folder for now. Once Starbase runs with the owner's account, copy it into the owner's folder.".to_string(),
         _ => String::new(),
     }
-}
-
-/// How to give a folder to the user Starbase runs as.
-fn give_it() -> String {
-    // SAFETY: both only read this process's own numbers and can't fail.
-    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
-    let map = |file: &str| fs::read_to_string(file).unwrap_or_default();
-    chown_line(user, group, &map("/proc/self/uid_map"), &map("/proc/self/gid_map"))
-}
-
-/// Rootless Docker and unprivileged Proxmox containers shift the numbers: outside, the same user has
-/// another one. The kernel says which (lines of: first inside, first outside, how many).
-pub(super) fn chown_line(user: u32, group: u32, users: &str, groups: &str) -> String {
-    let outside = |id: u32, map: &str| {
-        map.lines().find_map(|line| {
-            let n: Vec<u64> = line.split_whitespace().filter_map(|w| w.parse().ok()).collect();
-            let [inside, out, count] = n[..] else { return None };
-            let at = u64::from(id).checked_sub(inside)?;
-            (at < count).then_some(out + at)
-        })
-    };
-    let (u, g) = (outside(user, users).unwrap_or(user.into()), outside(group, groups).unwrap_or(group.into()));
-    if (u, g) == (user.into(), group.into()) {
-        return format!(
-            " Give it to the user Starbase runs as, {user}:{group} inside the container: run chown -R {user}:{group} on that folder, on the machine where it is kept."
-        );
-    }
-    format!(
-        " Give it to the user Starbase runs as, which has two numbers here. On the machine itself (with rootless Docker, or the Proxmox host): run chown -R {u}:{g} on that folder. Inside a Proxmox container that Docker runs in: run chown -R {user}:{group} on it."
-    )
 }
 
 // ---------------------------------------------------------------- left over from before
@@ -533,7 +547,7 @@ pub(crate) fn put_back(store: &Store) -> Vec<String> {
                 Err(e) => said.push(format!(
                     "{} is still hidden: {}",
                     from.display(),
-                    if whose(&e).is_empty() { e.to_string() } else { format!("{e}.{}", whose(&e)) }
+                    if whose(&dir, &e).is_empty() { e.to_string() } else { format!("{e}.{}", whose(&dir, &e)) }
                 )),
             }
         }
