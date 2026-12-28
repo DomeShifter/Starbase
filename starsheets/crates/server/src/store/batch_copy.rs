@@ -326,10 +326,7 @@ impl Store {
 
     /// A refusal is only sure when every shared drive could be read, and `acc` knows all of mine.
     fn copy_refusals_sure(&self, acc: &Access) -> io::Result<()> {
-        match crate::drives::try_mine(self, acc.me()) {
-            Ok((mine, false)) if mine.iter().all(|(id, ..)| acc.in_my_drive(id)) => Ok(()),
-            _ => Err(told(UNREAD)),
-        }
+        if acc.knows_my_drives(self) { Ok(()) } else { Err(told(UNREAD)) }
     }
 
     /// One chunk of the copy job `id`. Takes the store lock itself, twice, and copies in between.

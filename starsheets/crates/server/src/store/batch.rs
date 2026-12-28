@@ -240,11 +240,20 @@ impl Store {
             "who": who, "op": op, "state": "running", "ids": ids, "next": 0, "chunk": false, "cancel": false,
             "failed": failed, "results": {}, "started": now() as i64,
         });
+        self.note_account(&mut rec);
         for (k, v) in extra.as_object().into_iter().flatten() {
             rec[k] = v.clone();
         }
         self.save_batch(&id, &rec)?;
         Ok(id)
+    }
+
+    /// Card 356: the account of a job's starter, beside the name: a name can be given to somebody new.
+    pub(super) fn note_account(&self, rec: &mut Value) {
+        let account = crate::auth::account_id(self, s(rec, "who"));
+        if !account.is_empty() {
+            rec["account"] = json!(account);
+        }
     }
 
     /// One chunk of job `id`, under the store lock. Ok(true) = more to do.
@@ -258,7 +267,20 @@ impl Store {
         }
         let ids = ids_of(&rec, "ids");
         let next = rec["next"].as_u64().unwrap_or(0) as usize;
+        // Card 356: a move's items on their way to another disk count, and end the job, once they landed.
+        let (going, settled) = if s(&rec, "op") == "move" { self.settle_moves(&mut rec) } else { (0, false) };
         if rec["cancel"] == json!(true) || next >= ids.len() {
+            if going > 0 {
+                if settled || rec["waiting"] != json!(true) {
+                    rec["waiting"] = json!(true);
+                    self.save_batch(id, &rec)?;
+                }
+                return Ok(true);
+            }
+            if let Some(why) = rec["stopped"].as_str().map(str::to_string) {
+                self.close_batch(id, rec, "failed", &why)?;
+                return Ok(false);
+            }
             let state = if next >= ids.len() { "done" } else { "cancelled" };
             self.close_batch(id, rec, state, "")?;
             return Ok(false);
@@ -301,6 +323,8 @@ impl Store {
         let who_ = rec["who"].as_str().unwrap_or("").to_string();
         let who_ = who_.as_str();
         let view = std::cell::OnceCell::new();
+        // Card 356: what the starter may do now, not when the job began.
+        let starter = crate::starter::Starter::of(self, &rec);
         let mut in_bin: Option<HashMap<String, (String, String)>> = None;
         let (mut paths, mut which, mut dropped) = (Vec::new(), Vec::new(), false);
         let mut trashed: Vec<String> = Vec::new();
@@ -310,7 +334,7 @@ impl Store {
             }
             let at = index.get(fid).filter(|_| !self.held('f', fid)).cloned();
             if let Some(p) = at.as_ref().filter(|p| self.full(p).symlink_metadata().is_ok()) {
-                match self.not_busy(p) {
+                match starter.may_bin(fid, p).map_err(|no| Bad::new(403, no.why)).and_then(|()| self.not_busy(p)) {
                     Ok(()) => {
                         paths.push(p.clone());
                         which.push(fid.clone());
@@ -543,6 +567,19 @@ impl Store {
         bins.into_iter().filter_map(|(k, v)| Some((v["files"][""].as_str()?.to_string(), (k, s(&v, "original").to_string())))).collect()
     }
 
+    /// Job `id` can't go on (`why`): closed as failed. A move that still has transfers going begins
+    /// nothing new and closes after them. Whether it still has that to do.
+    fn stop_batch(&self, id: &str, mut rec: Value, why: &str) -> bool {
+        if s(&rec, "op") == "move" && self.settle_moves(&mut rec).0 > 0 {
+            for (k, v) in [("cancel", json!(true)), ("stopped", json!(why)), ("message", json!(why)), ("chunk", json!(false))] {
+                rec[k] = v;
+            }
+            return self.save_batch(id, &rec).is_ok();
+        }
+        let _ = self.close_batch(id, rec, "failed", why);
+        false
+    }
+
     fn close_batch(&self, id: &str, mut rec: Value, state: &str, message: &str) -> io::Result<()> {
         rec["state"] = json!(state);
         rec["chunk"] = json!(false);
@@ -570,16 +607,21 @@ impl Store {
                     }
                     left = left.map(|n| n - 1);
                 }
+                let mut more = false;
                 let step = if copies {
                     store.copy_step(&id, &mut round)
                 } else {
                     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                    let step = store.batch_step(&id);
-                    // Card 177: the job runs after its request is answered, so the kept file lists
-                    // (everyone's) are dropped after every chunk and at its end (done, cancelled
-                    // or failed), still under the lock, as the HTTP routes do (listcache.rs).
-                    crate::listcache::changed();
-                    step
+                    if store.only_waits(&id) {
+                        Ok(true)
+                    } else {
+                        let step = store.batch_step(&id);
+                        // Card 177: the job runs after its request is answered, so the kept file lists
+                        // (everyone's) are dropped after every chunk and at its end (done, cancelled
+                        // or failed), still under the lock, as the HTTP routes do (listcache.rs).
+                        crate::listcache::changed();
+                        step
+                    }
                 };
                 if let Err(e) = &step {
                     eprintln!("batch {id}: stopped: {e}");
@@ -587,10 +629,10 @@ impl Store {
                     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(mut rec) = store.batch_rec(&id) {
                         let why = copies::words(e, &mut rec);
-                        let _ = store.close_batch(&id, rec, "failed", &why);
+                        more = store.stop_batch(&id, rec, &why);
                     }
                 }
-                if !matches!(step, Ok(true)) {
+                if !more && !matches!(step, Ok(true)) {
                     break;
                 }
                 #[cfg(test)]
