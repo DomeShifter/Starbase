@@ -180,6 +180,8 @@ struct WebShell {
     webfonts: crate::fonts::WebFontLoader,
     /// A PDF or a print that waits for a font.
     pdf_wait: crate::pdf_wait::PdfWait,
+    /// File › Print, over the whole window (print.rs).
+    print: crate::print::Print,
     /// When preferences were last compared with what's stored, and whether last frame had input.
     prefs_checked: f64,
     prefs_input: bool,
@@ -221,6 +223,7 @@ impl WebShell {
             share: Default::default(),
             webfonts: Default::default(),
             pdf_wait: Default::default(),
+            print: Default::default(),
             prefs_checked: 0.0,
             prefs_input: false,
             test: None,
@@ -280,7 +283,9 @@ impl eframe::App for WebShell {
             crate::theme::adopt_scheme(scheme);
         }
         let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
-        for f in dropped {
+        // A drop on the print screen would open a file under it.
+        let refused = !dropped.is_empty() && !self.home.active && self.print.refuses_drop(ctx);
+        for f in dropped.into_iter().filter(|_| !refused) {
             let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped.xlsx".into());
             let shown = name.clone();
             // Card 193 S4 data review 3: a drop onto the home screen (an upload) carries the
@@ -401,6 +406,7 @@ impl eframe::App for WebShell {
         crate::emacs_keys::strip(ctx, raw);
         drop_alt_text(raw);
         starbase_design::copy_out::begin(ctx, &mut raw.events);
+        self.print.keep_from_the_sheet(ctx, &mut raw.events);
         self.input.raw_input(raw);
         self.autolink.saw_input(raw);
         crate::textmenu::raw_input(raw);
@@ -428,6 +434,7 @@ impl eframe::App for WebShell {
                 share: self.share.state(),
                 share_notice: self.share.notice_state(),
                 message: self.messages.shown().map(|(title, text)| serde_json::json!({ "title": title, "text": text })).into(),
+                print: self.print.state(),
             };
             test.process(ui.ctx(), parts);
             // `?gallery&test`: the house style's component gallery (house_kit.rs), no sign-in needed.
@@ -454,6 +461,7 @@ impl eframe::App for WebShell {
             self.home.active && self.home.in_notes(),
         );
         if self.home.active {
+            self.print.close();
             let ctx = ui.ctx().clone();
             // The Paste standard's "Press Ctrl+V now" card (a Photos folder's menu Paste on http).
             crate::pasteprompt::before(&ctx);
@@ -472,6 +480,19 @@ impl eframe::App for WebShell {
         if self.files.history_open() {
             let ctx = ui.ctx().clone();
             self.files.history_ui(&mut self.app, ui);
+            self.messages.ui(&mut self.app, &ctx);
+            self.arrived.ui(&mut self.app, &ctx, Some(ctx.content_rect()));
+            self.account.ui(&ctx);
+            crate::house::style_tooltips(&ctx);
+            hand_out_copy(&ctx, false);
+            return;
+        }
+        // Printing takes the whole window too.
+        let file = self.files.linked().map(|(_, id)| id);
+        self.print.come(&mut self.app, ui.ctx(), file.clone());
+        if self.print.is_open() {
+            let ctx = ui.ctx().clone();
+            self.print.ui(&mut self.app, &ctx, crate::theme::drive_dark(), file, &self.webfonts.asked);
             self.messages.ui(&mut self.app, &ctx);
             self.arrived.ui(&mut self.app, &ctx, Some(ctx.content_rect()));
             self.account.ui(&ctx);

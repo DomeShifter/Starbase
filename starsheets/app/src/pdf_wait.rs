@@ -10,8 +10,8 @@ use gridcraft_ui_egui::SheetApp;
 use serde_json::Value;
 
 /// Seconds a PDF waits.
-const LONGEST: f64 = 10.0;
-const BAR: &str = "pdf-wait";
+pub(crate) const LONGEST: f64 = 10.0;
+pub(crate) const BAR: &str = "pdf-wait";
 
 /// How far a file of a web font is on its way from the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +129,32 @@ impl WebFonts {
         names.dedup();
         names.iter().flat_map(|n| self.missing(n, ctx)).collect()
     }
+
+    /// How many files of the spreadsheet's fonts may still come.
+    pub(crate) fn coming(&self, app: &SheetApp, ctx: &egui::Context) -> usize {
+        self.all_missing(app, ctx).iter().filter(|m| m.load != Load::Failed).count()
+    }
+
+    /// Asks once more for the fonts of the spreadsheet that failed.
+    pub(crate) fn try_failed_again(&self, app: &SheetApp, ctx: &egui::Context) {
+        if self.all_missing(app, ctx).iter().any(|m| m.load == Load::Failed) {
+            self.forget_failed();
+        }
+    }
+
+    /// The fonts that the print made just now had to do without, in words.
+    pub(crate) fn printed_without(&self, app: &SheetApp, ctx: &egui::Context, print: bool) -> Option<String> {
+        said_without(app, &self.all_missing(app, ctx), print)
+    }
+}
+
+/// Only the fonts of what was printed: a workbook lists some that no cell has.
+fn said_without(app: &SheetApp, missing: &[Missing], print: bool) -> Option<String> {
+    let used = app.session.print_fonts.used();
+    let printed = |m: &&Missing| used.iter().any(|(name, bold, italic)| *name == m.name && *bold == m.face.bold && *italic == m.face.italic);
+    let mut names: Vec<String> = missing.iter().filter(printed).filter_map(|m| Some(m.face.of(menu_name(&m.name)?))).collect();
+    names.dedup();
+    without(&names, print)
 }
 
 struct Missing {
@@ -228,12 +254,7 @@ impl PdfWait {
         let Some(h) = self.0.borrow_mut().take() else { return };
         message_bar::clear(ctx, BAR);
         make(app, &h.id, h.params);
-        // Only the fonts of what was printed: a workbook lists some that no cell has.
-        let used = app.session.print_fonts.used();
-        let printed = |m: &&Missing| used.iter().any(|(name, bold, italic)| *name == m.name && *bold == m.face.bold && *italic == m.face.italic);
-        let mut names: Vec<String> = missing.iter().filter(printed).filter_map(|m| Some(m.face.of(menu_name(&m.name)?))).collect();
-        names.dedup();
-        if let Some(words) = without(&names, is_print(&h.id)) {
+        if let Some(words) = said_without(app, &missing, is_print(&h.id)) {
             message_bar::say(ctx, BAR, &words, None);
         }
     }

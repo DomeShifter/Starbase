@@ -35,6 +35,9 @@ struct Page {
     absent: Option<crate::notopen::Absent>,
     /// A print that waits for a font (as web.rs).
     waits: (crate::pdf_wait::PdfWait, crate::pdf_wait::WebFonts),
+    /// The print screen (as web.rs), and the file's id on the server.
+    print: crate::print::Print,
+    file: Option<String>,
     spell: crate::spelling::Suggest,
     edit_menu: crate::editmenu::EditMenu,
     protect: crate::protectpanel::ProtectPanel,
@@ -70,6 +73,8 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         dialog: None,
         absent: None,
         waits: Default::default(),
+        print: Default::default(),
+        file: None,
         spell: Default::default(),
         edit_menu: Default::default(),
         protect: Default::default(),
@@ -78,9 +83,19 @@ fn page_sized(w: f32, h: f32) -> Sheets {
         Harness::builder().with_size(vec2(w, h)).with_step_dt(1.0 / 60.0).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
             |ui, p: &mut Page| {
                 let ctx = ui.ctx().clone();
+                let mut events = ctx.input_mut(|i| std::mem::take(&mut i.events));
+                p.print.keep_from_the_sheet(&ctx, &mut events);
+                ctx.input_mut(|i| i.events = events);
                 let (wait, fonts) = p.waits.clone();
                 wait.tick(&mut p.app, &fonts, &ctx);
                 p.app.logic(&ctx);
+                p.print.come(&mut p.app, &ctx, p.file.clone());
+                if p.print.is_open() {
+                    p.print.ui(&mut p.app, &ctx, false, p.file.clone(), &fonts);
+                    p.messages.ui(&mut p.app, &ctx);
+                    p.arrived.ui(&mut p.app, &ctx, Some(ctx.content_rect()));
+                    return;
+                }
                 let focus = ctx.memory(|m| m.focused());
                 p.shell.ui(&mut p.app, ui);
                 let focus = p.find.ui(&mut p.app, ui, focus);
@@ -1049,6 +1064,10 @@ mod find_strip;
 /// Ctrl+P on the same page (card 648).
 #[path = "print_key_tests.rs"]
 mod print_key;
+
+/// The print screen on the same page (card 648).
+#[path = "print_tests.rs"]
+mod print_screen;
 
 /// Menus, buttons and headers while a cell is open, on the same page (card 674).
 #[path = "open_cell_commands_tests.rs"]

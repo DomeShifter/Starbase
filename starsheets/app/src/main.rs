@@ -194,6 +194,8 @@ mod placemove;
 mod prefetch;
 #[cfg(target_arch = "wasm32")]
 mod prefs;
+#[cfg(any(target_arch = "wasm32", test))]
+mod print;
 #[cfg(target_arch = "wasm32")]
 mod print_letters;
 mod protectpanel;
