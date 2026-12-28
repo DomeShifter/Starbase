@@ -1,7 +1,8 @@
 //! Card 528: somebody else changes the sheet while a cell is being typed in. Whatever they do, Enter
 //! writes what was typed into the cell the person was looking at or, when that place moved or is
-//! gone, nowhere, and then a box shows the whole text. Nobody else's value changes. Rows and columns
-//! are recognised by their names, never by their address.
+//! gone, nowhere, and then a message shows the whole text. Nobody else's value changes. Rows and columns
+//! are recognised by their names, never by their address. Card 706: the message about a place that may
+//! have moved stands in the bar, which takes no keys, and Enter goes on to the next cell.
 //!
 //! Ada is the real grid with real keys and the native queue of card 401; live.rs itself only exists
 //! in the browser, so `Room::hears` does what its `Applied`, `act` and `logic` do.
@@ -40,7 +41,7 @@ struct Room {
     ben: Tab,
     ada: Harness<'static, SheetApp>,
     q: Queue,
-    /// The boxes she got: Enter closes one.
+    /// The boxes she got: Enter closes one. What stands in the bar: `crate::arrived::texts`.
     said: Vec<String>,
 }
 
@@ -80,6 +81,7 @@ impl Room {
     /// Rows r1..r9 below the headings, each cell named after its row and column ("Price r4").
     /// `setup`: what else is in the file before anybody opens it.
     fn new(setup: &[(&str, Json)]) -> Room {
+        crate::arrived::empty();
         let mut server = session();
         let mut set = |cell: String, text: &str| server.execute("cell.set", json!({"cell": cell, "input": text})).map(|_| ()).unwrap();
         for (c, head) in HEADS.iter().enumerate() {
@@ -284,15 +286,33 @@ impl Room {
         let after = cells(&wb(&self.server));
         assert_eq!(after, cells(&wb(&self.ada.state().session)), "{what}: her screen and the file are the same");
         let mut want = before.clone();
-        let mut said = Vec::new();
+        let (mut said, mut bar) = (Vec::new(), Vec::new());
         match end {
             Enters => drop(want.insert(hers.expect("her place"), text.to_string())),
-            Parks => said.push(format!("Somebody changed the rows or columns while you were typing, so this was not entered:\n\n{text}")),
+            Parks => bar.push(moved(text)),
             Deleted => said.push(format!("The sheet was deleted while you were typing, so this was not entered:\n\n{text}")),
         }
         assert_eq!(after, want, "{what} {text}: the file");
-        assert_eq!(self.said, said, "{what} {text}: what she is told");
+        assert_eq!((&self.said, crate::arrived::texts()), (&said, bar), "{what} {text}: what she is told, in a box and in the bar");
     }
+
+    /// The whole file comes again, as after a lost connection.
+    fn joins_again(&mut self) {
+        let whole = copy(&self.server);
+        self.gets(None, |q, s, seq| q.welcome(s, seq, whole, &Default::default()));
+        self.frame();
+    }
+
+    /// The selected cell and its sheet, on her screen.
+    fn at(&self) -> (String, String) {
+        let d = self.ada.state().session.active().unwrap();
+        (d.wb.active().unwrap().name.clone(), d.selection.active.a1())
+    }
+}
+
+/// What she reads when the place she typed in may have moved.
+fn moved(text: &str) -> String {
+    format!("Somebody changed the rows or columns while you were typing, so this was not entered:\n\n{text}")
 }
 
 /// What Enter does.
@@ -300,9 +320,9 @@ impl Room {
 enum End {
     /// It enters the text in her own cell, and says nothing.
     Enters,
-    /// It writes nothing and shows her text.
+    /// It writes nothing and shows her text in the bar.
     Parks,
-    /// The same, with the sentence about the sheet.
+    /// It writes nothing, and a box shows her text and that the sheet is gone.
     Deleted,
 }
 use End::{Deleted, Enters, Parks};
@@ -550,10 +570,9 @@ fn her_own_inserted_copy_is_off_the_screen() {
     room.enter_and_check("her_own_inserted_copy_is_off_the_screen", "r4", Value, Parks);
 }
 
-/// The box shows what was typed as it was typed, also when it reads like one of GridCraft's messages.
+/// The message shows what was typed as it was typed, also when it reads like one of GridCraft's messages.
 #[test]
-fn the_box_keeps_her_words() {
-    use egui_kittest::kittest::Queryable;
+fn the_message_keeps_her_words() {
     for typed in ["the protected sheet", "this does not parse"] {
         let mut room = Room::new(&[]);
         room.click(CellRef { row: 4, col: 1 });
@@ -562,16 +581,145 @@ fn the_box_keeps_her_words() {
         room.hears(&ben[0]);
         room.ada.key_press(egui::Key::Enter);
         room.ada.run_steps(3);
-        let said = room.ada.state_mut().message.take().expect("control: a box");
-        let mut app = SheetApp::new(session(), Services::default());
-        app.message = Some(said);
-        let mut h = Harness::builder().with_size(egui::vec2(800.0, 600.0)).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
-            |ui, (app, boxes): &mut (SheetApp, crate::messages::Messages)| boxes.ui(app, ui.ctx()),
-            (app, crate::messages::Messages::default()),
-        );
-        h.run_steps(4);
-        assert!(h.query_by_label_contains(typed).is_some(), "{typed}: the box shows it");
+        assert_eq!((room.ada.state().message.as_ref(), crate::arrived::texts()), (None, vec![moved(typed)]));
     }
+}
+
+// ---- card 706: typing goes on after a cell that may have moved ----
+
+/// Ben fills a cell beside hers while her connection is away. When she comes back nothing tells that
+/// from a moved row, so what she types is not entered, but each key goes on to its next cell and the
+/// value after it lands there: with time in between, and with both in one frame (a slow page). When
+/// Ben was first and she opens the cell after it, there is nothing to say.
+#[test]
+fn typing_goes_on_after_a_cell_that_may_have_moved() {
+    use egui::{Key, Modifiers};
+    for (key, shift, next) in [(Key::Enter, false, "B6"), (Key::Enter, true, "B4"), (Key::Tab, false, "C5"), (Key::Tab, true, "A5"), (Key::ArrowDown, false, "B6")] {
+        for one_frame in [false, true] {
+            for ben_first in [false, true] {
+                let what = format!("{key:?}, shift {shift}, one frame {one_frame}, Ben first {ben_first}");
+                let mut room = Room::new(&[]);
+                room.ben_does("cell.set", json!({"cell": "F5", "input": "ben"}));
+                if ben_first {
+                    room.joins_again();
+                }
+                room.ada_types("r4", Value);
+                if !ben_first {
+                    room.joins_again();
+                }
+                let mut want = cells(&wb(&room.server));
+                let modifiers = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+                let press = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+                room.ada.event(press(true));
+                if !one_frame {
+                    room.ada.run_steps(1);
+                }
+                room.ada.event(egui::Event::Text("n".into()));
+                room.ada.run_steps(1);
+                room.ada.event(press(false));
+                room.keys("ext");
+                room.ada.key_press(Key::Enter);
+                room.ada.run_steps(3);
+                room.sends();
+                want.insert(("Sheet1".into(), next.into()), "next".into());
+                if ben_first {
+                    want.insert(("Sheet1".into(), "B5".into()), "hers".into());
+                }
+                assert_eq!(cells(&wb(&room.server)), want, "{what}: the file");
+                assert_eq!(cells(&wb(&room.ada.state().session)), want, "{what}: her screen");
+                let bar = if ben_first { vec![] } else { vec![moved("hers")] };
+                assert_eq!((room.ada.state().message.as_ref(), crate::arrived::texts()), (None, bar), "{what}: what she is told");
+            }
+        }
+    }
+}
+
+/// Three connections lost one after another, each with a cell open: every value is named, and the ones
+/// between them are in their own cells.
+#[test]
+fn every_value_that_was_not_entered_is_named() {
+    let mut room = Room::new(&[]);
+    room.click(CellRef { row: 11, col: 1 });
+    let mut want = cells(&wb(&room.server));
+    for n in 0..3 {
+        room.keys(&format!("lost{n}"));
+        let at = format!("E{}", 12 + 2 * n);
+        room.ben_does("cell.set", json!({"cell": at, "input": "ben"}));
+        want.insert(("Sheet1".into(), at), "ben".into());
+        room.joins_again();
+        room.ada.key_press(egui::Key::Enter);
+        room.ada.run_steps(3);
+        room.keys(&format!("kept{n}"));
+        room.ada.key_press(egui::Key::Enter);
+        room.ada.run_steps(3);
+        room.sends();
+        want.insert(("Sheet1".into(), format!("B{}", 13 + 2 * n)), format!("kept{n}"));
+    }
+    assert_eq!(cells(&wb(&room.server)), want, "the file");
+    assert_eq!((room.ada.state().message.as_ref(), crate::arrived::texts()), (None, vec![moved("lost0"), moved("lost1"), moved("lost2")]));
+}
+
+/// After her cell may have moved, more happens to her sheet before she presses Enter: another sheet
+/// comes in front of it while she looks at the other one, or it is deleted. What she types next never
+/// lands on another sheet.
+#[test]
+fn her_sheet_moves_or_goes_after_her_cell_may_have_moved() {
+    for deleted in [false, true] {
+        let mut room = Room::new(&two());
+        room.ada_types("r4", Value);
+        for ben in room.ben_does("home.insertRows", rows("2:2")) {
+            room.hears(&ben);
+        }
+        let more = if deleted { ("home.deleteSheet", json!({"sheet": 0})) } else { ("sheet.move", json!({"sheet": 0, "to": 1})) };
+        for ben in room.ben_does(more.0, more.1) {
+            room.hears(&ben);
+        }
+        room.enter_and_check(more.0, "r4", Value, if deleted { Deleted } else { Parks });
+        let at = room.at();
+        if deleted {
+            assert_eq!(at.0, "Two", "the box takes the keys, so nothing is typed here unseen");
+        } else {
+            assert_eq!(at, ("Sheet1".into(), "B6".into()), "her own sheet, one down");
+        }
+    }
+}
+
+/// Why a cell that somebody only filled beside hers still counts as moved. Ada types a name in the first
+/// empty row, and while her connection is away Ben either types in that same row, or puts a new row in
+/// above it and fills that. The file is the same afterwards, to the last cell; but in the second case her
+/// row is one down, and her text would land in Ben's new row. The same for a column.
+#[test]
+fn a_row_put_in_and_filled_looks_like_a_row_that_was_filled() {
+    for (put_in, at, beside) in [(("home.insertRows", rows("11:11")), "B11", "A11"), (("home.insertColumns", cols("F:F")), "F5", "F1")] {
+        let mut after = Vec::new();
+        for moves in [false, true] {
+            let mut room = Room::new(&[]);
+            room.click(CellRef::parse(at).unwrap());
+            room.keys("hers");
+            if moves {
+                room.ben_does(put_in.0, put_in.1.clone());
+            }
+            room.ben_does("cell.set", json!({"cell": beside, "input": "ben"}));
+            after.push(cells(&wb(&room.server)));
+            room.joins_again();
+            room.enter_more_and_check(&format!("{at}, moved {moves}"), "r4", "hers", "12", Parks);
+        }
+        assert_eq!(after[0], after[1], "{at}: nothing in the file tells them apart");
+    }
+}
+
+/// Without a lost connection: her own new row has no answer yet, and Ben types something elsewhere. Her
+/// cell counts as moved then too (the server's rows are not hers yet); the next value is in its own cell.
+#[test]
+fn ben_types_elsewhere_while_her_own_row_is_on_its_way() {
+    let mut room = Room::new(&[]);
+    let first = room.ada_does(&[("home.insertRows", rows("3:3"))]);
+    room.ada_types("r4", Value);
+    let ben = room.ben_does("cell.set", json!({"cell": "D15", "input": "ben"}));
+    room.hears(&ben[0]);
+    room.ada_is_answered(&first);
+    room.enter_and_check("ben_types_elsewhere_while_her_own_row_is_on_its_way", "r4", Value, Parks);
+    assert_eq!(room.at().1, "B7", "she goes on below");
 }
 
 /// Several messages in one frame: her sheet has another number when it comes as a whole.
@@ -626,6 +774,7 @@ fn nothing_typed_nothing_said() {
         room.ada.key_press(key);
         room.ada.run_steps(3);
         assert!(room.ada.state().editor.is_none() && room.ada.state().message.is_none(), "{key:?}");
+        assert!(crate::arrived::texts().is_empty(), "{key:?}");
         assert_eq!(cells(&wb(&room.ada.state().session)), before);
     }
 }
@@ -718,7 +867,7 @@ fn a_formula_only_looked_at_follows() {
     room.ada.key_press(egui::Key::Enter);
     room.ada.run_steps(3);
     room.sends();
-    assert!(room.ada.state().editor.is_none() && room.ada.state().message.is_none());
+    assert!(room.ada.state().editor.is_none() && room.ada.state().message.is_none() && crate::arrived::texts().is_empty());
     for w in [wb(&room.server), wb(&room.ada.state().session)] {
         assert_eq!(cells(&w).get(&("Sheet1".into(), "B5".into())).map(String::as_str), Some("=C10"));
     }
@@ -744,7 +893,7 @@ fn with_the_calendar_open(id: &str, p: Json, writes: bool) {
     assert_eq!(changed, if writes { vec!["B5"] } else { vec![] }, "{id}: written");
     assert_eq!(before.len(), after.len(), "{id}: nothing emptied");
     assert_eq!(open, writes, "{id}: the calendar was still open");
-    assert_eq!(room.ada.state().message, None, "{id}: she typed nothing");
+    assert_eq!((&room.ada.state().message, crate::arrived::texts()), (&None, vec![]), "{id}: she typed nothing");
 }
 
 #[test]

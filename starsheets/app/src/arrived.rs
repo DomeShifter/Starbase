@@ -241,3 +241,9 @@ impl Bar {
 pub fn empty() {
     WAITING.with_borrow_mut(Vec::clear);
 }
+
+/// The words of everything that waits, oldest first.
+#[cfg(test)]
+pub fn texts() -> Vec<String> {
+    WAITING.with_borrow(|all| all.iter().map(|m| m.text.clone()).collect())
+}
