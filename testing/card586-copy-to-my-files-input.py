@@ -66,8 +66,8 @@ def click(p, name, **kw):
     return True
 
 
-def png(n):
-    """A made-up landscape: sky, a sun and two hills."""
+def png(n, pad=0):
+    """A made-up landscape: sky, a sun and two hills; `pad` bytes more, that a copy takes its time."""
     w, h = (300, 200) if n % 3 else (200, 200)
     sky, hill = SKY[n % 7], HILL[n % 7]
     rows = []
@@ -80,7 +80,7 @@ def png(n):
         rows.append(bytes(row))
     def ch(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
     raw = b"".join(rows)
-    return b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + ch(b"tEXt", f"n\0{n}-{secrets.token_hex(4)}".encode()) + ch(b"IDAT", zlib.compress(raw)) + ch(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + ch(b"tEXt", f"n\0{n}-{secrets.token_hex(4)}".encode()) + (ch(b"paDd", os.urandom(pad)) if pad else b"") + ch(b"IDAT", zlib.compress(raw)) + ch(b"IEND", b"")
 
 
 def copies(p): return (state(p).get("home") or {}).get("copies") or {}
@@ -108,13 +108,13 @@ def main():
         for c in (sam, bob): req(c, "get", "/api/files")
         n = [0]
         def folder(c, parent, name): req(c, "post", f"/api/folders?path={quote(parent, safe='')}&name={quote(name)}"); return f"{parent}/{name}"
-        def pic(c, where, name):
+        def pic(c, where, name, pad=0):
             n[0] += 1
-            req(c, "post", f"/api/files?folder={quote(where, safe='')}&name={name}&as_is=1", data=png(n[0]))
+            req(c, "post", f"/api/files?folder={quote(where, safe='')}&name={name}&as_is=1", data=png(n[0], pad))
         lake = folder(sam, who["sam"], "Lake"); many = folder(sam, who["sam"], "Many"); hidden = folder(sam, who["sam"], "ZZPRIVATE")
         for i in range(5): pic(sam, lake, f"lake{i}.png")
         pic(sam, lake, "zzlocked.png"); pic(sam, hidden, "party.png")
-        for i in range(MANY): pic(sam, many, f"many{i:03}.png")
+        for i in range(MANY): pic(sam, many, f"many{i:03}.png", 1_000_000)
         keep = folder(bob, who["bob"], "Keepsakes"); pic(bob, keep, "own.png")
         for c, u in ((sam, "sam"), (bob, "bob")): req(c, "post", f"/api/photos/enable?folder={who[u]}", want=None)
         def ids(): return {p["name"]: p["id"] for p in req(sam, "get", "/api/photos?all=1", want=None).json().get("photos") or []}
@@ -215,7 +215,7 @@ def main():
         click(p, "copied-bar:choose"); click(p, "copy-there:skip")
         check(wait(lambda: "skipped" in ended(p).get("detail", ""), 10), "Skip: says so", ended(p))
         check(len(inside(keep)) == 6, "nothing was added", inside(keep))
-        click(p, "copied-bar:close")
+        check(ended(p).get("close") is False and wait(lambda: not bars(p, "ended"), 12), "nothing went wrong: that bar goes by itself", copies(p))
         lake_page(); again(); click(p, "copied-bar:choose"); click(p, "copy-there:again")
         check(wait(lambda: ended(p).get("title", "").startswith("5 pictures"), 30), "Copy anyway copies them", copies(p))
         check(len(inside(keep)) == 11 and "lake0 (2).png" in inside(keep), "with a name of their own", inside(keep))
@@ -229,7 +229,7 @@ def main():
         lake_page(); time.sleep(1)
         t = wait(lambda: targets(p).get("photos:tile:0"), 10); control(t, "a picture to click", sorted(targets(p))[:60])
         p.mouse.click(*t[:2], button="right"); time.sleep(0.8); shot("9-menu")
-        p.keyboard.press("Escape"); time.sleep(0.4)
+        p.keyboard.press("Escape"); time.sleep(0.4); p.keyboard.press("Escape"); wait(lambda: not ticked(), 5)
         p.mouse.click(*t[:2]); check(wait(lambda: photos(p).get("viewer"), 10), "the picture opens")
         p.mouse.move(600, 300); p.mouse.move(640, 320)
         click(p, "viewer:more"); shot("10-viewer-menu")
@@ -258,8 +258,14 @@ def main():
         if back: click(p, "photos:copy:back")
         row = wait(lambda: next((k for k in targets(p) if k.startswith("photos:copy:") and "Everything" in k), None), 5)
         control(row, "the new folder is listed", sorted(k for k in targets(p) if k.startswith("photos:copy")))
-        click(p, row); wait(lambda: (window() or {}).get("in") == into, 5); click(p, "photos:copy:main")
-        started = wait(lambda: len([x for x in inside(into) if x.startswith("many")]) > 0, 30)
+        click(p, row); wait(lambda: (window() or {}).get("in") == into, 5)
+        t = wait(lambda: targets(p).get("photos:copy:main"), 5); control(t, "Copy here is there")
+        p.mouse.move(*t[:2]); p.mouse.click(*t[:2])
+        # No pause here: the server is asked until some are copied.
+        end, started = time.time() + 30, 0
+        while time.time() < end and not started:
+            p.wait_for_timeout(5)  # the page sends its request
+            started = max([j["copied"] for j in req(bob, "get", "/api/files/batch").json() if j.get("state") == "running"] or [0])
         share(many, "remove")
         still = bars(p, "running"); shot("13-taken-back")
         check(wait(lambda: ended(p).get("title"), 60), "it ends", copies(p))

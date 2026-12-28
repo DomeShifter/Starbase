@@ -444,9 +444,10 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                             .as_ref()
                             .map_or(0.0, |a| ui.fonts_mut(|f| f.layout_no_wrap(a.clone(), bold.clone(), link).size().x) + space::L);
                         let close_w = if bar.close { ICON + space::S } else { 0.0 };
-                        ui.add_sized(
+                        at_left(
+                            ui,
                             vec2(text_w - act_w - close_w, ICON),
-                            egui::Label::new(RichText::new(&bar.title).font(bold.clone()).color(fg)).truncate().halign(egui::Align::LEFT),
+                            egui::Label::new(RichText::new(&bar.title).font(bold.clone()).color(fg)).truncate(),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if bar.close {
@@ -479,10 +480,7 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                                 let act_w = row.action.as_ref().map_or(0.0, |a| wide(ui, a) + space::L);
                                 let status_w = wide(ui, &row.status) + space::S;
                                 let label_w = (text_w - act_w - status_w - space::S).max(40.0);
-                                ui.add_sized(
-                                    vec2(label_w, 28.0),
-                                    super::copyable(RichText::new(&row.label).size(13.0).color(fg)).truncate().halign(egui::Align::LEFT),
-                                );
+                                at_left(ui, vec2(label_w, 28.0), super::copyable(RichText::new(&row.label).size(13.0).color(fg)).truncate());
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if let Some(a) = &row.action {
                                         let b = ui.add(egui::Button::new(RichText::new(a).size(13.0).strong().color(link)).frame(false));
@@ -525,10 +523,7 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                         ui.add_space(space::S);
                         for (name, why) in bar.refused.iter().take(5) {
                             ui.horizontal(|ui| {
-                                ui.add_sized(
-                                    vec2(text_w * 0.6, 20.0),
-                                    super::copyable(RichText::new(name).size(13.0).color(fg)).truncate().halign(egui::Align::LEFT),
-                                );
+                                at_left(ui, vec2(text_w * 0.6, 20.0), super::copyable(RichText::new(name).size(13.0).color(fg)).truncate());
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.add(super::copyable(RichText::new(why).size(13.0).color(dim)));
                                 });
@@ -543,6 +538,14 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
         });
     out.bar = Some(r.response.rect);
     out
+}
+
+/// `label` at the left of a space of `size` (`add_sized` would put it in the middle).
+fn at_left(ui: &mut Ui, size: egui::Vec2, label: egui::Label) {
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(size);
+        ui.add(label);
+    });
 }
 
 fn paint_icon(ui: &Ui, r: Rect, bar: &JobBar, link: Color32, amber: Color32) {
@@ -663,6 +666,27 @@ mod tests {
         for phase in ["counting", "copying", "done"] {
             let b = big_move_words(BigKind::Move, phase, "Trip notes", "Games", 10, 5);
             assert_ne!(b.detail.as_deref(), Some(WAITING_TO_MOVE), "{phase}");
+        }
+    }
+
+    /// The title, the line under it, the rows and the refused names begin at the same place.
+    #[test]
+    fn every_line_begins_at_the_left() {
+        use egui_kittest::kittest::Queryable;
+        let mut bar = big_move_words(BigKind::Move, "copying", "Trip", "Games", 10, 5);
+        bar.detail = Some("A line under it.".into());
+        bar.rows = vec![JobRow { label: "Row".into(), status: "1 of 2".into(), action: None }];
+        bar.refused = vec![("name.png".into(), "why".into())];
+        let title = bar.title.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(520.0, 300.0)).build_ui(move |ui| {
+            job_bar_in(ui, 480.0, &bar);
+        });
+        h.ctx.set_fonts(egui::FontDefinitions::default());
+        h.run_steps(3);
+        let left = |t: &str| h.get_by_label(t).rect().left();
+        let line = left("A line under it.");
+        for t in [title.as_str(), "Row", "name.png"] {
+            assert!((left(t) - line).abs() < 1.0, "{t} begins at {}, the line under the title at {line}", left(t));
         }
     }
 }
