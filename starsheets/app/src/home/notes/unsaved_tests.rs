@@ -947,18 +947,15 @@ fn notes_typed_then_deleted_at_random() {
         assert_eq!(n.unsaved_work(), said, "round {round}: {log:?}");
         (quiet, told) = (quiet + usize::from(!said), told + usize::from(said));
         for (id, state, words) in want {
-            if said {
-                let here = n.book.as_ref().unwrap().get(&id).map(|x| x.text.clone());
-                assert_eq!(here, state.map(|_| words), "round {round}, on the page: {id} {log:?}");
+            let there = stored(&s, &id).map(|(st, t)| (serde_json::from_value::<State>(st.into()).unwrap(), t));
+            let shown = n.book.as_ref().unwrap().get(&id).map(|x| (x.state, x.text.clone()));
+            // Deleted forever after a delete of which the answer was lost: it stays in the Bin, and is shown there as
+            // the server has it (words typed right before went with "Delete forever").
+            if state.is_none() && shown.as_ref().is_some_and(|(st, _)| *st == State::Binned) && there == shown {
+                stayed += 1;
+            } else if said {
+                assert_eq!(shown.map(|(_, t)| t), state.map(|_| words), "round {round}, on the page: {id} {log:?}");
             } else {
-                let there = stored(&s, &id).map(|(st, t)| (serde_json::from_value::<State>(st.into()).unwrap(), t));
-                // Deleted forever after a delete of which the answer was lost: it stays in the Bin, and is shown there as
-                // the server has it (words typed right before went with "Delete forever").
-                let shown = n.book.as_ref().unwrap().get(&id).map(|x| (x.state, x.text.clone()));
-                if state.is_none() && shown.as_ref().is_some_and(|(st, _)| *st == State::Binned) && there == shown {
-                    stayed += 1;
-                    continue;
-                }
                 assert_eq!(there, state.map(|st| (st, words)), "round {round}: {id} {log:?}");
             }
         }
