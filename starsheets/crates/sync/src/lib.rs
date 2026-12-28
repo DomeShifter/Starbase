@@ -125,6 +125,10 @@ pub struct Person {
     pub username: String,
     pub name: String,
     pub colour: String,
+    /// What they may do now: "edit" or "view" (card 661; a word, so that another one can be added).
+    /// Empty from a server that doesn't say.
+    #[serde(default)]
+    pub can: String,
 }
 
 /// The last change to a file: who (their display name) and when (Unix seconds).
