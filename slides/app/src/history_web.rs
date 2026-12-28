@@ -3,6 +3,7 @@
 //! Replaces the old `History` dialog. Viewers see the list and previews, never Restore or Name
 //! (the server says so in `can_restore`).
 
+use crate::newest::Newest;
 use crate::server::{api, fetch};
 use starbase_design::ui::Look;
 use starbase_design::ui::version_client::{self as vc, CURRENT, Client, Listing, Method, Req};
@@ -21,8 +22,10 @@ pub enum Show {
 }
 
 enum Reply {
-    List(Result<Listing, String>, bool),
-    Bytes(Vec<u8>),
+    /// The file it lists, the list, and whether it is the older rest of one.
+    List(String, Result<Listing, String>, bool),
+    /// The number of the request, and the version's bytes or why it can't be shown.
+    Bytes(u64, Result<Vec<u8>, String>),
     /// The version, the file it was restored in, and the folder that file is in.
     Restored(String, String, Option<String>),
     Reload,
@@ -36,11 +39,15 @@ pub struct Panel {
     /// The shared version client (list, selection, rules); Slides adds the preview and the calls.
     client: Client,
     show: Vec<Show>,
+    /// The version asked for last. While it is on its way the page still shows another one.
+    opening: Newest,
     /// The restore in flight is an Undo (no second "Restored" message).
     undoing: bool,
     /// The file a Restore was asked for that has no answer yet.
     asked: Option<String>,
     pub note: Option<String>,
+    /// What went wrong, for the title row.
+    news: Option<String>,
     /// Height of the bar + read-only strip last frame (the room reserved above the slide).
     strip_h: f32,
 }
@@ -52,9 +59,11 @@ impl Default for Panel {
             id: String::new(),
             client: Client::default(),
             show: Vec::new(),
+            opening: Newest::default(),
             undoing: false,
             asked: None,
             note: None,
+            news: None,
             strip_h: 0.0,
         }
     }
@@ -80,6 +89,7 @@ impl Panel {
         let toast = self.client.panel.toast.take();
         self.id = id.to_string();
         self.note = None;
+        self.opening.cancel();
         self.client.show();
         self.client.panel.toast = toast;
         // Compare and Make a copy are not offered in Slides yet.
@@ -97,6 +107,8 @@ impl Panel {
     fn run(&mut self, ctx: &egui::Context, req: Req) {
         let Some((method, url)) = vc::request("api/files", &self.id, &req) else { return };
         let restore = matches!(req, Req::Restore(_));
+        let shows = matches!(req, Req::Show(_));
+        let number = if shows { self.opening.ask() } else { 0 };
         if restore {
             self.asked = Some(self.id.clone());
         }
@@ -106,9 +118,9 @@ impl Panel {
             let post = method == Method::Post;
             let r = match fetch(if post { "POST" } else { "GET" }, &url, None, None).await {
                 Ok((200, _, body)) => match req {
-                    Req::Load | Req::Undo => Reply::List(Ok(Listing::parse_bytes(&body)), false),
-                    Req::More(_) => Reply::List(Ok(Listing::parse_bytes(&body)), true),
-                    Req::Show(_) | Req::Copy(_) => Reply::Bytes(body),
+                    Req::Load | Req::Undo => Reply::List(file, Ok(Listing::parse_bytes(&body)), false),
+                    Req::More(_) => Reply::List(file, Ok(Listing::parse_bytes(&body)), true),
+                    Req::Show(_) | Req::Copy(_) => Reply::Bytes(number, Ok(body)),
                     Req::Restore(v) => {
                         let said: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                         Reply::Restored(v, file, said["folder"].as_str().map(str::to_string))
@@ -117,9 +129,13 @@ impl Panel {
                     Req::Close => return,
                 },
                 Ok((code, ..)) => match req {
-                    Req::Load | Req::More(_) => Reply::List(Err(format!("Couldn't load the version history ({code})")), matches!(req, Req::More(_))),
+                    Req::Load | Req::More(_) => {
+                        Reply::List(file, Err(format!("Couldn't load the version history ({code})")), matches!(req, Req::More(_)))
+                    }
+                    Req::Show(_) => Reply::Bytes(number, Err(format!("Couldn't open that version ({code})."))),
                     _ => Reply::Failed(format!("Couldn't {} ({code}).", what(&req)), restore),
                 },
+                Err(e) if shows => Reply::Bytes(number, Err(format!("Couldn't reach the server: {e}"))),
                 Err(e) => Reply::Failed(format!("Couldn't reach the server: {e}"), restore),
             };
             inbox.borrow_mut().push(r);
@@ -135,6 +151,17 @@ impl Panel {
     /// What to show after this frame (taken once).
     pub fn take_show(&mut self) -> Vec<Show> {
         std::mem::take(&mut self.show)
+    }
+
+    /// The version picked did not come on the page: back to the file as it is now, so that the list and
+    /// Restore never name a version nobody sees.
+    pub fn not_shown(&mut self) {
+        self.client.select(CURRENT);
+    }
+
+    /// Something that went wrong, to tell the person (taken once).
+    pub fn take_news(&mut self) -> Option<String> {
+        self.news.take()
     }
 
     /// JSON for the test hook (`"history": {…}`): the panel's state plus what Slides knows.
@@ -159,17 +186,28 @@ impl Panel {
         let replies = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             match r {
-                Reply::List(page, more) => {
-                    self.client.loaded(page, more);
+                // The page may have moved on to another file since.
+                Reply::List(file, page, more) => {
+                    if file == self.id {
+                        self.client.loaded(page, more);
+                    }
                 }
                 // Only if it is still the one asked for (another may have been picked since).
-                Reply::Bytes(b) => {
-                    if self.previewing() {
-                        self.show.push(Show::Version(b));
+                Reply::Bytes(number, version) => {
+                    if self.opening.answered(number) && self.previewing() {
+                        match version {
+                            Ok(b) => self.show.push(Show::Version(b)),
+                            Err(e) => {
+                                self.note = Some(e.clone());
+                                self.news = Some(e);
+                                self.not_shown();
+                            }
+                        }
                     }
                 }
                 Reply::Restored(id, file, folder) => {
                     self.asked = None;
+                    self.opening.cancel();
                     if std::mem::take(&mut self.undoing) {
                         self.client.close();
                         self.client.take_reqs();
@@ -185,12 +223,16 @@ impl Panel {
                 Reply::Failed(e, restore) => {
                     if restore {
                         self.asked = None;
+                        self.undoing = false;
                     }
                     self.client.panel.restoring = false;
-                    self.note = Some(e);
+                    self.note = Some(e.clone());
+                    self.news = Some(e);
                 }
             }
         }
+        // Restore restores the version picked in the list, so not while the page still shows another.
+        self.client.panel.opening = self.opening.waiting() || !self.show.is_empty();
         let mut outs = Vec::new();
         let rows = self.client.rows();
         if self.previewing() {
@@ -220,8 +262,12 @@ impl Panel {
         self.client.act(actions);
         for req in self.client.take_reqs() {
             match req {
-                Req::Show(v) if v == CURRENT => self.show.push(Show::Current),
+                Req::Show(v) if v == CURRENT => {
+                    self.opening.cancel();
+                    self.show.push(Show::Current);
+                }
                 Req::Close => {
+                    self.opening.cancel();
                     if was {
                         self.show.push(Show::Current);
                     }
