@@ -1,5 +1,5 @@
 //! Card 586: "Copy to my files" on the whole home screen, with real clicks, against a small pretend server that
-//! copies as the real one does (states, `there`, `to_show`; server/src/store/batch_copy.rs).
+//! answers with what the real one says: `ANSWERS`, which the server's own tests check.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -13,6 +13,25 @@ const DRIVES: &str = "photos:tree:row:h:drives";
 const SWITCH: &str = "photos:head:switch";
 const COPY: &str = "photos:head:sel:copy-to-mine";
 
+/// The real server's words for each state and request (checked by its `the_pages_pretend_server_says_what_this_one_says`).
+const ANSWERS: &str = include_str!("../../../crates/server/src/testdata/copy-answers.json");
+
+fn answers(part: &str, name: &str) -> Json {
+    let v = serde_json::from_str::<Json>(ANSWERS).unwrap()[part][name].clone();
+    assert!(!v.is_null(), "copy-answers.json has no {part} {name}");
+    v
+}
+
+/// The real server's reply, with these values in it.
+fn said(name: &str, values: &[(&str, Json)]) -> Reply {
+    let mut v = answers("replies", name);
+    for (k, x) in values {
+        assert!(!v[1][*k].is_null(), "{name} has no {k}");
+        v[1][*k] = x.clone();
+    }
+    Reply::Json(v[0].as_u64().unwrap() as u16, v[1].clone())
+}
+
 /// One copy on the pretend server.
 #[derive(Clone, Debug, Default)]
 struct Job {
@@ -24,7 +43,6 @@ struct Job {
     refused: Vec<(String, String)>,
     locked: usize,
     state: &'static str,
-    message: &'static str,
     /// Answered or cancelled.
     seen: bool,
     /// The second round, from "Copy anyway".
@@ -35,19 +53,41 @@ struct Job {
 
 impl Job {
     fn status(&self) -> Json {
-        let ended = self.state != "running";
-        let there = if ended && !self.seen { self.there } else { 0 };
-        let copied = self.done.saturating_sub(self.refused.len() + self.locked + self.there);
-        let rows: Vec<Json> =
-            (0..there).map(|n| json!({"id": format!("t{n}"), "name": format!("t{n}.jpg"), "there_name": format!("old{n}.jpg")})).collect();
-        let to_show =
-            self.dead || ended && self.state != "cancelled" && !self.seen && (there > 0 || !self.refused.is_empty() || !self.message.is_empty());
-        let (state, message) = if self.dead { ("failed", "It stopped, and Starbase couldn't save that.") } else { (self.state, self.message) };
-        let mut v = json!({"job": self.id, "op": "copy", "state": state, "total": self.total, "done": self.done, "copied": copied, "there": rows,
-            "there_n": there, "locked_left": self.locked, "waiting": false, "in_photos": true, "to_show": to_show, "folder": self.folder,
-            "failed": self.refused.iter().map(|(id, why)| json!({"id": id, "why": why})).collect::<Vec<_>>(), "message": message, "started": 5});
-        if self.dead {
-            v["can_cancel"] = json!(true);
+        let mut v = answers(
+            "status",
+            match self.state {
+                _ if self.dead => "stopped",
+                "running" => "running",
+                "cancelled" => "cancelled",
+                _ if self.there > 0 && !self.seen => "asked",
+                _ if self.there > 0 => "answered",
+                _ if self.refused.is_empty() => "ended",
+                _ if self.seen => "refused_seen",
+                _ => "refused",
+            },
+        );
+        let mut set = |k: &str, x: Json| {
+            assert!(!v[k].is_null(), "the server's status has no {k}");
+            v[k] = x;
+        };
+        set("job", json!(self.id));
+        set("folder", json!(self.folder));
+        set("total", json!(self.total));
+        set("done", json!(self.done));
+        set("copied", json!(self.done.saturating_sub(self.refused.len() + self.locked + self.there)));
+        set("locked_left", json!(self.locked));
+        set("failed", self.refused.iter().map(|(id, why)| json!({"id": id, "why": why})).collect());
+        // As many as there are here, where the server names or counts them.
+        if v["there_n"] != 0 {
+            v["there_n"] = json!(self.there);
+        }
+        if let Some(row) = v["there"].get(0).cloned() {
+            let named = |n: usize| {
+                let mut r = row.clone();
+                (r["id"], r["name"], r["there_name"]) = (json!(format!("t{n}")), json!(format!("t{n}.jpg")), json!(format!("old{n}.jpg")));
+                r
+            };
+            v["there"] = (0..self.there).map(named).collect();
         }
         v
     }
@@ -65,7 +105,7 @@ struct World {
 }
 
 impl World {
-    fn start(&mut self, folder: &str, total: usize, again: bool) -> Json {
+    fn start(&mut self, folder: &str, total: usize, again: bool) -> Reply {
         let id = format!("job{}", self.jobs.len() + 1);
         let mut j = Job { id: id.clone(), folder: folder.into(), total, state: "running", again, ..Default::default() };
         if !again {
@@ -75,7 +115,7 @@ impl World {
         if self.quick {
             self.finish(&id);
         }
-        json!({"job": id, "total": total, "in_photos": true})
+        said(if again { "again" } else { "started" }, &[("job", json!(id)), ("total", json!(total))])
     }
 
     fn at(&mut self, id: &str) -> Option<&mut Job> {
@@ -92,27 +132,27 @@ impl World {
         let parts: Vec<&str> = r.path().split('/').skip(3).collect();
         match (parts.as_slice(), r.method) {
             ([], Method::Get) => Reply::Json(200, self.jobs.iter().map(Job::status).collect()),
-            ([], _) => Reply::Json(202, self.start(body["folder"].as_str().unwrap(), body["ids"].as_array().unwrap().len(), false)),
-            ([id], _) => self.at(id).map_or(Reply::Json(404, json!({"error": "gone"})), |j| Reply::Json(200, j.status())),
+            ([], _) => self.start(body["folder"].as_str().unwrap(), body["ids"].as_array().unwrap().len(), false),
+            ([id], _) => self.at(id).map_or_else(|| said("unknown", &[]), |j| Reply::Json(200, j.status())),
             ([id, "cancel"], _) => match self.at(id) {
                 Some(j) if j.state == "running" => {
                     (j.state, j.seen, j.dead) = ("cancelled", true, false);
-                    Reply::Json(200, json!({"ok": true}))
+                    said("cancel", &[])
                 }
-                _ => Reply::Json(409, json!({"error": "It has already finished."})),
+                _ => said("cancel_late", &[]),
             },
             ([id, "there"], _) => {
                 let again = body["again"] == true;
-                let Some(j) = self.at(id) else { return Reply::Json(404, json!({"error": "gone"})) };
+                let Some(j) = self.at(id) else { return said("unknown", &[]) };
                 if j.state == "running" {
-                    return Reply::Json(409, json!({"error": "It is still copying."}));
+                    return said("answer_running", &[]);
                 }
                 if j.seen || again && j.there == 0 {
-                    return Reply::Json(409, json!({"error": "That was answered already."}));
+                    return said("answer_twice", &[]);
                 }
                 j.seen = true;
                 let (folder, n) = (j.folder.clone(), j.there);
-                if again { Reply::Json(202, self.start(&folder, n, true)) } else { Reply::Json(200, json!({"ok": true, "skipped": n})) }
+                if again { self.start(&folder, n, true) } else { said("skipped", &[("skipped", json!(n))]) }
             }
             _ => Reply::Json(404, json!({"error": "no such address"})),
         }
@@ -480,6 +520,18 @@ fn kittest_card586_skip_too_late_never_says_skipped() {
     t.hit("copy-there:skip");
     assert_eq!(t.d.home().error.as_deref(), Some("That was answered already."));
     assert_eq!(t.state()["ended"], json!([]), "nothing is said to be skipped");
+}
+
+/// Answered in another tab while the question is open here: it closes, and the bar asks no more.
+#[test]
+fn kittest_card586_answered_in_another_tab_asks_no_more() {
+    let mut t = asked();
+    t.w.borrow_mut().jobs[0].seen = true;
+    let ctx = t.d.h.ctx.clone();
+    t.d.home_mut().refresh(&ctx);
+    t.d.frames(8);
+    assert_eq!(t.state()["asking"], false);
+    assert_eq!(t.ended(), ("1 picture copied to My files".into(), String::new()));
 }
 
 /// From now on the server hears what is sent about a copy, and its answer is lost.

@@ -1,0 +1,273 @@
+{
+ "replies": {
+  "again": [
+   202,
+   {
+    "in_photos": true,
+    "job": "job2",
+    "total": 1
+   }
+  ],
+  "answer_running": [
+   409,
+   {
+    "error": "It is still copying."
+   }
+  ],
+  "answer_twice": [
+   409,
+   {
+    "error": "That was answered already."
+   }
+  ],
+  "cancel": [
+   200,
+   {
+    "ok": true
+   }
+  ],
+  "cancel_late": [
+   409,
+   {
+    "error": "It has already finished."
+   }
+  ],
+  "skipped": [
+   200,
+   {
+    "ok": true,
+    "skipped": 1
+   }
+  ],
+  "started": [
+   202,
+   {
+    "in_photos": true,
+    "job": "job",
+    "total": 2
+   }
+  ],
+  "unknown": [
+   404,
+   {
+    "error": "?"
+   }
+  ]
+ },
+ "status": {
+  "answered": {
+   "binned": 0,
+   "copied": 1,
+   "done": 2,
+   "failed": [],
+   "folder": "bob/Copies",
+   "in_photos": true,
+   "job": "job",
+   "locked_left": 0,
+   "message": "",
+   "moved": 0,
+   "op": "copy",
+   "restored": 0,
+   "results": [
+    {
+     "id": "b",
+     "name": "b.jpg",
+     "new_id": "new",
+     "path": "bob/Copies/b.jpg"
+    }
+   ],
+   "started": 5,
+   "state": "done",
+   "there": [],
+   "there_n": 1,
+   "to_show": false,
+   "total": 2,
+   "waiting": false
+  },
+  "asked": {
+   "binned": 0,
+   "copied": 1,
+   "done": 2,
+   "failed": [],
+   "folder": "bob/Copies",
+   "in_photos": true,
+   "job": "job",
+   "locked_left": 0,
+   "message": "",
+   "moved": 0,
+   "op": "copy",
+   "restored": 0,
+   "results": [
+    {
+     "id": "b",
+     "name": "b.jpg",
+     "new_id": "new",
+     "path": "bob/Copies/b.jpg"
+    }
+   ],
+   "started": 5,
+   "state": "done",
+   "there": [
+    {
+     "id": "a",
+     "name": "a.jpg",
+     "there_name": "mine.jpg"
+    }
+   ],
+   "there_n": 1,
+   "to_show": true,
+   "total": 2,
+   "waiting": false
+  },
+  "cancelled": {
+   "binned": 0,
+   "copied": 0,
+   "done": 0,
+   "failed": [],
+   "folder": "bob/Copies",
+   "in_photos": true,
+   "job": "job",
+   "locked_left": 0,
+   "message": "",
+   "moved": 0,
+   "op": "copy",
+   "restored": 0,
+   "results": [],
+   "started": 5,
+   "state": "cancelled",
+   "there": [],
+   "there_n": 0,
+   "to_show": false,
+   "total": 1,
+   "waiting": false
+  },
+  "ended": {
+   "binned": 0,
+   "copied": 1,
+   "done": 1,
+   "failed": [],
+   "folder": "bob/Copies",
+   "in_photos": true,
+   "job": "job",
+   "locked_left": 0,
+   "message": "",
+   "moved": 0,
+   "op": "copy",
+   "restored": 0,
+   "results": [
+    {
+     "id": "b",
+     "name": "b.jpg",
+     "new_id": "new",
+     "path": "bob/Copies/b.jpg"
+    }
+   ],
+   "started": 5,
+   "state": "done",
+   "there": [],
+   "there_n": 0,
+   "to_show": false,
+   "total": 1,
+   "waiting": false
+  },
+  "refused": {
+   "binned": 0,
+   "copied": 0,
+   "done": 1,
+   "failed": [
+    {
+     "id": "x",
+     "why": "?"
+    }
+   ],
+   "folder": "bob/Copies",
+   "in_photos": true,
+   "job": "job",
+   "locked_left": 0,
+   "message": "",
+   "moved": 0,
+   "op": "copy",
+   "restored": 0,
+   "results": [],
+   "started": 5,
+   "state": "done",
+   "there": [],
+   "there_n": 0,
+   "to_show": true,
+   "total": 1,
+   "waiting": false
+  },
+  "refused_seen": {
+   "binned": 0,
+   "copied": 0,
+   "done": 1,
+   "failed": [
+    {
+     "id": "x",
+     "why": "?"
+    }
+   ],
+   "folder": "bob/Copies",
+   "in_photos": true,
+   "job": "job",
+   "locked_left": 0,
+   "message": "",
+   "moved": 0,
+   "op": "copy",
+   "restored": 0,
+   "results": [],
+   "started": 5,
+   "state": "done",
+   "there": [],
+   "there_n": 0,
+   "to_show": false,
+   "total": 1,
+   "waiting": false
+  },
+  "running": {
+   "binned": 0,
+   "copied": 0,
+   "done": 0,
+   "failed": [],
+   "folder": "bob/Copies",
+   "in_photos": true,
+   "job": "job",
+   "locked_left": 0,
+   "message": "",
+   "moved": 0,
+   "op": "copy",
+   "restored": 0,
+   "results": [],
+   "started": 5,
+   "state": "running",
+   "there": [],
+   "there_n": 0,
+   "to_show": false,
+   "total": 2,
+   "waiting": false
+  },
+  "stopped": {
+   "binned": 0,
+   "can_cancel": true,
+   "copied": 0,
+   "done": 0,
+   "failed": [],
+   "folder": "bob/Copies",
+   "in_photos": true,
+   "job": "job",
+   "locked_left": 0,
+   "message": "?",
+   "moved": 0,
+   "op": "copy",
+   "restored": 0,
+   "results": [],
+   "started": 5,
+   "state": "failed",
+   "there": [],
+   "there_n": 0,
+   "to_show": true,
+   "total": 1,
+   "waiting": false
+  }
+ }
+}

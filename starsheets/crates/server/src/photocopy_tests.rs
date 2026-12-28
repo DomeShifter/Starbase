@@ -574,6 +574,67 @@ async fn a_dead_job_holds_up_no_other() {
     assert_eq!(w.on_disk("bob/Copies"), ["a.jpg", "keep.txt"]);
 }
 
+/// testdata/copy-answers.json is what the page's tests answer with (app/src/home/photo_copy_tests.rs): word for
+/// word what this server says, or the page is tested against something that doesn't exist.
+#[tokio::test]
+async fn the_pages_pretend_server_says_what_this_one_says() {
+    let w = world("answers").await;
+    w.put("bob/Copies/mine.jpg", &w.bytes("ann/Trip/a.jpg"));
+    let ids = w.ids(&["ann/Trip/a.jpg", "ann/Trip/b.jpg", "ann/ZZSECRETup/private.jpg", "ann/One/single.jpg"]);
+    let at = |job: &str, what: &str| format!("/api/files/batch/{job}{what}");
+    let reply = |g: Got| json!([g.status, g.json]);
+    let (mut status, mut replies) = (json!({}), json!({}));
+
+    job_test::pause_next(w.store());
+    replies["started"] = reply(w.copy("bob", "bob/Copies", &ids[..2]).await);
+    let asked = replies["started"][1]["job"].as_str().unwrap().to_string();
+    status["running"] = w.status("bob", &asked).await;
+    replies["answer_running"] = reply(w.ask("bob", "POST", &at(&asked, "/there"), json!({"again": false})).await);
+    job_test::resume_job(&asked);
+    status["asked"] = w.ended("bob", &asked).await;
+    replies["cancel_late"] = reply(w.ask("bob", "POST", &at(&asked, "/cancel"), json!({})).await);
+    replies["skipped"] = reply(w.ask("bob", "POST", &at(&asked, "/there"), json!({"again": false})).await);
+    replies["answer_twice"] = reply(w.ask("bob", "POST", &at(&asked, "/there"), json!({"again": true})).await);
+    status["answered"] = w.status("bob", &asked).await;
+
+    let second = w.started("bob", "bob/Copies", &ids[..1]).await;
+    w.ended("bob", &second).await;
+    replies["again"] = reply(w.ask("bob", "POST", &at(&second, "/there"), json!({"again": true})).await);
+    let more = replies["again"][1]["job"].as_str().unwrap().to_string();
+    w.ended("bob", &more).await;
+    // The same after a yes as after a no.
+    let v = w.status("bob", &second).await;
+    assert_eq!([&v["there"], &v["there_n"], &v["to_show"]], [&json!([]), &json!(1), &json!(false)], "{v}");
+
+    let plain = w.started("bob", "bob/Copies", &ids[3..]).await;
+    status["ended"] = w.ended("bob", &plain).await;
+    let refused = w.started("bob", "bob/Copies", &ids[2..3]).await;
+    status["refused"] = w.ended("bob", &refused).await;
+    w.ok("bob", "POST", &at(&refused, "/there"), json!({"again": false})).await;
+    status["refused_seen"] = w.status("bob", &refused).await;
+    let dead = {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        job_test::planted(w.store(), &ids[1..2])
+    };
+    status["stopped"] = w.status("bob", &dead).await;
+    replies["cancel"] = reply(w.ask("bob", "POST", &at(&dead, "/cancel"), json!({})).await);
+    status["cancelled"] = w.status("bob", &dead).await;
+    replies["unknown"] = reply(w.ask("bob", "GET", &at("0123456789abcdef", ""), Value::Null).await);
+
+    // What is another one each time gets a fixed name.
+    for v in status.as_object_mut().unwrap().values_mut() {
+        v["started"] = json!(5);
+        v["results"].as_array_mut().unwrap().iter_mut().for_each(|r| r["new_id"] = json!("new"));
+    }
+    let mut got = json!({"status": status, "replies": replies}).to_string();
+    for (id, name) in ids.iter().zip(["a", "b", "x", "single"]).chain([(&asked, "job"), (&plain, "job"), (&refused, "job"), (&dead, "job"), (&more, "job2")]) {
+        got = got.replace(&format!("\"{id}\""), &format!("\"{name}\""));
+    }
+    let got: Value = serde_json::from_str(&got).unwrap();
+    let kept: Value = serde_json::from_str(include_str!("testdata/copy-answers.json")).unwrap();
+    assert!(got == kept, "the server says something else now; put this in testdata/copy-answers.json and run the page's tests: {got}");
+}
+
 /// A damaged record of somebody else's drive says nothing about pictures that aren't in it.
 #[tokio::test]
 async fn another_drives_damaged_record_stops_no_copy() {
