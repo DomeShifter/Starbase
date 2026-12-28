@@ -1,8 +1,9 @@
 //! Card 702: at every start, before anything is read or written: can Starbase use its folders? After
 //! a move to another machine, a copy or a restore they are often somebody else's, or not connected;
-//! the server then looked healthy, or new. It stops only where nobody could use it anyway (tried
-//! with the real program: every request, or every sign-in, was refused), changes nothing and says
-//! what to do. Whatever some people can do without is a line in the log.
+//! the server then looked healthy, or new. It stops where the folder chosen in Settings isn't there
+//! (it would start as a new server), where a list everybody needs may not be read, and where its own
+//! folder can't be made. It changes nothing then and says what to do. Everything else is a line in
+//! the log: with records that can't be written, people still signed in and public links go on.
 
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
@@ -12,7 +13,11 @@ use crate::chown::mend;
 use crate::storage_api::{ROOT_NOTE, read_root};
 use crate::store::Store;
 
-/// Without these every request fails, or (the first three) every sign-in.
+/// A data folder that isn't connected looks like a new server's: only the person can tell.
+pub(crate) const HERE_ALREADY: &str =
+    "Should your files be here already? Then their disk isn't connected, or the folder .starsheets wasn't copied with them (cp with * leaves it out)";
+
+/// Lists everybody needs; the first three only where people sign in.
 const SIGN_IN: [&str; 3] = ["users.json", "sessions.json", "layout.json"];
 const NEEDED: [&str; 2] = ["index.json", "folders.json"];
 
@@ -54,6 +59,8 @@ fn chosen(base: &Path, auth: bool, said: &mut Vec<String>) -> Result<PathBuf, St
     match fs::metadata(dir.join(".starsheets")) {
         Ok(_) => return Ok(dir),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+        // A disk that hiccups may be back in a moment; `records` stops if it isn't.
+        Err(e) if e.kind() != ErrorKind::PermissionDenied => return Ok(dir),
         Err(e) => return Err(format!("your files are kept in {}, and it can't be looked into ({e}).{}", dir.display(), mend(&dir, &dir, &e))),
     }
     let here = dir.display();
@@ -86,41 +93,26 @@ fn holds_files(dir: &Path) -> bool {
     }
 }
 
-/// Starbase's own records: with sign-in on, no request works when nothing can be written there.
+/// Starbase's own records. Only a folder for them that can't be made stops the start, as it always did.
 fn records(root: &Path, auth: bool, said: &mut Vec<String>) -> Result<(), String> {
     let meta = root.join(".starsheets");
     if !meta.is_dir() {
         return fs::create_dir_all(&meta).map_err(|e| {
-            let near = meta.ancestors().skip(1).find(|a| a.exists()).unwrap_or(root);
-            format!("it {}", cant("write in", near, near, &e))
+            let near = meta.ancestors().skip(1).find(|a| a.try_exists().unwrap_or(true)).unwrap_or(root);
+            format!("it {} {HERE_ALREADY}: see to that first.", cant("write in", near, near, &e))
         });
     }
     match try_out(&meta) {
         Ok(()) => folders(root, &meta, said),
-        Err(e) => said.push(match verdict(&e, auth) {
-            Verdict::Stop => return Err(format!("it {}", cant("write in", &meta, root, &e))),
-            Verdict::Full => format!("The disk or share with {} is full ({e}): nothing can be saved until there is room.", root.display()),
-            Verdict::Say => format!("Starbase {}", cant("write in", &meta, root, &e)),
-        }),
+        Err(e) if matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => {
+            said.push(format!("The disk or share with {} is full ({e}): nothing can be saved until there is room.", root.display()));
+        }
+        Err(e) => {
+            let new = if auth { "nobody new can sign in and " } else { "" };
+            said.push(format!("Starbase {} Until then {new}nothing can be saved; files can still be looked at.", cant("write in", &meta, root, &e)));
+        }
     }
     Ok(())
-}
-
-#[derive(Debug, PartialEq)]
-enum Verdict {
-    Stop,
-    Full,
-    Say,
-}
-
-/// Only what stays so by itself stops the server. On a full disk people must be able to sign in and
-/// make room, and a disk that hiccups may be back in a moment.
-fn verdict(e: &io::Error, auth: bool) -> Verdict {
-    match e.kind() {
-        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Verdict::Full,
-        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem if auth => Verdict::Stop,
-        _ => Verdict::Say,
-    }
 }
 
 /// Really writes a small file: a NAS can refuse what the rights allow.
@@ -204,23 +196,6 @@ pub(crate) fn people(store: &Store) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A full disk, or a quota, never keeps the server from starting: somebody has to make room.
-    #[test]
-    fn only_a_lasting_no_stops_it() {
-        for (code, on, off) in [
-            (libc::ENOSPC, Verdict::Full, Verdict::Full),
-            (libc::EDQUOT, Verdict::Full, Verdict::Full),
-            (libc::EACCES, Verdict::Stop, Verdict::Say),
-            (libc::EPERM, Verdict::Stop, Verdict::Say),
-            (libc::EROFS, Verdict::Stop, Verdict::Say),
-            (libc::EIO, Verdict::Say, Verdict::Say),
-            (libc::ESTALE, Verdict::Say, Verdict::Say),
-        ] {
-            let e = io::Error::from_raw_os_error(code);
-            assert_eq!((verdict(&e, true), verdict(&e, false)), (on, off), "{e}");
-        }
-    }
 
     #[test]
     fn trying_leaves_nothing_behind() {

@@ -117,7 +117,9 @@ pub(crate) fn mend_line(
     if uid == 0 {
         return belongs;
     }
-    format!("{belongs} Or start Starbase as {uid}:{gid} (Docker: --user {uid}:{gid}, Compose: user: \"{uid}:{gid}\").")
+    format!(
+        "{belongs} Or start Starbase as {uid}:{gid} (Docker: --user {uid}:{gid}, Compose: user: \"{uid}:{gid}\"); /cache and /backups must then belong to {uid}:{gid} too."
+    )
 }
 
 /// The place in the container where the folder from outside is that `real` lies in, of `mounts`
@@ -165,7 +167,14 @@ mod tests {
         let me = (1000, 1000);
         let say = |facts, kind| mend_line(facts, kind, ["/srv/x", "/srv/x/in"], me, "", "");
         let other = say(Some((99, 100, 0o40755, true)), Denied);
-        for w in ["belongs to user 99:100", "runs as 1000:1000", "chown -R 1000:1000 on /srv/x", "--user 99:100", "user: \"99:100\""] {
+        for w in [
+            "belongs to user 99:100",
+            "runs as 1000:1000",
+            "chown -R 1000:1000 on /srv/x",
+            "--user 99:100",
+            "user: \"99:100\"",
+            "/cache and /backups must then belong to 99:100",
+        ] {
             assert!(other.contains(w), "{w}: {other}");
         }
         let roots = say(Some((0, 0, 0o40755, true)), Denied);
