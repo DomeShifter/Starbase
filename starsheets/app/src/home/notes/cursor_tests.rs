@@ -276,7 +276,8 @@ fn notes_cursor_nothing_comes_in_while_a_word_is_composed() {
         h.run_steps(15);
         assert!(h.state().arrived.is_none(), "pauses: {pauses}: then they do");
         write(&mut h, "XY");
-        assert_eq!(as_put(h.state()), ["Shop\neggsétéXY"], "pauses: {pauses}");
+        // Both wrote in the text: it goes on in "Milk (copy)", with the whole word.
+        assert_eq!(as_put(h.state()), ["eggsétéXY"], "pauses: {pauses}");
     }
 }
 
@@ -299,7 +300,7 @@ fn notes_cursor_composing_never_stays_for_ever() {
             "disabled" => h.event(Event::Ime(ImeEvent::Disabled)),
             "another field" => focus(&mut h, 2),
             "no field" => h.ctx.memory_mut(|m| m.stop_text_input()),
-            "done" => done(h.state_mut(), &mut s),
+            "done" => assert!(h.state_mut().close_note(super::state::Closing::Done)),
             _ => {}
         }
         h.run_steps(20);
