@@ -25,15 +25,14 @@
 //! ([`saves`]); leaving the page asks first while anything is not yet on the server.
 
 use crate::savequeue::{
-    Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step, saves,
-    typed_too_early,
+    Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, may_save, may_show, next, next_step, saves, typed_too_early,
+};
+use starbase_design::browser_file::{
+    MadeCopy, enc, go_home, header, home_address, keep_copy, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
 };
 pub(crate) use starbase_design::browser_file::{api, fetch};
-use starbase_design::browser_file::{
-    enc, go_home, header, home_address, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
-};
 use starbase_design::save::Reply;
-use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
+use starbase_design::save_rules::{conflicted_copy, restored_place, split_or, take_place};
 use starbase_design::saved::{Facts, LastSave};
 use starbase_design::to_bin;
 use starbase_design::ui::not_open::{SOMEBODY_ELSE, Why};
@@ -904,7 +903,7 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             let name = link.name();
             let made = match link.keep_copy(&bytes).await {
-                Ok((_, copy)) => {
+                Ok(MadeCopy { words: copy, .. }) => {
                     link.news(if restored { restored_words(&name, &copy) } else { format!("Made {copy}") });
                     link.kept();
                     true
@@ -919,29 +918,13 @@ impl Link {
         });
     }
 
-    /// Makes "<name> (conflicted copy)" beside the file, or in the person's own files when they
-    /// can't add any there: the server's answer, and what to call the copy.
-    async fn keep_copy(&self, bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
-        let (name, folder) = {
+    /// Makes "<name> (conflicted copy)" ([`keep_copy`]) where the file is now.
+    async fn keep_copy(&self, bytes: &[u8]) -> Result<MadeCopy, String> {
+        let (folder, (stem, ext)) = {
             let s = self.state.borrow();
-            (s.name.clone(), s.folder.clone())
+            (s.folder.clone(), split_or(&s.name, ".pptx"))
         };
-        let (stem, ext) = split_or(&name, ".pptx");
-        let copy = conflicted_copy(&stem, &ext);
-        let mut made = self.create(&folder, &copy, bytes).await?;
-        let refused = copy_in_own_files(made.0, &folder);
-        if refused {
-            made = self.create("", &copy, bytes).await?;
-        }
-        match made {
-            (200 | 201, _, body) => {
-                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                let copy = v["name"].as_str().unwrap_or(&copy);
-                let words = copy_words(copy, refused, &folder, v["folder"].as_str());
-                Ok((body, words))
-            }
-            (code, _, body) => Err(reason(code, &body)),
-        }
+        keep_copy(&folder, &conflicted_copy(&stem, &ext), bytes).await?
     }
 
     /// Something was kept on the server: an earlier "Not saved" no longer stands.
@@ -990,7 +973,7 @@ impl Link {
             Next::Saved => return Answer::Stored(self.took(&body)),
             Next::AwaitRestore => return Answer::TryAgain(Reply::Changed),
             Next::KeepCopy => match self.keep_copy(bytes).await {
-                Ok((body, copy)) => {
+                Ok(MadeCopy { body, words: copy, .. }) => {
                     let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
                     let how = copied(self.state.borrow().page, self.restoring());
                     // The page goes on with the copy only if that content is what is on it.
@@ -1032,10 +1015,6 @@ impl Link {
     /// A Restore was asked for, and the file is not on its way back yet.
     fn restoring(&self) -> bool {
         self.id().is_some_and(|id| self.dialogs.borrow().1.restoring(&id))
-    }
-
-    async fn create(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
-        fetch("POST", &api(&format!("api/files?folder={}&name={}", enc(folder), enc(name))), None, Some(bytes)).await
     }
 
     /// A save's reply: the new version (returned), and the id and name for a new file.

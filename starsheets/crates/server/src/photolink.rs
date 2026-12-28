@@ -101,11 +101,13 @@ pub(crate) fn save_album_lists(store: &Store, lists: AlbumLists) -> std::io::Res
     photos::shared_albums::save_lists(store, lists)
 }
 
-/// What is handed over, or would be: how many albums, and how many pictures that showed in them are left out.
+/// What is handed over, or would be: how many albums, and how many pictures are left out of them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Handed {
     pub albums: usize,
     pub left_out: usize,
+    /// In how many of them the names on faces were on, and are off now.
+    pub names_off: usize,
     /// Their list is damaged, so nothing of it came along: what it is called now.
     pub aside: Option<String>,
 }
