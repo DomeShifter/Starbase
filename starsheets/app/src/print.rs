@@ -399,9 +399,9 @@ fn tick(ui: &mut Ui, look: &Look, name: &str, own: bool, set: &mut Option<bool>)
     *set = (on != own).then_some(on);
 }
 
-/// "38", or "37.5".
+/// Whole percents, and never 100 for what is made a little smaller.
 fn percent(scale: f64) -> String {
-    format!("{}%", (scale * 10.0).round() / 10.0)
+    format!("{}%", (scale + 0.01).floor())
 }
 
 struct Source<'a> {

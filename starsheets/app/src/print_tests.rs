@@ -418,7 +418,7 @@ fn frozen_rows_can_come_back_on_every_page() {
 fn sixty_columns_say_that_the_letters_are_small() {
     let (mut h, _) = table(60);
     open(&mut h);
-    let small = state(&h)["scale"][0].as_f64().unwrap();
+    let small = state(&h)["scale"][0].as_f64().unwrap().floor();
     assert_eq!(state(&h)["pages"], 1);
     assert!(
         says(&h, &format!("Printed at {small}%. The letters are very small. Landscape or Actual size makes them larger.")),
@@ -500,10 +500,11 @@ fn keys_in_the_screen_never_reach_the_cells() {
 }
 
 /// A click on a cell while the screen is on its way: it is not for the sheet any more.
+/// (Ctrl+P itself waits one frame, for the letters typed with it: until then the sheet is still in use.)
 #[test]
 fn a_click_while_the_screen_comes_selects_nothing() {
     let cell = egui::pos2(500.0, 500.0);
-    for after in [1, 2, 3] {
+    for after in [2, 3] {
         let (mut h, _) = table(3);
         let before = doc(&h).selection.clone();
         ctrl_p(&mut h, false);
