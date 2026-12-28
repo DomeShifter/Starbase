@@ -1111,6 +1111,14 @@ fn mount_table() -> MountTable {
     read_mounts(parse_mount_table)
 }
 
+/// Card 702: where disks and folders from outside are connected below `root`, relative to it. Empty
+/// when the server can't tell.
+pub(crate) fn below(root: &std::path::Path) -> std::collections::BTreeSet<String> {
+    let Ok(root) = fs::canonicalize(root) else { return Default::default() };
+    let rel = |at: PathBuf| at.strip_prefix(&root).ok().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty());
+    mount_table().into_keys().filter_map(rel).collect()
+}
+
 fn read_mounts(parse: fn(&[u8]) -> MountTable) -> MountTable {
     #[allow(unused_mut)]
     let mut table = fs::read("/proc/self/mountinfo").map_or_else(|_| HashMap::new(), |info| parse(&info));

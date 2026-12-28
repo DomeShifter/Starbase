@@ -80,6 +80,18 @@ pub fn is_on(store: &Store, username: &str) -> bool {
     auth::load(store).iter().any(|u| field(u, "username") == username && u.get("totp_on").and_then(Value::as_bool) == Some(true))
 }
 
+/// Card 695: a new password (from hash_new) and two-step sign-in off, in one save.
+pub(crate) fn password_alone(store: &Store, username: &str, hash: String) -> Result<auth::User, String> {
+    let _g = lock();
+    let mut users = auth::load_to_change(store)?;
+    let u = entry(&mut users, username)?;
+    u.insert("hash".into(), json!(hash));
+    forget(u);
+    let user = auth::to_user(u);
+    auth::save(store, &users).map_err(|e| e.to_string())?;
+    Ok(user)
+}
+
 /// What the person's app needs: the secret (base32), the otpauth address and the QR code as rows of 0/1.
 pub struct Setup {
     pub secret: String,
@@ -156,11 +168,14 @@ pub fn check(store: &Store, username: &str, code: &str) -> bool {
 pub fn turn_off(store: &Store, username: &str) -> Result<(), String> {
     let _g = lock();
     let mut users = auth::load(store);
-    let u = entry(&mut users, username)?;
+    forget(entry(&mut users, username)?);
+    auth::save(store, &users).map_err(|e| e.to_string())
+}
+
+fn forget(u: &mut Map<String, Value>) {
     for k in ["totp", "totp_on", "totp_step", "totp_pending", "backup"] {
         u.remove(k);
     }
-    auth::save(store, &users).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
