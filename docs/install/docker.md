@@ -414,7 +414,7 @@ pages) and set:
 - `STARBASE_TRUSTED_PROXY=172.17.0.1`: your proxy's address as Starbase sees it (a range such as `172.16.0.0/12`
   works too). Then the limit on sign-in tries counts each visitor on their own.
 
-The proxy must pass the `Host` name and WebSockets (live editing) through. Caddy does both by itself; nginx needs
+The proxy must pass the `Host` name and WebSockets (live editing, who else has a file open) through. Caddy does both by itself; nginx needs
 these lines, and the usual `Upgrade` and `Connection` headers:
 
 ```nginx

@@ -1,0 +1,6 @@
+### Added
+- Docs and Slides: circles at the top right show who else has the document or presentation open. Rest the pointer on one and it says whether they are viewing, can comment, can edit or are editing right now.
+- Docs and Slides: while somebody else is typing in the same file, a line under the toolbar says so, "Ada is editing this too", before you both change it and one of you gets a copy. Its × hides it until they stop. On a server without sign-in each open page counts as a guest, so a second tab of your own shows as one too.
+
+Can now: see in a document or presentation who else has it open, and be told when somebody else is typing in it
+Area: docs, slides
