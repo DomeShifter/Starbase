@@ -3130,7 +3130,7 @@ impl Shell {
         // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
         // (People, Your profile…) open in Drive for now.
         if out.account.action == Some(starbase_design::account::Action::SignOut) {
-            self.sign_out.chosen(ui.ctx());
+            self.sign_out.chosen(ui.ctx(), "../");
         }
         #[cfg(target_arch = "wasm32")]
         match out.account.action {

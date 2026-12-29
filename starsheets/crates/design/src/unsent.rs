@@ -289,14 +289,21 @@ pub enum Keeping {
 }
 
 /// See [`Kept::stay_sends`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sends {
     /// What was typed on this visit.
     pub words: bool,
     /// The key of an earlier visit's copy.
     pub earlier: Option<String>,
-    /// The keys of those that Send was pressed for: they go without being asked for again.
-    pub on_the_way: Vec<String>,
+    /// Those that Send was pressed for, as they were then: they go without being asked for again.
+    pub on_the_way: Vec<(String, Unsent)>,
+}
+
+impl Sends {
+    /// `copy` is on its way: not when its own tab has kept newer words there since.
+    pub(crate) fn has_on_the_way(&self, copy: &Copy) -> bool {
+        self.on_the_way.iter().any(|(key, u)| *key == copy.key && Unsent::parse(&copy.text).as_ref() == Some(u))
+    }
 }
 
 /// One page's copies.
@@ -372,7 +379,7 @@ impl Kept {
         let own = whose.and_then(Whose::own).filter(|_| may && !self.offline);
         let offered = self.offered.as_ref().map(|o| &o.0);
         let earlier = offered.filter(|key| own.is_some_and(|own| key.starts_with(&own))).cloned();
-        let on_the_way = self.going.iter().chain(&self.sent).filter(|_| may).map(|c| c.0.clone()).collect();
+        let on_the_way = self.going.iter().chain(&self.sent).filter(|_| may).cloned().collect();
         Sends { words: unsent && may, earlier, on_the_way }
     }
 

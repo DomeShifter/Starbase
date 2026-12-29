@@ -1,7 +1,9 @@
 //! Card 542: signing out while a document has changes in this browser that weren't sent. The question, what a yes
 //! deletes, and what another open page may keep after it.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
-use super::half_written::{Draft, Here, SignOutQuestion, ThisDocument, agreed_to, asks_on_leaving, could_not, deletes, signed_out};
+use super::half_written::{
+    Draft, Here, Refused, SignOutQuestion, SignedIn, ThisDocument, agreed_to, asks_on_leaving, could_not, deletes, signed_out,
+};
 use crate::save::{Unsent, unsent_key};
 use crate::ui::{Look, message_bar};
 use crate::unsent::{Keeping, Kept, Left, Made, Me, Owner, Sends, Store, Whose, delete, left, listed};
@@ -82,7 +84,11 @@ struct Page {
     q: SignOutQuestion,
     store: Rc<Fake>,
     me: Me,
-    other: Option<String>,
+    /// What a reply said about somebody else.
+    heard: Option<String>,
+    refused: Refused,
+    /// The questions to the server who is signed in.
+    asked: Vec<u64>,
     unsaved: bool,
     this: ThisDocument,
     yes: usize,
@@ -92,11 +98,23 @@ struct Page {
 }
 
 fn page(store: &Rc<Fake>, this: ThisDocument, width: f32) -> Harness<'static, Page> {
-    let page =
-        Page { q: SignOutQuestion::default(), store: store.clone(), me: me("ann"), other: None, unsaved: false, this, yes: 0, stayed: 0, earlier: 0 };
+    let page = Page {
+        q: SignOutQuestion::default(),
+        store: store.clone(),
+        me: me("ann"),
+        heard: None,
+        refused: Refused::No,
+        asked: Vec::new(),
+        unsaved: false,
+        this,
+        yes: 0,
+        stayed: 0,
+        earlier: 0,
+    };
     let mut h = Harness::builder().with_size(egui::vec2(width, 600.0)).build_ui_state(
         |ui, p: &mut Page| {
-            let here = Here { store: &p.store, me: p.me.clone(), other: p.other.clone() };
+            let signed_in = if p.q.is_open() { p.refused.signed_in(p.heard.take(), |n| p.asked.push(n)) } else { SignedIn::Own };
+            let here = Here { store: &p.store, me: p.me.clone(), signed_in };
             if let Some(agreed) = p.q.ui_in(ui.ctx(), &Look::LIGHT, None, p.unsaved, &p.this, &here, |_, _, _| {}) {
                 p.yes += 1;
                 agreed_to(agreed);
@@ -113,7 +131,14 @@ fn page(store: &Rc<Fake>, this: ThisDocument, width: f32) -> Harness<'static, Pa
 
 fn choose(h: &mut Harness<'_, Page>) {
     let ctx = h.ctx.clone();
-    h.state_mut().q.chosen(&ctx);
+    h.state_mut().q.chosen(&ctx, "");
+    h.run();
+}
+
+/// The server's answer to the last question who is signed in.
+fn answer(h: &mut Harness<'_, Page>, who: SignedIn) {
+    let number = *h.state().asked.last().unwrap();
+    h.state_mut().refused.answered(number, who);
     h.run();
 }
 
@@ -371,6 +396,29 @@ fn a_copy_that_is_being_sent_is_not_said_to_be_still_here() {
     }
 }
 
+/// Send was pressed for an earlier copy, and its own tab, still open, has kept newer words there since: those stay.
+#[test]
+fn newer_words_of_a_copy_that_is_being_sent_are_said_to_be_still_here() {
+    for on_page in [false, true] {
+        let s = store();
+        let mut theirs = Tab::new(&s, "ann", "Plan");
+        theirs.types(&s, "earlier", 1.0);
+        let mut mine = Tab::new(&s, "ann", "Plan");
+        mine.0.look(&s, &mine.1);
+        assert!(mine.0.take(&s).is_some());
+        if on_page {
+            mine.0.on_page();
+        }
+        let mut h = page(&s, mine.this(on_page), 800.0);
+        press(&mut h, STAY);
+        assert_eq!(said(&h), "", "on the page: {on_page}");
+        theirs.types(&s, "newer", 2.0);
+        choose(&mut h);
+        press(&mut h, STAY);
+        assert_eq!(said(&h), "Other unsent changes to \"Plan.docx\" are still in this browser.", "on the page: {on_page}");
+    }
+}
+
 /// The copies have changed at the press and the window is shown again: its button is about what Stay sends now.
 #[test]
 fn shown_again_the_button_says_what_stay_sends_now() {
@@ -521,15 +569,71 @@ fn a_page_of_somebody_else_neither_asks_nor_signs_out() {
     Tab::new(&s, "ann", "Plan").types(&s, "one", 1.0);
     let mut h = page(&s, ThisDocument::default(), 800.0);
     press(&mut h, ONLY_STAY);
-    h.state_mut().other = Some("This page belongs to ann".into());
+    h.state_mut().heard = Some("This page belongs to ann".into());
     choose(&mut h);
     assert_eq!((h.query_by_label(TITLE).is_none(), h.state().yes, said(&h).as_str()), (true, 0, "This page belongs to ann"));
     // They signed in while the answer was on its way.
-    h.state_mut().other = None;
     choose(&mut h);
+    answer(&mut h, SignedIn::Own);
     press(&mut h, DELETE);
     assert!(signed_out(&s, &me("ann"), true, "m").is_err());
     assert_eq!(texts(&s), ["one"]);
+}
+
+/// Signing out belongs to the person whose page it is: after a refusal the server is asked who is signed in before
+/// any window opens. Without an answer nothing opens and nothing is deleted.
+#[test]
+fn after_a_refusal_the_server_is_asked_before_the_window_opens() {
+    const BEN: &str = "You're signed in as Ben now.";
+    for heard in [false, true] {
+        let s = store();
+        Tab::new(&s, "ann", "Plan").types(&s, "one", 1.0);
+        let mut h = page(&s, ThisDocument::default(), 800.0);
+        press(&mut h, ONLY_STAY);
+        if heard {
+            h.state_mut().heard = Some(BEN.into());
+            choose(&mut h);
+            assert_eq!((said(&h).as_str(), h.state().asked.len()), (BEN, 0));
+        } else {
+            h.state_mut().refused = Refused::Yes;
+        }
+        let could_not = "Could not sign out. Check the connection and try again. Your unsent changes are still in this browser.";
+        for (n, (who, says)) in
+            [(SignedIn::Other(BEN.into()), BEN), (SignedIn::Unknown, could_not), (SignedIn::Unknown, could_not)].into_iter().enumerate()
+        {
+            choose(&mut h);
+            assert_eq!((said(&h).as_str(), h.state().asked.len()), ("Checking who is signed in…", n + 1), "heard: {heard}, {n}");
+            assert!(h.query_by_label(TITLE).is_none(), "heard: {heard}, {n}");
+            answer(&mut h, who);
+            assert_eq!((said(&h).as_str(), h.state().q.is_open(), h.query_by_label(TITLE).is_none()), (says, false, true), "heard: {heard}, {n}");
+            assert_eq!((h.state().yes, deletes(), texts(&s)), (0, false, vec!["one".into()]), "heard: {heard}, {n}");
+        }
+        // They have left.
+        choose(&mut h);
+        answer(&mut h, SignedIn::Own);
+        assert_eq!((said(&h).as_str(), h.query_by_label(TITLE).is_some()), ("", true), "heard: {heard}");
+        press(&mut h, DELETE);
+        assert_eq!((h.state().yes, h.state().asked.len()), (1, 4), "heard: {heard}");
+        choose(&mut h);
+        assert_eq!((h.query_by_label(TITLE).is_some(), h.state().asked.len()), (true, 4), "nobody refused it since");
+    }
+}
+
+/// While the server is asked, another reply names somebody else: the answer that comes after it opens nothing later.
+#[test]
+fn an_answer_to_an_older_question_who_is_signed_in_does_not_count() {
+    let s = store();
+    Tab::new(&s, "ann", "Plan").types(&s, "one", 1.0);
+    let mut h = page(&s, ThisDocument::default(), 800.0);
+    press(&mut h, ONLY_STAY);
+    h.state_mut().refused = Refused::Yes;
+    choose(&mut h);
+    h.state_mut().heard = Some("This page belongs to ann".into());
+    h.run();
+    assert_eq!((said(&h).as_str(), h.state().q.is_open()), ("This page belongs to ann", false));
+    answer(&mut h, SignedIn::Own);
+    choose(&mut h);
+    assert_eq!((h.query_by_label(TITLE).is_none(), h.state().asked.len()), (true, 2));
 }
 
 /// MUST 10 and the buttons on a phone: Stay sends this document and says which others to open.

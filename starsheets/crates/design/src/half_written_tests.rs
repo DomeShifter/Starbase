@@ -57,7 +57,7 @@ fn page(asked: Asked) -> Harness<'static, Asked> {
 
 fn choose(h: &mut Harness<'_, Asked>) {
     let ctx = h.ctx.clone();
-    h.state_mut().q.chosen(&ctx);
+    h.state_mut().q.chosen(&ctx, "");
     h.run();
 }
 
