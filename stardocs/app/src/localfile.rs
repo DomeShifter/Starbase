@@ -730,13 +730,13 @@ impl Link {
 
     /// Off the browser nobody signs out.
     #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
-    pub fn for_sign_out(&self) -> starbase_design::half_written::ThisDocument {
+    pub fn for_sign_out(&self, _unsent: bool) -> starbase_design::half_written::ThisDocument {
         Default::default()
     }
 
     /// See [`Self::for_sign_out`].
     #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
-    pub fn send_or_say_why(&self) {}
+    pub fn send_or_say_why(&self, _earlier: bool) {}
 
     /// File › Download › Word: save, and save a copy where the person chooses.
     pub fn download_next(&self) {

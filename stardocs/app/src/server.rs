@@ -1247,20 +1247,21 @@ impl Link {
     /// A failed save is kept and can be sent now ([`Self::retry_save`]).
     pub fn can_retry(&self) -> bool {
         let s = self.state.borrow();
-        s.saves.kept().is_some() && !s.saves.refused() && !s.view_only && !matches!(s.page, Page::Returning { .. })
+        s.saves.kept().is_some() && s.may_send()
     }
 
-    /// For Sign out's question, all but whether something is unsent.
-    pub fn for_sign_out(&self) -> ThisDocument {
+    /// For Sign out's question. `unsent`: something in the document may not be on the server.
+    pub fn for_sign_out(&self, unsent: bool) -> ThisDocument {
         let s = self.state.borrow();
-        let sends = if s.view_only { Vec::new() } else { s.kept.to_send() };
-        ThisDocument { name: s.name.clone(), keys: s.kept.keys(s.whose().as_ref()), sends, unsent: false, lost: s.lost.clone() }
+        let whose = s.whose();
+        let sends = s.kept.stay_sends(whose.as_ref(), unsent, s.may_send());
+        ThisDocument { name: s.name.clone(), keys: s.kept.keys(whose.as_ref()), sends, unsent, lost: s.lost.clone() }
     }
 
-    /// "Stay and send it": what failed is sent now, and an earlier visit's copy after it, as with the bar's own Send.
-    /// What can't be sent says why again: its message may be closed.
-    pub fn send_or_say_why(&self) {
-        if self.unsent_words().is_some() {
+    /// They stay: what failed is sent now, and with `earlier` the copy that the bar offers after it, as with its own
+    /// Send. What can't be sent says why again: its message may be closed.
+    pub fn send_or_say_why(&self, earlier: bool) {
+        if earlier {
             self.send_unsent();
         }
         if self.can_retry() {
@@ -2405,6 +2406,11 @@ impl State {
         let owner = owner(account(), current().is_some(), self.no_accounts);
         let name = person(current(), self.me.as_ref().map(|m| m.1.clone()));
         (owner.is_some() || name.is_some()).then_some(Whose { app: "docs", owner, name, file: self.id.clone()? })
+    }
+
+    /// A save can go to the server: for those who may change the document, unless it was refused for good.
+    fn may_send(&self) -> bool {
+        !self.saves.refused() && !self.view_only && !matches!(self.page, Page::Returning { .. })
     }
 
     /// The kept save is to become a copy beside the file.

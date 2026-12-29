@@ -3380,13 +3380,11 @@ impl Shell {
         let document = document_unsaved(app);
         let mut this = ThisDocument { unsent: document, ..Default::default() };
         if let Some(link) = link.filter(|_| self.sign_out.is_open()) {
-            this = ThisDocument { unsent: document, ..link.for_sign_out() };
+            this = link.for_sign_out(document);
         }
         let agreed = self.sign_out.ui_with(ctx, look, reply(app), dictionary_unsaved(), &this, target);
-        if self.sign_out.stayed()
-            && let Some(link) = link
-        {
-            link.send_or_say_why();
+        if let (Some(earlier), Some(link)) = (self.sign_out.stayed(), link) {
+            link.send_or_say_why(earlier);
         }
         agreed
     }

@@ -220,9 +220,9 @@ mod web {
     ///
     /// A server that says nothing for 15 s counts as one that can't, so that Sign out can be chosen again. When it
     /// does say yes after that, the person is signed out all the same, and the page goes then, unless they chose to
-    /// stay meanwhile. What was agreed to be deleted goes only after a yes in time, and the page only when it is gone.
+    /// stay meanwhile or a document's changes weren't sent. What was agreed to be deleted goes only after a yes in time, and the page only when it is gone.
     pub fn sign_out_from(ctx: &egui::Context, agreed: crate::half_written::Agreed, home: &'static str, leaving: fn()) {
-        use crate::half_written::{BAR, ONLY_HERE, agreed_to, me, signed_out, withdraw};
+        use crate::half_written::{BAR, ONLY_HERE, agreed_to, me, signed_out, still_here, withdraw};
         use crate::ui::message_bar::{clear, say_until_closed};
         use crate::unsent::Browser;
         thread_local! {
@@ -255,7 +255,8 @@ mod web {
             // Somebody else is signed in by now, and their session is not this page's to end.
             if let Ok((crate::page_person::STATUS, _, body)) = &answer {
                 withdraw();
-                return say_until_closed(&ctx, BAR, &super::reason(crate::page_person::STATUS, body));
+                let why = super::reason(crate::page_person::STATUS, body);
+                return say_until_closed(&ctx, BAR, &format!("{why}{}", still_here(&Browser, &me())));
             }
             // A Wi-Fi's own sign-in page answers 200 too: only the server's own yes counts.
             let body = answer.ok().filter(|(status, ..)| (200..300).contains(status)).map(|(.., body)| body);

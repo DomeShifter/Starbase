@@ -275,6 +275,15 @@ pub enum Keeping {
     Nothing,
 }
 
+/// See [`Kept::stay_sends`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sends {
+    /// What was typed on this visit.
+    pub words: bool,
+    /// The key of an earlier visit's copy.
+    pub earlier: Option<String>,
+}
+
 /// One page's copies.
 pub struct Kept {
     visit: String,
@@ -341,14 +350,14 @@ impl Kept {
         self.own.iter().map(|o| o.0.clone()).chain(self.aside.iter().map(|a| a.1.clone())).chain(next).collect()
     }
 
-    /// The copies of earlier visits that this page offers, or is sending already. Offline it offers none
-    /// ([`Self::question`]).
-    pub fn to_send(&self) -> Vec<String> {
-        if self.offline {
-            return Vec::new();
-        }
-        let taken = [&self.offered, &self.going, &self.sent];
-        taken.into_iter().flatten().map(|o| &o.0).chain(&self.earlier).cloned().collect()
+    /// What "Stay and send it" sends: the button, the sending and the sentence after it all go by this. `unsent`: this
+    /// visit's words may not be on the server; `may`: this page can save. Of the earlier copies only the one that the
+    /// bar offers now, and none that is kept under a username: that may be somebody else's.
+    pub fn stay_sends(&self, whose: Option<&Whose>, unsent: bool, may: bool) -> Sends {
+        let own = whose.and_then(Whose::own).filter(|_| may && !self.offline);
+        let offered = self.offered.as_ref().map(|o| &o.0);
+        let earlier = offered.filter(|key| own.is_some_and(|own| key.starts_with(&own))).cloned();
+        Sends { words: unsent && may, earlier }
     }
 
     /// Somebody signed out since this page was loaded, or since a save of it that was made after that.

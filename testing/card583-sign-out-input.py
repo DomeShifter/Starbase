@@ -18,6 +18,8 @@ requests the page sends and the browser's own question, so that it also runs aga
 15  Sheets, a file that is not on the server yet: it is saved at once when the page is hidden, and when it is left
 23  two documents, no answer for 15 s, and the yes comes after it: nothing is deleted
 24  the open document has an earlier visit's copy: Stay sends it
+27  a copy kept only under the username: Stay never sends it, alone or beside another document's; it is still offered
+28  two earlier copies of the open document: Stay sends the newest and says that the other is still here
 25  the same with new words that can't be sent yet: neither is lost, neither is written over
 26  somebody else signs in while the question is open: their session isn't ended; once they have left it asks again
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,5]. Needs starbase_ui.py (~/.claude/tools)."""
@@ -672,9 +674,56 @@ def twenty_six(p, s):
     check("26 bob has left: it asks again", "signout:Sign out" in p.targets(), p.says())
 
 
+def closed_copy(p, s, words):
+    """Words of a visit that is over, kept in the browser."""
+    p.doc("Letter")
+    p.offline(words)
+    s.pg.close(run_before_unload=False)
+
+
+def twenty_seven(p, s):
+    letter = p.make("Letter"); p.make("Budget-notes")
+    closed_copy(p, s, "whose words")
+    pg = p.tab("/?test", app="drive")
+    moved = pg.evaluate("""() => { const k = Object.keys(localStorage).find(k => k.startsWith('starbase.unsent.docs//account/'));
+        const to = 'starbase.unsent.docs/ada/' + k.split('/').slice(-2).join('/');
+        localStorage.setItem(to, localStorage.getItem(k)); localStorage.removeItem(k); return to; }""")
+    pg.close()
+    there = lambda: moved in s.pg.evaluate("Object.keys(localStorage)") and "save:unsent-send" in p.targets()
+    for other in (False, True):
+        how = "another document is unsent too" if other else "nothing else is unsent"
+        if other:
+            p.doc("Budget-notes"); p.offline("about money"); s.pg.close(run_before_unload=False)
+        p.doc("Letter")
+        s.need(there(), "it is offered", sorted(p.targets())[:60])
+        p.sign_out()
+        s.shot(f"{br}-27-under-a-username-{other}")
+        s.need("only under your username" in p.window(), "it asks", p.window())
+        p.press("Cancel", 12)
+        check(f"27 {how}: Stay sends nothing", "whose words" not in words_of(s, letter), words_of(s, letter)[-300:])
+        check(f"27 {how}: it is still offered", there(), p.copies())
+        s.pg.close(run_before_unload=False)
+        p.tab("/?test", app="drive")
+
+
+def twenty_eight(p, s):
+    letter = p.make("Letter")
+    closed_copy(p, s, "the first words")
+    closed_copy(p, s, "the second words")
+    pg = p.doc("Letter")
+    kept = lambda: pg.evaluate("Object.keys(localStorage).filter(k => k.startsWith('starbase.unsent.')).length")
+    s.need(kept() == 2, "two earlier copies", kept())
+    p.sign_out(); p.press("Cancel", 1)
+    check("28 the other one is named as still here", 'other unsent changes to "letter' in p.says().lower(), p.says())
+    s.need(s.wait_for(lambda: kept() < 2, 60), "one is sent", p.says())
+    p.watch(8)
+    check("28 one is sent, the other is still offered", kept() == 1 and "save:unsent-send" in p.targets(), kept())
+    check("28 the newest one", "the second words" in words_of(s, letter), words_of(s, letter)[-300:])
+
+
 CASES = (one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen,
          sixteen, seventeen, eighteen, nineteen, twenty, twenty_one, twenty_two,
-         twenty_three, twenty_four, twenty_five, twenty_six)
+         twenty_three, twenty_four, twenty_five, twenty_six, twenty_seven, twenty_eight)
 for n, case in enumerate(CASES, 1):
     if only and str(n) not in only:
         continue

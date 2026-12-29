@@ -27,7 +27,7 @@ use egui::text::CharIndex;
 use egui::{Event, TextBuffer};
 
 use crate::ui::{Confirm, Look, confirm_dialog_at, message_bar, question_dialog_later};
-use crate::unsent::{Browser, Left, Me, Store, delete, left, listed};
+use crate::unsent::{Browser, Left, Me, Sends, Store, delete, left, listed};
 
 thread_local! {
     /// The half-written ones, the last one changed at the end.
@@ -245,13 +245,18 @@ pub(crate) fn deletes() -> bool {
     AGREED.with(|a| a.borrow().as_ref().is_some_and(|a| a.shown.is_some()))
 }
 
-/// Said when signing out didn't work. An answer can be lost too, so it doesn't say "still signed in". From here on
-/// nothing is deleted for the yes that was given: a late answer of the server only lets the page go.
+/// Said when signing out didn't work. An answer can be lost too, so it doesn't say "still signed in". A yes to losing
+/// a document's changes counts no more: a late answer of the server deletes nothing, and the page stays.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
 pub(crate) fn could_not(store: &dyn Store, me: &Me) -> String {
-    AGREED.with(|a| a.borrow_mut().iter_mut().for_each(|a| a.shown = None));
-    let kept = if left(store, me, &[]) == Left::default() { "" } else { " Your unsent changes are still in this browser." };
-    format!("Could not sign out. Check the connection and try again.{kept}")
+    AGREED.with(|a| a.borrow_mut().take_if(|a| a.shown.is_some()));
+    format!("Could not sign out. Check the connection and try again.{}", still_here(store, me))
+}
+
+/// The end of a sentence that says why nobody was signed out.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
+pub(crate) fn still_here(store: &dyn Store, me: &Me) -> &'static str {
+    if left(store, me, &[]) == Left::default() { "" } else { " Your unsent changes are still in this browser." }
 }
 
 /// The server ended the session of `me`: deletes what was agreed to, unless that was taken back or somebody else is
@@ -297,7 +302,9 @@ pub struct SignOutQuestion {
     shown: Option<Left>,
     /// The page's document had something unsent when that was read.
     unsent: bool,
-    stayed: bool,
+    /// What Stay sends, as the window's button says it.
+    sends: Sends,
+    stayed: Option<bool>,
 }
 
 /// The page's own document, for [`SignOutQuestion::ui_with`].
@@ -306,8 +313,8 @@ pub struct ThisDocument {
     pub name: String,
     /// [`crate::unsent::Kept::keys`].
     pub keys: Vec<String>,
-    /// [`crate::unsent::Kept::to_send`]: copies of earlier visits that the page sends when they stay.
-    pub sends: Vec<String>,
+    /// [`crate::unsent::Kept::stay_sends`], as it is now.
+    pub sends: Sends,
     /// Something in it may not be on the server.
     pub unsent: bool,
     /// Words that can't be saved any more, in the page's own sentence.
@@ -334,7 +341,7 @@ impl SignOutQuestion {
     /// The row in the account menu. [`Self::ui`] does the rest.
     pub fn chosen(&mut self, ctx: &egui::Context) {
         withdraw();
-        (self.open, self.shown, self.stayed) = (true, None, false);
+        (self.open, self.shown, self.stayed) = (true, None, None);
         ctx.request_repaint();
     }
 
@@ -355,9 +362,9 @@ impl SignOutQuestion {
         self.ui_with(ctx, look, engine, unsaved, &ThisDocument::default(), target)
     }
 
-    /// Whether "Stay and send it" was pressed: once.
-    pub fn stayed(&mut self) -> bool {
-        std::mem::take(&mut self.stayed)
+    /// Stay was pressed: once. Whether the copy of an earlier visit that the bar offers is to be sent too.
+    pub fn stayed(&mut self) -> Option<bool> {
+        self.stayed.take()
     }
 
     /// [`Self::ui`] for a page whose document's changes are kept in this browser. `unsaved` is then about anything
@@ -415,7 +422,10 @@ impl SignOutQuestion {
             self.shown = None;
         }
         self.unsent = this.unsent;
-        let shown = self.shown.take().unwrap_or_else(|| left(here.store, &here.me, &this.keys));
+        let shown = self.shown.take().unwrap_or_else(|| {
+            self.sends = this.sends.clone();
+            left(here.store, &here.me, &this.keys)
+        });
         let agreed = |shown: Option<Left>| Agreed {
             before: next(),
             rest,
@@ -424,13 +434,18 @@ impl SignOutQuestion {
             own: if this.unsent { this.keys.clone() } else { Vec::new() },
         };
         if this.unsent || this.lost.is_some() || shown != Left::default() {
-            let (picked, closed) = unsent_window(ctx, look, half_written().or(engine), unsaved, this, &shown, target);
+            let (picked, closed) = unsent_window(ctx, look, half_written().or(engine), unsaved, this, &shown, &self.sends, target);
             if closed || picked == Some(STAY) {
                 self.open = false;
-                self.stayed = picked == Some(STAY);
-                let words = stay_words(this, &shown);
-                if self.stayed && !words.is_empty() {
-                    message_bar::say_until_closed(ctx, BAR, &words);
+                if picked == Some(STAY) {
+                    let mut sends = this.sends.clone();
+                    // Another copy than the button was about isn't sent.
+                    sends.earlier.take_if(|key| self.sends.earlier.as_ref() != Some(key));
+                    self.stayed = Some(sends.earlier.is_some());
+                    let words = stay_words(this, &left(here.store, &here.me, &this.keys), &sends);
+                    if !words.is_empty() {
+                        message_bar::say_until_closed(ctx, BAR, &words);
+                    }
                 }
                 ctx.request_repaint();
                 return None;
@@ -482,13 +497,15 @@ impl SignOutQuestion {
     }
 }
 
-/// What Stay doesn't send: other documents, to be opened, and copies of the open one that this page can't send.
-fn stay_words(this: &ThisDocument, shown: &Left) -> String {
-    let others = &shown.to_be_sent().names(Some(""), &this.keys)[1..];
+/// What Stay doesn't send: other documents, to be opened, and copies of the open one.
+fn stay_words(this: &ThisDocument, now: &Left, sends: &Sends) -> String {
+    let others = &now.to_be_sent().names(Some(""), &this.keys)[1..];
     let their = if others.len() == 1 { "its" } else { "their" };
     let open = (!others.is_empty()).then(|| format!("Open {} to send {their} changes.", listed(others)));
-    let own = shown.of_file(&this.keys).any(|c| !this.keys.contains(&c.key) && !this.sends.contains(&c.key));
-    let kept = own.then(|| format!("Other unsent changes to {} are still in this browser.", listed(&Left::default().names(Some(&this.name), &[]))));
+    let goes = |key: &String| (sends.words && this.keys.contains(key)) || sends.earlier.as_ref() == Some(key);
+    let other = if *sends == Sends::default() { "Unsent" } else { "Other unsent" };
+    let own = now.of_file(&this.keys).any(|c| !goes(&c.key));
+    let kept = own.then(|| format!("{other} changes to {} are still in this browser.", listed(&Left::default().names(Some(&this.name), &[]))));
     open.into_iter().chain(kept).collect::<Vec<_>>().join(" ")
 }
 
@@ -496,6 +513,7 @@ fn stay_words(this: &ThisDocument, shown: &Left) -> String {
 const STAY: usize = 1;
 
 /// "Some changes aren't sent yet": which button was pressed, and whether it was closed without one.
+#[allow(clippy::too_many_arguments, reason = "one window, one caller")]
 fn unsent_window(
     ctx: &egui::Context,
     look: &Look,
@@ -503,6 +521,7 @@ fn unsent_window(
     unsaved: bool,
     this: &ThisDocument,
     shown: &Left,
+    sends: &Sends,
     target: impl Fn(&egui::Context, &str, egui::Rect),
 ) -> (Option<usize>, bool) {
     let names = shown.names(this.unsent.then_some(this.name.as_str()), &this.keys);
@@ -528,8 +547,7 @@ fn unsent_window(
         lines.push(format!("{n} in this browser {are} kept only under your username. {they} here until you open the document."));
     }
     let out = ["Sign out", "Sign out and delete it here", "Sign out and delete them here"][names.len().min(2)];
-    let sent = shown.to_be_sent().names(this.unsent.then_some(""), &this.keys).len();
-    let buttons = [out, ["Stay", "Stay and send it", "Stay and send them"][sent.min(2)]];
+    let buttons = [out, if *sends == Sends::default() { "Stay" } else { "Stay and send it" }];
     let mut lines = lines.into_iter();
     let first = lines.next().unwrap_or_default();
     let mut says = first.clone();
