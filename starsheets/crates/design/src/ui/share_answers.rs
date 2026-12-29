@@ -143,7 +143,7 @@ impl ShareOpening {
             ShareAnswer::NotUndone(undo, e) => {
                 let words = format!("Sharing \"{}\": {e}", undo.name);
                 // A page before the server answered: nothing was changed back, so Undo stays.
-                return Some(ShareSay { words, undo: Some(undo).filter(|_| e == FOREIGN) });
+                return Some(ShareSay { words, undo: (e == FOREIGN).then_some(undo) });
             }
         }
         self.fill();
