@@ -121,9 +121,11 @@ fn draw(ui: &mut Ui, p: &mut Page) {
                 ui.add_space(p.tall);
             },
             |p| match p.buttons {
-                true => {
-                    FormButtons { main: Some(("Insert", p.main_on && p.word != "bad")), others: vec![("Cancel", true)], left: Some(("Remove", Ok(()))) }
-                }
+                true => FormButtons {
+                    main: Some(("Insert", p.main_on && p.word != "bad")),
+                    others: vec![("Cancel", true)],
+                    left: Some(("Remove", Ok(()))),
+                },
                 false => FormButtons::default(),
             },
         );
