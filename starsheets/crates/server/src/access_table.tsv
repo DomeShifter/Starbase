@@ -144,7 +144,7 @@ POST	/api/drives/{drive}/leave	drive	member	y	run
 GET	/api/photos	folder	View	y	run	?folder= path or ?folder_id=; S1b made the id form uniform
 POST	/api/photos/enable	folder	Edit	y	run	
 POST	/api/photos/disable	folder	Owner	y	run	
-GET	/api/photos/status	self	signin	n	run	
+GET	/api/photos/status	admin	admin	n	run	the server's owner only
 GET	/api/photos/duplicates	self	signin	n	run	
 GET	/api/photos/thumb/{file}/{x}	file	View	y	run	
 GET|POST	/api/photos/albums	self	signin	n	run	my own albums and the ones shared with me (S3a)

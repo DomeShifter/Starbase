@@ -43,10 +43,15 @@ const MUST_WRITE: &[&str] = &[
 ];
 
 /// GET routes of Photos that say nothing to a member here, each with the reason. Every other one must answer, so
-/// a new route is searched too.
+/// a new route is searched too. (Those for the server's owner alone are left out by the table.)
 const SILENT_PHOTOS: &[(&str, &str)] = &[
+    ("/api/photos/albums/{album}", "their own albums only"),
     ("/api/photos/locked/ids", "Locked is closed"),
     ("/api/photos/map/{x}/{x}/{x}/{x}", "no world map in a test"),
+    ("/api/photos/people/{person}", "their own people only"),
+    ("/api/photos/people/{person}/alike", "their own people only"),
+    ("/api/photos/people/{person}/faces", "their own people only"),
+    ("/api/photos/people/{person}/photos", "their own people only"),
     ("/api/photos/tiles/{x}/{x}/{x}", "no map tiles in a test"),
 ];
 
@@ -307,7 +312,7 @@ async fn answers_name_folders_as_they_are_shown() {
         // Again, now that there is something in the Bin, in the activity and in the notices.
         crate::listcache::changed();
         asked += reads(&w, &t, &who.cookie, &who.folder, &mut found, &mut spoke).await;
-        let photos = all_routes(&w.app, &who.cookie).into_iter().filter(|(m, p, _)| m == "GET" && p.starts_with("/api/photos/"));
+        let photos = all_routes(&w.app, &who.cookie).into_iter().filter(|(m, p, c)| m == "GET" && c != "admin" && p.starts_with("/api/photos/"));
         for (_, p, _) in photos.filter(|(_, p, _)| spoke.contains(p) == SILENT_PHOTOS.iter().any(|(s, _)| s == p)) {
             silent.push(format!("{p} (edits: {}): SILENT_PHOTOS says otherwise", who.edits));
         }
