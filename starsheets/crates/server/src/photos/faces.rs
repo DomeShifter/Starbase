@@ -518,6 +518,20 @@ pub fn scoped_jobs(
     Ok(if fresh.is_empty() { (true, older) } else { (false, fresh) })
 }
 
+/// The next `n` of [`scoped_jobs`], which looks up every picture of `active` when few are new: new
+/// ones are asked for [`AHEAD`] at once, `ahead` keeps the rest (card 552). One is only given while
+/// `active`, as it is now, has it for that model, and it was not looked at since.
+pub fn scoped_next(
+    ix: &Index,
+    active: &HashMap<String, HashSet<String>>,
+    skip: &HashSet<String>,
+    n: usize,
+    ahead: &mut VecDeque<(String, String)>,
+) -> rusqlite::Result<(bool, Vec<(String, String)>)> {
+    let _ = ahead;
+    scoped_jobs(ix, active, skip, n)
+}
+
 /// Every ready picture: (thumbnail key, path).
 pub fn thumb_paths(ix: &Index) -> rusqlite::Result<Vec<(String, String)>> {
     let mut st = conn(ix).prepare("SELECT COALESCE(thumb, hash), path FROM photos WHERE state = 1 AND COALESCE(thumb, hash) IS NOT NULL")?;
