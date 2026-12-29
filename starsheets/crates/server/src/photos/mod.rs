@@ -61,6 +61,7 @@ pub mod edits;
 mod events;
 mod everything;
 pub mod export;
+mod face_sums;
 pub mod faces;
 #[cfg(test)]
 mod faces_regroup_tests;
@@ -103,6 +104,10 @@ pub(super) mod people_record;
 pub mod progress;
 pub mod raw;
 mod real_taken;
+#[cfg(test)]
+mod regroup_reference;
+#[cfg(test)]
+mod regroup_same_tests;
 pub mod removed;
 pub mod routes;
 pub(super) mod same_faces;
