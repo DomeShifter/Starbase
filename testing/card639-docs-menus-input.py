@@ -127,7 +127,7 @@ def things(s, name):
         check(f"{name}: Rename takes the new name", s.wait_for(lambda: "Letter 639" in str(shell(s, "title")), 8), shell(s, "title"))
     s.key(BARS)
     s.need(s.wait_for(lambda: compact(s), 5), "the menus are hidden")
-    s.click_xy(640, 500)  # Firefox: after a rename Alt+/ opens nothing until the page is clicked (so it was before this change too)
+    s.click_xy(640, 500)  # Firefox: after Ctrl+Shift+F the keys open nothing until the page is clicked (main too)
     time.sleep(0.5)
     search(s, "rename")
     s.shot(f"card639d-{name}-rename-hidden")
@@ -143,6 +143,8 @@ def things(s, name):
     check(f"{name}: Show the menus hides them", s.wait_for(lambda: compact(s) != before, 5))
     s.key(BARS)
     check(f"{name}: and its key shows them", s.wait_for(lambda: compact(s) == before, 5))
+    s.click_xy(640, 500)  # as above
+    time.sleep(0.5)
     s.key(HISTORY)
     check(f"{name}: Ctrl+Alt+Shift+H opens Version history", s.wait_for(lambda: history(s), 8))
     s.shot(f"card639d-{name}-history")
