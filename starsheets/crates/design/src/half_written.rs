@@ -244,6 +244,7 @@ pub(crate) enum SignedIn {
     /// The server is being asked.
     Asked,
     /// It gave no answer.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
     Unknown,
 }
 
