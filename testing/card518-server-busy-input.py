@@ -9,14 +9,14 @@ answer) to everything under /api/ while `busy` is on. Pages themselves still loa
           typed before it stopped, and when the server first keeps the question waiting without an answer
   new     a new spreadsheet gets a row put in before it joined; its page is left, the person stays; the row is there once
 Run: SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card518-server-busy-input.py
-CASES=live,new runs only those. Exit 1 on any FAIL, 3 when the set-up fails."""
+With the words "live new" after it only those run. Exit 1 on any FAIL, 3 when the set-up fails."""
 import io, json, os, re, secrets, socket, sys, threading, time, zipfile
 from urllib.parse import urlparse
 from starbase_browser import session, _login
 
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 FAILS = []
-CASES = (os.environ.get("CASES") or "drive,public,live,none,new").split(",")
+CASES = sys.argv[1:] or ["drive", "public", "live", "none", "new"]
 PAGE = re.compile(r"^/api/public/[^/]+$")  # the link itself: it only sends the browser on to the page
 
 
@@ -224,6 +224,6 @@ with session(browser=BR, verify_theme=False) as S:
         check(wait(lambda: R.times("/api/live", 101), 75), "new: the tab joins", R.times("/api/live"))
         e.wait_for_timeout(3000); f = ada.new_page(); f.goto(f"{S.base}/?file={fid}&test", wait_until="commit"); ready(f)
         want = {"A1": "row one", "A3": "row two", "B1": "after it"}
-        check(wait(lambda: cells(e) == want and cells(f) == want, 30), "new: the row is there once, also in the file", [cells(e), cells(f)]); shot(e, "new-row")
+        check(wait(lambda: cells(e) == want and cells(f) == want, 30), "new: the row is there once, and what was typed after the save too", [cells(e), cells(f)]); shot(e, "new-row")
 print("DONE fails:", FAILS, flush=True)
 sys.exit(1 if FAILS else 0)
