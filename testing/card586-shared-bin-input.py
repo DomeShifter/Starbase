@@ -173,19 +173,30 @@ def main():
         check(now.get("lake0.png") == new and now.get("lake0 (2).png") == first["lake0.png"] and all(now.get(x) == first[x] for x in LAKE[1:]), "the same files, and the new one kept its name", now)
         check(wait(lambda: len(names(p)) == 8, 15), "the page lists them again", names(p))
 
-        # 3. The answer to the yes is lost: it did run, and is never sent again.
+        # 3. The answer to the yes is lost, and so is the first question whether it ran: it did, and is never sent again.
+        jobs = []
         def lose(route):
-            if json.loads(route.request.post_data or "{}").get("op") == "bin": route.fetch(); return route.fulfill(status=502, content_type="application/json", body='{"error": "no word"}')
+            if route.request.method == "GET" and len(begun("bin")) > before:
+                jobs.append(1)
+                if len(jobs) == 1: return route.fulfill(status=500, content_type="application/json", body='{"error": "no word"}')
+            elif json.loads(route.request.post_data or "{}").get("op") == "bin": route.fetch(); return route.fulfill(status=502, content_type="application/json", body='{"error": "no word"}')
             route.continue_()
         p.keyboard.press("Escape"); everything("h:shared", 8)
-        p.route("**/api/files/batch", lose); before = len(begun("bin"))
-        all_ticked(8); click(p, "photos:head:sel:bin"); wait(asked, 10); click(p, "photos-bin:ok"); time.sleep(6); shot("5-lost")
+        before = len(begun("bin")); p.route("**/api/files/batch", lose)
+        all_ticked(8); click(p, "photos:head:sel:bin"); wait(asked, 10); click(p, "photos-bin:ok"); wait(lambda: "job-bar:undo" in targets(p), 25); shot("5-lost")
+        check(len(jobs) >= 2, "the page asked again whether it ran", len(jobs))
         check(len(begun("bin")) == before + 1, "a lost answer: sent once", len(begun("bin")) - before)
         check(len(binned(sam)) == 6 and inside(lake) == [] and inside(look) == LOOK, "exactly those six went", (binned(sam), inside(lake)))
         check("job-bar:undo" in targets(p) and batch(p).get("undo") == 6, "its bar came back, with the Undo", batch(p))
         p.unroute("**/api/files/batch")
-        click(p, "job-bar:undo"); done("restore")
-        check(len(inside(lake)) == 6 and binned(sam) == [], "that Undo brings all six back", (inside(lake), binned(sam)))
+        # Meanwhile sam puts one back and deletes it again: that delete isn't bob's to undo.
+        def back(name):
+            v = req(sam, "get", "/api/bin").json(); x = next(x for x in (v if isinstance(v, list) else v.get("items") or v.get("files")) if x["original"].endswith("/" + name))
+            req(sam, "post", f"/api/bin/restore?name={quote(x['name'])}&expect={quote(x['original'])}")
+        back("lake1.png"); req(sam, "delete", f"/api/files/{ids(lake)['lake1.png']}", want=(200, 204))
+        click(p, "job-bar:undo"); b = done("restore"); shot("5b-later-delete")
+        check((len(inside(lake)), binned(sam), b.get("moved"), b.get("refused")) == (5, ["lake1.png"], 5, 1), "that Undo brings five back; what sam deleted himself stays in his Bin", (inside(lake), binned(sam), b))
+        back("lake1.png"); check(len(inside(lake)) == 6 and binned(sam) == [], "sam puts that one back", (inside(lake), binned(sam)))
         p.keyboard.press("Escape"); everything("h:shared", 8); all_ticked(8); click(p, "photos:head:sel:bin"); wait(asked, 10); click(p, "photos-bin:ok"); done("bin")
 
         # 4. sam's Bin page says who it was, and sam brings them back himself.

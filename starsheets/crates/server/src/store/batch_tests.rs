@@ -974,3 +974,36 @@ fn a_put_back_that_did_not_happen_gives_the_ids_back() {
         let _ = fs::remove_dir_all(dir);
     }
 }
+
+/// Card 586: the pictures went back, and then the job's own record couldn't be saved. What it counts is too little, so
+/// its status says that it isn't sure, also long after its end. One that broke off before it moved anything is sure.
+#[test]
+fn a_restore_whose_record_cant_be_saved_isnt_sure() {
+    for moved in [true, false] {
+        let (dir, store, ids) = library(3);
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let items = bin_by_batch(&store, &ids);
+        let id = restore_job(&store, &items);
+        let block = store.meta().join("batches.json.tmp");
+        let full = block.join("x");
+        if moved {
+            super::super::tests::next_meanwhile(move || fs::create_dir_all(full).unwrap());
+        } else {
+            fs::create_dir_all(full).unwrap();
+        }
+        let e = store.batch_step(&id).unwrap_err();
+        fs::remove_dir_all(&block).unwrap(); // and has room again
+        assert_eq!(one_place_each(&store, &ids), if moved { (0, 3) } else { (3, 0) }, "control");
+        assert!(!store.stop_batch(&id, job(&store, &id), &e.to_string()));
+        let sure = |when: &str| {
+            let v = store.batch_status(&id, &job(&store, &id));
+            assert_eq!((&v["state"], &v["restored"], v["unsure"] == json!(true)), (&json!("failed"), &json!(0), moved), "{when}: {v}");
+        };
+        sure("at its end");
+        slim_job(&store, &id);
+        sure("long after");
+        store.recover_batches();
+        sure("after a restart");
+        let _ = fs::remove_dir_all(dir);
+    }
+}

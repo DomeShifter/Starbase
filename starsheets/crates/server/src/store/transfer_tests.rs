@@ -739,6 +739,8 @@ pub(crate) fn next_job(store: &Store, k: Knobs) {
     set(store, k);
 }
 pub(crate) fn resume_job(id: &str) {
+    // A job without a thread yet would miss it and stay paused for ever.
+    assert!(progress(id).is_some(), "job {id} can't be let go: it hasn't begun, or is over. {}", jobs_report());
     resume(id);
 }
 pub(crate) fn wait_job_copying(store: &Store, id: &str) {
