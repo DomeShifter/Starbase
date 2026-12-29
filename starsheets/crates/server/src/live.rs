@@ -1334,7 +1334,7 @@ impl Room {
                 if matches!(msg, ToServer::Change { .. } | ToServer::Undo { .. } | ToServer::Redo { .. })
                     && !self.clients.get(&client).is_some_and(|c| c.can_edit) =>
             {
-                let why = gridcraft_engine::VIEW_ONLY;
+                let why = if self.cannot_open() { disk::NOT_NOW } else { gridcraft_engine::VIEW_ONLY };
                 let (cseq, answer) = match msg {
                     ToServer::Change { cseq, .. } => (cseq, ToClient::Rejected { cseq, why: why.into() }),
                     ToServer::Undo { cseq, .. } | ToServer::Redo { cseq, .. } => (cseq, ToClient::Undone { cseq, why: Some(why.into()) }),

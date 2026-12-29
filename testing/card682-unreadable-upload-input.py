@@ -2,7 +2,7 @@
 """Card 682, step 2: a version Starbase can't open is put in the place of a spreadsheet that is open.
 Bob and ada have the same spreadsheet open, ada has Drive open too. Ada uploads a workbook with a password in Drive > Version history
 > Upload new version: 1 while everything is saved, 2 right after bob typed something.
-Checked each time: both sheets say so in one sentence (2: with the copy's name and where it is), what bob types next is refused, the file
+Checked each time: both sheets say so in one sentence (2: with the copy's name and where it is), what bob types next does not go in, the file
 on the server stays byte for byte ada's, somebody who opens it then reads that it can't be opened, and after the version before is
 restored the sheet opens again and typing is saved.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card682-unreadable-upload-input.py
@@ -112,7 +112,8 @@ def main():
             for _ in range(3):  # a busy page can swallow the first click
                 if not choosers: c["pd"].mouse.move(up[0] - 3, up[1]); time.sleep(0.5); c["pd"].mouse.click(*up); c["pd"].wait_for_timeout(4000)
             if not choosers: invalid("the button Upload new version opened no file chooser")
-            if words: typed(c["pb"], words, 580)
+            if words: typed(c["pb"], words, 580); time.sleep(0.5)  # on its way, not saved yet
+            else: c["pb"].bring_to_front(); c["pb"].mouse.click(600, 580); c["pb"].keyboard.type("HalfTyped"); time.sleep(0.5)  # no Enter
             choosers[-1].set_files(str(picked)); c["pd"].bring_to_front()
             if not wait(lambda: data(c["fid"]) == bad, 30): invalid(f"{tag}: the upload did not arrive")
             picked.unlink(); return bad
@@ -128,9 +129,14 @@ def main():
                 p.bring_to_front(); ok = wait(lambda: said(p) == want, 20)
                 check(f"{tag}: {who}'s sheet says it, word for word", bool(ok), said(p))
                 p.screenshot(path=os.path.join(s.shots, f"{B}-{tag}-{who}.png"))
-            typed(c["pb"], "TypedAfter", 620)
-            seen = wait(lambda: state(c["pb"]).get("message"), 10)
-            check(f"{tag}: what bob types next is refused, with a message", bool(seen), seen)
+            if not words:
+                c["pb"].bring_to_front(); c["pb"].keyboard.press("Enter"); time.sleep(2)
+                now = state(c["pb"]); seen = [said(c["pb"]), now.get("message"), now.get("typing")]
+                check(f"{tag}: the cell bob was typing in: his words still stand somewhere", "HalfTyped" in str(seen), seen)
+                c["pb"].screenshot(path=os.path.join(s.shots, f"{B}-{tag}-half.png")); c["pb"].keyboard.press("Escape"); time.sleep(0.5)
+            typed(c["pb"], "TypedAfter", 620); time.sleep(1); now = state(c["pb"])
+            check(f"{tag}: what bob types next doesn't go in: view only", str(now.get("saveStatus")).startswith("View only") and not now.get("typing"),
+                  [now.get("saveStatus"), now.get("typing"), said(c["pb"])])
             c["pb"].screenshot(path=os.path.join(s.shots, f"{B}-{tag}-refused.png"))
             time.sleep(12)  # longer than a room waits before it saves
             check(f"{tag}: the file is still ada's, byte for byte", data(c["fid"]) == bad, len(data(c["fid"])))

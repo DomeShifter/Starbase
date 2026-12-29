@@ -53,7 +53,7 @@ async fn typing_after_an_upload_that_does_not_open_never_replaces_it() {
         d.typed(&mut boss, "C2", "typed as well");
         past_a_save();
         assert!(d.on_disk() == bad, "{name}: the upload was written over");
-        assert_eq!(why.as_deref(), Some(gridcraft_engine::VIEW_ONLY), "{name}");
+        assert_eq!(why.as_deref(), Some("The file on the server can't be opened now, so nothing can be changed here."), "{name}");
         assert_eq!(d.copies(), [], "{name}: nothing was unsaved");
         leave(&d.app, &d.file, "boss");
         leave(&d.app, &d.file, "ed");

@@ -11,6 +11,9 @@ use starsheets_sync::{self as sync, ToClient};
 use super::replaced::{How, Now};
 use super::{DISK_CHECK, Made, Moves, Room, points, taken, text};
 
+/// Why a change that was already on its way is refused. The page names the cells and what was typed below it.
+pub(super) const NOT_NOW: &str = "The file on the server can't be opened now, so nothing can be changed here.";
+
 /// A file that can't be read, or is another one that doesn't open at each look, gets this long: a share that comes
 /// back, a program still writing.
 #[cfg(not(test))]
