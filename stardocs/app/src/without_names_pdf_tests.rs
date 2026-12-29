@@ -13,9 +13,9 @@ const JPEG: &[u8] = b"\xff\xd8\xff\xe0\x00\x10\x4a\x46\x49\x46\x00\x01\x01\x00\x
 const IN_AN_ORDINARY_ONE: &str = "ZqCreator ZqDescription ZqShownAuthor ZqShownSaver ZqShownCompany ZqShownManager ZqShownUser ZqShownHead";
 const BESIDE_THE_PAGE: &str = "ZqComment ZqReply";
 /// What stays: the window tells to check it ...
-const STAYS: &str = "KxTitle KxKeyword KxBody KxInserted KxHeader KxFooter KxNote KxPropertyText KxLink KxBookmark KxAltText KxInside KxProject";
+const STAYS: &str = "KxTitle KxKeyword KxBody KxHeader KxFooter KxNote KxPropertyText KxLink KxBookmark KxAltText KxInside KxProject";
 /// ... and what no PDF has: the window doesn't speak of it.
-const NOT_IN_A_PDF: &str = "KxHidden KxStyle KxField KxTableTitle KxTableText";
+const NOT_IN_A_PDF: &str = "KxHidden KxStyle KxField KxTableTitle KxTableText KxInserted";
 
 /// What stands on a page, as somebody who copies it gets it.
 fn page_text(pdf: &[u8]) -> String {
@@ -179,7 +179,7 @@ fn no_name_is_left_in_any_object_and_what_the_window_tells_stays() {
             assert_eq!(places(&after, word), Vec::<String>::new(), "{word}, markup {markup}");
         }
         assert_eq!(places(&after, "KxCommentWords").is_empty(), !markup, "comments are there when Print shows them");
-        assert_eq!(after[0].1.contains("gone"), markup, "and so is what a suggestion takes away");
+        assert!(after[0].1.contains("gone"), "the text from before the suggestions");
     }
 }
 

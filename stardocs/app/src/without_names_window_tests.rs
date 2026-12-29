@@ -82,7 +82,7 @@ fn download_gives_one_file_without_names_and_leaves_the_document_alone() {
     assert!(all.iter().any(|(_, t)| t.contains("kxbody")));
 }
 
-/// The same for the PDF. The document has a comment and suggestions; Print shows them or not.
+/// The same for the PDF. The document has a comment and suggestions, which are not in it, whatever Print shows.
 #[test]
 fn the_pdf_has_no_names_and_the_document_stays_as_it_is() {
     for markup in [false, true] {
@@ -99,14 +99,14 @@ fn the_pdf_has_no_names_and_the_document_stays_as_it_is() {
         assert!(on_screen(&h, &format!("File name: {title} without names.pdf")) && on_screen(&h, FIELDS));
         assert!(on_screen(&h, BOXES), "the field of a property of the file's own keeps its text (KxProject)");
         assert!(!on_screen(&h, FILES) && !on_screen(&h, UNSEEN) && on_screen(&h, UNSEEN_PDF), "a PDF holds less");
-        assert_eq!((on_screen(&h, SEEN), on_screen(&h, SEEN_PDF)), (markup, !markup));
+        assert!(!on_screen(&h, SEEN) && on_screen(&h, SEEN_PDF));
         let says = |words: &str| h.query_all(By::new().label_contains(words)).next().is_some();
-        assert_eq!((says("they say \"Author\""), says("as in the ordinary PDF. The text is as if")), (markup, !markup));
+        assert!(!says("they say \"Author\"") && says("as in the ordinary PDF. The text is as it was before the suggestions"));
         click_target(&mut h, "nameless:download");
         steps(&mut h, 3);
         assert!(!is_open(&h) && mark(&h) == before, "the document is as it was");
         // The ordinary one, for comparison: its author is found by the same search.
-        run(&mut h, "file.exportPdf", json!({}));
+        menu(&mut h, &["File", "Download", "PDF document (.pdf)"]);
         let files = got.borrow();
         let [(name, bytes), (other, ordinary)] = files.as_slice() else { panic!("{} files", files.len()) };
         assert_eq!((name, other), (&format!("{title} without names.pdf"), &format!("{title}.pdf")));
@@ -114,8 +114,8 @@ fn the_pdf_has_no_names_and_the_document_stays_as_it_is() {
         assert!(!names_in(&all_of(ordinary)).is_empty());
         let text = |pdf: &[u8]| all_of(pdf)[0].1.clone();
         assert!(text(bytes).contains("KxBody") && text(bytes).contains("KxProject"));
-        assert_eq!(text(bytes).contains("KxCommentWords"), markup);
-        let mut rest = text(ordinary).replace("ZqCreator & Son", "").replace("ZqComment", "Author").replace("ZqReply", "Author");
+        assert!(!text(bytes).contains("KxCommentWords"));
+        let mut rest = text(ordinary).replace("ZqCreator & Son", "");
         for shown in ["Author", "Saver", "Company", "Manager", "User", "Head"] {
             rest = rest.replace(&format!("ZqShown{shown}"), "");
         }
@@ -135,7 +135,7 @@ fn the_pdf_of_a_document_with_nobody_in_it() {
     let said = |comments, suggestions, others| Counted { comments, suggestions, others, ..Default::default() }.not_shown();
     assert_eq!(said(0, 0, false), None);
     assert_eq!(said(2, 0, false).unwrap(), "2 comments, as in the ordinary PDF");
-    assert_eq!(said(1, 0, true).unwrap(), "1 comment and suggestions, as in the ordinary PDF. The text is as if the suggestions were accepted");
+    assert_eq!(said(1, 0, true).unwrap(), "1 comment and suggestions, as in the ordinary PDF. The text is as it was before the suggestions");
 }
 
 #[test]

@@ -342,7 +342,19 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   page was reloaded, can still land in the wrong row or column, so check those afterwards. Check a formula you were
   in the middle of typing too if somebody moved cells (cut and paste, or dragging), inserted copied rows or undid
   something meanwhile, or if your connection dropped: it may still point at the old cells.
-- **Docs, suggestions:** a PDF or print treats open suggestions as accepted. Accept or reject them before you hand
-  something in. New table rows and columns, pictures and footnotes are not marked as suggestions yet.
+- **Docs, suggestions:** a PDF or print has the text as it was before the open suggestions; every other format, and
+  the small picture in Drive, has it as if they were accepted. Some things done while suggesting are not marked as
+  suggestions and are in the PDF as well. In the layout: page setup, a section break, merged cells, a new column,
+  and a row, table or footnote put in and left empty. In the text: a contents list, a checklist box or its tick, a
+  link on words that were there, the paragraph break where a table was put into a paragraph, and the style old text
+  takes when several paragraphs are pasted into it. A total (`=SUM`) updated after a suggestion keeps
+  that sum. The other way round, a table, row or footnote that was empty before, without an automatic number either,
+  and only holds suggested words is left out. A new paragraph before a table can leave an empty line.
+  Rejecting a pasted table takes out its words, but leaves the empty table in the document: delete it yourself.
+- **Docs, contents lists and suggestions:** a PDF or print leaves the contents list, lists of figures and tables,
+  the index and page references as they stand in the document. A list that was updated while suggestions were open
+  can still name a suggested heading, and its page numbers count the suggested text. Update it once the suggestions
+  are settled, or tick "Update fields before printing" on the Print page: it is then made again for that print only,
+  without what you changed in it by hand (of several contents lists, only the first).
 - **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
   "(conflicted copy)" beside it, also when the other person only added a comment.
