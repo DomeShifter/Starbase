@@ -1179,19 +1179,21 @@ fn kittest_card570_undo_clicked_in_the_editor_moves_nothing_afterwards() {
 /// Card 349: a page before the server answers a turn with a yes or a no: nothing is called turned, no Undo.
 #[test]
 fn s349j_a_turn_answered_by_a_page_is_not_called_done() {
-    for code in [200, 201, 403, 404] {
+    let html = "<html>Sign in</html>";
+    // The last one: a gateway that answers in JSON, without the etag the server always sends with a turn.
+    for (code, body) in [(200, html), (201, html), (403, html), (404, html), (200, r#"{"login":"needed"}"#)] {
         // One home screen a thread: a second one in the same starts in the dark look Photos left, before its fonts.
         std::thread::spawn(move || {
             let mut t = grid(Tab::Favourites);
             egui_extras::install_image_loaders(&t.d.h.ctx);
             t.d.frames(1);
-            t.d.server.on_fn(Method::Post, "api/photos/rotate/*", move |_| Reply::Bytes(code, b"<html>Sign in</html>".to_vec()));
+            t.d.server.on_fn(Method::Post, "api/photos/rotate/*", move |_| Reply::Bytes(code, body.as_bytes().to_vec()));
             let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
             t.d.home_mut().photos.rotate(&ctx, &store, vec!["p2".into()], true);
             t.d.frames(4);
-            assert!(t.d.home().photos.pick.note.is_none(), "{code}: no note with Undo");
+            assert!(t.d.home().photos.pick.note.is_none(), "{code} {body}: no note with Undo");
             let e = t.d.home().photos.error.clone().unwrap_or_default();
-            assert!(e.starts_with("Couldn't turn the picture: something other than Starbase"), "{code}: {e}");
+            assert!(e.starts_with("Couldn't turn the picture: something other than Starbase"), "{code} {body}: {e}");
         })
         .join()
         .unwrap();
