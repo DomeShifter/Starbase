@@ -208,6 +208,12 @@ const MISSING_UNKNOWN: &str = "unknown";
 /// MUST 1): an I/O error never acts on its read; the held ids stay what they were.
 static MISSING_LAST_GOOD: std::sync::Mutex<BTreeMap<PathBuf, Map<String, Value>>> = std::sync::Mutex::new(BTreeMap::new());
 
+/// Held while missing.json and its `.bak` are written, and while [`Store::load_missing`] looks at
+/// both to repair them (card 598): a look between the two writes of the first save took the file
+/// that was not there yet for a deleted one. Taken after the store lock (or without it), never
+/// before it; under it only the short locks of one read or write are taken.
+static MISSING_PAIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn remember_missing(path: &Path, m: &Map<String, Value>) {
     MISSING_LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), m.clone());
 }
@@ -2500,6 +2506,12 @@ impl Store {
     /// temp file, flush, rename). A failure between them leaves the `.bak` with at least every
     /// key the file needs, so reading the `.bak` after the file is damaged hides no less.
     fn save_missing(&self, since: &Map<String, Value>) -> io::Result<()> {
+        let _pair = MISSING_PAIR.lock().unwrap_or_else(|e| e.into_inner());
+        self.save_missing_pair(since)
+    }
+
+    /// [`Self::save_missing`] for a caller that holds [`MISSING_PAIR`] (the repair).
+    fn save_missing_pair(&self, since: &Map<String, Value>) -> io::Result<()> {
         self.ids_written();
         let data = Value::Object(since.clone());
         // A whole write (not "unrelated"): which ids are held decides what shares reach.
@@ -2549,9 +2561,8 @@ impl Store {
             }
             _ => {}
         }
-        static REPAIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _one = REPAIR.lock().unwrap_or_else(|e| e.into_inner());
-        // Again under the lock: another caller may have repaired it meanwhile.
+        let _pair = MISSING_PAIR.lock().unwrap_or_else(|e| e.into_inner());
+        // Again under the lock: another caller may have repaired it, or finished saving it.
         let main = read_strict(&path);
         let copy = read_strict(&bak);
         match &main {
@@ -2636,7 +2647,7 @@ impl Store {
         if let Some(hook) = tests::BEFORE_MISSING_REPAIR_SAVE.with(|f| f.borrow_mut().take()) {
             hook();
         }
-        match self.save_missing(&keys) {
+        match self.save_missing_pair(&keys) {
             Ok(()) => (keys, true),
             Err(e) => {
                 eprintln!("Could not write the repaired {} ({e}).", path.display());
