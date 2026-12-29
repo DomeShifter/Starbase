@@ -656,8 +656,10 @@ impl Files {
                 self.busy = false;
                 self.status.clear();
                 let old = app.session.active().filter(|d| !d.is_dirty()).map(|d| d.uid);
-                let b64 = gridcraft_engine::io::base64_encode(&bytes);
-                match app.run("file.open", json!({ "name": name, "base64": b64 })) {
+                let b64 = gridcraft_engine::io::base64_encode(starbase_templates::kinds::whole_letters(&name, &bytes));
+                let opened = starbase_templates::kinds::not_text(&name, &bytes)
+                    .map_or_else(|| app.run("file.open", json!({ "name": name, "base64": b64 })), |why| Err(why.into()));
+                match opened {
                     Ok(_) => {
                         if let Some(i) = old.and_then(|u| app.session.document_index(u)) {
                             app.session.close_document(i);
@@ -1793,7 +1795,11 @@ fn server_error(status: u16, body: &[u8], what: &str) -> String {
 
 /// A spreadsheet of its own for a version from the server (.xlsx bytes), read-only.
 fn version_preview(app: &SheetApp, name: &str, bytes: &[u8]) -> Result<SheetApp, String> {
-    let (mut wb, _) = gridcraft_engine::io::open_bytes(name, bytes).map_err(|e| gridcraft_ui_egui::clean_error(&e.to_string()))?;
+    if let Some(why) = starbase_templates::kinds::not_text(name, bytes) {
+        return Err(why.into());
+    }
+    let (mut wb, _) = gridcraft_engine::io::open_bytes(name, starbase_templates::kinds::whole_letters(name, bytes))
+        .map_err(|e| gridcraft_ui_egui::clean_error(&e.to_string()))?;
     // As a file opened for editing gets (Google's Clip, from StarSheets' part of the file).
     let imports = starsheets_sync::from_host(&mut wb);
     let mut doc = gridcraft_engine::DocState::from_saved(wb, None, stem(name), gridcraft_engine::Trust::FromFile);

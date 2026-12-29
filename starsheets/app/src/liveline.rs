@@ -15,6 +15,12 @@ pub(crate) fn cut_on_opening(session: &gridcraft_engine::Session, name: Option<&
     name.is_some_and(starbase_templates::kinds::holds_one_sheet) && session.active().is_some_and(|d| d.wb.csv_cut)
 }
 
+/// The file came back from the Bin. Who may only view, or has it open while the one on the server can't be opened (card
+/// 682), changes nothing here, so nothing of theirs is saved again.
+pub(crate) fn back_again(can_edit: bool) -> &'static str {
+    if can_edit { "This spreadsheet is back, so your changes are being saved again." } else { "This spreadsheet is back." }
+}
+
 /// What the title row says of a file this tab saves by itself: one that was `cut` on opening is never saved, so it is to
 /// view only, not "Saved". An error, or a file still being opened, is said as it is.
 pub(crate) fn own_line(cut: bool, status: Option<crate::shell::SaveStatus>) -> Option<crate::shell::SaveStatus> {
@@ -274,6 +280,12 @@ mod tests {
     }
 
     /// Board card: after "Couldn't save", opening or reloading the sheet said "Saved".
+    #[test]
+    fn a_file_that_is_back_speaks_of_saving_only_to_who_can_change_it() {
+        assert_eq!(super::back_again(true), "This spreadsheet is back, so your changes are being saved again.");
+        assert_eq!(super::back_again(false), "This spreadsheet is back.");
+    }
+
     #[test]
     fn a_file_the_server_could_not_save_says_so_until_it_is_saved() {
         let not = (SaveState::Problem, "Not saved: disk full".to_string());

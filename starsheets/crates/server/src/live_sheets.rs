@@ -10,6 +10,9 @@ use super::away::{Account, Kept, Own};
 use crate::sharing::{Access, Role};
 use crate::store::{failed_reads, join, parent_of};
 
+const SECOND: &str = "This kind of file holds one sheet, so a second one can't be saved in it";
+const MORE: &str = "This kind of file holds one sheet, and this one has more";
+
 impl Room {
     /// The file holds one sheet and there are more here, so nothing can be written into it. Everything goes into one
     /// .xlsx copy, and every tab is shown the file as it is on disk. Is the file itself such a workbook, then what is
@@ -30,6 +33,9 @@ impl Room {
         self.dirty_since = None; // kept: no second copy if reading fails below
         self.save_failed_at = None;
         self.sheets_kept = true;
+        let Some(kept) = self.kept.take() else { return };
+        self.owe(if self.file_several { MORE } else { SECOND }, &kept);
+        self.kept = Some(kept);
         if self.file_several {
             // Not "Saved": it isn't in this file. Said once, and again after another reason.
             if (self.told.take().is_some() || !followed)
@@ -54,7 +60,7 @@ impl Room {
             let kept = kept.said_to(c.user.as_ref());
             let text = match how {
                 None => format!(
-                    "This kind of file holds one sheet, so a second one can't be saved in it. All sheets, with everything typed here, are {kept}. You're now seeing the file as it was last saved: go on in the copy."
+                    "{SECOND}. All sheets, with everything typed here, are {kept}. You're now seeing the file as it was last saved: go on in the copy."
                 ),
                 Some(how) => format!(
                     "{}. You're now seeing that version. All sheets that were here, with everything typed, are {kept}: this kind of file holds one sheet, so go on in the copy.",
