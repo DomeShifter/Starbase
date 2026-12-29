@@ -5,15 +5,18 @@ answer) to everything under /api/ while `busy` is on. Pages themselves still loa
   drive   Drive is opened while the server is busy: a quiet line, then the files, without a reload
   public  a public link of a spreadsheet, a document and a presentation in a private window: the file comes by itself
   live    two tabs of one spreadsheet: the server goes away just as the first tab joins; afterwards each sees what the other types
-  none    a server that answers but has no live editing: the tab stops trying and saves the usual way (as before)
+  none    a server that answers but has no live editing: the tab stops trying and saves the usual way (as before), also what was
+          typed before it stopped, and when the server first keeps the question waiting without an answer
+  new     a new spreadsheet gets a row put in before it joined; its page is left, the person stays; the row is there once
 Run: SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card518-server-busy-input.py
-Exit 1 on any FAIL, 3 when the set-up fails."""
-import json, os, re, secrets, socket, sys, threading, time
+CASES=live,new runs only those. Exit 1 on any FAIL, 3 when the set-up fails."""
+import io, json, os, re, secrets, socket, sys, threading, time, zipfile
 from urllib.parse import urlparse
 from starbase_browser import session, _login
 
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 FAILS = []
+CASES = (os.environ.get("CASES") or "drive,public,live,none,new").split(",")
 PAGE = re.compile(r"^/api/public/[^/]+$")  # the link itself: it only sends the browser on to the page
 
 
@@ -29,11 +32,13 @@ def setup(ok, what, d=""):
 
 class Relay:
     """One request for each connection. `busy`: None, 503, or 0 (closed without an answer). `trip`: the server becomes busy at
-    the first request for live editing. `no_live`: only that address is refused."""
+    the first request for live editing. `no_live`: only that address is refused.
+    `hold`: connections for live editing are kept waiting. `mute`: api/info is kept waiting without an answer until the page gives up."""
 
     def __init__(self, base):
         u = urlparse(base); self.target = (u.hostname, u.port or 80)
         self.busy, self.trip, self.no_live, self.log, self.t0 = None, None, False, [], time.time()
+        self.hold = self.mute = False
         self.ls = socket.create_server(("127.0.0.1", 0), backlog=128)
         self.base = f"http://{u.hostname}:{self.ls.getsockname()[1]}"
         threading.Thread(target=self.accept, daemon=True).start()
@@ -55,6 +60,15 @@ class Relay:
             head, body = d.split(b"\r\n\r\n", 1); path = head.split(b" ")[1].decode()
             live = path.startswith("/api/live"); api = path.startswith("/api/") and not PAGE.match(path)
             if live and self.trip is not None: self.busy, self.trip = self.trip, None
+            if live and self.hold:
+                self.log.append((time.time() - self.t0, path, -1))
+                while self.hold: time.sleep(0.05)
+                return
+            if self.mute and path.startswith("/api/info"):
+                self.log.append((time.time() - self.t0, path, -1)); c.settimeout(40)
+                try: c.recv(1)
+                except OSError: pass
+                return
             if api and (self.busy is not None or live and self.no_live):
                 say = 503 if self.busy is None else self.busy
                 self.log.append((time.time() - self.t0, path, say))
@@ -106,6 +120,15 @@ def make(kind):
     setup(r.ok, f"make a {kind}", r.status); return r.json()["id"]
 
 
+def types(p, cell, text):
+    p.bring_to_front(); run(p, "selection.set", range=cell); p.mouse.click(700, 600); run(p, "selection.set", range=cell)
+    p.keyboard.type(text, delay=40); p.keyboard.press("Enter"); p.wait_for_timeout(1200)
+
+
+def in_file(fid):
+    z = zipfile.ZipFile(io.BytesIO(own.get(f"{S.base}/api/files/{fid}").body())); return b"".join(z.read(x) for x in z.namelist())
+
+
 def ready(p): p.wait_for_function("!!window.starsheets", timeout=180_000)
 
 
@@ -115,64 +138,87 @@ with session(browser=BR, verify_theme=False) as S:
     sheet = make("sheet")
 
     # Drive, opened while the server is busy: once with 503, once with no answer at all.
-    for say in (503, 0):
-        P = ada.new_page(); R.log.clear(); R.busy = say
-        P.goto(R.base + "/?test", wait_until="commit"); ready(P)
-        again = wait(lambda: len(R.times("/api/info")) >= 3, 25)
-        check(again, f"drive ({say}): the page asks again while the server is busy", R.times("/api/info"))
-        P.wait_for_timeout(1000); shot(P, f"drive-busy-{say}"); R.busy = None
-        got = wait(lambda: (state(P).get("home") or {}).get("files"), 40)
-        check(got, f"drive ({say}): the files come by themselves", f"{len(got or [])} files")
-        shot(P, f"drive-back-{say}"); P.close()
+    if "drive" in CASES:
+        for say in (503, 0):
+            P = ada.new_page(); R.log.clear(); R.busy = say
+            P.goto(R.base + "/?test", wait_until="commit"); ready(P)
+            again = wait(lambda: len(R.times("/api/info")) >= 3, 25)
+            check(again, f"drive ({say}): the page asks again while the server is busy", R.times("/api/info"))
+            P.wait_for_timeout(1000); shot(P, f"drive-busy-{say}"); R.busy = None
+            got = wait(lambda: (state(P).get("home") or {}).get("files"), 40)
+            check(got, f"drive ({say}): the files come by themselves", f"{len(got or [])} files")
+            shot(P, f"drive-back-{say}"); P.close()
 
     # Public links in a private window.
-    for kind in ("sheet", "doc", "slides"):
-        fid = make(kind)
-        r = own.post(f"{S.base}/api/files/{fid}/sharing", data=json.dumps({"public": {"on": True, "no_download": True}}), headers={"content-type": "application/json"})
-        token = ((r.json() or {}).get("public") or {}).get("token"); setup(token, "public link", r.status)
-        anon = S.browser.new_context(viewport={"width": 1280, "height": 800}); P = anon.new_page(); R.log.clear(); R.busy = 503
-        P.goto(f"{R.base}/api/public/{token}", wait_until="commit")
-        setup(wait(lambda: R.times("/meta"), 120), f"public {kind}: the page started", R.log[-3:])
-        wait(lambda: len(R.times("/meta")) >= 3, 20); P.wait_for_timeout(700)
-        n = len(R.times("/meta"))
-        check(3 <= n <= 8, f"public {kind}: asked again, with pauses", R.times("/meta")); shot(P, f"public-{kind}-busy")
-        R.busy = None
-        got = wait(lambda: R.times("/content", 200), 40)
-        P.wait_for_timeout(4000); shot(P, f"public-{kind}-back")
-        check(got and P.evaluate("document.title") != "", f"public {kind}: the file comes by itself", P.evaluate("document.title"))
-        k = len(R.times("/content")); P.wait_for_timeout(4000)
-        check(len(R.times("/content")) == k, f"public {kind}: and is not asked for again after that", R.times("/content")); anon.close()
+    if "public" in CASES:
+        for kind in ("sheet", "doc", "slides"):
+            fid = make(kind)
+            r = own.post(f"{S.base}/api/files/{fid}/sharing", data=json.dumps({"public": {"on": True, "no_download": True}}), headers={"content-type": "application/json"})
+            token = ((r.json() or {}).get("public") or {}).get("token"); setup(token, "public link", r.status)
+            anon = S.browser.new_context(viewport={"width": 1280, "height": 800}); P = anon.new_page(); R.log.clear(); R.busy = 503
+            P.goto(f"{R.base}/api/public/{token}", wait_until="commit")
+            setup(wait(lambda: R.times("/meta"), 120), f"public {kind}: the page started", R.log[-3:])
+            wait(lambda: len(R.times("/meta")) >= 3, 20); P.wait_for_timeout(700)
+            n = len(R.times("/meta"))
+            check(3 <= n <= 8, f"public {kind}: asked again, with pauses", R.times("/meta")); shot(P, f"public-{kind}-busy")
+            R.busy = None
+            got = wait(lambda: R.times("/content", 200), 40)
+            P.wait_for_timeout(4000); shot(P, f"public-{kind}-back")
+            check(got and P.evaluate("document.title") != "", f"public {kind}: the file comes by itself", P.evaluate("document.title"))
+            k = len(R.times("/content")); P.wait_for_timeout(4000)
+            check(len(R.times("/content")) == k, f"public {kind}: and is not asked for again after that", R.times("/content")); anon.close()
 
     # Two tabs of one spreadsheet; the server goes away as the first one joins.
-    def tab(ctx, base=R.base):
-        p = ctx.new_page(); p.goto(f"{base}/?file={sheet}&test", wait_until="commit"); ready(p); return p
-    R.log.clear(); R.trip = 503; P = a = tab(ada)
-    setup(wait(lambda: len(R.times("/api/live", 503)) >= 1, 90), "the first tab tries to join", R.log[-5:])
-    setup(state(a).get("fileId") == sheet, "the file is open")
-    wait(lambda: len(R.times("/api/live")) >= 4, 25); P.wait_for_timeout(2500)
-    check(state(a).get("live"), "live: still wanted while the server is busy", R.times("/api/live"))
-    R.busy = None
-    check(wait(lambda: R.times("/api/live", 101), 75), "live: the tab joins by itself", R.times("/api/live"))
-    b = tab(ada); wait(lambda: len(R.times("/api/live", 101)) >= 2, 60); P.wait_for_timeout(1500)
-    def types(p, cell, text):
-        p.bring_to_front(); run(p, "selection.set", range=cell); p.mouse.click(700, 600); run(p, "selection.set", range=cell)
-        p.keyboard.type(text, delay=40); p.keyboard.press("Enter"); p.wait_for_timeout(1200)
-    types(a, "A1", "from the first"); types(b, "B2", "from the second")
-    want = {"A1": "from the first", "B2": "from the second"}
-    def both(): return all({k: cells(p).get(k) for k in want} == want for p in (a, b))
-    check(wait(both, 15), "live: each tab shows what the other typed", [cells(a), cells(b)]); shot(a, "live-first"); shot(b, "live-second")
-    a.close(); b.close()
+    if "live" in CASES:
+        def tab(ctx, base=R.base):
+            p = ctx.new_page(); p.goto(f"{base}/?file={sheet}&test", wait_until="commit"); ready(p); return p
+        R.log.clear(); R.trip = 503; P = a = tab(ada)
+        setup(wait(lambda: len(R.times("/api/live", 503)) >= 1, 90), "the first tab tries to join", R.log[-5:])
+        setup(state(a).get("fileId") == sheet, "the file is open")
+        wait(lambda: len(R.times("/api/live")) >= 4, 25); P.wait_for_timeout(2500)
+        check(state(a).get("live"), "live: still wanted while the server is busy", R.times("/api/live"))
+        types(a, "A3", "typed while busy")
+        d = tab(ada, S.base); types(d, "C1", "somebody else"); wait(lambda: state(d).get("live"), 5); d.wait_for_timeout(1500); d.close(); P = a
+        R.busy = None
+        check(wait(lambda: R.times("/api/live", 101), 75), "live: the tab joins by itself", R.times("/api/live"))
+        b = tab(ada); wait(lambda: len(R.times("/api/live", 101)) >= 2, 60); P.wait_for_timeout(1500)
+        types(a, "A1", "from the first"); types(b, "B2", "from the second")
+        want = {"A1": "from the first", "B2": "from the second", "A3": "typed while busy", "C1": "somebody else"}
+        def both(): return all({k: cells(p).get(k) for k in want} == want for p in (a, b))
+        check(wait(both, 15), "live: each tab shows what the other typed", [cells(a), cells(b)])
+        check(wait(lambda: b"typed while busy" in in_file(sheet), 40, 1), "live: what was typed while busy is in the file"); shot(a, "live-first"); shot(b, "live-second")
+        a.close(); b.close()
 
-    # The server answers, but has no live editing.
-    sheet = make("sheet"); R.log.clear(); R.no_live = True; P = c = tab(ada)
-    setup(wait(lambda: R.times("/api/live"), 90), "the tab tries to join")
-    check(wait(lambda: state(c).get("fileId") == sheet and state(c).get("live") is False, 60), "none: the tab gives up on live editing", R.times("/api/live"))
-    n = len(R.times("/api/live")); c.wait_for_timeout(6000)
-    check(len(R.times("/api/live")) == n, "none: and does not try again", n)
-    types(c, "A1", "the usual way")
-    def stored():
-        r = own.get(f"{S.base}/api/files/{sheet}"); import io, zipfile
-        z = zipfile.ZipFile(io.BytesIO(r.body())); return any(b"the usual way" in z.read(x) for x in z.namelist())
-    check(wait(stored, 40, 1), "none: what is typed is saved the usual way")
+    # The server answers, but has no live editing. The second time it first keeps the question who is signed in waiting.
+    if "none" in CASES:
+        for mute in (False, True):
+            say = "none, slow answers" if mute else "none"
+            sheet = make("sheet"); R.log.clear(); R.no_live = R.hold = True; P = c = tab(ada)
+            setup(wait(lambda: R.times("/api/live"), 90), "the tab tries to join")
+            types(c, "A2", "typed early"); R.mute = mute; R.hold = False
+            if mute: wait(lambda: R.times("/api/info", -1), 10); c.wait_for_timeout(3000); R.mute = False
+            check(wait(lambda: state(c).get("fileId") == sheet and state(c).get("live") is False, 60), f"{say}: the tab gives up on live editing", R.times("/api/live"))
+            n = len(R.times("/api/live")); c.wait_for_timeout(6000)
+            check(len(R.times("/api/live")) == n, f"{say}: and does not try again", n)
+            types(c, "A1", "the usual way")
+            check(wait(lambda: b"typed early" in (f := in_file(sheet)) and b"the usual way" in f, 40, 1), f"{say}: all that was typed is saved the usual way")
+            c.close()
+        R.no_live = False
+
+    # A new spreadsheet, a row put in before it joined, the page left, and the person stays.
+    if "new" in CASES:
+        R.log.clear(); R.hold = True; P = e = ada.new_page(); e.on("dialog", lambda d: d.dismiss())
+        e.goto(f"{R.base}/?new=1&test", wait_until="commit"); ready(e); wait(lambda: state(e).get("documents") is not None, 5)
+        types(e, "A1", "row one"); types(e, "A2", "row two")
+        setup(wait(lambda: R.times("/api/live"), 40), "new: the new spreadsheet tries to join", R.log[-5:])
+        fid = state(e).get("fileId"); setup(fid, "new: it is on the server", state(e))
+        run(e, "home.insertRows", rows="2:2"); e.wait_for_timeout(700)
+        e.evaluate("() => { window.dispatchEvent(new Event('beforeunload', {cancelable: true})) }")
+        check(wait(lambda: b"row two" in in_file(fid), 15, 0.5), "new: saved whole as the page is left")
+        types(e, "B1", "after it"); R.hold = False
+        check(wait(lambda: R.times("/api/live", 101), 75), "new: the tab joins", R.times("/api/live"))
+        e.wait_for_timeout(3000); f = ada.new_page(); f.goto(f"{S.base}/?file={fid}&test", wait_until="commit"); ready(f)
+        want = {"A1": "row one", "A3": "row two", "B1": "after it"}
+        check(wait(lambda: cells(e) == want and cells(f) == want, 30), "new: the row is there once, also in the file", [cells(e), cells(f)]); shot(e, "new-row")
 print("DONE fails:", FAILS, flush=True)
 sys.exit(1 if FAILS else 0)

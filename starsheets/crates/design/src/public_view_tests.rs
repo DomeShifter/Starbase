@@ -195,11 +195,13 @@ fn gone_stays_gone() {
         for first in [status, 503] {
             let mut v: PublicView<String> = PublicView::new();
             v.meta_reply(first, "", 0.0);
+            v.recheck_due(0.1, false);
             v.meta_reply(status, "", 2.0);
             assert_eq!(v.state(), state, "{status}");
             // A late "busy" of the other question changes nothing.
             v.content_reply(503, None);
             assert_eq!(v.state(), state, "{status}");
+            assert!(state == State::TooBig || (v.wake_in(500.0, 5.0) - 5.0).abs() < 1e-9, "{status}: the page rests");
             assert!(state == State::TooBig || !v.recheck_due(500.0, true), "{status}: not asked again");
         }
     }

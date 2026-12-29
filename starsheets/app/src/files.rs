@@ -161,6 +161,8 @@ pub struct Files {
     /// and the person signed in again.
     pause: SavePause,
     back: (u32, u32),
+    /// The workbook last sent as the whole of an open file, and its document (`whole_save`).
+    whole: Option<(u64, Arc<Workbook>)>,
     /// Who is signed in ("" with sign-in off), once /api/info has answered: the sheet each
     /// person was last on is remembered per file and person.
     user: Option<String>,
@@ -197,6 +199,13 @@ impl Files {
     /// The version (ETag) of the file as it was opened, for live editing's Hello.
     pub fn linked_version(&self) -> Option<String> {
         self.link.as_ref().map(|l| l.version.clone()).filter(|v| !v.is_empty())
+    }
+
+    /// The workbook last sent whole for the open file, and whether its answer is still to come. A tab that has not joined
+    /// live editing yet must know what is in the file already (live.rs).
+    pub fn whole_save(&self) -> (Option<&Arc<Workbook>>, bool) {
+        let whole = self.whole.as_ref().filter(|(doc, _)| self.link.as_ref().is_some_and(|l| l.doc == *doc)).map(|(_, wb)| wb);
+        (whole, self.busy && whole.is_some())
     }
 
     /// Card 667: nothing adds a sheet to a .csv or .tsv; a message offers an .xlsx copy instead. Before anything
@@ -861,6 +870,7 @@ impl Files {
                 self.error = Some("Not saved: this file's version is unknown, so saving could overwrite someone else's changes. Open it again from the home screen.".into());
             }
             Some(l) => {
+                self.whole = Some((doc, sent.clone()));
                 let inbox = self.inbox.clone();
                 let sent2 = sent.clone();
                 send(Method::Put, format!("{API}/{}", l.id), Some(bytes), Some(l.version.clone()), inbox, ctx.clone(), move |status, _, body| {
@@ -1526,9 +1536,14 @@ pub(crate) async fn fetch(
     fetch_with_timeout(method, url, body, if_match, None).await
 }
 
+/// `api/info`, with a time limit: a server that keeps the page waiting this long counts as busy.
+pub(crate) async fn ask_info() -> Result<(u16, Vec<u8>), String> {
+    fetch_with_timeout(Method::Get, "api/info", None, None, Some(10_000)).await.map(|(status, _, body)| (status, body))
+}
+
 /// The server's own answer to `api/info`; `None` when it is starting or busy, or something else answered.
 pub(crate) async fn server_info() -> Option<Json> {
-    let (status, _, body) = fetch(Method::Get, "api/info", None, None).await.ok()?;
+    let (status, body) = ask_info().await.ok()?;
     crate::account_start::info(status, &body)
 }
 

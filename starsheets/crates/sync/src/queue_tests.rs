@@ -1113,3 +1113,61 @@ fn queue_once_a_change_given_up_is_said_to_the_server() {
     assert!(matches!(a.q.need_state(1).send[..], [ToServer::Dropped { cseq: 1 }]), "not here any more");
     assert!(a.q.too_big(&ToServer::Resync).is_none());
 }
+
+/// Card 518: a new spreadsheet, not joined yet, with a row put in above "x"; then it is saved whole, as its page is left.
+fn saved_before_joining() -> (Ada, Arc<Workbook>) {
+    let mut a = Ada { s: session(), q: Queue::default() };
+    a.run("cell.set", typed("A1", "x"), false);
+    a.run("home.insertRows", json!({"rows": "1:1"}), false);
+    let sent = wb(&a.s);
+    (a, sent)
+}
+
+/// The tab joins the file that was saved as `file`: it has that version, and what waits goes out.
+fn joins_saved(a: &mut Ada, file: &Arc<Workbook>) -> Server {
+    let mut server = Server { s: session(), seq: 10 };
+    crate::restore_workbook(&mut server.s, file);
+    a.q.opened_at(10);
+    let h = a.q.welcome(&mut a.s, 10, file.clone(), &Done::default());
+    for m in &h.send {
+        let ToServer::Change { change, .. } = m else { panic!("not a change: {m:?}") };
+        crate::apply(&mut server.s, change).unwrap();
+    }
+    server
+}
+
+#[test]
+fn queue_saved_whole_is_not_sent_again() {
+    let (mut a, sent) = saved_before_joining();
+    a.q.saved_whole(&a.s, &sent);
+    assert!(!a.q.unsaved(), "all of it is in the file");
+    let server = joins_saved(&mut a, &sent);
+    assert_eq!([cell(&server.s, "A2"), cell(&server.s, "A3")], ["x", ""], "one row, not two");
+    assert_eq!([cell(&a.s, "A2"), cell(&a.s, "A3")], ["x", ""]);
+}
+
+#[test]
+fn queue_saved_whole_keeps_what_was_done_after_it() {
+    let (mut a, sent) = saved_before_joining();
+    a.run("cell.set", typed("B1", "later"), false);
+    a.run("cell.set", typed("B2", "and later"), false);
+    a.q.saved_whole(&a.s, &sent);
+    assert_eq!(a.waits(), [3, 4]);
+    let server = joins_saved(&mut a, &sent);
+    for s in [&server.s, &a.s] {
+        assert_eq!([cell(s, "A2"), cell(s, "A3"), cell(s, "B1"), cell(s, "B2")], ["x", "", "later", "and later"]);
+    }
+}
+
+/// An undo while the save was on its way took back what is in the file by now: the file must lose it too.
+#[test]
+fn queue_saved_whole_then_an_undo_is_done_in_the_file() {
+    let (mut a, sent) = saved_before_joining();
+    a.run("edit.undo", json!({}), false);
+    a.run("cell.set", typed("B1", "later"), false);
+    a.q.saved_whole(&a.s, &sent);
+    let server = joins_saved(&mut a, &sent);
+    for s in [&server.s, &a.s] {
+        assert_eq!([cell(s, "A1"), cell(s, "A2"), cell(s, "B1")], ["x", "", "later"]);
+    }
+}

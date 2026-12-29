@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use serde_json::{Value, json};
 
 use crate::people::SameNames;
-use crate::reconnect::load_retry_secs;
+use crate::reconnect::{load_retry_secs, spread};
 use crate::ui::people_here::{EDITING, Here, people_here, shown_name};
 use crate::ui::{Look, message_bar};
 
@@ -108,7 +108,7 @@ impl Line {
     fn lost(&mut self, now: f64) {
         self.people.clear();
         self.fails += 1;
-        let wait = if self.fails > QUICK_TRIES { SLOW } else { load_retry_secs(self.fails) };
+        let wait = if self.fails > QUICK_TRIES { SLOW } else { spread(load_retry_secs(self.fails)) };
         self.next = self.next.max(now + wait);
     }
 

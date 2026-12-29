@@ -230,6 +230,7 @@ impl<D> PublicView<D> {
 
     fn go(&mut self, why: Gone) {
         self.doc = None;
+        (self.waiting, self.next) = (false, None);
         self.state = State::Gone(why);
     }
 }

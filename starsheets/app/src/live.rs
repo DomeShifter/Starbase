@@ -120,6 +120,9 @@ pub struct Live {
     unsupported: bool,
     /// Before this tab ever got in: whether the server has live editing.
     first: crate::liveline::FirstJoin,
+    /// The file as this tab last saved it whole, before it ever got in, and the version that made.
+    whole: Option<Arc<Workbook>>,
+    version: Option<String>,
     server_dirty: bool,
     /// Why the server couldn't save the file, until it could.
     save_problem: Option<String>,
@@ -169,6 +172,8 @@ impl Default for Live {
             failures: 0,
             unsupported: false,
             first: Default::default(),
+            whole: None,
+            version: None,
             server_dirty: false,
             save_problem: None,
             saved_at: None,
@@ -203,6 +208,7 @@ impl Live {
             *self = Live { client: self.client.clone(), unsupported: self.unsupported, ..Live::default() };
             self.file = target.clone();
             self.have = files.linked_version();
+            self.version = self.have.clone();
             // Steps from before the file was on the server: an undo among them (pressed while
             // the upload was on its way) makes them one change.
             if let Some((doc, _)) = &target
@@ -255,7 +261,18 @@ impl Live {
         if std::mem::replace(&mut self.back, back) != back {
             self.retry_at = 0.0;
         }
-        if self.ws.is_none() && now_ms() >= self.retry_at {
+        // A new spreadsheet whose page was being left before it got in is on its way whole (files.rs): not in before that is
+        // over, or what is in the file by then would be sent to it once more.
+        let (whole, on_its_way) = files.whole_save();
+        let on_its_way = on_its_way && !self.joined;
+        if !self.joined {
+            self.whole = whole.cloned();
+        }
+        if on_its_way && self.ws.is_some() {
+            self.disconnect();
+            (self.inbox, self.first, self.retry_at) = Default::default();
+        }
+        if self.ws.is_none() && now_ms() >= self.retry_at && !on_its_way && !self.first.asking() {
             self.connect(ctx);
         }
         let views = sheet_views(app);
@@ -268,6 +285,14 @@ impl Live {
             changed |= self.act(app, None, &heard);
             if let Some((title, text)) = heard.says(None) {
                 arrived::say(app, title, text, None);
+            }
+        }
+        // It was taken: this tab has the version it made, and only what was done since still waits.
+        if !self.joined && files.linked_version() != self.version {
+            self.version = files.linked_version();
+            self.have = self.version.clone();
+            if let Some(sent) = self.whole.take() {
+                self.queue.saved_whole(&app.session, &sent);
             }
         }
         let events: Vec<Event> = std::mem::take(&mut *self.inbox.borrow_mut());
@@ -385,7 +410,9 @@ impl Live {
                 if !self.joined {
                     self.first.failed();
                 }
-                self.retry_at = now_ms() + starbase_design::reconnect::spread((500.0 * f64::from(self.failures.min(20))).min(10_000.0));
+                let wait = (500.0 * f64::from(self.failures.min(20))).min(10_000.0);
+                // The first two waits whole: a server that has just started gets the time it always had.
+                self.retry_at = now_ms() + if self.failures > 2 { starbase_design::reconnect::spread(wait) } else { wait };
                 false
             }
             Event::Answers(yes) => {
@@ -455,6 +482,10 @@ impl Live {
                             arrived::save_works(app);
                         }
                         let (typing_on, shown) = (typing_sheet(app), on_screen(app));
+                        // Saved whole before, and only the answer was lost: that is what the file has.
+                        if let Some(sent) = self.whole.take().filter(|sent| sync::fingerprint(sent) == sync::fingerprint(&wb)) {
+                            self.queue.saved_whole(&app.session, &sent);
+                        }
                         // Everything the server did not get goes (again) on top of what it has.
                         let heard = self.queue.welcome(&mut app.session, seq, wb, &done).since(since);
                         self.act(app, typing_on, &heard);

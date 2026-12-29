@@ -272,6 +272,40 @@ impl Queue {
         self.pending.front().map(|p| &p.before).or(self.held.as_ref().map(|(st, _)| &st.before)).cloned()
     }
 
+    /// Before this tab ever joined, the file was saved whole, as `sent` (a new spreadsheet whose page was being left): what
+    /// waits and is in it doesn't go out any more, or an inserted row would be there twice. What was done after it does.
+    pub fn saved_whole(&mut self, s: &Session, sent: &Arc<Workbook>) {
+        let Some(now) = s.active().map(|d| d.wb.clone()).filter(|_| self.confirmed.is_none()) else { return };
+        if let Some(at) = self.pending.iter().position(|p| Arc::ptr_eq(&p.before, sent)) {
+            self.pending.drain(..at);
+        } else if self.held.as_ref().is_some_and(|(st, _)| Arc::ptr_eq(&st.before, sent)) {
+            self.pending.clear();
+        } else {
+            // An undo since then took back something that is in the file, or a drag was half way: what differs goes as one
+            // finished state.
+            (self.held, self.pending) = (None, VecDeque::new());
+            self.taken_back.clear();
+            if !Arc::ptr_eq(&now, sent) && crate::fingerprint(&now) != crate::fingerprint(sent) {
+                self.cseq += 1;
+                let id = crate::NEW_FILE_STATE.to_string();
+                self.pending.push_back(Pending {
+                    cseq: self.cseq,
+                    change: crate::state_change(&id, sent, &now),
+                    id,
+                    base: 0,
+                    made: 0,
+                    typed: None,
+                    hidden: false,
+                    pasted: None,
+                    before: sent.clone(),
+                    after: now,
+                    kept: None,
+                    sent: false,
+                });
+            }
+        }
+    }
+
     /// Drag-resizing a column or row runs the width command every frame. Those steps are held and
     /// merged (first `before`, latest width and `after`) while the button is down, then go as one.
     /// Each step comes back with the revision it was made on, for `step`.

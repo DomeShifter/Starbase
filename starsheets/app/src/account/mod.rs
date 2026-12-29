@@ -1079,8 +1079,7 @@ impl Account {
             self.last_input = now_ms();
             let (inbox, start, woken) = (self.inbox.clone(), self.start.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                let ask = || async { crate::files::fetch(Method::Get, "api/info", None, None).await.map(|(status, _, body)| (status, body)) };
-                let v = crate::account_start::until_answered(&start, ask, starbase_design::reconnect::pause, || woken.request_repaint()).await;
+                let v = crate::account_start::until_answered(&start, crate::files::ask_info, starbase_design::reconnect::pause, || woken.request_repaint()).await;
                 inbox.borrow_mut().push(Reply::Info {
                     auth: v["auth"].as_bool().unwrap_or(false),
                     setup: v["setup"].as_bool().unwrap_or(false),

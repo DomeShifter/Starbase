@@ -48,6 +48,11 @@ impl FirstJoin {
         now
     }
 
+    /// A question is out: no new connection before its answer, which may be the one that says there is no live editing.
+    pub(crate) fn asking(&self) -> bool {
+        self.asking
+    }
+
     /// `answered`: the server itself did, not a proxy before it.
     pub(crate) fn heard(&mut self, answered: bool) {
         self.asking = false;
@@ -368,8 +373,9 @@ mod tests {
         first.failed();
         assert!(first.ask());
         first.failed();
-        assert!(!first.ask(), "one question at a time");
+        assert!(!first.ask() && first.asking(), "one question at a time");
         first.heard(true);
+        assert!(!first.asking());
         assert!(first.ask());
     }
 }
