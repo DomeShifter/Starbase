@@ -12,7 +12,7 @@ use crate::photos::index_copy::{META_COPY, local_copies};
 use crate::{Shared, auth};
 use std::collections::BTreeMap;
 
-type Ph = Arc<super::Photos>;
+pub(super) type Ph = Arc<super::Photos>;
 
 pub(super) fn config(cache: Option<PathBuf>) -> Config {
     Config { workers: 1, child_memory: decode::CHILD_MEMORY, rescan: None, cache, cache_cap: 1 << 30, watch: false }
@@ -24,14 +24,14 @@ pub(super) fn store(root: &Path) -> Store {
 
 /// Everything in `from`, with its times, as `cp -a` and a restore leave it. The servers of these
 /// tests aren't stopped first: their files are as after a power cut.
-fn copy_tree(from: &Path, to: &Path) {
+pub(super) fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     let done = std::process::Command::new("cp").arg("-a").arg(from.join(".")).arg(to).status().unwrap();
     assert!(done.success());
 }
 
 /// The data folder as Starbase's own backup brings it back: without Photos' cache.
-fn as_restored(from: &Path, what: &str) -> PathBuf {
+pub(super) fn as_restored(from: &Path, what: &str) -> PathBuf {
     let to = tmp(what);
     copy_tree(from, &to);
     let _ = std::fs::remove_dir_all(to.join(".starsheets/photos-cache"));
@@ -39,7 +39,7 @@ fn as_restored(from: &Path, what: &str) -> PathBuf {
 }
 
 /// Everything the real server's first minute does with the choices.
-fn first_minute(ph: &Ph) {
+pub(super) fn first_minute(ph: &Ph) {
     let mut st = SyncState::default();
     for _ in 0..2 {
         let said = ph.decisions_sync(&mut st);
@@ -49,7 +49,7 @@ fn first_minute(ph: &Ph) {
 
 /// A server in use: names, a cover, "Not duplicates", an AI tag taken off, the switches, an album
 /// and a locked picture. Its list was copied as every night does it.
-async fn in_use(what: &str) -> Lib {
+pub(super) async fn in_use(what: &str) -> Lib {
     let l = library(what, false).await;
     sql(
         &l.ph,
@@ -116,16 +116,16 @@ fn all_kept(case: &str, before: &BTreeMap<&'static str, String>, ph: &Ph) {
     assert!(lost.is_empty(), "{case}: lost {lost:?}");
 }
 
-fn start_at(root: &Path, cache: Option<&Path>) -> Ph {
+pub(super) fn start_at(root: &Path, cache: Option<&Path>) -> Ph {
     super::Photos::start(&store(root), config(cache.map(Path::to_path_buf))).unwrap()
 }
 
-fn enabled(ph: &Ph) -> Vec<String> {
+pub(super) fn enabled(ph: &Ph) -> Vec<String> {
     ph.with_db(|ix| ix.enabled()).unwrap()
 }
 
 /// A second folder switched on, and a tag taken off: something newer than the first list.
-fn goes_on(ph: &Ph) {
+pub(super) fn goes_on(ph: &Ph) {
     std::fs::create_dir_all(ph.store.root.join("ada/Later")).unwrap();
     ph.enable("ada/Later", "ada").unwrap();
     sql(ph, "INSERT INTO ai_tags_removed(thumb, word) VALUES('h2', 'snow');");
@@ -278,14 +278,19 @@ async fn an_older_good_copy_is_taken_when_the_newest_is_damaged() {
     l.ph.copy_index().unwrap();
     let old = local_copies(&l.ph.cache_dir().join("index.sqlite"))[1].clone();
     // Nothing of it can be read, or one page is bad that only the check meets.
-    for whole in [true, false] {
-        let data = as_restored(&l.app.store.root, &format!("ixs-second-data-{whole}"));
-        let cache = tmp(&format!("ixs-second-cache-{whole}"));
+    // Or its header is bad where the version is: that is no newer Starbase.
+    for bad in ["whole", "page", "header", "version"] {
+        let data = as_restored(&l.app.store.root, &format!("ixs-second-data-{bad}"));
+        let cache = tmp(&format!("ixs-second-cache-{bad}"));
         std::fs::copy(&old, local_copies(&cache.join("index.sqlite"))[1].clone()).unwrap();
         let copy = data.join(".starsheets").join(META_COPY);
         let mut damaged = std::fs::read(&copy).unwrap();
-        if whole {
+        if bad == "whole" {
             damaged = vec![9u8; 4000];
+        } else if bad == "header" {
+            damaged[16..100].fill(7);
+        } else if bad == "version" {
+            damaged[60..64].fill(7);
         } else {
             let c = rusqlite::Connection::open(&copy).unwrap();
             let n = |q: &str| c.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap() as usize;
@@ -448,4 +453,78 @@ async fn a_large_list_is_got_ready_while_the_server_answers() {
     };
     assert!(enabled(&ph).contains(&"ada/Pics".to_string()));
     assert_eq!(get(&app, "/api/photos?folder=ada/Pics", Some("ada"), &[]).await.status, 200);
+}
+
+/// An empty new server started twice counts no more than one started once: the good copy that is
+/// put back is taken, and the next copy still has the folders.
+#[tokio::test]
+async fn an_empty_list_started_twice_still_gives_way() {
+    let l = in_use("ixs-twice").await;
+    for starts in [1, 2] {
+        let (data, cache) = (tmp("ixs-twice-data"), tmp("ixs-twice-cache"));
+        for _ in 0..starts {
+            // A copy each time: the process ended and let its list go.
+            start_at(&data, Some(&cache)).stop();
+            let next = tmp("ixs-twice-next");
+            copy_tree(&cache, &next);
+            std::fs::remove_dir_all(&cache).unwrap();
+            std::fs::rename(&next, &cache).unwrap();
+        }
+        let back = as_restored(&l.app.store.root, "ixs-twice-back");
+        let ph = start_at(&back, Some(&cache));
+        assert!(enabled(&ph).contains(&"ada/Pics".to_string()), "after {starts}: {:?}", enabled(&ph));
+        ph.copy_index().unwrap();
+        ph.stop();
+        let c = rusqlite::Connection::open(back.join(".starsheets").join(META_COPY)).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM folders", [], |r| r.get(0)).unwrap();
+        assert!(n >= 2, "after {starts}: the next copy has {n} folders");
+    }
+}
+
+/// The newer copy can't be put in place: Photos doesn't go on with the older list (its next copy
+/// would go over the newer one), and no copy gets another name.
+#[tokio::test]
+async fn a_newer_copy_that_cannot_be_put_in_place_stops_photos() {
+    let l = in_use("ixs-noroom").await;
+    let (data, cache) = (tmp("ixs-noroom-data"), tmp("ixs-noroom-cache"));
+    copy_tree(&l.app.store.root, &data);
+    let ph = start_at(&data, Some(&cache));
+    goes_on(&ph);
+    ph.copy_index().unwrap();
+    ph.stop();
+    let away = tmp("ixs-noroom-away");
+    copy_tree(&data, &away);
+    let inside = away.join(".starsheets/photos-cache");
+    std::fs::create_dir_all(inside.join("index.sqlite.moved/x")).unwrap();
+    let copy = away.join(".starsheets").join(META_COPY);
+    let was = (std::fs::read(&copy).unwrap(), std::fs::read(inside.join("index.sqlite")).unwrap());
+    let e = super::Photos::start(&store(&away), config(None)).err().expect("not with the older list");
+    assert!(e.contains(META_COPY) && e.contains("Nothing was changed"), "{e}");
+    assert!((std::fs::read(&copy).unwrap(), std::fs::read(inside.join("index.sqlite")).unwrap()) == was, "both are as they were");
+}
+
+/// A copy that can't be read just now (a disk that answers badly; here a link that leads nowhere)
+/// may be a good one: it keeps its name, whether a list is in place or an older copy is there.
+#[tokio::test]
+async fn a_passing_read_error_never_sets_a_copy_aside() {
+    let l = in_use("ixs-passing").await;
+    for live in [true, false] {
+        let data = tmp("ixs-passing-data");
+        copy_tree(&l.app.store.root, &data);
+        let (cache, copy) = (data.join(".starsheets/photos-cache"), data.join(".starsheets").join(META_COPY));
+        std::fs::remove_file(&copy).unwrap();
+        std::os::unix::fs::symlink(META_COPY, &copy).unwrap();
+        if !live {
+            std::fs::remove_file(cache.join("index.sqlite")).unwrap();
+        }
+        let got = super::Photos::start(&store(&data), config(None));
+        assert!(copy.symlink_metadata().is_ok(), "live {live}: it has its name");
+        match got {
+            Ok(ph) => {
+                assert!(live, "an older copy would be used, and then written over the one that can't be read");
+                ph.stop();
+            }
+            Err(e) => assert!(!live && e.contains(META_COPY), "live {live}: {e}"),
+        }
+    }
 }

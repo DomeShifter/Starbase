@@ -40,6 +40,10 @@ fn back_up_then_restore_one_persons_folder() {
     std::fs::write(root.join(".starsheets/users.json"), b"{}").unwrap();
     std::fs::create_dir_all(root.join(".starsheets/photos-cache/thumbs/ab")).unwrap();
     std::fs::write(root.join(".starsheets/photos-cache/thumbs/ab/ab12-r1-256.jpg"), b"thumbnail").unwrap();
+    // Lists of pictures kept aside (card 702) hold faces, and nothing reads them again.
+    for aside in ["photos-index-copy.sqlite.unread", "index.sqlite.moved"] {
+        std::fs::write(root.join(".starsheets").join(aside), b"an old list").unwrap();
+    }
     std::fs::write(root.join(".starsheets-backup.json"), b"{\"key\": \"secret\"}").unwrap();
     let to = base.join("backups");
     let key = new_key();

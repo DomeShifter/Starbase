@@ -174,7 +174,7 @@ fn plan(index: &Path, meta: &Path) -> Result<Option<Plan>, String> {
 /// Whether getting the list ready will take long enough to do it beside the server's start.
 pub(super) fn large(index: &Path, meta: &Path) -> bool {
     #[cfg(test)]
-    if tests::HELD.lock().unwrap().contains_key(meta) {
+    if tests::HELD.lock().unwrap().contains_key(meta) || tests::BREAKS.lock().unwrap().contains(meta) {
         return true;
     }
     // Sizes first: nothing is opened for the usual small list.

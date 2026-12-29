@@ -11,7 +11,12 @@ use super::*;
 /// Settings folders whose list counts as a large one, and is not got ready before the lock is free.
 pub(in crate::photos) static HELD: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
 
+/// Settings folders whose list counts as a large one, and whose start breaks.
+pub(in crate::photos) static BREAKS: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
 pub(super) fn wait_if_held(meta: &Path) {
+    let breaks = BREAKS.lock().unwrap().contains(meta);
+    assert!(!breaks, "this start breaks");
     let held = HELD.lock().unwrap().get(meta).cloned();
     if let Some(h) = held {
         drop(h.blocking_lock());
