@@ -259,3 +259,70 @@ fn an_open_suggestion_card_respects_hidden_comments() {
     assert!(!card(&mut h).is_null(), "the suggestion card still opens");
     assert_eq!(comment_ids(&h), 0, "hidden comments draw no card or icon");
 }
+
+/// A 2 by 2 table below "Keep", with a word in each cell, then Suggesting on.
+fn a_table() -> Harness<'static, Win> {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Keep");
+    run(&mut h, "text.newParagraph", json!({}));
+    run(&mut h, "table.insert", json!({"rows": 2, "cols": 2}));
+    for (i, word) in ["Fern", "three", "Moss", "seven"].into_iter().enumerate() {
+        in_cell(&mut h, i / 2, i % 2);
+        type_text(&mut h, word);
+    }
+    run(&mut h, "review.trackChanges", json!({"value": true}));
+    h
+}
+
+/// The caret to the start of a cell of that table.
+fn in_cell(h: &mut Harness<'static, Win>, row: usize, col: usize) {
+    let at = json!({"story": "body", "path": [1, row, col, 0], "off": 0});
+    run(h, "select.range", json!({"anchor": at, "focus": at}));
+    steps(h, 2);
+}
+
+/// A real click just right of the start of that cell, and the card it opens.
+fn click_cell(h: &mut Harness<'static, Win>, row: usize, col: usize) -> Value {
+    in_cell(h, row, col);
+    let (p, height) = wordcraft_ui_egui::canvas::caret_screen(&mut h.state_mut().app).expect("the caret is on a page");
+    click_at(h, egui::pos2(p.x + 2.0, p.y + height / 2.0));
+    card(h)
+}
+
+fn table_rows(h: &Harness<'static, Win>) -> usize {
+    h.state().app.session.doc.story(wordcraft_doc::StoryRef::Body).unwrap().iter().find_map(|b| b.as_table()).map_or(0, |t| t.rows.len())
+}
+
+/// Card 648: a row that was added or deleted while Suggesting says so on its card, and both
+/// buttons do what the card says, in one Undo step.
+#[test]
+fn a_suggested_row_has_a_card_that_names_it_and_both_buttons_work() {
+    let cases = [
+        ("table.insertRowBelow", 1, "", "Add row", [3, 2]),
+        ("table.insertRowBelow", 1, "Sage", "Add row: Sage", [3, 2]),
+        ("table.deleteRow", 0, "", "Delete row: Fern\nthree", [1, 2]),
+    ];
+    for (command, row, word, line, left) in cases {
+        for (button, rows) in ["Accept", "Reject"].into_iter().zip(left) {
+            let mut h = a_table();
+            in_cell(&mut h, 0, 0);
+            run(&mut h, command, json!({}));
+            if !word.is_empty() {
+                in_cell(&mut h, row, 0);
+                type_text(&mut h, word);
+            }
+            let before = suggestions(&mut h);
+            assert_eq!(before.as_array().map(Vec::len), Some(1), "one suggestion: {before}");
+            let c = click_cell(&mut h, row, 0);
+            assert_eq!(c["line"], line, "{command} {word}: {c}");
+            assert_eq!(c["buttons"], true);
+            h.get(By::new().label(button)).click();
+            steps(&mut h, 3);
+            assert_eq!(table_rows(&h), rows, "{line}, {button}");
+            assert_eq!(suggestions(&mut h).as_array().map(Vec::len), Some(0), "{line}, {button}");
+            assert!(card(&mut h).is_null(), "the card closes");
+            run(&mut h, "edit.undo", json!({}));
+            assert_eq!(suggestions(&mut h), before, "{line}, {button}: one Undo brings it back");
+        }
+    }
+}
