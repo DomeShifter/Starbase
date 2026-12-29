@@ -6,8 +6,7 @@ use super::{
     book::{self, Note, State, View},
     cursor::Field,
     state::{
-        BookRow, Closing, Editor, FULL, Leave, MOVING_KEEPS_BOX, MOVING_KEEPS_OPEN, Notes, Reach, ShareUi, ShelfRow, Sure, TYPED_IS_NEW, Todo,
-        new_id, now,
+        BookRow, Closing, Editor, FULL, Leave, MOVING_KEEPS_BOX, MOVING_KEEPS_OPEN, Notes, Reach, ShareUi, ShelfRow, Sure, TYPED_IS_NEW, Todo, now,
     },
 };
 use crate::{house, theme};
