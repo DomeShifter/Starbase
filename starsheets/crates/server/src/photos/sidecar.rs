@@ -153,8 +153,20 @@ pub fn parse_untrusted(text: &str) -> Result<Document<'_>, String> {
     parse(text)
 }
 
+/// The most of each that [`prescan`] lets through.
+pub(crate) struct Limits {
+    pub attrs_per_element: usize,
+    pub attrs: usize,
+    pub depth: usize,
+    pub ns_per_element: usize,
+    pub ns: usize,
+}
+
+const LIMITS: Limits =
+    Limits { attrs_per_element: MAX_ATTRS_PER_ELEMENT, attrs: MAX_ATTRS, depth: MAX_DEPTH, ns_per_element: MAX_NS_PER_ELEMENT, ns: MAX_NS };
+
 fn parse(text: &str) -> Result<Document<'_>, String> {
-    if let Some(why) = prescan(text.as_bytes()) {
+    if let Some(why) = prescan(text.as_bytes(), &LIMITS) {
         return Err(why.into());
     }
     Document::parse_with_options(text, options()).map_err(|e| format!("it isn't valid XML ({e})"))
@@ -170,7 +182,7 @@ fn parse(text: &str) -> Result<Document<'_>, String> {
 /// `xmlns` names as namespace declarations ([`MAX_NS_PER_ELEMENT`], [`MAX_NS`]), and open
 /// elements ([`MAX_DEPTH`]). A DTD is refused (roxmltree would too). Counting too many only
 /// refuses odd XML, never lets too much through.
-fn prescan(b: &[u8]) -> Option<&'static str> {
+pub(crate) fn prescan(b: &[u8], max: &Limits) -> Option<&'static str> {
     let after = |from: usize, end: &[u8]| b[from..].windows(end.len()).position(|w| w == end).map_or(b.len(), |p| from + p + end.len());
     let (mut i, mut total, mut ns_total, mut depth) = (0, 0usize, 0usize, 0usize);
     while i < b.len() {
@@ -219,17 +231,17 @@ fn prescan(b: &[u8]) -> Option<&'static str> {
         }
         total += here;
         ns_total += ns_here;
-        if here > MAX_ATTRS_PER_ELEMENT || total > MAX_ATTRS {
+        if here > max.attrs_per_element || total > max.attrs {
             return Some("it has too many attributes");
         }
-        if ns_here > MAX_NS_PER_ELEMENT || ns_total > MAX_NS {
+        if ns_here > max.ns_per_element || ns_total > max.ns {
             return Some("it declares too many namespaces");
         }
         if closing {
             depth = depth.saturating_sub(1);
         } else if last != b'/' {
             depth += 1;
-            if depth > MAX_DEPTH {
+            if depth > max.depth {
                 return Some("it is nested too deeply");
             }
         }
