@@ -2107,7 +2107,8 @@ impl Link {
 
     /// The file as it is now, which `save` was refused for. `None`: it goes into the document at a pause.
     async fn read_newer(&self, id: &str, save: &Save) -> Option<Answer> {
-        let why = match fetch("GET", &api(&format!("{API}/{id}")), None, None).await {
+        let answer = fetch("GET", &api(&format!("{API}/{id}")), None, None).await;
+        let why = match read_answer(answer, |h| header(h, "X-File-Name").is_some()) {
             Ok((200, headers, bytes)) => match version_of(header(&headers, "ETag"), starbase_design::page_person::other(&headers)) {
                 Err(why) => why,
                 Ok(version) if bytes == save.bytes => {

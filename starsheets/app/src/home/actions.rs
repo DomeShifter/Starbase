@@ -3,24 +3,13 @@
 
 use super::*;
 use starbase_clipboard::PasteRoute;
-use starbase_design::browser_file::{FOREIGN, names, no_answer, ours};
+use starbase_design::browser_file::names;
 use starbase_design::ui::version_client as vc;
 
 /// What the Details tab shows: (title, the label/value rows, the who-has-access lines).
 pub(super) type DetailRows = (String, Vec<(&'static str, String)>, Vec<String>);
 
 impl Home {
-    /// Stars (`on`) or unstars files and folders: the card menu and the folder tree's menu (card 229).
-    pub(super) fn star(&self, ctx: &egui::Context, targets: &[Item], on: bool) {
-        for t in targets {
-            let url = match t {
-                Item::File(id) => format!("api/files/{id}/star"),
-                Item::Folder(p) => format!("api/folders/star?path={}", enc(p)),
-            };
-            call(&self.store, &self.inbox, ctx, Method::Post, url, Some(format!("{{\"on\":{on}}}").into_bytes()), refresh_after);
-        }
-    }
-
     /// Photos' folder-tree row menu (card 229): Star / Remove star and Rename, the same rows
     /// and calls as Drive's folder menu; Rename edits the name in the row itself.
     pub(super) fn photo_tree_menu(&mut self, ui: &mut Ui, id: &str) {
@@ -1003,6 +992,7 @@ impl Home {
 /// The answer to a copy, or why not. A refusal by the server means that this page shows
 /// something that is not so any more: the list is read again (card 535).
 fn copied(r: Result<Vec<u8>, (u16, String)>, start: bigmove::BigStart, photos: bool) -> Reply {
+    let r = r.map_err(|(s, e)| if s == undo::NOT_OURS { (s, no_answer("No copy made", FOREIGN)) } else { (s, e) });
     match r.and_then(|b| copy_made(&b).map(|()| b).map_err(|why| (0, why))) {
         Ok(b) => Reply::Copied { start, answer: serde_json::from_slice(&b).unwrap_or_default(), photos },
         Err((s, e)) if s >= 400 && s != 401 => Reply::Refused(e),

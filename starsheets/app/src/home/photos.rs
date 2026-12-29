@@ -79,6 +79,7 @@ use super::viewer::Viewer;
 use crate::house;
 use crate::store::{Backend, Method, enc};
 use crate::theme;
+use starbase_design::browser_file::{FOREIGN, no_answer};
 
 /// Thumbnail sizes the server makes; 0 = the original file.
 pub(super) const SMALL: u32 = 256;
@@ -1547,7 +1548,7 @@ impl PhotoMode {
                 }
                 Got::Error(e) => {
                     self.loading = false;
-                    self.error = Some(e);
+                    self.error = Some(if e == FOREIGN { no_answer("That didn't work", &e) } else { e });
                 }
             }
         }
