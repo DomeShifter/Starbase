@@ -326,7 +326,7 @@ fn s349j_share_answers_a_save_a_page_answered_changes_nothing() {
         let (sent, body) = w.save(&ev).expect("a request");
         assert_eq!(w.take(ShareAnswer::NotSaved(sent, FOREIGN.into())), None, "{what}: the window says it");
         let d = w.dialog.as_ref().expect("the window stays");
-        let said = error(&w).unwrap_or_default();
+        let said = d.error.clone().unwrap_or_default();
         assert!(said.starts_with("Not saved: something other than Starbase answered") && said.ends_with('.'), "{what}: {said}");
         assert!(!d.busy, "{what}: Save can be pressed again");
         let ev = d.changes().expect("what was picked is still there");
