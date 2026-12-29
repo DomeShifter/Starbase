@@ -28,6 +28,8 @@ mod cursor_tests;
 mod delete_book_tests;
 #[cfg(test)]
 mod leave_tests;
+#[cfg(test)]
+mod limits_tests;
 #[cfg(any(target_arch = "wasm32", test))]
 mod merge;
 #[cfg(test)]
