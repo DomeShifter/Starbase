@@ -203,6 +203,15 @@ impl T {
             self.d.frames(1);
         }
     }
+    /// Until a bar is there, `most` seconds at most (an ended one goes away by itself).
+    fn bar_comes(&mut self, most: f64) {
+        let time = |t: &T| t.d.h.ctx.input(|i| i.time);
+        let end = time(self) + most;
+        while self.d.home().batch.job.is_none() && time(self) < end {
+            self.d.frames(1);
+        }
+        self.d.frames(4);
+    }
     /// How often the page asked for the list of its jobs.
     fn lists(&self) -> usize {
         self.s.sent(Method::Get, "api/files/batch").len()
@@ -362,7 +371,7 @@ fn kittest_card586_a_lost_start_is_asked_for_until_the_server_answers() {
     t.w.list_fails.set(3);
     t.loses_its_start();
     assert!(!t.has("job-bar:undo") && t.w.list_fails.get() == 2, "control: the first one failed");
-    t.secs(30.0);
+    t.bar_comes(30.0);
     assert_eq!((t.bar().0.as_str(), t.has("job-bar:undo")), ("2 pictures moved to Sam\u{2019}s Bin", true));
     assert!(t.d.home().error.is_none() && t.jobs().len() == 1, "{:?}", t.d.home().error);
     let asked = t.lists();
@@ -408,7 +417,7 @@ fn kittest_card586_a_lost_start_waits_for_the_connection() {
     t.s.set_up();
     let now = t.d.now();
     t.d.clock_to(now + 60.0);
-    t.secs(10.0);
+    t.bar_comes(10.0);
     assert!(t.has("job-bar:undo") && t.lists() == asked + 1, "{} {asked}", t.lists());
 }
 
@@ -422,7 +431,7 @@ fn kittest_card586_a_lost_start_waits_for_the_bar() {
     t.secs(30.0);
     assert_eq!(t.bar().0, "Moving 0 of 1 to the Bin");
     t.d.home_mut().batch.job = None;
-    t.secs(10.0);
+    t.bar_comes(10.0);
     assert_eq!(t.bar().0, "2 pictures moved to Sam\u{2019}s Bin");
 }
 
@@ -436,7 +445,7 @@ fn broke_off(some: bool) {
     t.hit("job-bar:undo");
     t.ends();
     assert_eq!(t.bar(), (if some { "1 picture is back" } else { "Nothing was put back" }.into(), UNREAD.into()));
-    t.d.expect_text("Try again");
+    assert_eq!(t.d.count_text("Try again"), 1, "the button");
     t.hit("job-bar:undo");
     let jobs = t.jobs();
     assert_eq!((jobs.len(), jobs[2]["items"].as_array().unwrap().len()), (3, if some { 2 } else { 3 }));
