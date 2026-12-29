@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Card 700: what is typed in an open note is saved while somebody types.
+"""Card 700: what is typed in an open note, or in the "Take a note" box, is saved while somebody types.
 
 Real keyboard, in SBK_BROWSER (chromium or firefox), each case with new people of its own:
  pause   words are typed in a note and left: saved without Done, the note stays open, Ctrl+Z works. The page ends without a
@@ -9,6 +9,8 @@ Real keyboard, in SBK_BROWSER (chromium or firefox), each case with new people o
  hidden  the tab is hidden right after a key, while somebody else changed another note: both are saved without a frame being
          drawn. (Every page of a scripted browser counts as visible, so the script says it is hidden.)
  tab     the same in a browser nobody steers, with real clicks and keys: Ctrl+T right after a key hides the tab.
+ box     the same in the "Take a note" box: saved at a pause and when the tab is hidden, one note after "Add note", none for an
+         empty box, in the Bin if it was emptied, and there after the page ended.
  killed  words are typed and left, the browser is killed, and a new one on the same profile shows them.
 Args: [CASES comma].  Run by starbase-browser-kit."""
 import base64, json, os, re, secrets, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.request
@@ -19,7 +21,7 @@ from starbase_ui import Session, dig
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
-ALL = ("pause", "slip", "row", "hidden", "tab", "killed")
+ALL = ("pause", "slip", "row", "hidden", "box", "tab", "killed")
 CASES = next((a.split(",") for a in sys.argv[1:] if set(a.split(",")) <= set(ALL)), ALL)
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 T = "2026-12-24T06:00:00.000Z"
@@ -288,6 +290,51 @@ def run(case):
             rec("shown again: the note is open, nothing unsaved", s.wait_for(lambda: idle() and nt().get("noteDialog") == "n1", 12), nt())
             s.pg.keyboard.type(" ones", delay=30)
             rec("and typing goes on there", s.wait_for(lambda: texts() == ["oat barista", "six brown ones"], 12), stored(nb))
+            return
+
+        if case == "box":
+            with s.setup():
+                nb = notebook("Box", [note("n1", "Eggs", "six")])
+                show(nb)
+            wall = lambda: [n["text"] for n in nt()["notes"]]
+            typed = lambda words: s.pg.keyboard.type(words, delay=30)
+            s.click_text("notes:new-text")
+            typed("flour")
+            rec("saved without Add note", s.wait_for(lambda: texts() == ["flour", "six"], 12), stored(nb))
+            rec("it stands in the box, not under it too", s.wait_for(idle, 12) and nt()["draftOpen"] and nt()["draftChars"] == 5 and wall() == ["six"] and not nt()["noteDialog"], nt())
+            s.shot(f"{BR}-box")
+            typed(" and yeast")
+            s.pg.wait_for_timeout(300)
+            s.click_text("notes:add")
+            rec("Add note: one note", s.wait_for(lambda: idle() and texts() == ["flour and yeast", "six"], 12) and wall() == ["flour and yeast", "six"] and not nt()["draftChars"], (stored(nb), nt()))
+            s.click_text("notes:new-text")
+            typed("tea")
+            s.pg.wait_for_timeout(200)
+            before = texts()
+            hide(True)
+            rec("the tab is hidden: saved", s.wait_for(lambda: "tea" in texts(), 12) and "tea" not in before, (before, stored(nb)))
+            hide(False)
+            s.pg.wait_for_timeout(500)
+            for _ in "tea":
+                s.pg.keyboard.press("Backspace")
+                s.pg.wait_for_timeout(100)
+            s.click_text("notes:title:count")
+            rec("emptied and left: in the Bin", s.wait_for(lambda: idle() and texts() == ["flour and yeast", "six"], 12) and [n["text"] for n in stored(nb)["notes"] if n["state"] == "binned"] == ["tea"], (stored(nb), nt()))
+            s.click_text("notes:new-text")
+            typed("  ")
+            s.pg.wait_for_timeout(2500)
+            s.click_text("notes:title:count")
+            rec("no words: no note", s.wait_for(lambda: idle() and not nt()["draftOpen"], 12) and len(stored(nb)["notes"]) == 3, (stored(nb), nt()))
+            s.click_text("notes:new-list")
+            typed("milk")
+            s.pg.keyboard.press("Enter")
+            typed("bread")
+            rows = lambda: [n["items"] for n in stored(nb)["notes"] if n.get("items")]
+            rec("a checklist: its lines are rows", s.wait_for(lambda: rows() == [[[False, "milk"], [False, "bread"]]], 12), stored(nb))
+            dead, s.pg = s.pg, s.ctx.new_page()
+            dead.close(run_before_unload=False)
+            show(nb)
+            rec("the page ended: it is on the wall", len(nt()["notes"]) == 3 and nt()["notes"][0]["items"] == [[False, "milk"], [False, "bread"]], nt())
             return
 
         # A browser nobody steers. Playwright's own one goes first, so that the clicks and keys have one window to go to.

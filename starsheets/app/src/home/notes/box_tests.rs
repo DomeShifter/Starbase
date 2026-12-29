@@ -2,28 +2,36 @@
 
 use super::book::{Item, MAX_NOTES, Notebook, State};
 use super::clicks_tests::{draw, drawn, press};
-use super::state::{Eyes, FULL, Notes, Response, TYPED_IS_NEW};
+use super::state::{Editor, Eyes, FULL, MOVING_KEEPS_BOX, Notes, Response, TYPED_IS_NEW};
 use super::typing_tests::{all, run, tick};
 use super::unsaved_tests::{Line, Server, answer, delete, frame, look, page, settle, undo};
 
-/// The box holds `words` now, typed there.
-pub(super) fn type_box(n: &mut Notes, words: &str) {
-    (n.draft_open, n.draft_text) = (true, words.into());
+fn in_box(n: &mut Notes) -> &mut Editor {
+    let e = n.editor.get_or_insert_with(Editor::boxed);
+    assert!(e.boxed);
+    e
 }
 
-fn title_box(n: &mut Notes, words: &str) {
-    (n.draft_open, n.draft_title) = (true, words.into());
+/// The box holds `words` now, typed there.
+pub(super) fn type_box(n: &mut Notes, words: &str) {
+    in_box(n).set_lines(words.into());
+}
+
+pub(super) fn title_box(n: &mut Notes, words: &str) {
+    in_box(n).title = words.into();
 }
 
 /// "Checklist" is on in the box.
 fn list_box(n: &mut Notes, lines: &str) {
-    n.draft_list = true;
+    if !in_box(n).list {
+        in_box(n).set_list(true);
+    }
     type_box(n, lines);
 }
 
 /// The words in the box. `None`: it is closed.
 pub(super) fn box_says(n: &Notes) -> Option<String> {
-    (n.draft_open || !n.draft_text.is_empty()).then(|| n.draft_text.clone())
+    n.note_box().map(Editor::lines)
 }
 
 /// "Add note", or a click beside the box, and everything is saved.
@@ -242,7 +250,6 @@ fn notes_box_a_checklist_is_saved_line_by_line() {
     assert_eq!(box_says(&n).as_deref(), Some("flour\n\nyeast\n"), "the empty lines stay while it is typed");
     s.other(|b| b.notes[0].items[0].0 = true);
     look(&mut n, &s);
-    assert_eq!(box_says(&n).as_deref().map(|w| w.ends_with("yeast\n")), Some(true), "the line just begun stays");
     list_box(&mut n, "flour\nbutter\nyeast\nsalt");
     add(&mut n, &mut s);
     assert_eq!(items(&s), of(&[(true, "flour"), (false, "butter"), (false, "yeast"), (false, "salt")]));
@@ -312,6 +319,62 @@ fn notes_box_turned_into_a_checklist_and_back_keeps_its_lines() {
     press(&mut h, "notes:add");
     let book = h.state().book.as_ref().unwrap();
     assert_eq!((book.notes[0].text.as_str(), book.notes[0].items.len()), ("flour\n\n yeast", 0));
+}
+
+/// A note is opened while words are in the box: both are kept. If they can't be, the note stays closed and that is said.
+#[test]
+fn notes_box_goes_in_before_another_note_opens() {
+    let (mut n, mut s) = page();
+    type_box(&mut n, "flour");
+    n.open_from_wall("a");
+    assert_eq!(n.editor.as_ref().map(|e| (e.id.as_str(), e.boxed)), Some(("a", false)));
+    settle(&mut n, &mut s);
+    is_first(&s, &[": flour"]);
+    n.editor = None;
+    type_box(&mut n, "tea");
+    n.moving.set(true);
+    n.open_from_wall("a");
+    assert_eq!((n.said.as_deref(), box_says(&n).as_deref()), (Some(MOVING_KEEPS_BOX), Some("tea")));
+    n.moving.set(false);
+    n.open_from_wall("a");
+    assert!(n.editor.as_ref().is_some_and(|e| e.id == "a"));
+    settle(&mut n, &mut s);
+    is_first(&s, &[": tea", ": flour"]);
+}
+
+/// Somebody else's words come into the box while a line is being typed there: the keyboard stays in that line.
+#[test]
+fn notes_box_on_screen_takes_in_what_others_wrote() {
+    let letters = |h: &mut egui_kittest::Harness<'static, Notes>, words: &str| {
+        h.input_mut().events.push(egui::Event::Text(words.into()));
+        h.run_steps(2);
+    };
+    for list in [true, false] {
+        let (n, mut s) = page();
+        let mut h = draw(n);
+        press(&mut h, if list { "notes:new-list" } else { "notes:new-text" });
+        letters(&mut h, "flour\nyeast\n");
+        run(h.state_mut(), &mut s, 0.0, 5);
+        s.other(|b| {
+            if list {
+                b.notes[0].items[0] = (true, "rye flour".into());
+            } else {
+                b.notes[0].text = "rye flour\nyeast".into();
+            }
+        });
+        look(h.state_mut(), &s);
+        h.run_steps(3);
+        letters(&mut h, "salt");
+        assert_eq!(box_says(h.state()).as_deref(), Some("rye flour\nyeast\nsalt"), "list {list}");
+        press(&mut h, "notes:add");
+        settle(h.state_mut(), &mut s);
+        let note = &s.notes()[0];
+        if list {
+            assert_eq!(note["items"], serde_json::json!([[true, "rye flour"], [false, "yeast"], [false, "salt"]]));
+        } else {
+            assert_eq!(note["text"], "rye flour\nyeast\nsalt");
+        }
+    }
 }
 
 /// Two pages with a box each: they pause, lose answers, delete each other's notes and end at any moment. What a page called

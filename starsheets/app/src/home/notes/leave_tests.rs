@@ -119,9 +119,9 @@ fn notes_leave_typing_while_the_save_is_on_its_way_is_saved_too() {
 fn notes_leave_the_take_a_note_box_is_added_first() {
     let mut n = typing();
     n.editor = None;
-    n.draft_text = TYPED.into();
+    super::box_tests::type_box(&mut n, TYPED);
     assert!(!leave(&mut n, Leave::Drive));
-    assert!(n.draft_text.is_empty());
+    assert!(super::box_tests::box_says(&n).is_none());
     sends_a_new_note(&mut n, 2);
 }
 
@@ -255,9 +255,9 @@ fn notes_leave_a_full_notebook_keeps_the_words() {
     };
     let mut n = full();
     n.editor = None;
-    n.draft_text = TYPED.into();
+    super::box_tests::type_box(&mut n, TYPED);
     assert!(!leave(&mut n, Leave::Drive) && n.confirm_close.is_some());
-    assert_eq!(n.draft_text, TYPED);
+    assert_eq!(super::box_tests::box_says(&n).as_deref(), Some(TYPED));
     let mut n = full();
     assert!(n.book.as_mut().unwrap().bin("a", "t2"));
     assert!(!leave(&mut n, Leave::Drive) && n.confirm_close.is_some());
