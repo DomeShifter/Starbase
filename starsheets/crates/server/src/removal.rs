@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io;
 
-use crate::store::Store;
+use crate::store::{Store, space_of};
 use crate::{App, Shared, auth, blocking, drives, error, kept_by_name, log, mounts, notes, photolink, publiclink, send_json, spaces};
 
 /// What the owner decided about it.
@@ -42,7 +42,7 @@ fn still_mounted(name: &str) -> String {
 }
 
 /// How somebody is called in a sentence.
-fn called(user: &auth::User) -> &str {
+pub(crate) fn called(user: &auth::User) -> &str {
     if user.name.trim().is_empty() { &user.username } else { user.name.trim() }
 }
 
@@ -168,8 +168,8 @@ pub(crate) async fn remove(app: &Shared, me: &auth::User, q: &HashMap<String, St
     answer(done)
 }
 
-/// `POST /api/users/removal?folder=`: a folder that waits ([`waiting`]) goes to the owner who asks, as
-/// the rest of a removal does it. It never touches an account, and can always be asked again. What
+/// `POST /api/users/removal?folder=`: a folder that waits ([`waiting`]) goes to the owner who asks, or
+/// to the one who has the folder already (`to`), as the rest of a removal does it. It never touches an account, and can always be asked again. What
 /// can't leave its Bin goes along in the folder (`stayed`); `bin_to` = whose Bins got the rest.
 pub(crate) async fn put_away(app: &Shared, me: Option<auth::User>, q: &HashMap<String, String>) -> Response<Body> {
     let Some(me) = me.filter(|u| u.owner) else { return error(403, NOT_OWNER) };
@@ -192,20 +192,30 @@ pub(crate) async fn put_away(app: &Shared, me: Option<auth::User>, q: &HashMap<S
         store.finish_half_back(&name).map_err(|_| (409, HALF_BACK.to_string()))?;
         let away =
             spaces::retire_to(store, &name, &me.username, true).map_err(|e| no(io::Error::other(format!("Not everything is put away yet. {e}"))))?;
-        log::note(store, &format!("the folder {name:?} had no account; it is now {:?}, with {:?} still in its Bin", away.folder, away.stayed));
-        let mut told = json!({ "ok": true, "folder": away.folder, "bin_to": away.bins, "stayed": away.stayed,
+        let to = away.to.as_ref().unwrap_or(&me);
+        // What is in somebody else's Drive isn't this owner's to read: only who has it, and how much stayed.
+        let place = away.folder.as_deref().map(space_of);
+        let folder = away.folder.as_ref().filter(|_| place == Some(me.username.as_str()));
+        let folder_of = (folder.is_none() && place == Some(to.username.as_str())).then(|| json!({ "username": to.username, "name": to.name }));
+        let stayed = match &away.folder {
+            Some(at) if folder.is_none() && !away.stayed.is_empty() => {
+                spaces::hidden_in_words(&store.full(at).join(".bin")).unwrap_or_else(|_| vec!["what was deleted".into()])
+            }
+            _ => away.stayed,
+        };
+        log::note(store, &format!("the folder {name:?} had no account; {:?} has it now ({folder:?}), with {stayed:?} still in its Bin", to.username));
+        let mut told = json!({ "ok": true, "to": { "username": to.username, "name": to.name }, "folder": folder, "folder_of": folder_of,
+            "bin_to": away.bins, "stayed": stayed,
             "albums": away.albums.albums, "album_pictures_left": away.albums.left_out, "albums_names_off": away.albums.names_off });
         // On its own too: the page lists by itself what stayed. `message` has both, for a page from before that.
         if let Some(about) = away.albums.message() {
             told["albums_message"] = json!(about);
         }
         let mut messages: Vec<String> = away.albums.message().into_iter().collect();
-        if let Some(folder) = away.folder.filter(|_| !away.stayed.is_empty()) {
-            let names: Vec<&str> = away.stayed.iter().filter_map(|path| path.rsplit('/').next()).collect();
-            messages.push(format!(
-                "These couldn't be moved out of their Bin and stay deleted: {}. They are in the hidden folder .bin in \u{201c}{folder}\u{201d}.",
-                names.join(", ")
-            ));
+        if !stayed.is_empty() {
+            let names: Vec<&str> = stayed.iter().filter_map(|path| path.rsplit('/').next()).collect();
+            let at = folder.map(|f| format!(" They are in the hidden folder .bin in \u{201c}{f}\u{201d}.")).unwrap_or_default();
+            messages.push(format!("These couldn't be moved out of their Bin and stay deleted: {}.{at}", names.join(", ")));
         }
         if !messages.is_empty() {
             told["message"] = json!(messages.join(" "));
