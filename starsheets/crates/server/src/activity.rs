@@ -50,7 +50,7 @@ pub(crate) fn lines(p: &Path) -> io::Result<Vec<Line>> {
 
 /// The newest `keep` of `all` as the file's bytes.
 pub(crate) fn bytes_of(all: &[Line], keep: usize) -> Vec<u8> {
-    all[all.len().saturating_sub(keep)..].iter().flat_map(|l| l.raw.iter().copied().chain([b'\n'])).collect()
+    all[all.len().saturating_sub(keep)..].iter().flat_map(|l| l.raw.iter().copied().chain(*b"\n")).collect()
 }
 
 /// Whether the file's log says `kind` already. A log that can't be read may say it: yes, so that
