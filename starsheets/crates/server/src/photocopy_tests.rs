@@ -697,12 +697,12 @@ async fn the_status_names_the_folder_as_it_is_now() {
 #[tokio::test]
 async fn a_copy_behind_two_transfers_says_that_it_waits() {
     let w = world("queue").await;
-    let ahead: Vec<String> = ["One", "Two"]
+    let ahead: Vec<String> = ["Albums", "Link"]
         .iter()
         .map(|name| {
             job_test::pause_next(w.store());
             let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            match w.store().begin_transfer(true, "ann/Trip", &format!("ann/{name} copy"), None, "ann") {
+            match w.store().begin_transfer(true, &format!("ann/{name}"), &format!("ann/{name} copy"), None, "ann") {
                 Ok(store::Reply::Json(v, _)) => v["job"].as_str().unwrap().to_string(),
                 Ok(_) => panic!("no job"),
                 Err(b) => panic!("{}", b.msg),
