@@ -53,6 +53,8 @@ pub(super) struct ShelfRow {
     pub role: String,
     /// The owner's display name, for rows shared with me.
     pub owner: String,
+    /// How many other people one of mine is shared with; 0 for rows shared with me.
+    pub shared_with: u64,
     /// ok / unavailable / too_big / ...
     pub state: String,
 }
@@ -60,6 +62,10 @@ pub(super) struct ShelfRow {
 impl ShelfRow {
     pub(super) fn mine(&self) -> bool {
         starbase_design::Role::parse(&self.role) == Some(starbase_design::Role::Owner)
+    }
+    /// Others can open it: it is somebody else's, or mine and shared.
+    pub(super) fn others_see_it(&self) -> bool {
+        !self.mine() || self.shared_with > 0
     }
     pub(super) fn reachable(&self) -> bool {
         self.state == "ok"
@@ -114,6 +120,7 @@ impl Shelf {
                 count: r["notes"].as_u64().map(|n| n as usize),
                 role: text(r, "role"),
                 owner: text(r, "owner"),
+                shared_with: r["shared_with"].as_u64().unwrap_or(0),
                 state: if r["state"].is_null() { "unavailable".into() } else { text(r, "state") },
             })
             .collect();
@@ -218,9 +225,13 @@ pub(super) struct Laid {
     pub changed: bool,
 }
 
-/// The note open in the dialog: a copy, written back to the notebook when the dialog closes.
+/// The note being written, in the dialog or in the "Take a note" box: a copy, written back to the notebook at a pause
+/// ([`Notes::write_open`]) and when it is closed.
 pub(super) struct Editor {
+    /// Empty: a note of the box that is in no notebook yet.
     pub id: String,
+    /// It is written in the box. A checklist is one field there, a line for each row.
+    pub boxed: bool,
     pub title: String,
     pub text: String,
     /// Shown as a checklist (`items`) instead of text. A note is one or the other.
@@ -262,6 +273,7 @@ impl Editor {
     pub(super) fn of(note: &Note) -> Self {
         Self {
             id: note.id.clone(),
+            boxed: false,
             title: note.title.clone(),
             text: note.text.clone(),
             list: note.is_list(),
@@ -286,6 +298,11 @@ impl Editor {
         }
     }
 
+    /// The "Take a note" box, empty.
+    pub(super) fn boxed() -> Self {
+        Self { boxed: true, ..Self::of(&Note::default()) }
+    }
+
     fn content(&self) -> Content {
         content_of(&self.title, &self.text, &self.items, &self.colour, &self.labels, self.pinned)
     }
@@ -293,6 +310,33 @@ impl Editor {
     /// When what was typed goes into the notebook (seconds).
     pub(super) fn writes_at(&self) -> Option<f64> {
         self.timer.due_at().map(|at| at.max(self.not_before))
+    }
+
+    /// The words in the box: the text, or a line for each row.
+    pub(super) fn lines(&self) -> String {
+        if self.list { self.items.iter().map(|i| i.1.as_str()).collect::<Vec<_>>().join("\n") } else { self.text.clone() }
+    }
+
+    /// `words` were typed in the box. Rows that are the same before and after what changed keep their ticks.
+    pub(super) fn set_lines(&mut self, words: String) {
+        if !self.list {
+            self.text = words;
+            return;
+        }
+        let (old, new) = (std::mem::take(&mut self.items), words.split('\n').collect::<Vec<_>>());
+        let head = old.iter().zip(&new).take_while(|(o, n)| o.1 == **n).count();
+        let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(o, n)| o.1 == **n).count();
+        let (old_end, new_end) = (old.len() - tail, new.len() - tail);
+        let ticked = |i: usize| if i < new_end { i < old_end && old[i].0 } else { old[old_end + i - new_end].0 };
+        self.items = new.iter().enumerate().map(|(i, line)| (ticked(i), line.to_string())).collect();
+    }
+
+    /// "Checklist" in the box, on or off: the lines stay as they are typed.
+    pub(super) fn set_list(&mut self, on: bool) {
+        let words = self.lines();
+        (self.list, self.text) = (on, String::new());
+        self.items.clear();
+        self.set_lines(words);
     }
 
     /// The words in the "List item" field become a row, if the note has room for them.
@@ -326,11 +370,13 @@ impl Editor {
         }
     }
 
-    /// The note is gone (another tab, another person): what is typed here goes on as a new one. False: no room.
-    pub(super) fn goes_on_new(&mut self, book: &mut Notebook) -> bool {
+    /// There is no such note yet (the box; `label` is picked at the left), or it is gone (another tab, another person):
+    /// what is typed here goes on as a new one. False: no room.
+    pub(super) fn goes_on_new(&mut self, book: &mut Notebook, label: Option<&String>) -> bool {
         let (id, now, items) = (new_id(), now(), self.rows());
         let added = if items.is_empty() { book.add(&id, &self.title, &self.text, &now) } else { book.add_list(&id, &self.title, &items, &now) };
         if added {
+            self.labels.extend(label.filter(|l| self.id.is_empty() && !self.labels.contains(l)).cloned());
             self.id = id;
             self.was_added(book);
         }
@@ -619,16 +665,12 @@ pub(in crate::home) struct Notes {
     pub(super) inbox: Rc<RefCell<std::collections::VecDeque<(String, Response)>>>,
     /// "Notes" was picked in the app switcher: waiting for the file list to choose the notebook.
     pub(super) finding: bool,
-    pub(super) draft_title: String,
-    pub(super) draft_text: String,
-    pub(super) draft_open: bool,
     /// The Take-a-note box had keyboard focus last frame (test probe for Ctrl+Enter).
     pub(super) draft_focused: bool,
     /// "+ New > Note / Checklist" was picked: put the cursor in the box on its next frame,
     /// or the box closes again at once (it only stays open while focused or not empty).
     pub(super) draft_focus: bool,
-    /// The box is taking a checklist: every line typed becomes a row.
-    pub(super) draft_list: bool,
+    /// The open note, or the "Take a note" box while it is open: never both.
     pub(super) editor: Option<Editor>,
     /// The note deleted last, for the "Undo" line.
     pub(super) undo: Option<String>,
@@ -887,6 +929,17 @@ impl Notes {
         starbase_design::Role::parse(self.role()) == Some(starbase_design::Role::Owner)
     }
 
+    /// The hint in the empty "Take a note" box. What is typed there is saved while it is typed, so where others can open
+    /// the notebook it says that they see it.
+    pub(super) fn box_hint(&self, list: bool) -> &'static str {
+        match (self.shelf.row(&self.id).is_some_and(ShelfRow::others_see_it), list) {
+            (true, false) => "Take a note… Others see it as you write",
+            (true, true) => "One list item on each line. Others see it as you write",
+            (false, false) => "Take a note…",
+            (false, true) => "One list item on each line",
+        }
+    }
+
     /// The next notebook's screen (a side-menu click, the list opening one, Back / Forward). It keeps
     /// what belongs to Notes as a whole: the list and Bin, the inbox with the answers still on their way,
     /// what is waiting to be sent, a notebook delete's Undo and a toast. The notebook's own state starts
@@ -920,6 +973,7 @@ impl Notes {
             count: None,
             role: String::new(),
             owner: String::new(),
+            shared_with: 0,
             state: String::new(),
         });
         next.look_for(id);
@@ -1188,6 +1242,10 @@ pub(super) enum Closing {
 
 /// Card 545: Done while the notebook's folder is being moved: the note stays open, nothing is dropped.
 pub(super) const MOVING_KEEPS_OPEN: &str = "This notebook is being moved. Your note stays open: press Done again when the move has ended.";
+
+/// Card 700: a note on the wall was clicked, and the words in the "Take a note" box can't be kept now.
+pub(super) const MOVING_KEEPS_BOX: &str =
+    "This notebook is being moved, and what you typed isn't saved yet. Open the note again when the move has ended.";
 
 /// Card 545: the notebook holds as many notes as it can.
 pub(super) const FULL: &str = "This notebook is full. Your text is still here: make room, or copy it to another notebook.";
@@ -1634,10 +1692,9 @@ impl Notes {
     /// Leaving the page now would lose something: anything [`Self::unsent`] (a failed or refused save
     /// stays so), or words still in the Take-a-note box or in the note that is open (card 424).
     pub(in crate::home) fn unsaved_work(&self) -> bool {
-        let words = |s: &str| !s.trim().is_empty();
         // Not `can_edit`: words typed before the notebook's folder began to move are still only here.
         let open = self.writable && self.editor.as_ref().is_some_and(|e| e.typed(self.book.as_ref()));
-        self.unsent() || open || words(&self.draft_title) || words(&self.draft_text)
+        self.unsent() || open
     }
 
     /// A save goes only once every queued Bin op is answered: ops first, so a save never runs ahead
@@ -1650,7 +1707,7 @@ impl Notes {
     /// Before leaving: words in the Take-a-note box and in the open note go into the notebook, as Add note
     /// and Done do (card 545). False if they can't now: they are still where they were typed.
     fn settle_typed(&mut self) -> bool {
-        self.commit_draft() && self.close_note(Closing::Done)
+        self.close_note(Closing::Done)
     }
 
     /// Leaving the app (`exit`, taken here): what was typed goes into the notebook first. At once if nothing
@@ -1758,9 +1815,9 @@ impl Notes {
         !self.pending && !self.op_out && self.again_at.take_if(|at| *at <= now).is_some()
     }
 
-    /// Puts what is typed in the open note into the notebook, so that a page that ends loses the last seconds at most: at a
-    /// pause, after ten seconds of typing, and at once when nobody looks. The note stays open as it is; what can't go or
-    /// looks like a slip waits for Done (`now`: seconds).
+    /// Puts what is typed in the open note, or in the "Take a note" box, into the notebook, so that a page that ends loses the
+    /// last seconds at most: at a pause, after ten seconds of typing, and at once when nobody looks. The note stays open as it
+    /// is; what can't go or looks like a slip waits for Done (`now`: seconds).
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(super) fn write_open(&mut self, now: f64, eyes: Eyes) {
         let can = self.can_edit() && self.arrived.is_none() && !self.opens_another();
@@ -1784,8 +1841,9 @@ impl Notes {
             return;
         }
         let Some(book) = &mut self.book else { return };
+        let first = e.id.is_empty();
         let gone = book.get(&e.id).is_none_or(|n| n.state == State::Binned);
-        if gone && !e.goes_on_new(book) {
+        if gone && !e.goes_on_new(book, self.filter.label.as_ref()) {
             return;
         }
         let Some(laid) = e.lay_over(book) else { return };
@@ -1803,7 +1861,7 @@ impl Notes {
         let large = self.known.first().is_some_and(|k| k.0.len() > LARGE);
         e.not_before = if large { now + LARGE_SECS } else { now };
         self.dirty |= laid.changed || gone;
-        if gone {
+        if gone && !first {
             self.said = Some(TYPED_IS_NEW.into());
         }
         if let Some(copied) = laid.copy {

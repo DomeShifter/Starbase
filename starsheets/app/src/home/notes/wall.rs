@@ -5,7 +5,9 @@ use egui::{Color32, RichText, Ui, vec2};
 use super::{
     book::{self, Note, State, View},
     cursor::Field,
-    state::{BookRow, Closing, Editor, FULL, Leave, MOVING_KEEPS_OPEN, Notes, Reach, ShareUi, ShelfRow, Sure, TYPED_IS_NEW, Todo, new_id, now},
+    state::{
+        BookRow, Closing, Editor, FULL, Leave, MOVING_KEEPS_BOX, MOVING_KEEPS_OPEN, Notes, Reach, ShareUi, ShelfRow, Sure, TYPED_IS_NEW, Todo, now,
+    },
 };
 use crate::{house, theme};
 use starbase_design::half_written::{SavedAsTyped, WindowField, edit_lines};
@@ -549,8 +551,10 @@ impl Notes {
         let width = ui.available_width().min(560.0);
         let pad = ((ui.available_width() - width) / 2.0).max(0.0);
         let inner = width - 2.0 * house::L;
-        let open = self.draft_open || self.draft_list || !self.draft_title.is_empty() || !self.draft_text.is_empty();
-        let (mut add, mut focused) = (false, false);
+        let open = self.note_box().is_some();
+        let mut e = if open { self.editor.take() } else { None }.unwrap_or_else(Editor::boxed);
+        e.keyboard.draws();
+        let (mut add, mut focused, mut in_text) = (false, false, false);
         ui.add_space(house::S);
         let row = ui.horizontal_top(|ui| {
             ui.add_space(pad);
@@ -561,13 +565,11 @@ impl Notes {
                     ui.vertical(|ui| {
                         ui.set_width(inner);
                         if open {
-                            let title = ui.add(
-                                house::field(&mut SavedAsTyped(&mut self.draft_title), house::BODY)
-                                    .frame(egui::Frame::NONE)
-                                    .id_salt("notes_new_title")
-                                    .hint_text("Title")
-                                    .desired_width(f32::INFINITY),
-                            );
+                            let id = ui.make_persistent_id(("notes_new_title", e.fields.0));
+                            let mut words = SavedAsTyped(&mut e.title);
+                            let field =
+                                house::field(&mut words, house::BODY).frame(egui::Frame::NONE).hint_text("Title").desired_width(f32::INFINITY);
+                            let title = e.keyboard.field(ui, Field::Title, id, field);
                             house::target(ui.ctx(), "notes:new-title", title.rect);
                             focused |= title.has_focus();
                         }
@@ -575,21 +577,25 @@ impl Notes {
                         let text_w = if open { inner } else { inner - house::ICON - 16.0 };
                         let text = ui
                             .horizontal(|ui| {
-                                let text = ui.add(
-                                    // Own ids: the title appears above only once the box is open, and must not take over the focus of the text.
-                                    edit_lines(&mut SavedAsTyped(&mut self.draft_text))
-                                        .id_salt("notes_new_text")
-                                        .hint_text(if self.draft_list { "One list item on each line" } else { "Take a note…" })
-                                        .desired_rows(rows)
-                                        .frame(egui::Frame::NONE)
-                                        .desired_width(text_w),
-                                );
+                                // Own ids: the title appears above only once the box is open, and must not take over the focus of the text.
+                                let id = ui.make_persistent_id(("notes_new_text", e.fields.1));
+                                let mut lines = e.lines();
+                                let mut words = SavedAsTyped(&mut lines);
+                                let field = edit_lines(&mut words)
+                                    .hint_text(self.box_hint(e.list))
+                                    .desired_rows(rows)
+                                    .frame(egui::Frame::NONE)
+                                    .desired_width(text_w);
+                                let text = e.keyboard.field(ui, Field::Text, id, field);
+                                if text.changed() {
+                                    e.set_lines(lines);
+                                }
                                 if !open {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         let list = house::icon_button(ui, "check_box", "New checklist", false);
                                         house::target(ui.ctx(), "notes:new-list", list.rect);
                                         if list.clicked() {
-                                            self.draft_list = true;
+                                            e.set_list(true);
                                             self.draft_focus = true;
                                         }
                                     });
@@ -602,16 +608,17 @@ impl Notes {
                             text.request_focus();
                             focused = true;
                         }
-                        focused |= text.has_focus();
+                        in_text = text.has_focus();
+                        focused |= in_text;
                         if open {
                             ui.horizontal(|ui| {
                                 let button = ui.add(house::primary("Add note"));
                                 house::target(ui.ctx(), "notes:add", button.rect);
                                 add = button.clicked();
-                                let list = ui.add(house::quiet_with(Some("check_box"), "Checklist", self.draft_list));
+                                let list = ui.add(house::quiet_with(Some("check_box"), "Checklist", e.list));
                                 house::target(ui.ctx(), "notes:new-list", list.rect);
                                 if list.on_hover_text("Make this note a checklist: every line becomes a row to tick").clicked() {
-                                    self.draft_list = !self.draft_list;
+                                    e.set_list(!e.list);
                                 }
                             });
                         }
@@ -627,41 +634,62 @@ impl Notes {
         // Ctrl+Enter read from the key event's own modifiers: a slow frame (Firefox) can hold Ctrl down, Enter and
         // both releases at once, so the frame-end `i.modifiers` no longer shows Ctrl and the note was not added.
         let keyed = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
-        if add || away || keyed {
-            self.commit_draft();
-        } else {
-            self.draft_open = focused || self.draft_list || !self.draft_title.is_empty() || !self.draft_text.is_empty();
+        let holds = e.list || !e.id.is_empty() || !e.title.is_empty() || !e.text.is_empty();
+        if self.editor.is_none() && (focused || holds) {
+            self.editor = Some(e);
+        }
+        if (add || away || keyed) && self.commit_draft() && keyed && in_text {
+            // The next note is typed on in the empty box, also when this one's field was a new one (somebody else's words).
+            self.draft_focus = true;
         }
     }
 
-    /// The Take-a-note box's words become a note. False if they can't now (the notebook is being moved, or
-    /// full): they stay in the box.
+    /// The Take-a-note box, while it is open.
+    pub(super) fn note_box(&self) -> Option<&Editor> {
+        self.editor.as_ref().filter(|e| e.boxed)
+    }
+
+    /// The Take-a-note box's words become a note, if they aren't one yet, and the box closes. False if they can't now
+    /// (the notebook is being moved, or full): they stay in the box.
     pub(super) fn commit_draft(&mut self) -> bool {
-        let words = !self.draft_title.trim().is_empty() || !self.draft_text.trim().is_empty();
-        if words && let Some(book) = &self.book {
-            let full = book.notes.len() >= book::MAX_NOTES;
-            if full {
-                self.said = Some(FULL.into());
-            }
-            if full || !self.can_edit() {
-                return false;
-            }
+        self.note_box().is_none() || self.close_note(Closing::Done)
+    }
+
+    /// The note that stands in the box and is in the notebook already.
+    fn in_box(&self) -> Option<&Note> {
+        // While the notebook is being moved the box isn't shown.
+        let e = self.note_box().filter(|_| self.can_edit())?;
+        self.book.as_ref()?.get(&e.id)
+    }
+
+    /// The notes of this view, as on the wall. What is still in the box isn't there a second time.
+    pub(super) fn shown(&self) -> Vec<&Note> {
+        let mut shown = self.book.as_ref().map(|b| b.shown(self.view, &self.filter)).unwrap_or_default();
+        if let Some(own) = self.in_box().filter(|_| self.view == View::Notes) {
+            shown.retain(|n| n.id != own.id);
         }
-        let (title, text) = (std::mem::take(&mut self.draft_title), std::mem::take(&mut self.draft_text));
-        let list = std::mem::take(&mut self.draft_list);
-        self.draft_open = false;
-        let (id, now, label) = (new_id(), now(), self.filter.label.clone());
-        if let Some(book) = &mut self.book
-            && (if list { book.add_list(&id, &title, &book::to_items(&text), &now) } else { book.add(&id, &title, &text, &now) })
-        {
-            // Written while a label is picked: the note gets that label.
-            if let Some(label) = label {
-                book.set_label(&id, &label, true, &now);
+        shown
+    }
+
+    /// How many notes there are, without the one that is still in the box.
+    pub(super) fn active_count(&self) -> usize {
+        let Some(book) = &self.book else { return 0 };
+        let in_box = self.in_box().is_some_and(|n| n.state == State::Active);
+        book.count(State::Active) - usize::from(in_box)
+    }
+
+    /// Opens a note from the wall. What is in the box goes into the notebook first; if it can't, the box stays and the
+    /// note isn't opened.
+    pub(super) fn open_from_wall(&mut self, id: &str) {
+        if !self.commit_draft() {
+            if self.moving.on() {
+                self.said = Some(MOVING_KEEPS_BOX.into());
             }
-            self.dirty = true;
-            self.undo = None;
+            return;
         }
-        true
+        self.editor = self.book.as_ref().and_then(|b| b.get(id)).map(Editor::of);
+        // With what others wrote in it since: two windows side by side are never hidden.
+        self.look = true;
     }
 
     /// After a delete: the note is in the notebook's bin, and Undo on the shared message bar
@@ -703,7 +731,7 @@ impl Notes {
             self.filter.label = None;
         }
         let (view, one_column) = (self.view, self.list_mode);
-        let shown = book.shown(view, &self.filter);
+        let shown = self.shown();
         let (pinned, others): (Vec<&Note>, Vec<&Note>) =
             if view == View::Notes { shown.iter().copied().partition(|note| note.pinned) } else { (Vec::new(), shown.clone()) };
         ui.add_space(house::L);
@@ -753,6 +781,9 @@ impl Notes {
         ui.add_space(house::L);
         self.apply_bin(empty_bin);
         let Some((id, act)) = asked else { return };
+        if matches!(act, Act::Open) {
+            return self.open_from_wall(&id);
+        }
         let Some(book) = &mut self.book else { return };
         let now = now();
         let act_op = match act {
@@ -761,12 +792,7 @@ impl Notes {
             _ => None,
         };
         let changed = match act {
-            Act::Open => {
-                self.editor = book.get(&id).map(Editor::of);
-                // With what others wrote in it since: two windows side by side are never hidden.
-                self.look = true;
-                false
-            }
+            Act::Open => false,
             Act::Tick(index) => can_edit && book.tick(&id, index, &now),
             Act::Pin(on) => can_edit && book.pin(&id, on, &now),
             Act::Colour(colour) => can_edit && book.colour(&id, colour.as_deref(), &now),
@@ -1137,9 +1163,12 @@ impl Notes {
             }
             if let Some(list) = draft {
                 self.view = View::Notes;
-                self.draft_open = true;
+                if self.commit_draft() && self.editor.is_none() {
+                    let mut e = Editor::boxed();
+                    e.set_list(list);
+                    self.editor = Some(e);
+                }
                 self.draft_focus = true;
-                self.draft_list = list;
                 self.drawer = false;
                 ui.close();
             }
@@ -1152,7 +1181,7 @@ impl Notes {
     fn title_row(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, narrow: bool) -> Option<Leave> {
         let book = self.book.as_ref()?;
         let (title, count) = match self.view {
-            View::Notes => (book::title_of(&self.name).to_string(), book.count(State::Active)),
+            View::Notes => (book::title_of(&self.name).to_string(), self.active_count()),
             View::Archive => ("Archive".to_string(), book.count(State::Archived)),
             View::Bin => ("Bin".to_string(), book.count(State::Binned)),
         };
@@ -1227,7 +1256,7 @@ impl Notes {
     /// "Edit labels". Returns the notebook to open.
     pub(super) fn side(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, drawer: bool) -> Option<Leave> {
         let (catalog, counts) = match &self.book {
-            Some(book) => (book.labels.clone(), [book.count(State::Active), book.count(State::Archived), book.count(State::Binned)]),
+            Some(book) => (book.labels.clone(), [self.active_count(), book.count(State::Archived), book.count(State::Binned)]),
             None => (Vec::new(), [0; 3]),
         };
         let has_book = self.book.is_some();
@@ -1408,7 +1437,7 @@ impl Notes {
     /// A note opened from the wall. Closing it any way keeps the changes; "Delete" moves it to the bin.
     pub(super) fn edit_ui(&mut self, ctx: &egui::Context) {
         let can_edit = self.can_edit();
-        let Some(editor) = &mut self.editor else { return };
+        let Some(editor) = self.editor.as_mut().filter(|e| !e.boxed) else { return };
         let (mut close, mut done, mut delete, mut archive) = (false, false, false, false);
         let catalog = self.book.as_ref().map(|b| b.labels.clone()).unwrap_or_default();
         house::dialog(ctx, "notes_note", 460.0, "Note", Some(&mut close), |ui| {
@@ -1476,7 +1505,7 @@ impl Notes {
         }
     }
 
-    /// Closes the open note and puts what was typed into the notebook: the Done button, and every way of
+    /// Closes the open note, or the box, and puts what was typed into the notebook: Done, "Add note", and every way of
     /// leaving (card 545). False if it can't go there now: the note stays open with its text.
     pub(super) fn close_note(&mut self, how: Closing) -> bool {
         let can_edit = self.can_edit();
@@ -1506,13 +1535,14 @@ impl Notes {
             if !typed || empty {
                 return true;
             }
-            added = editor.goes_on_new(book);
+            let first = editor.id.is_empty();
+            added = editor.goes_on_new(book, self.filter.label.as_ref());
             if !added {
                 self.said = Some(FULL.into());
                 self.editor = Some(editor);
                 return false;
             }
-            if !delete {
+            if !delete && !first {
                 self.said = Some(TYPED_IS_NEW.into());
             }
         }
@@ -1540,6 +1570,9 @@ impl Notes {
                 }
             }
             self.dirty |= changed;
+            if editor.boxed {
+                self.undo = None;
+            }
         }
         // Deleted: with what was typed just now, which `queue_op` lets go first.
         if delete || emptied {

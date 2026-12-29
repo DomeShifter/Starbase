@@ -1,4 +1,5 @@
-//! The cursor in the open note (card 700). A field whose words somebody else changed is a new field, so that its Ctrl+Z
+//! The cursor in the open note, and in the "Take a note" box (card 700).
+//! A field whose words somebody else changed is a new field, so that its Ctrl+Z
 //! doesn't bring back the old ones: it gets the keyboard if the old one had it, at the same place in the words.
 
 use egui::text::{CCursor, CCursorRange};
@@ -135,12 +136,13 @@ impl Editor {
         };
         let from = row.map(|row| was.lines[..row].iter().map(|l| l.chars().count() + 1).sum::<usize>());
         let ends = from.map_or([usize::MAX; 2], |from| c.ends.map(|e| from + e));
-        if !self.list {
+        if !self.list || self.boxed {
+            let now = self.lines();
             let (text, ends) = match from {
-                Some(_) => follow(&all, &self.text, ends),
-                None => (self.text.clone(), [self.text.chars().count(); 2]),
+                Some(_) => follow(&all, &now, ends),
+                None => (now.clone(), [now.chars().count(); 2]),
             };
-            self.text = text;
+            self.set_lines(text);
             self.keyboard.goes = Some(Cursor { field: Field::Text, ends });
             return;
         }

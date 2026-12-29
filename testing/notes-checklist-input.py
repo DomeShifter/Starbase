@@ -107,7 +107,10 @@ def check(browser):
         assert s.wait_for(lambda: nt().get("noteList") is False and nt()["noteItems"] == [])
         s.click_text("notes:note-done")
         assert s.wait_for(lambda: not nt().get("noteDialog") and saved())
-        assert note(plain) == plain_before, "text -> checklist -> text must leave the note as it was"
+        # An open note is saved while it is open (card 700), also between the two switches: only its date may move.
+        moved = {k: (plain_before[k], v) for k, v in note(plain).items() if v != plain_before[k]}
+        print(f"text -> checklist -> text changed: {moved}", flush=True)
+        assert set(moved) <= {"modified"}, f"text -> checklist -> text must leave the note as it was: {moved}"
 
         # 6. Pin: the button on the card under the pointer, the right-click menu, the dialog.
         assert notes()[0]["title"] == shop and not note(shop)["pinned"]
