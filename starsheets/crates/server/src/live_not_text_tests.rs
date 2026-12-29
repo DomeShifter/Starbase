@@ -48,7 +48,7 @@ async fn it_is_not_opened() {
     }
 }
 
-/// Every real text file opens and is typed in, whatever its letters and separators.
+/// Text files open and is typed in, whatever its letters and separators.
 #[tokio::test]
 async fn real_text_files_open_as_before() {
     let text = "naam,plaats\r\nZoë,Café\r\n";
@@ -72,6 +72,11 @@ async fn real_text_files_open_as_before() {
         wait_until(|| d.on_disk() != bytes);
         assert!(d.on_disk() != bytes, "{what}");
     }
+    let d = Desk::csv().await;
+    std::fs::write(&d.full, b"name,pla\0ce\r\nAnna,here\r\n").unwrap();
+    assert_eq!(refused(&d, &mut d.open("boss"), "D1"), None, "a stray zero byte");
+    wait_until(|| String::from_utf8_lossy(&d.on_disk()).contains("typed after"));
+    assert!(String::from_utf8_lossy(&d.on_disk()).contains("Anna,here"), "a stray zero byte");
     let d = Desk::csv().await;
     std::fs::write(&d.full, b"").unwrap();
     assert_eq!(refused(&d, &mut d.open("boss"), "A1"), None, "an empty file");

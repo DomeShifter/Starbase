@@ -136,6 +136,8 @@ fn text_and_web_pages_hold_one_sheet() {
 #[test]
 fn what_is_clearly_no_text() {
     let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain("a;b".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    let few = [b"name,place\r\n".repeat(20), b"\0\0\0".to_vec()].concat();
+    let no_mark: Vec<u8> = "a;b".encode_utf16().flat_map(u16::to_le_bytes).collect();
     for (name, bytes, no) in [
         ("a.csv", b"a,b\0\0\0".as_slice(), true),
         ("Work/A.TSV", b"\0", true),
@@ -147,6 +149,12 @@ fn what_is_clearly_no_text() {
         ("a.csv", b"PK\x03\x04\0\0", false),
         ("a.csv", b"\xD0\xCF\x11\xE0\0", false),
         ("a.xls", b"\x09\0\x04\0", false),
+        // One stray zero is no reason, however short the text; nor are a few in a long one.
+        ("a.csv", b"a,\0b", false),
+        ("a.csv", b"a,b\0", false),
+        ("a.csv", &few, false),
+        ("a.csv", &no_mark, true),
+        ("a.csv", b"\x89PNG\r\n\x1A\n\0\0\0\rIHDR\0\0\x02\x01", true),
     ] {
         assert_eq!(not_text(name, bytes).is_some(), no, "{name}: {bytes:?}");
     }

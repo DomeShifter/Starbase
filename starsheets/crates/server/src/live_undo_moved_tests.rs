@@ -37,6 +37,27 @@ impl Two {
         hears(other, me.seq);
     }
 
+    /// Ben does `ids` one after the other, and it goes in as the finished state of the last one: his tab and the server
+    /// didn't come to the same by the command.
+    fn ben_sends(&mut self, all: &[Did]) {
+        let first = self.ben.session.active().unwrap().wb.clone();
+        for (id, p) in all {
+            self.ben.session.execute(id, p.clone()).unwrap();
+        }
+        let last = self.ben.session.active().unwrap().wb.clone();
+        self.ben_sent(all[all.len() - 1].0, &first, &last);
+    }
+
+    fn ben_sent(&mut self, id: &str, first: &gridcraft_engine::model::Workbook, last: &gridcraft_engine::model::Workbook) {
+        self.ben.session.sync_log = Some(Vec::new());
+        self.ben.cseq += 1;
+        let (cseq, base) = (self.ben.cseq, self.ben.seq);
+        let change = sync::state_change(id, first, last);
+        says(&self.app, &self.file, &self.ben, &ToServer::Change { cseq, base, made: Some(base), change });
+        hears(&mut self.ben, base + 1);
+        hears(&mut self.ada, base + 1);
+    }
+
     fn types(&mut self, who: Who, cell: &str, text: &str) {
         self.does(who, "cell.set", json!({"cell": cell, "input": text}));
     }
@@ -138,7 +159,7 @@ fn redo_never_fills_another_cell_either() {
     assert_eq!(said.as_deref(), Some(REDO_MOVED));
 }
 
-/// A refusal is said once; the next undo reaches the step before it.
+/// The first refusal keeps the step; pressed again at once, the undo goes on to the step before it.
 #[test]
 fn a_refused_step_does_not_hold_up_the_one_before() {
     let mut two = Two::new();
@@ -148,6 +169,146 @@ fn a_refused_step_does_not_hold_up_the_one_before() {
     two.refused(MOVED, "first");
     assert_eq!(two.undo(Ada), None);
     assert_eq!(two.at("A1 B4 B5 B6"), "a|x|x|x");
+    assert_eq!(two.undo(Ada).as_deref(), Some(sync::NOTHING_TO_UNDO));
+}
+
+/// Two steps that can't be undone: each is said before it goes.
+#[test]
+fn every_refused_step_is_said_once_before_it_goes() {
+    let mut two = Two::new();
+    two.types(Ada, "A1", "early");
+    two.types(Ada, "B5", "x");
+    two.types(Ada, "B6", "x");
+    two.does(Ben, "home.insertRows", json!({"rows": "3:3"}));
+    two.refused(MOVED, "B6");
+    two.refused(MOVED, "B5");
+    assert_eq!(two.undo(Ada), None);
+    assert_eq!(two.at("A1"), "a");
+}
+
+/// Ada's rows, deleted with Ben's typing after it: once he has taken that back, she can have them again.
+#[test]
+fn a_refused_step_can_be_undone_when_the_reason_is_gone() {
+    let mut two = Two::new();
+    two.types(Ada, "D1", "early");
+    two.does(Ada, "home.deleteRows", json!({"rows": "2:3"}));
+    two.types(Ben, "D2", "ben");
+    let why = two.undo(Ada);
+    assert!(why.is_some_and(|w| w.starts_with("Can't undo")));
+    assert_eq!(two.undo(Ben), None);
+    assert_eq!(two.undo(Ada), None);
+    assert_eq!(two.at("A2 B2 B3 B4 D1 D2"), "1|2|x|x|early|");
+}
+
+/// Not straight after it: she did something else in between, so the next refusal is a first one again.
+#[test]
+fn a_refused_step_goes_only_at_a_press_straight_after() {
+    let mut two = Two::new();
+    two.types(Ada, "A1", "early");
+    two.types(Ada, "B5", "x");
+    two.does(Ben, "home.insertRows", json!({"rows": "3:3"}));
+    two.refused(MOVED, "first");
+    two.types(Ada, "D1", "more");
+    assert_eq!(two.undo(Ada), None);
+    two.refused(MOVED, "after typing");
+    assert_eq!(two.press(Ada, true), None);
+    assert_eq!(two.at("A1 D1"), "early|more");
+    assert_eq!(two.undo(Ada), None);
+    two.refused(MOVED, "after a redo");
+    assert_eq!(two.at("A1"), "early");
+}
+
+/// The same for a redo.
+#[test]
+fn a_refused_redo_stays_for_one_press_too() {
+    let mut two = Two::new();
+    two.types(Ada, "B5", "x");
+    two.types(Ada, "A1", "late");
+    for _ in 0..2 {
+        assert_eq!(two.undo(Ada), None);
+    }
+    two.does(Ben, "home.insertRows", json!({"rows": "4:4"}));
+    assert_eq!(two.press(Ada, true).as_deref(), Some(REDO_MOVED));
+    assert_eq!(two.undo(Ben), None);
+    assert_eq!(two.press(Ada, true), None);
+    assert_eq!(two.at("B3 B4 B5"), "x|x|x");
+    assert_eq!(two.undo(Ada), None);
+    two.does(Ben, "home.insertRows", json!({"rows": "4:4"}));
+    assert_eq!(two.press(Ada, true).as_deref(), Some(REDO_MOVED));
+    assert_eq!(two.press(Ada, true), None);
+    assert_eq!(two.at("A1 B4 B5 B6"), "late||x|");
+}
+
+/// Sent as a finished state there is no log of what moved. Column B is full, so no cell of it was left empty.
+#[test]
+fn rows_moved_by_a_finished_state_count() {
+    let ways: [(&str, serde_json::Value); 4] = [
+        ("sheet.moveRows", json!({"rows": "5:5", "before": 2})),
+        ("home.insertRows", json!({"rows": "4:4"})),
+        ("home.deleteRows", json!({"rows": "1:1"})),
+        ("data.sort", json!({"range": "A3:B6", "header": false, "keys": [{"column": "A", "order": "desc"}]})),
+    ];
+    for (id, p) in ways {
+        let mut two = Two::new();
+        for (row, name) in ["one", "two", "three", "four"].iter().enumerate() {
+            two.types(Ben, &format!("A{}", row + 3), name);
+        }
+        two.types(Ben, "B6", "x");
+        two.types(Ada, "B5", "x");
+        two.ben_sends(&[(id, p)]);
+        two.refused(MOVED, id);
+    }
+}
+
+/// Sorted by a column of RAND(), which is a shuffle, Ada's tick is in another row; one stands in hers again.
+#[test]
+fn a_shuffle_counts() {
+    let mut two = Two::new();
+    for row in 1..=6 {
+        two.types(Ben, &format!("A{row}"), &format!("name {row}"));
+        two.types(Ben, &format!("B{row}"), if row % 2 == 0 { "TRUE" } else { "FALSE" });
+        two.types(Ben, &format!("C{row}"), "=RAND()");
+    }
+    two.types(Ada, "B5", "TRUE");
+    let sort = ("data.sort", json!({"range": "A1:C6", "header": false, "keys": [{"column": "C", "order": "asc"}]}));
+    // As often as it takes in a copy, then the same from the start.
+    let shuffled = |wb: &gridcraft_engine::model::Workbook| {
+        let at = |c: &str| wb.sheets[0].value(gridcraft_engine::core::CellRef::parse(c).unwrap()).to_text().unwrap();
+        at("A5") != "name 5" && at("B5") == "TRUE"
+    };
+    let first = two.ben.session.active().unwrap().wb.clone();
+    let mut tries = 0;
+    while !shuffled(&two.ben.session.active().unwrap().wb) {
+        two.ben.session.execute(sort.0, sort.1.clone()).unwrap();
+        tries += 1;
+        assert!(tries < 500, "never shuffled");
+    }
+    let last = two.ben.session.active().unwrap().wb.clone();
+    two.ben_sent(sort.0, &first, &last);
+    two.refused(MOVED, "shuffled");
+}
+
+/// Cells merged or split somewhere else leave hers where it is.
+#[test]
+fn a_merge_counts_only_for_the_cells_it_covers() {
+    for (range, covers) in [("D7:E8", false), ("C5:D5", false), ("A4:B5", true)] {
+        for split in [false, true] {
+            let mut two = Two::new();
+            if split {
+                two.does(Ben, "home.mergeCells", json!({"range": range}));
+            }
+            // A cell under a merge has no place of its own: she types in the first one.
+            let (cell, held) = if covers { ("A4", "") } else { ("B5", "") };
+            two.types(Ada, cell, "x");
+            two.does(Ben, if split { "home.unmergeCells" } else { "home.mergeCells" }, json!({"range": range}));
+            if covers {
+                two.refused(MOVED, range);
+            } else {
+                assert_eq!(two.undo(Ada), None, "{range} {split}");
+                assert_eq!(two.at(cell), held, "{range} {split}");
+            }
+        }
+    }
 }
 
 /// What didn't move her cell is no reason to refuse.
