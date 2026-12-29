@@ -110,9 +110,7 @@ fn no_folder_action_reads_the_tree_under_the_lock() {
         let before = walks_under_lock(&store.root);
         let (code, v) = undo(&store, how, &did, &id);
         assert_eq!(code, 200, "Undo of {how}: {v}");
-        if how != "delete" {
-            assert_eq!(walks_under_lock(&store.root) - before, 0, "Undo of {how}");
-        }
+        assert_eq!(walks_under_lock(&store.root) - before, 0, "Undo of {how}");
         store.synced_index().unwrap();
         store.synced_folders().unwrap();
         assert_eq!((disk(&store), store.load_folders(), store.load_index()), was, "{how} and its Undo");
@@ -280,5 +278,120 @@ fn two_people_at_once() {
         let at = format!("Box/{}", done[0].0);
         assert!(store.full(&at).join("Sub/y.csv").is_file());
         assert_eq!(store.synced_folders().unwrap().get(&id), Some(&at));
+    }
+}
+
+/// The same for a folder put in by hand, which gets its id from the first of the two: one id, not two.
+#[test]
+fn two_people_at_once_on_a_folder_without_an_id() {
+    for _ in 0..20 {
+        let store = world();
+        fs::create_dir(store.full("Box/Hand")).unwrap();
+        let others = store.load_folders();
+        let start = Arc::new(std::sync::Barrier::new(2));
+        let both: Vec<_> = ["Anns", "Bobs"]
+            .into_iter()
+            .map(|name| {
+                let (store, start) = (store.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    (name, ask(&store, "POST", &["folders", "rename"], &[("path", "Box/Hand"), ("name", name), ("exact", "1")]))
+                })
+            })
+            .collect();
+        let said: Vec<_> = both.into_iter().map(|t| t.join().unwrap()).collect();
+        let done: Vec<_> = said.iter().filter(|(_, (code, _))| *code == 200).collect();
+        assert!(done.len() == 1 && said.iter().any(|(_, (code, _))| *code == 404), "{said:?}");
+        let mut want = others;
+        want.insert(done[0].1.1["id"].as_str().unwrap().to_string(), format!("Box/{}", done[0].0));
+        assert_eq!(store.load_folders(), want, "one id more");
+        assert_eq!(store.synced_folders().unwrap(), want, "and the list agrees");
+    }
+}
+
+/// Nas/Old is away (its storage lists empty) and its id is held. The first thing after a restart is
+/// the action, or the list of what is away is damaged and has no second copy. Its id is only for the
+/// folder that comes back, and after damage, when nobody can tell, for none.
+#[test]
+fn a_held_id_after_a_restart_or_with_a_damaged_record() {
+    for damaged in [false, true] {
+        for back in [true, false] {
+            let how = format!("damaged {damaged}, back {back}");
+            let store = world();
+            fs::create_dir_all(store.full("Nas/Old")).unwrap();
+            let id = id_of(&store.synced_folders().unwrap(), "Nas/Old").unwrap();
+            let away = store.root.with_extension("away");
+            fs::rename(store.full("Nas"), &away).unwrap();
+            fs::create_dir(store.full("Nas")).unwrap();
+            store.synced_folders().unwrap();
+            assert!(store.held('d', &id), "control: {how}");
+            if damaged {
+                fs::write(store.missing_path(), b"{ bad").unwrap();
+                fs::remove_file(store.missing_bak_path()).unwrap();
+            }
+            for path in [store.missing_path(), store.folders_path(), store.index_path()] {
+                forget_kept(&path);
+            }
+            forget_missing(&store.missing_path());
+            let store = Arc::new(Store { root: store.root.clone(), keep: 3, spaces: false });
+            if damaged {
+                assert_eq!(rename(&store, "Box/Old", "New", &id_at(&store, "Box/Old")).0, 200, "{how}: another folder");
+                assert!(store.held('d', &id) && store.raw_folders().contains_key(&id), "{how}: still held");
+            }
+            // Clearly later than when it was seen missing.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if back {
+                fs::remove_dir(store.full("Nas")).unwrap();
+                fs::rename(&away, store.full("Nas")).unwrap();
+            } else {
+                fs::create_dir(store.full("Nas/Old")).unwrap();
+            }
+            let (code, v) = ask(&store, "POST", &["folders", "rename"], &[("path", "Nas/Old"), ("name", "New")]);
+            assert_eq!(code, 200, "{how}: {v}");
+            assert_eq!(v["id"] == json!(id), back && !damaged, "{how}: {v}");
+            let now = store.synced_folders().unwrap();
+            assert_eq!(now.get(v["id"].as_str().unwrap()).map(String::as_str), Some("Nas/New"), "{how}");
+            assert_eq!(now.contains_key(&id), back && !damaged, "{how}: {now:?}");
+            let _ = fs::remove_dir_all(&away);
+        }
+    }
+}
+
+/// In a server folder (an extra folder of an account) no list reads the tree, so none gives an id
+/// this way either: there is none, and nothing is written.
+#[test]
+fn an_extra_folder_gets_no_id_here() {
+    let store = world();
+    let path = format!("{}/Archive/Set", crate::mounts::account_mount_dir("ann"));
+    fs::create_dir_all(store.full(&path)).unwrap();
+    let was = fs::read(store.folders_path()).unwrap();
+    assert_eq!(store.folder_id_at(&path).unwrap(), None);
+    assert_eq!(fs::read(store.folders_path()).unwrap(), was);
+}
+
+/// Subfolders changed on the disk: their ids are brought in line at the next list, by their paths,
+/// also when the folder they are in was renamed, or deleted and put back, in between.
+#[test]
+fn ids_of_subfolders_changed_outside_are_brought_in_line_at_the_next_list() {
+    for how in ["nothing", "rename", "delete"] {
+        for made_again in [false, true] {
+            let store = world();
+            let (sub, was) = (id_at(&store, "Box/Old/Sub"), id_at(&store, "Box/Old"));
+            fs::remove_dir_all(store.full("Box/Old/Sub")).unwrap();
+            let at = if how == "rename" { "Box/New" } else { "Box/Old" };
+            if how != "nothing" {
+                let did = act(&store, how);
+                if how == "delete" {
+                    assert_eq!(undo(&store, how, &did, &was).0, 200);
+                }
+            }
+            if made_again {
+                fs::create_dir(store.full(&format!("{at}/Sub"))).unwrap();
+            }
+            let now = store.synced_folders().unwrap();
+            let want = made_again.then(|| format!("{at}/Sub"));
+            assert_eq!(now.get(&sub), want.as_ref(), "{how}, made again {made_again}: {now:?}");
+            assert_eq!(now.get(&was).map(String::as_str), Some(at), "{how}: the folder itself");
+        }
     }
 }

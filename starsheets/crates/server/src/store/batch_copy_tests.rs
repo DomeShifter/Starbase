@@ -263,6 +263,42 @@ fn a_copy_into_a_folder_put_in_by_hand_reads_no_tree_under_the_lock() {
     assert_eq!(walks, 0);
 }
 
+/// Card 364: into a folder whose id is held (its storage was away). Back, it is that folder; another
+/// one put in its place on the disk is not, and the job is told that one's own id.
+#[test]
+fn a_copy_into_a_folder_whose_id_is_held() {
+    for back in [true, false] {
+        let (store, ids) = world(2);
+        fs::create_dir_all(store.full("bob/Nas/In")).unwrap();
+        let held = folder_id(&store, "bob/Nas/In");
+        let away = store.root.with_extension("away");
+        fs::rename(store.full("bob/Nas"), &away).unwrap();
+        fs::create_dir(store.full("bob/Nas")).unwrap();
+        store.synced_folders().unwrap();
+        assert!(store.held('d', &held), "control");
+        // Clearly later than when it was seen missing.
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        if back {
+            fs::remove_dir(store.full("bob/Nas")).unwrap();
+            fs::rename(&away, store.full("bob/Nas")).unwrap();
+        } else {
+            fs::create_dir(store.full("bob/Nas/In")).unwrap();
+        }
+        let by = Caller { who: "bob".into(), refused: Some(Default::default()), ..Default::default() };
+        let reply = {
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            store.start_copy(&by, &json!({"op": "copy", "folder": "bob/Nas/In", "ids": ids}))
+        };
+        let Ok(Reply::Json(v, 202)) = reply else { panic!("not started") };
+        let r = wait_closed(&store, v["job"].as_str().unwrap());
+        assert_eq!(names(&store, "bob/Nas/In"), ["p000.jpg", "p001.jpg"], "back {back}: {r}");
+        let id = r["folder_id"].as_str().unwrap_or("");
+        assert_eq!(id == held, back, "{r}");
+        assert_eq!(folder_id(&store, "bob/Nas/In"), id, "back {back}: the id the list gives");
+        let _ = fs::remove_dir_all(&away);
+    }
+}
+
 /// Without accounts nothing is shared.
 #[test]
 fn without_accounts_there_is_nothing_to_copy() {

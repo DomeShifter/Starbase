@@ -64,6 +64,14 @@ async fn undo(w: &World, how: &str, did: &Value, id: &str) {
     ok(w, "POST", &uri, json!(null)).await;
 }
 
+/// What the Bin has on record for the folder this delete put there.
+fn binned(w: &World, did: &Value) -> String {
+    let all = w.app.store.load_json(&w.app.store.meta().join("bin.json"));
+    let item = &all[&format!("ann/{}", did["bin"].as_str().unwrap())];
+    assert!(item["folders"].is_object(), "control: its ids are on record: {item}");
+    item.to_string()
+}
+
 /// The storage was away while somebody looked, and is back; the first thing done after that is the
 /// action, before any list. The folder keeps its id and bob his share, also after Undo.
 #[tokio::test]
@@ -78,7 +86,9 @@ async fn a_folder_back_from_a_storage_that_was_away_keeps_its_share() {
         std::fs::remove_dir(w.disk("ann/Nas")).unwrap();
         std::fs::rename(&away, w.disk("ann/Nas")).unwrap();
         let (did, name) = act(&w, how).await;
-        if how != "delete" {
+        if how == "delete" {
+            assert!(binned(&w, &did).contains(&id), "the Bin keeps its id for the Undo");
+        } else {
             assert_eq!(did["id"], json!(id), "{how}: the same folder: {did}");
             assert!(bob_has(&w, name).await, "{how}: bob still has it");
         }
@@ -102,10 +112,56 @@ async fn a_folder_put_in_the_place_of_one_that_is_away_has_not_its_share() {
         std::fs::create_dir(w.disk("ann/Nas/Old")).unwrap();
         std::fs::write(w.disk("ann/Nas/Old/secret.csv"), b"secret").unwrap();
         let (did, name) = act(&w, how).await;
-        assert_ne!(did["id"], json!(id), "{how}: not that folder: {did}");
-        assert!(!bob_has(&w, name).await, "{how}: bob was never given it");
         let new = did["id"].as_str().unwrap_or("").to_string();
+        if how == "delete" {
+            assert!(!binned(&w, &did).contains(&id), "the Bin has not that folder's id for it");
+        } else {
+            assert!(!new.is_empty() && new != id, "{how}: not that folder: {did}");
+            assert!(!bob_has(&w, name).await, "{how}: bob was never given it");
+        }
         undo(&w, how, &did, &new).await;
         assert!(!bob_has(&w, "Old").await, "{how}: nor after Undo");
+    }
+}
+
+/// In a shared drive: a folder made there and one put in on the disk just now. Each keeps its one id
+/// through the action and its Undo.
+#[tokio::test]
+async fn a_folder_in_a_shared_drive() {
+    let w = World::new().await;
+    let drive = ok(&w, "POST", "/api/drives", json!({"name": "Plans"})).await["id"].as_str().unwrap().to_string();
+    let top = format!("+{drive}");
+    ok(&w, "POST", &format!("/api/folders?path={}&name=Made", enc(&top)), json!(null)).await;
+    ok(&w, "POST", &format!("/api/folders?path={}&name=Into", enc(&top)), json!(null)).await;
+    let version = ok(&w, "GET", &format!("/api/drives/{drive}"), json!(null)).await["version"].clone();
+    let members = json!({"members": [["ann", "manager"], ["bob", "editor"]], "version": version});
+    ok(&w, "PUT", &format!("/api/drives/{drive}/members"), members).await;
+    for name in ["Made", "Hand"] {
+        let at = format!("{top}/{name}");
+        if name == "Hand" {
+            std::fs::create_dir(w.disk(&at)).unwrap();
+        }
+        std::fs::write(w.disk(&at).join("a.csv"), b"a").unwrap();
+        let was = id_at(&w, &at);
+        assert_eq!(was.is_empty(), name == "Hand", "control: only the one made in Starbase has an id");
+        let did = ok(&w, "POST", &format!("/api/folders/rename?path={}&name=New", enc(&at)), json!(null)).await;
+        let id = did["id"].as_str().unwrap().to_string();
+        assert!(!id.is_empty() && (was.is_empty() || was == id), "{name}: {did}");
+        assert_eq!(id_at(&w, &format!("{top}/New")), id, "{name}: renamed");
+        ok(&w, "POST", &format!("/api/folders/rename?path={}&name={name}&exact=1&id={id}", enc(&format!("{top}/New"))), json!(null)).await;
+        let uri = format!("/api/folders/move?path={}&to={}&id={id}", enc(&at), enc(&format!("{top}/Into")));
+        ok(&w, "POST", &uri, json!(null)).await;
+        assert_eq!(id_at(&w, &format!("{top}/Into/{name}")), id, "{name}: moved");
+        let uri = format!("/api/folders/move?path={}&to={}&as={name}&id={id}", enc(&format!("{top}/Into/{name}")), enc(&top));
+        ok(&w, "POST", &uri, json!(null)).await;
+        let did = ok(&w, "DELETE", &format!("/api/folders?path={}&id={id}", enc(&at)), json!(null)).await;
+        assert!(!w.disk(&at).exists(), "{name}: in the Bin");
+        let uri = format!("/api/bin/restore?drive={drive}&name={}", enc(did["bin"].as_str().unwrap()));
+        ok(&w, "POST", &uri, json!(null)).await;
+        assert!(w.disk(&at).join("a.csv").is_file(), "{name}: back");
+        ok(&w, "GET", "/api/files", json!(null)).await;
+        assert_eq!(id_at(&w, &at), id, "{name}: the same id after all of it, and a list");
+        let seen = w.ask(&w.bob, "GET", &format!("/api/files?folder={}", enc(&top)), json!(null)).await;
+        assert!(seen.status == 200 && seen.json["folders"].to_string().contains(name), "{name}: a member sees it: {}", seen.json);
     }
 }
