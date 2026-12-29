@@ -139,6 +139,8 @@ mod about_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod columns_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod columns_window_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
 #[cfg(test)]
 mod corrections_tests;
