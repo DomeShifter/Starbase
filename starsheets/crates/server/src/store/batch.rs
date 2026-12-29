@@ -690,6 +690,10 @@ impl Store {
         }
         if s(rec, "op") == "copy" {
             copies::status(rec, &mut v);
+            // Its record doesn't know this: big moves and copies between disks may hold the places for hours.
+            if open(rec) && super::transfer::queued(id) {
+                v["waiting"] = json!(true);
+            }
             v["folder"] = json!(self.copy_folder_now(rec));
             if dead {
                 v["state"] = json!("failed");

@@ -3,3 +3,4 @@
 - Photos: when an Undo breaks off, it says why and offers Try again, instead of "0 pictures are back".
 - Photos: when the connection drops just as you move pictures to the Bin, the page keeps asking until it knows whether they went, so that the Undo comes back.
 - Photos: if the server stops while a folder goes back from the Bin, the folder's note goes back with it.
+- Photos: a copy that waits because two big moves or copies between disks are running says that it waits, instead of standing at "0 of 12".

@@ -345,6 +345,11 @@ pub(super) fn runs(id: &str) -> bool {
     lock(&RUNS).contains_key(id)
 }
 
+/// Whether the run `id` waits for one of the [`MAX_RUNNING`] copy places.
+pub(super) fn queued(id: &str) -> bool {
+    lock(&RUNS).get(id).is_some_and(|run| run.phase() == "waiting")
+}
+
 /// Cancel: the run `id`, if one copies now, stops in the middle of its file.
 pub(super) fn cancel_run(id: &str) {
     if let Some(run) = lock(&RUNS).get(id) {
