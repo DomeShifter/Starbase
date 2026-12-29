@@ -50,6 +50,12 @@ ada types in a real browser; bob saves through the API; failed and held requests
       folder can be picked, and the folder she picks gets the .docx with her words; the .rtf is untouched.
   copyof : (card 349) "Make a copy" of an older version after the document was moved and its old folder deleted.
       WANTED: the copy is made, in her own files, and she is told its name.
+  waits : (card 349) nobody touches the page while a save keeps failing, and after a Restore the copy does.
+      WANTED: the save is tried again after 2, 4, 8, 16, 30 and 30 s, the copy every 15 s, never sooner.
+  leaving : (card 349) closing the tab. WANTED: the browser asks first with a failed save and with a refused one
+      (403), and does not ask once everything is saved.
+  loginpage : (card 349) as beside, but something before the server answers the first copy with its own page (200, no
+      file). WANTED: that is no copy: she is told it isn't saved, and the next try makes one copy with her words.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
@@ -58,7 +64,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title", "alone", "beside", "moved", "restoremoved", "inflight", "undone", "lostanswer", "undotyped", "undofails", "firstsave", "copyof"]
+CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title", "alone", "beside", "moved", "restoremoved", "inflight", "undone", "lostanswer", "undotyped", "undofails", "firstsave", "copyof", "waits", "leaving", "loginpage"]
 COMMENTERS = ("commenter", "earlycommenter")
 GUESTS = ("guest", "guestback", "alone", *COMMENTERS)  # bob has the page, on ada's file
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
@@ -118,6 +124,9 @@ class Doc:
         self.save_delay = 0                 # seconds before a save goes on
         self.hold, self.held, self.puts = False, [], []
         self.restore, self.restores = None, []  # "done" / "fails" / "cut": a Restore's answer waits in `restores`
+        self.refusals = []                  # the words in each save that was answered 403
+        self.login_page = 0                 # so many copies are answered 200 with a page instead of a file
+        self.times = {"save": [], "copy": []}  # when each save, and each refused try to make a copy, reached the network
         self.codes = []                     # what the server really answered to saves
         self.slow_read, self.reads = False, []  # the reading of the file waits in `reads`
         self.stem = f"c418-{case}-{secrets.token_hex(3)}"
@@ -178,6 +187,7 @@ class Doc:
         saves = r.method == "PUT" and re.search(r"/api/files/[0-9a-f]+$", r.url)
         if saves:
             self.puts.append((self.save_error, r.headers.get("if-match", "")))
+            self.times["save"].append(time.monotonic())
             if self.hold:
                 self.held.append(route)
                 self.hold = False
@@ -191,9 +201,15 @@ class Doc:
             self.restores.append((route, None if self.restore == "fails" else route.fetch()))
             return None
         if self.refuse and saves:
+            self.refusals.append(words(r.post_data_buffer))
             return route.fulfill(status=403, body='{"error":"not allowed just now"}', headers=J)
+        if copies and self.login_page:
+            self.login_page -= 1
+            return route.fulfill(status=200, body="<html>Sign in</html>", headers={"content-type": "text/html"})
         # restoremoved: the copy gets through at once, before the page reads the file (and its folder) again.
         if self.save_error and (saves or (copies and self.case != "restoremoved")):
+            if copies:
+                self.times["copy"].append(time.monotonic())
             return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
         return route.continue_()
 
@@ -510,7 +526,7 @@ def send(d):
     s.pg.wait_for_timeout(1500)
     d.res["Send waits"] = "TYPED" in d.text() and len(d.puts) == n
     d.held[0].continue_()
-    d.res["she is told"] = d.notice_has("Someone else changed", "(conflicted copy)")
+    d.res["she is told"] = d.notice_has("The document has changed since, so these changes are in", "(conflicted copy)")
     s.shot("send-told")
     t = d.server()
     d.res["the file keeps the newer words"] = "BOBNEW" in t and "TYPED" in t and "KEPT" not in t
@@ -796,6 +812,100 @@ def unreadable(d):
     d.res["it still says why"] = d.notice_has("Couldn't open the document", why, secs=2)
 
 
+def waited(times, wanted):
+    """Each try came `wanted` seconds after the one before: never sooner, and at most 3 s late."""
+    gaps = [round(b - a, 1) for a, b in zip(times, times[1:])]
+    print(f"  between tries: {gaps}, wanted {wanted}", flush=True)
+    return len(gaps) >= len(wanted) and all(w - 0.2 <= g <= w + 3 for g, w in zip(gaps, wanted))
+
+
+def waits(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.save_error, d.times["save"] = True, []
+        d.typed("ADATWO")
+        s.need(s.wait_for(lambda: d.times["save"], 20, 0.1), "a save failed")
+    s.wait_for(lambda: len(d.times["save"]) >= 7, 110, 0.2)
+    d.res["a failed save is tried again, each time later"] = waited(d.times["save"], [2, 4, 8, 16, 30, 30])
+    d.res["still unsaved"] = d.shell().get("saved") != "saved" and "ADATWO" not in d.server()
+    d.pick_oldest("ADATWO")
+    s.click_text("history:restore")
+    assert s.wait_for(lambda: d.times["copy"], 20, 0.1), "no copy was tried after the Restore"
+    n = len(d.times["save"])
+    s.wait_for(lambda: len(d.times["copy"]) >= 4, 60, 0.2)
+    d.res["a failed copy is tried again every 15 s"] = waited(d.times["copy"], [15, 15, 15])
+    d.res["the old work is never sent as a save again"] = len(d.times["save"]) == n
+    d.save_error = False
+    d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1 and d.saved(), 25)) and "ADATWO" in d.server(d.copies()[0])
+    d.res["the restored file stays"] = "ADATWO" not in d.server() and "ADATWO" not in d.text()
+
+
+def leaving(d):
+    s, asked = d.s, []
+
+    def answer(dialog):  # stay on the page
+        asked.append(dialog.type)
+        dialog.dismiss()
+
+    def close():
+        """Closes the tab as a person does; whether the browser asked first."""
+        n = len(asked)
+        s.pg.close(run_before_unload=True)
+        for _ in range(20):
+            if len(asked) > n or s.pg.is_closed():
+                break
+            try:
+                s.pg.wait_for_timeout(200)
+            except Exception:  # it closed while we waited
+                assert s.pg.is_closed()
+        return asked[n:] == ["beforeunload"]
+
+    with s.setup():
+        s.pg.on("dialog", answer)
+        d.typed_and_saved("BEFORE")
+        d.save_error = True
+        d.typed("ONE")
+        s.need(s.wait_for(lambda: 500 in d.codes, 20, 0.1), "a save failed", d.codes)
+        s.pg.wait_for_timeout(500)
+    d.res["asks with a failed save"] = close() and not s.pg.is_closed()
+    d.save_error, d.refuse = False, True
+    with s.setup():
+        d.typed("TWO")
+        # The failed save of before may be tried, and refused, once more first.
+        s.need(s.wait_for(lambda: any("TWO" in w for w in d.refusals), 20, 0.1), "her newest words were refused", d.refusals)
+        s.pg.wait_for_timeout(5000)
+        print(f"  refused: {d.refusals}", flush=True)
+        s.need(sum("TWO" in w for w in d.refusals) == 1, "a refused save is not sent again by itself", d.refusals)
+    d.res["asks with a refused save"] = close() and not s.pg.is_closed()
+    s.shot("leaving")
+    d.refuse = False
+    d.typed("THREE")
+    d.res["all of it saved"] = bool(s.wait_for(lambda: all(w in d.server() for w in ("ONE", "TWO", "THREE")) and d.saved(), 40))
+    d.res["no copy"] = d.copies() == []
+    d.res["does not ask when all is saved"] = not close() and s.pg.is_closed()
+
+
+def loginpage(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.put_as_bob("ADAONE", "BOBNEW")
+        d.login_page = 1
+        d.typed("ADATWO")
+        s.need(s.wait_for(lambda: d.login_page == 0, 20, 0.1), "the copy was answered with a page")
+        s.need(d.copies() == [], "nothing was made")
+    s.pg.wait_for_timeout(1000)
+    said = d.shell()
+    print("  told:", said.get("notice"), "/", said.get("saved"), flush=True)
+    d.res["not called a copy"] = "kept as" not in (said.get("notice") or "")
+    d.res["said that it isn't saved"] = (said.get("saved") or "").startswith("failed: Not saved") and "a copy couldn't be made" in said["saved"]
+    s.shot("loginpage")
+    d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 30)) and "ADATWO" in d.server(d.copies()[0])
+    d.res["then told and saved"] = d.notice_has("Someone else changed", "(conflicted copy)") and bool(s.wait_for(d.saved, 20))
+    d.res["the file keeps bob's"] = "BOBNEW" in d.server() and "ADATWO" not in d.server()
+
+
 def fast(d):
     s = d.s
     with s.setup():
@@ -831,7 +941,7 @@ def main():
                     s.sign_in(*(("bob", PASSWORDS["bob"]) if case in GUESTS else ("ada",)))
                     d = Doc(s, case)
                 res = d.res
-                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title, "alone": first_come, "beside": first_come, "moved": first_come, "inflight": during_restore, "undone": during_restore, "lostanswer": during_restore, "undotyped": undo, "undofails": undo, "firstsave": firstsave, "copyof": copyof}.get(case, failed_save)(d)
+                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title, "alone": first_come, "beside": first_come, "moved": first_come, "inflight": during_restore, "undone": during_restore, "lostanswer": during_restore, "undotyped": undo, "undofails": undo, "firstsave": firstsave, "copyof": copyof, "waits": waits, "leaving": leaving, "loginpage": loginpage}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False

@@ -169,16 +169,24 @@ pub(super) fn type_label(item: &Item, name: &str) -> &'static str {
     if matches!(item, Item::Folder(_)) {
         return "Folder";
     }
-    match super::items::file_kind(name) {
-        "sheet" => "Spreadsheet",
-        "doc" => "Document",
-        "image" => "Image",
-        "audio" => "Audio",
-        "video" => "Video",
-        "pdf" => "PDF",
-        "text" => "Text",
-        _ if name.to_ascii_lowercase().ends_with(".pptx") => "Presentation",
-        _ => "File",
+    type_word(name)
+}
+
+/// What kind of file a name is, in words: the kinds of Group by, for one file.
+pub(super) fn type_word(name: &str) -> &'static str {
+    use starbase_design::group::TypeGroup;
+    match super::grouping::type_of(name) {
+        TypeGroup::Folders => "Folder",
+        TypeGroup::Spreadsheets => "Spreadsheet",
+        TypeGroup::Documents => "Document",
+        TypeGroup::Presentations => "Presentation",
+        TypeGroup::Boards => "Kanban board",
+        TypeGroup::Images => "Image",
+        TypeGroup::Videos => "Video",
+        TypeGroup::Audio => "Audio",
+        TypeGroup::Pdfs => "PDF",
+        TypeGroup::Text => "Text",
+        TypeGroup::Other => "File",
     }
 }
 
