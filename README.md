@@ -353,7 +353,9 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   Rejecting a pasted table takes out its words, but leaves the empty table in the document: delete it yourself.
 - **Docs, table rows suggested in Word:** a Word file (.docx) keeps which rows were added or deleted as a suggestion,
   and accepting or rejecting the words in such a row settles the row too. Docs does not show the mark on the row
-  itself, and a row with no suggestion inside its cells has no card: only Accept all and Reject all settle it. Rows
+  itself, and a row with no suggestion inside its cells has no card: select the whole row and accept or reject that,
+  or use Accept all or Reject all. If a row that should go still holds somebody else's open suggestion, it stays as an
+  ordinary row; when that is refused later too, an empty row is left, which you delete yourself. Rows
   you add or delete here while suggesting get no such mark yet. Marks on single cells (added, deleted, merged) are
   lost when Docs saves the file, and a row moved in Word stays behind empty when you accept the move. Saved as .odt,
   .rtf or Word 2003 XML the marks on rows are lost: an added row stays, and a deleted one stays with its words struck
