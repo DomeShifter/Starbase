@@ -54,7 +54,7 @@ const QUIET_MS: f64 = 2000.0;
 use crate::joining::{Hands, Joins, Newer, Refused, Turn as Join, joined, may_wait, page_bytes, version_of, words};
 use crate::opening::{self, Got};
 use crate::own_format;
-use crate::save_answer::{Mode, Told, refused, told};
+use crate::save_answer::{Mode, Told, not_taken, refused, told};
 use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::template::Want;
 use crate::versions::Req;
@@ -2278,13 +2278,11 @@ impl Link {
             }
             // A commenter can't keep a copy beside it (it isn't their folder), and their comments
             // are matched to the version they were made on: the document is opened again.
-            Next::OpenAgain => {
-                self.news(
-                    "Someone changed this document while you were commenting, so it was opened again. Add any comment that is missing once more."
-                        .to_string(),
-                );
+            Next::KeepHere => {
+                let (words, answer) = not_taken(false, false);
+                self.news(words);
                 self.reopen();
-                return Some(Answer::Copied);
+                return Some(answer);
             }
             // Kept until the Restore has its answer ([`Self::come_back`]): then it becomes a copy, or
             // is sent again.

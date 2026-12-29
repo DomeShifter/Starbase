@@ -1014,7 +1014,7 @@ impl Link {
             }
             // `savequeue::next` says it is offline in the words of a failed save, and nobody only comments.
             Next::TryAgain(why) | Next::Offline(why) => why,
-            Next::OpenAgain => said,
+            Next::KeepHere => said,
         };
         self.fail(&format!("{why}. {TRYING}"));
         Answer::TryAgain(Reply::Failed(why))
