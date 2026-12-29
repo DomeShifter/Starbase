@@ -846,6 +846,9 @@ mod read_steady_tests;
 #[cfg(test)]
 mod rewalk_unlocked_tests;
 mod snap;
+#[cfg(test)]
+mod storage_tests;
+mod storage_use;
 mod transfer;
 #[cfg(test)]
 mod upload_cost_tests;
@@ -4405,22 +4408,6 @@ impl Store {
             Some("usage") if p.len() == 1 && method == "GET" => self.storage(by),
             _ => Err(Bad::new(404, "not found")),
         }
-    }
-
-    /// GET /api/usage: bytes used by the person's own files (their space, hidden folders and the
-    /// bin left out), what their bin holds, and the free space of the disk. There is no quota.
-    fn storage(&self, by: &Caller) -> R<Reply> {
-        let space = if self.spaces { rel(Some(&by.space))? } else { String::new() };
-        if self.spaces && (space.is_empty() || space.contains('/')) {
-            return Err(Bad::new(400, "whose storage?"));
-        }
-        let (mut files, mut folders) = (Vec::new(), Vec::new());
-        self.walk_dir(&space, &mut files, &mut folders, &mut Vec::new());
-        let used: u64 = files.iter().filter_map(|f| fs::symlink_metadata(self.full(f)).ok()).map(|m| m.len()).sum();
-        // Unfinished uploads (card 193 Q6, not decided): left out unless the flag says otherwise.
-        let used = used + if uploads::PARTS_COUNT_IN_STORAGE { self.open_upload_bytes(&space) } else { 0 };
-        let bin_bytes = dir_bytes(&self.bin(&space), 0);
-        ok(json!({"used": used, "files": files.len(), "bin": bin_bytes, "free": free_bytes(&self.root), "total": total_bytes(&self.root)}))
     }
 
     /// The full file list, step 1 (under the store lock): walk the tree and bring the ids in line

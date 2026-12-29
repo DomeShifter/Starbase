@@ -335,9 +335,11 @@ impl Home {
         v
     }
 
-    /// The words under Storage: "412 GB used of 2 TB" (the disk size the server sends; used + free from an older server), or just what is used.
+    /// The words under Storage: "412 GB used of 2 TB" (the disk size the server sends; used + free from an older server), or just what is used. A size the server could not read is said to be not known.
     pub(super) fn storage_words(&self) -> Option<String> {
-        self.storage.map(|(used, _, free, total)| match (total, free) {
+        let (used, _, free, total) = self.storage?;
+        let Some(used) = used else { return Some("Used space not known".into()) };
+        Some(match (total, free) {
             (Some(t), _) => format!("{} used of {}", size_text(used), size_text(t)),
             (None, Some(f)) => format!("{} used of {}", size_text(used), size_text(used + f)),
             (None, None) => format!("{} used", size_text(used)),

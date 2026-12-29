@@ -86,7 +86,7 @@ fn filled() -> Driver {
         h.open_move_to(&ctx, &a, vec![a.clone(), b.clone()], true);
         h.clipboard = Some((vec![a.clone()], true));
         h.photo_paste_log = Some("copy 1 -> folder".into());
-        h.storage = Some((1, 2, Some(3), Some(4)));
+        h.storage = Some((Some(1), Some(2), Some(3), Some(4)));
         h.finder.found.insert("b1".into(), "a snippet".into());
         h.details = Some((a.clone(), None));
         h.panel.confirm_public = Some(a.clone());
