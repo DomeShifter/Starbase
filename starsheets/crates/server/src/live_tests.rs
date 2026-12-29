@@ -124,7 +124,7 @@ impl Rooms {
         line: Option<Arc<Line>>,
     ) -> tokio::sync::mpsc::UnboundedReceiver<String> {
         let (out, heard) = unbounded_channel();
-        self.send(app, file, RoomMsg::Join { client: client.into(), tab: client.into(), user, can_edit: true, out, have: None, line });
+        self.send(app, file, RoomMsg::Join { client: client.into(), tab: client.into(), user, can_edit: true, out, have: None, last: None, line });
         heard
     }
 }
@@ -135,7 +135,7 @@ pub(crate) fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Opt
     // them out, sooner or later depending on how busy the machine is.
     assert!(!app.auth || user.is_some(), "with sign-in on, nobody joins without an account");
     let (out, rx) = unbounded_channel();
-    app.rooms.send(app, file, RoomMsg::Join { client: name.into(), tab: tab.into(), user, can_edit, out, have: None, line: None });
+    app.rooms.send(app, file, RoomMsg::Join { client: name.into(), tab: tab.into(), user, can_edit, out, have: None, last: None, line: None });
     let mut t =
         Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
     match next(&mut t) {
@@ -347,7 +347,11 @@ fn a_tab_with_the_same_version_is_not_sent_the_workbook_again() {
     let version = app.store.version_of(&dir.join("t.csv")).unwrap();
     let welcome = |have: Option<String>, name: &str| {
         let (out, rx) = unbounded_channel();
-        app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have, line: None });
+        app.rooms.send(
+            &app,
+            &file,
+            RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have, last: None, line: None },
+        );
         let mut t =
             Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
         next(&mut t)
@@ -736,7 +740,7 @@ fn a_tab_cannot_pass_itself_off_as_another() {
     app.rooms.send(
         &app,
         &file,
-        RoomMsg::Join { client: "c1".into(), tab: "tab1".into(), user: person("vi"), can_edit: false, out, have: None, line: None },
+        RoomMsg::Join { client: "c1".into(), tab: "tab1".into(), user: person("vi"), can_edit: false, out, have: None, last: None, line: None },
     );
     let mut late =
         Tab { name: "late".into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
@@ -1552,7 +1556,11 @@ fn joining_says_whether_the_file_is_in_the_bin() {
     let told = |a: &mut Tab, want: bool| while !matches!(next(a), ToClient::Moved { binned, .. } if binned == want) {};
     let welcome = |name: &str| {
         let (out, rx) = unbounded_channel();
-        app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have: None, line: None });
+        app.rooms.send(
+            &app,
+            &file,
+            RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have: None, last: None, line: None },
+        );
         let mut t =
             Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: vec![] };
         match next(&mut t) {
@@ -1581,7 +1589,11 @@ fn joining_gives_the_files_own_time() {
     crate::spaces::note_changed(&app.store, &file, "ada").unwrap();
     let welcome = |name: &str| {
         let (out, rx) = unbounded_channel();
-        app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have: None, line: None });
+        app.rooms.send(
+            &app,
+            &file,
+            RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have: None, last: None, line: None },
+        );
         let mut t =
             Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: vec![] };
         match next(&mut t) {

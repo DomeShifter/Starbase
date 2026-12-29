@@ -169,6 +169,7 @@ fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &
     json!({
         "shell": shell.state(app, drive),
         "targets": crate::shell::targets(ctx),
+        "here": starbase_design::here_line::test_state(),
         // The message bar, as Docs' hook tells it (card 430: a copy that failed).
         "bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action })),
         // Card 310: the folder icon by the title (place, Move dialog, Undo).

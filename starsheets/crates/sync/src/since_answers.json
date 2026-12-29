@@ -1,0 +1,90 @@
+{
+  "start": [
+    ["cell.set", {"cell": "A1", "input": "Name"}],
+    ["cell.set", {"cell": "B1", "input": "Price"}],
+    ["cell.set", {"cell": "C1", "input": "Qty"}],
+    ["cell.set", {"cell": "A2", "input": "r1"}],
+    ["cell.set", {"cell": "B2", "input": "10"}],
+    ["cell.set", {"cell": "C2", "input": "3"}],
+    ["cell.set", {"cell": "A3", "input": "r2"}],
+    ["cell.set", {"cell": "B3", "input": "20"}],
+    ["cell.set", {"cell": "C3", "input": "1"}],
+    ["cell.set", {"cell": "A4", "input": "r3"}],
+    ["cell.set", {"cell": "B4", "input": "30"}],
+    ["cell.set", {"cell": "C4", "input": "2"}]
+  ],
+  "cases": [
+    {
+      "name": "a value a row higher",
+      "setup": [],
+      "ops": [["cell.set", {"cell": "B6", "input": "ben"}]],
+      "since": "nothing_moved"
+    },
+    {
+      "name": "a value beside her",
+      "setup": [],
+      "ops": [["cell.set", {"cell": "C7", "input": "ben"}]],
+      "since": "nothing_moved"
+    },
+    {
+      "name": "a value in the row above, in another column",
+      "setup": [],
+      "ops": [["cell.set", {"cell": "A6", "input": "ben"}]],
+      "since": "nothing_moved"
+    },
+    {
+      "name": "a value in another column",
+      "setup": [],
+      "ops": [["cell.set", {"cell": "F2", "input": "ben"}]],
+      "since": "nothing_moved"
+    },
+    {
+      "name": "a row put in above, in the empty part",
+      "setup": [],
+      "ops": [["home.insertRows", {"rows": "6:6"}]],
+      "since": null
+    },
+    {
+      "name": "a row put in among equal rows",
+      "setup": [["cell.set", {"cell": "A5", "input": "x"}], ["cell.set", {"cell": "A6", "input": "x"}], ["cell.set", {"cell": "A7", "input": "x"}], ["cell.set", {"cell": "A8", "input": "x"}], ["cell.set", {"cell": "A9", "input": "x"}], ["cell.set", {"cell": "A10", "input": "x"}]],
+      "ops": [["home.insertRows", {"rows": "6:6"}], ["cell.set", {"cell": "A6", "input": "x"}]],
+      "since": null
+    },
+    {
+      "name": "a row taken out among equal rows",
+      "setup": [["cell.set", {"cell": "A5", "input": "x"}], ["cell.set", {"cell": "A6", "input": "x"}], ["cell.set", {"cell": "A7", "input": "x"}], ["cell.set", {"cell": "A8", "input": "x"}], ["cell.set", {"cell": "A9", "input": "x"}], ["cell.set", {"cell": "A10", "input": "x"}]],
+      "ops": [["home.deleteRows", {"rows": "6:6"}]],
+      "since": null
+    },
+    {
+      "name": "a filter put on and kept as a filter view",
+      "setup": [],
+      "ops": [["data.filter", {"range": "A1:C4"}], ["data.filterBy", {"column": "B", "values": ["20"]}], ["data.createFilterView", {"fromFilter": true}]],
+      "since": "nothing_moved"
+    },
+    {
+      "name": "her cell's comment cut away",
+      "setup": [["review.newComment", {"cell": "B7", "text": "why?", "author": "Ben"}]],
+      "ops": [["edit.cut", {"range": "B7"}], ["edit.paste", {"at": "F9"}]],
+      "since": "nothing_moved"
+    },
+    {
+      "name": "a sort",
+      "setup": [],
+      "ops": [["data.sort", {"range": "A1:C4", "header": true, "keys": [{"column": "B", "order": "desc"}]}]],
+      "since": null
+    },
+    {
+      "name": "cut and pasted",
+      "setup": [],
+      "ops": [["edit.cut", {"range": "A3:C3"}], ["edit.paste", {"at": "A9"}]],
+      "since": null
+    },
+    {
+      "name": "the sheet renamed",
+      "setup": [],
+      "ops": [["sheet.rename", {"sheet": 0, "name": "Prices"}], ["cell.set", {"cell": "B6", "input": "ben"}]],
+      "since": null
+    }
+  ]
+}

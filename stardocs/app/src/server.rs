@@ -332,17 +332,15 @@ impl Link {
     fn ask_who(&self) {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
-                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                link.state.borrow_mut().no_accounts = v["auth"] == false;
-                if let Some(me) = crate::who::from_info(&v) {
-                    let mut s = link.state.borrow_mut();
-                    s.author = Some(me.author);
-                    s.me = Some((me.name, me.username, me.colour));
-                    drop(s);
-                    link.ctx.request_repaint();
-                }
+            let ask = || async { fetch("GET", &api("api/info"), None, None).await.ok().filter(|r| r.0 == 200).map(|r| r.2) };
+            let v: serde_json::Value = serde_json::from_slice(&starbase_design::reconnect::until_answered(ask).await).unwrap_or_default();
+            link.state.borrow_mut().no_accounts = v["auth"] == false;
+            if let Some(me) = crate::who::from_info(&v) {
+                let mut s = link.state.borrow_mut();
+                s.author = Some(me.author);
+                s.me = Some((me.name, me.username, me.colour));
             }
+            link.ctx.request_repaint();
         });
     }
 
@@ -1272,6 +1270,13 @@ impl Link {
     /// been left alone for a moment.
     pub fn tick(&self, app: &mut WordApp, ctx: &egui::Context) {
         self.keep_own(app);
+        // Card 661: who else has it open, and to them whether somebody is typing here.
+        let (no_accounts, unsaved) = {
+            let s = self.state.borrow();
+            let unsaved = !s.view_only && s.page == Page::Live && s.saves.editing(app.session.dirty);
+            (s.no_accounts, unsaved)
+        };
+        starbase_design::here_line::tick(ctx, self.id().as_deref(), no_accounts, unsaved);
         // Card 366: a pasted table cut to 63 columns says so in the title row, like other news.
         if let Some(note) = crate::shell::take_paste_note(app) {
             self.news(note);

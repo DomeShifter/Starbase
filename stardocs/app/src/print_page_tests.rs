@@ -387,16 +387,17 @@ fn the_saved_pages_follow_the_page_colour_choice() {
     assert_eq!(save_pdf(&mut h, &saved), coloured, "chosen: in colour");
 }
 
+/// Only what goes out is updated: the document keeps its field, without a step to undo.
 #[test]
 fn the_saved_pages_have_updated_fields_when_chosen() {
     let (mut h, _) = stale_field();
     let saved = downloads(&mut h);
+    let rev = h.state().app.session.rev();
     open_print(&mut h);
-    save_pdf(&mut h, &saved);
-    assert_eq!(field(&h), "Old");
+    let old = save_pdf(&mut h, &saved);
     press(&mut h, Role::CheckBox, FIELDS);
-    save_pdf(&mut h, &saved);
-    assert_eq!(field(&h), "Ada");
+    assert_ne!(old, save_pdf(&mut h, &saved), "the file has the new text");
+    assert_eq!((field(&h), h.state().app.session.rev()), ("Old".into(), rev));
 }
 
 /// A document whose author field still says "Old", by an author called Ada.
@@ -422,26 +423,23 @@ fn field(h: &Harness<'static, Win>) -> String {
 #[test]
 fn fields_are_updated_before_printing_only_when_chosen() {
     let (mut h, got) = stale_field();
+    let rev = h.state().app.session.rev();
     open_print(&mut h);
     let old = print(&mut h, &got);
-    assert_eq!(field(&h), "Old");
     press(&mut h, Role::CheckBox, FIELDS);
     assert!(ticked(&h, FIELDS));
-    let new = print(&mut h, &got);
-    assert_eq!(field(&h), "Ada");
-    assert_ne!(old, new, "the paper has the new text");
-    run(&mut h, "edit.undo", json!({}));
-    assert_eq!(field(&h), "Old", "one step to undo");
+    assert_ne!(old, print(&mut h, &got), "the paper has the new text");
+    assert_eq!((field(&h), h.state().app.session.rev()), ("Old".into(), rev), "the document is only read");
 }
 
+/// Nothing is written in the document, so whoever may only read has the choice too.
 #[test]
-fn somebody_who_may_only_read_prints_without_changing_fields() {
+fn somebody_who_may_only_read_prints_updated_fields() {
     let (mut h, got) = stale_field();
-    h.state_mut().app.ui.update_fields_before_print = true;
     run(&mut h, "view.viewing", json!({"value": true}));
     open_print(&mut h);
-    let node = h.get(By::new().role(Role::CheckBox).label(FIELDS));
-    assert!(node.accesskit_node().is_disabled());
-    print(&mut h, &got);
+    let old = print(&mut h, &got);
+    press(&mut h, Role::CheckBox, FIELDS);
+    assert_ne!(old, print(&mut h, &got));
     assert_eq!(field(&h), "Old");
 }

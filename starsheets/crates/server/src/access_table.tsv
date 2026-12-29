@@ -58,6 +58,7 @@ GET	/api/find-path	self	signin	n	run
 GET|POST	/api/zip	file	View	n	census	paths named in the request
 GET	/api/live	self	signin	n	own	websocket; ids are judged per message (S3); test:access_sweep_websockets
 GET	/api/folders/live	self	signin	n	own	websocket; test:access_sweep_websockets
+GET	/api/here	self	signin	n	own	websocket; ids are judged per message (here_tests.rs); test:access_sweep_websockets
 GET|POST	/api/public/{token}	public	none	n	own	link token; test:access_sweep_public_tokens
 GET	/api/public/{token}/{x}	public	none	n	own	test:access_sweep_public_tokens
 GET	/api/files	self	signin	n	run	own listing

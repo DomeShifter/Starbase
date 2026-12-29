@@ -1,6 +1,8 @@
 //! Two people (or two pages) changed one notebook (card 700): note by note and field by field, so that every word
 //! anybody typed is in the notebook, in a copy beside it, or in the Bin. Pure: no page, no server.
 
+use std::collections::HashMap;
+
 use super::book::{BIN_FIELDS, FORMAT, Item, MAX_ITEMS, MAX_NOTES, Note, Notebook, State, to_items};
 use super::state::ItemOp;
 use crate::home::kanban_model::fields::merge_checklist;
@@ -182,15 +184,19 @@ pub(super) fn merge(
         true
     });
     let blank = Note::default();
+    // Each note is looked up in each notebook: walking the lists takes most of a second for 5,000 notes.
+    let by_id: Vec<HashMap<&str, &Note>> = known.iter().map(|k| k.notes.iter().rev().map(|n| (n.id.as_str(), n)).collect()).collect();
+    let sure = |id: &str| by_id.first().map(|k| k.contains_key(id));
     for (i, my) in mine.notes.iter().enumerate() {
-        let mut was: Vec<&Note> = known.iter().filter_map(|k| k.get(&my.id)).collect();
+        let mut was: Vec<&Note> = by_id.iter().filter_map(|k| k.get(my.id.as_str()).copied()).collect();
         // Made here: all of it was written since, also what a save of this page has already tried to send.
-        if !was.is_empty() && known.first().is_some_and(|k| k.get(&my.id).is_none()) {
+        if !was.is_empty() && sure(&my.id) == Some(false) {
             was.insert(0, &blank);
         }
-        let Some(at) = m.book.notes.iter().position(|n| n.id == my.id) else {
+        let same_place = m.book.notes.get(i).is_some_and(|n| n.id == my.id).then_some(i);
+        let Some(at) = same_place.or_else(|| m.book.notes.iter().position(|n| n.id == my.id)) else {
             // Gone on the server, or it never was there.
-            let gone = known.first().is_some_and(|k| k.get(&my.id).is_some());
+            let gone = sure(&my.id) == Some(true);
             let wrote = typed(&was, my, None);
             let waits = waits(&my.id);
             // Deleted for good from the Bin, where this page knew it was.
