@@ -918,6 +918,7 @@ home preview.wrap
 home search
 home search_stats
 home search_stats.asked
+home search_stats.inside
 home search_stats.matches
 home search_stats.runs
 home search_stats.shown_cap
