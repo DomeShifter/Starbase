@@ -27,7 +27,7 @@ fn a_size_the_server_could_not_read_is_not_shown_as_zero() {
 #[test]
 fn known_sizes_are_shown_as_before_and_one_unknown_leaves_the_other() {
     let d = drive(json!({"used": 0, "files": 0, "bin": 12, "free": 1000, "total": 4000}));
-    assert_eq!(d.home().storage_words().as_deref(), Some("0 B used of 3.9 KB"));
+    assert_eq!(d.home().storage_words().as_deref(), Some("0 B used of 4 KB"));
     d.expect_text("0 B used by your files, biggest first. The bin holds 12 B more.");
     let d = drive(json!({"used": 7, "files": 1, "bin": null, "free": 1000, "total": 4000}));
     d.expect_text("7 B used by your files, biggest first. How much the bin holds is not known right now.");

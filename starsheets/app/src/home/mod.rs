@@ -332,7 +332,7 @@ enum Reply {
     /// A Restore or a delete for good in a Bin was refused (the server's words).
     BinRefused(String),
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
-    Storage(u64, u64, Option<u64>, Option<u64>),
+    Storage(Option<u64>, Option<u64>, Option<u64>, Option<u64>),
     Refresh,
     /// One answer for a Drive upload file (its id in the batch, saved / already there / failed).
     Uploaded(usize, crate::store::Answer),
@@ -449,8 +449,8 @@ pub struct Home {
     folders: Vec<FolderRow>,
     /// The Bin shown, its rows and how its read went (card 446, bin.rs).
     bin: bin::BinList,
-    /// Bytes used by my files, bytes in my bin, free bytes on the disk (from api/usage).
-    storage: Option<(u64, u64, Option<u64>, Option<u64>)>,
+    /// Bytes used by my files, bytes in my bin (None: the server could not read them), free bytes on the disk, its size (from api/usage).
+    storage: Option<(Option<u64>, Option<u64>, Option<u64>, Option<u64>)>,
     /// My own folder ("" without accounts), whether I'm the server's owner, the tops of "Shared
     /// with me", and everyone's names.
     space: String,
@@ -1232,7 +1232,7 @@ impl Home {
     fn load_storage(&mut self, ctx: &egui::Context) {
         call(&self.store, &self.inbox, ctx, Method::Get, "api/usage".into(), None, |b| {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-            Reply::Storage(v["used"].as_u64().unwrap_or(0), v["bin"].as_u64().unwrap_or(0), v["free"].as_u64(), v["total"].as_u64())
+            Reply::Storage(v["used"].as_u64(), v["bin"].as_u64(), v["free"].as_u64(), v["total"].as_u64())
         });
     }
 
