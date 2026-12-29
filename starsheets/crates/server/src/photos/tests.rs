@@ -654,10 +654,10 @@ fn inotify_sees_a_new_picture() {
 
 #[path = "albums_speed_tests.rs"]
 mod albums_speed_tests;
-#[path = "content_lookup_tests.rs"]
-mod content_lookup_tests;
 #[path = "batch_lookup_tests.rs"]
 mod batch_lookup_tests;
+#[path = "content_lookup_tests.rs"]
+mod content_lookup_tests;
 #[path = "key_index_tests.rs"]
 mod key_index_tests;
 #[path = "mapget_tests.rs"]
