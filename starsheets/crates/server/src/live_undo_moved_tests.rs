@@ -2,8 +2,8 @@
 //! person changed; otherwise it says why not, and nothing in the file changes.
 use super::*;
 
-const MOVED: &str = "Can't undo: rows, columns or cells have moved since, so this could change the wrong ones.";
-const REDO_MOVED: &str = "Can't redo: rows, columns or cells have moved since, so this could change the wrong ones.";
+const MOVED: &str = "Can't undo: rows, columns or cells have moved since, so this could change the wrong ones. Undo again to skip this change.";
+const REDO_MOVED: &str = "Can't redo: rows, columns or cells have moved since, so this could change the wrong ones. Redo again to skip this change.";
 
 struct Two {
     app: Shared,

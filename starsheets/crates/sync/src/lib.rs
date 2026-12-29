@@ -516,16 +516,16 @@ pub fn restore_workbook(s: &mut Session, wb: &Arc<Workbook>) {
 
 // ---------------------------------------------------------------- undo of one change among others
 
-/// Why an undo (or redo) can't be done, in plain words.
-pub const UNDO_CHANGED: &str = "Can't undo: someone has changed those cells since.";
-pub const UNDO_LAYOUT: &str =
-    "Can't undo that change any more: it changed more than cells (rows, columns, sheets or rules) and someone has edited the file since.";
+/// Why an undo (or redo) can't be done, in plain words. The first press leaves the step where it is, a second one drops it.
+pub const UNDO_CHANGED: &str = "Can't undo: someone has changed those cells since. Undo again to skip this change.";
+pub const UNDO_LAYOUT: &str = "Can't undo that change any more: it changed more than cells (rows, columns, sheets or rules) and someone has edited the file since. Undo again to skip this change.";
 /// Card 682: at the addresses the change names other cells may stand now.
-pub const UNDO_MOVED: &str = "Can't undo: rows, columns or cells have moved since, so this could change the wrong ones.";
-pub const REDO_MOVED: &str = "Can't redo: rows, columns or cells have moved since, so this could change the wrong ones.";
-pub const REDO_CHANGED: &str = "Can't redo: someone has changed those cells since.";
-pub const REDO_LAYOUT: &str =
-    "Can't redo that change any more: it changed more than cells (rows, columns, sheets or rules) and someone has edited the file since.";
+pub const UNDO_MOVED: &str =
+    "Can't undo: rows, columns or cells have moved since, so this could change the wrong ones. Undo again to skip this change.";
+pub const REDO_MOVED: &str =
+    "Can't redo: rows, columns or cells have moved since, so this could change the wrong ones. Redo again to skip this change.";
+pub const REDO_CHANGED: &str = "Can't redo: someone has changed those cells since. Redo again to skip this change.";
+pub const REDO_LAYOUT: &str = "Can't redo that change any more: it changed more than cells (rows, columns, sheets or rules) and someone has edited the file since. Redo again to skip this change.";
 
 /// Two cells hold the same thing (a formula's result may differ: it follows other cells).
 pub fn same_cell(a: Option<&gridcraft_engine::model::Cell>, b: Option<&gridcraft_engine::model::Cell>) -> bool {

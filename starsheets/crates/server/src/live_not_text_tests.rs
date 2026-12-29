@@ -48,7 +48,7 @@ async fn it_is_not_opened() {
     }
 }
 
-/// Text files open and is typed in, whatever its letters and separators.
+/// Text files open and are typed in as before, whatever their letters and separators.
 #[tokio::test]
 async fn real_text_files_open_as_before() {
     let text = "naam,plaats\r\nZoë,Café\r\n";

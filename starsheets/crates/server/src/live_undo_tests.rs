@@ -113,7 +113,7 @@ fn undo_says_what_its_tab_has_heard() {
     let (app, file, _) = app();
     let mut a = join_as(&app, &file, "c1", "tab", None, true);
     let mut b = join(&app, &file, "b");
-    // An undo that is refused is over: the next one is for the change before it.
+    // Refused twice in a row, an undo is for the change before it.
     for cell in ["C1", "C2"] {
         typed(&app, &file, &mut a, cell, "one");
         typed(&app, &file, &mut b, cell, "ben");

@@ -730,6 +730,8 @@ struct Client {
     /// Whose undo history this tab uses: the username and the tab's own id, so the same tab
     /// can undo its earlier changes after reconnecting but nobody can undo as someone else.
     undo_as: String,
+    /// The step (`Step::seq`; true: a redo) that its last message asked for and that could not be done.
+    refused_step: Option<(u64, bool)>,
     /// Its name in `Room::marks` (None: a tab that sent no id, which nothing can be kept for), and
     /// the number of its last change answered here or before it joined.
     mark: Option<String>,
@@ -1288,6 +1290,7 @@ impl Room {
                         user,
                         account,
                         undo_as,
+                        refused_step: None,
                         mark,
                         answered,
                         resync_at: None,
@@ -1528,8 +1531,7 @@ impl Room {
         }
         let done = match self.undo_unheard(client, heard) {
             Some(done) => done,
-            None if redo => self.redo(client),
-            None => self.undo(client),
+            None => self.step(client, redo),
         };
         let why = done.err();
         // Nothing to undo is nothing the tab must hear of later.
@@ -1609,6 +1611,9 @@ impl Room {
     }
 
     fn change(&mut self, client: &str, cseq: u64, (base, made): (u64, Option<u64>), mut change: Change) {
+        if let Some(c) = self.clients.get_mut(client) {
+            c.refused_step = None;
+        }
         let Some(c) = self.clients.get(client) else { return };
         if self.had_already(client, cseq) {
             return;

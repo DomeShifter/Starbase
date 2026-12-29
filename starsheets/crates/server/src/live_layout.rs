@@ -21,19 +21,29 @@ struct Shift {
     /// Where it can only be told from what the cells hold before and after: the rows and columns something may have left,
     /// and those it may leave when this is taken back.
     left: Option<[Lines; 2]>,
-    /// It takes this one back.
-    undoes: Option<Arc<Shift>>,
+    /// What was merged or split. The cells beside it stay where they are.
+    merged: Vec<RangeRef>,
+    /// The same for a move, for taking it back, and for doing it again; and whether this is the one that takes it back.
+    of: Arc<()>,
+    back: bool,
 }
 
 impl Shift {
-    fn back(self: &Arc<Shift>) -> Arc<Shift> {
+    fn new(edits: Option<Vec<(String, Edit)>>, left: Option<[Lines; 2]>, merged: Vec<RangeRef>) -> Arc<Shift> {
+        Arc::new(Shift { edits, left, merged, of: Arc::new(()), back: false })
+    }
+
+    fn back(&self) -> Arc<Shift> {
         let edits = self.edits.as_ref().and_then(|all| all.iter().rev().map(|(on, e)| Some((on.clone(), sync::back(e)?))).collect());
         let left = self.left.clone().map(|[gone, come]| [come, gone]);
-        Arc::new(Shift { edits, left, undoes: Some(self.clone()) })
+        Arc::new(Shift { edits, left, merged: self.merged.clone(), of: self.of.clone(), back: !self.back })
     }
 
     /// Whether the cell `at` of `sheet` stays where it is, and nothing else comes there.
     fn leaves(&self, sheet: &str, at: CellRef) -> bool {
+        if self.merged.iter().any(|r| covers(r, at)) {
+            return false;
+        }
         if let Some([gone, _]) = &self.left {
             return !gone.rows.contains(&at.row) && !gone.cols.contains(&at.col);
         }
@@ -58,6 +68,10 @@ impl Shift {
     }
 }
 
+fn covers(r: &RangeRef, at: CellRef) -> bool {
+    (r.start.row..=r.end.row).contains(&at.row) && (r.start.col..=r.end.col).contains(&at.col)
+}
+
 fn lands(from: &RangeRef, to_row: u32, to_col: u32, at: CellRef) -> bool {
     let (rows, cols) = (from.end.row - from.start.row, from.end.col - from.start.col);
     (to_row..=to_row + rows).contains(&at.row) && (to_col..=to_col + cols).contains(&at.col)
@@ -71,7 +85,7 @@ impl Layout {
     fn push(&mut self, sheet: &str, shift: Arc<Shift>) {
         let all = Arc::make_mut(self.0.entry(sheet.to_string()).or_default());
         if all.len() >= MOST_SHIFTS {
-            *all = vec![Arc::new(Shift { edits: None, left: None, undoes: None })];
+            *all = vec![Shift::new(None, None, Vec::new())];
         }
         all.push(shift);
     }
@@ -85,8 +99,8 @@ impl Layout {
         }
         let mut left: Vec<Arc<Shift>> = Vec::new();
         for shift in &now[then.len()..] {
-            match (&shift.undoes, left.last()) {
-                (Some(undoes), Some(last)) if Arc::ptr_eq(undoes, last) => drop(left.pop()),
+            match left.last() {
+                Some(last) if Arc::ptr_eq(&last.of, &shift.of) && last.back != shift.back => drop(left.pop()),
                 _ => left.push(shift.clone()),
             }
         }
@@ -125,7 +139,7 @@ fn differ(a: &Sheet, b: &Sheet) -> Vec<CellRef> {
 /// Whether filled cells of `was` hold something else in `now`, so they may have moved. `formulas`: these count as well.
 fn mixed_up(was: &Sheet, now: &Sheet, formulas: bool) -> bool {
     let filled = |c: &CellRef| was.cells.get(*c).is_some_and(|c| c.has_content() && (formulas || c.formula.is_none()));
-    was.merges != now.merges || differ(was, now).iter().any(filled)
+    differ(was, now).iter().any(filled)
 }
 
 /// A set of rows and columns.
@@ -142,8 +156,8 @@ impl FromIterator<CellRef> for Lines {
     }
 }
 
-/// Of a sort, for one: what stands beside a cell that holds something else now may belong elsewhere. A row that holds what
-/// it held is as good as the same.
+/// Of a sort, and of anything else without a log: what stands beside a cell that holds something else now may belong
+/// elsewhere. A row that holds what it held is as good as the same.
 fn changed(was: &Sheet, now: &Sheet) -> Lines {
     differ(was, now).into_iter().collect()
 }
@@ -157,11 +171,13 @@ fn emptied(was: &Sheet, now: &Sheet) -> Lines {
 
 /// What `change`, which made `after` of `before`, moved: for each sheet that has any.
 fn shifts(change: &Change, moves: Moves, edits: &[(String, Edit)], before: &Workbook, after: &Workbook) -> Vec<(String, Arc<Shift>)> {
-    let new = |edits| Arc::new(Shift { edits, left: None, undoes: None });
-    let pasted = matches!(change, Change::State { .. });
+    let new = |edits| Shift::new(edits, None, Vec::new());
     let gone = before.sheets.iter().filter(|b| after.sheets.iter().all(|a| a.name != b.name)).map(|b| (b.name.clone(), new(None)));
     let mut out: Vec<_> = gone.collect();
     let id = sync::command(change);
+    // A paste as a command has a log of what it cut.
+    let pasted = matches!(change, Change::State { .. }) && matches!(id, "edit.paste" | "edit.pasteSpecial");
+    let merges = matches!(id, "home.mergeCells" | "home.mergeAcross" | "home.mergeDown" | "home.unmergeCells");
     for now in &after.sheets {
         let on = |(on, e): &&(String, Edit)| *on == now.name || matches!(e, Edit::MoveToSheet { to_sheet, .. } if *to_sheet == now.name);
         let here: Vec<(String, Edit)> = edits.iter().filter(on).cloned().collect();
@@ -173,10 +189,16 @@ fn shifts(change: &Change, moves: Moves, edits: &[(String, Edit)], before: &Work
             out.push((now.name.clone(), new(Some(here))));
         } else if moves == Moves::Cells && !Arc::ptr_eq(was, now) {
             let formulas = edits.is_empty() && !only_rewrites(id);
-            if mixed_up(was, now, formulas) {
-                let left = (was.merges == now.merges)
-                    .then(|| if pasted { [emptied(was, now), emptied(now, was)] } else { [changed(was, now), changed(was, now)] });
-                out.push((now.name.clone(), Arc::new(Shift { edits: None, left, undoes: None })));
+            let only = |a: &Sheet, b: &Sheet| a.merges.iter().filter(|r| !b.merges.contains(r)).copied().collect::<Vec<_>>();
+            let merged = [only(was, now), only(now, was)].concat();
+            if !merged.is_empty() || mixed_up(was, now, formulas) {
+                let left = match () {
+                    // It only empties cells that it covers.
+                    () if merges => [Lines::default(), Lines::default()],
+                    () if pasted => [emptied(was, now), emptied(now, was)],
+                    () => [changed(was, now), changed(was, now)],
+                };
+                out.push((now.name.clone(), Shift::new(None, Some(left), merged)));
             }
         }
     }
@@ -247,22 +269,53 @@ impl Room {
         out
     }
 
+    /// The place of the latest step of `me` to undo or redo.
+    fn latest(&self, me: &str, redo: bool) -> Option<usize> {
+        if redo { &self.undone } else { &self.history }.iter().rposition(|s| s.by == me)
+    }
+
+    /// An undo or redo of `client`. When it can't be done its step stays, and the person is told why; pressed again
+    /// straight after that, and still not possible, the step goes and it is the turn of the one before.
+    pub(super) fn step(&mut self, client: &str, redo: bool) -> Result<(), &'static str> {
+        let Some(c) = self.clients.get_mut(client) else { return Err(sync::NOTHING_TO_UNDO) };
+        let (me, told) = (c.undo_as.clone(), c.refused_step.take());
+        let mut done = self.undo_or_redo(client, redo);
+        let refused = |room: &Room, done: &Result<(), &str>| {
+            let not = done.is_err_and(|why| ![sync::NOTHING_TO_UNDO, sync::NOTHING_TO_REDO].contains(&why));
+            let k = room.latest(&me, redo).filter(|_| not)?;
+            Some((k, if redo { &room.undone } else { &room.history }[k].seq))
+        };
+        if let Some((k, seq)) = refused(self, &done)
+            && told == Some((seq, redo))
+        {
+            if redo { &mut self.undone } else { &mut self.history }.remove(k);
+            done = self.undo_or_redo(client, redo);
+        }
+        let now = refused(self, &done).map(|(_, seq)| (seq, redo));
+        if let Some(c) = self.clients.get_mut(client) {
+            c.refused_step = now;
+        }
+        done
+    }
+
+    fn undo_or_redo(&mut self, client: &str, redo: bool) -> Result<(), &'static str> {
+        if redo { self.redo(client) } else { self.undo(client) }
+    }
+
     /// Undo of your own latest change. When it's also the file's latest change the whole file goes
     /// back; otherwise the cells it changed go back, as long as it changed only cells, they are still
-    /// where they were and nobody has changed them since. Why not, when it isn't done: said once, the next
-    /// undo is for the step before.
-    pub(super) fn undo(&mut self, client: &str) -> Result<(), &'static str> {
-        let me = self.clients.get(client).map(|c| c.undo_as.clone());
-        let Some(k) = self.history.iter().rposition(|s| Some(&s.by) == me.as_ref()) else { return Err(sync::NOTHING_TO_UNDO) };
+    /// where they were and nobody has changed them since.
+    fn undo(&mut self, client: &str) -> Result<(), &'static str> {
+        let Some(k) = self.clients.get(client).and_then(|c| self.latest(&c.undo_as, false)) else { return Err(sync::NOTHING_TO_UNDO) };
         let current = self.wb().ok_or(sync::NOTHING_TO_UNDO)?;
         let last = k + 1 == self.history.len();
-        let Some(mut step) = self.history.remove(k) else { return Err(sync::NOTHING_TO_UNDO) };
+        let step = &self.history[k];
         let whole = last && Arc::ptr_eq(&current, &step.after);
-        if whole {
-            sync::restore_workbook(&mut self.session, &step.before);
-        } else {
-            let back = self.put_back(&step, &step.before, &step.after, &current)?;
-            sync::set_workbook_recalc(&mut self.session, back);
+        let back = if whole { None } else { Some(self.put_back(step, &step.before, &step.after, &current)?) };
+        let Some(mut step) = self.history.remove(k) else { return Err(sync::NOTHING_TO_UNDO) };
+        match back {
+            None => sync::restore_workbook(&mut self.session, &step.before),
+            Some(back) => sync::set_workbook_recalc(&mut self.session, back),
         }
         self.did(client, &mut step, whole, false, current);
         self.undone.push_back(step);
@@ -273,21 +326,21 @@ impl Room {
     }
 
     /// Redo of what you undid, the same way round.
-    pub(super) fn redo(&mut self, client: &str) -> Result<(), &'static str> {
-        let me = self.clients.get(client).map(|c| c.undo_as.clone());
-        let Some(k) = self.undone.iter().rposition(|s| Some(&s.by) == me.as_ref()) else { return Err(sync::NOTHING_TO_REDO) };
+    fn redo(&mut self, client: &str) -> Result<(), &'static str> {
+        let Some(k) = self.clients.get(client).and_then(|c| self.latest(&c.undo_as, true)) else { return Err(sync::NOTHING_TO_REDO) };
         let current = self.wb().ok_or(sync::NOTHING_TO_REDO)?;
-        let Some(mut step) = self.undone.remove(k) else { return Err(sync::NOTHING_TO_REDO) };
+        let step = &self.undone[k];
         let whole = Arc::ptr_eq(&current, &step.before);
-        if whole {
-            sync::restore_workbook(&mut self.session, &step.after);
-        } else {
-            let again = self.put_back(&step, &step.after, &step.before, &current).map_err(|why| match why {
-                sync::UNDO_CHANGED => sync::REDO_CHANGED,
-                sync::UNDO_MOVED => sync::REDO_MOVED,
-                _ => sync::REDO_LAYOUT,
-            })?;
-            sync::set_workbook_recalc(&mut self.session, again);
+        let again = if whole { None } else { Some(self.put_back(step, &step.after, &step.before, &current)) };
+        let again = again.transpose().map_err(|why| match why {
+            sync::UNDO_CHANGED => sync::REDO_CHANGED,
+            sync::UNDO_MOVED => sync::REDO_MOVED,
+            _ => sync::REDO_LAYOUT,
+        })?;
+        let Some(mut step) = self.undone.remove(k) else { return Err(sync::NOTHING_TO_REDO) };
+        match again {
+            None => sync::restore_workbook(&mut self.session, &step.after),
+            Some(again) => sync::set_workbook_recalc(&mut self.session, again),
         }
         self.did(client, &mut step, whole, true, current);
         self.history.push_back(step);

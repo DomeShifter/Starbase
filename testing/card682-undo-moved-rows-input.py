@@ -15,7 +15,7 @@ from starbase_browser import session, _store_js, _login, J  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 B = os.environ.get("SBK_BROWSER") or "chromium"
-MOVED = "Can't undo: rows, columns or cells have moved since, so this could change the wrong ones."
+MOVED = "Can't undo: rows, columns or cells have moved since, so this could change the wrong ones. Undo again to skip this change."
 FAILS = []
 
 
