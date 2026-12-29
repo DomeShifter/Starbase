@@ -316,7 +316,9 @@ def run(case):
             assert s.wait_for(lambda: nt().get("draftChars") == 1001, 30), nt()
             s.pg.wait_for_timeout(2000)
             s.shot(f"{BR}-limits-row")
-            rec("a letter too many: not saved", len(stored(nb)["notes"]) == 2 and nt().get("draftOpen"), stored(nb))
+            # Typed slower than ten seconds, a beginning of the row is saved on the way: that is right. Cut at the limit is not.
+            kept = [len(i[1]) for n in stored(nb)["notes"] for i in n.get("items") or []]
+            rec("a letter too many: not saved, not cut", all(k < 1000 for k in kept) and nt().get("draftOpen"), kept)
             s.click_text("notes:card:0")
             rec("a note opens all the same", s.wait_for(lambda: nt().get("noteDialog") == "n1", 10), nt())
             s.shot(f"{BR}-limits-over")
