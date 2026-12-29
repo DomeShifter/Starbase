@@ -334,7 +334,7 @@ pub fn sentence(ui: &mut Ui, look: &Look, words: &str) -> Response {
 }
 
 /// [`sentence`] in the dim colour, under a dialog's title.
-fn dim_sentence(ui: &mut Ui, look: &Look, words: &str) -> Response {
+pub(crate) fn dim_sentence(ui: &mut Ui, look: &Look, words: &str) -> Response {
     ui.add(copyable(RichText::new(words).size(text::BODY).color(look.dim)))
 }
 
@@ -2173,12 +2173,25 @@ fn question_dialog_parts(
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
     let shown = egui::Modal::new(egui::Id::unique(("starbase_question", id))).frame(frame).show(ctx, |ui| {
-        ui.set_width(width);
+        // Not wider than a phone.
+        ui.set_width(width.min(ctx.content_rect().width() - 2.0 * space::XL - space::L));
         ui.label(RichText::new(title).size(text::TITLE).color(look.text));
         ui.add_space(space::M);
         dim_sentence(ui, look, line);
         extra(ui);
-        dialog_footer(ui, look, &[keep, action], true)
+        let buttons = [secondary_button(look, keep), primary_button(look, action)];
+        if buttons.iter().map(|b| b.width(ui)).sum::<f32>() + space::S <= ui.available_width() {
+            return dialog_footer(ui, look, &[keep, action], true);
+        }
+        // One under the other, the main one first.
+        ui.add_space(space::XL - space::S);
+        let [keep, action] = buttons;
+        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+            ui.spacing_mut().item_spacing.y = space::S;
+            let action = ui.add(action);
+            vec![ui.add(keep), action]
+        })
+        .inner
     });
     let rects = shown.inner.iter().map(|r| r.rect).collect();
     let picked = shown.inner.iter().position(Response::clicked);

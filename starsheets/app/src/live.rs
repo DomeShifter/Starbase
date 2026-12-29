@@ -452,6 +452,9 @@ impl Live {
                         if let Some((title, text)) = heard.says(closed.as_ref().map(|(cell, text)| (cell.as_str(), text.as_str()))) {
                             arrived::say(app, title, text, None);
                         }
+                        if !can_edit {
+                            crate::opencell::view_only(app);
+                        }
                         self.draft_due = true;
                     }
                     Err(e) => log::error!("live editing: {e}"),

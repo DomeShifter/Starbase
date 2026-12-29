@@ -25,6 +25,8 @@ use std::sync::{Arc, Mutex};
 use egui::{Align, Color32, Key, Layout, Modifiers, Order, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::{Value as Json, json};
 
+use starbase_design::browser_file::ours;
+
 use super::photos::PhotoMode;
 use crate::house;
 use crate::store::{Backend, Method};
@@ -515,7 +517,7 @@ impl Editor {
                 }
                 Got::Saved(a) => {
                     self.saving = false;
-                    match a {
+                    match ours(a, &["etag"]) {
                         Ok((200, b)) => {
                             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                             self.etag = v["etag"].as_str().map(str::to_string).or(self.etag.take());
@@ -532,7 +534,7 @@ impl Editor {
                 }
                 Got::Copied(a) => {
                     self.saving = false;
-                    match a {
+                    match ours(a, &["id"]) {
                         Ok((200 | 201, b)) => {
                             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                             let path = v["path"].as_str().unwrap_or("");

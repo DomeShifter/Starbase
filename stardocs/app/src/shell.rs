@@ -6,10 +6,11 @@
 use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 use starbase_design::current::text::BODY;
+use starbase_design::half_written::{Agreed, ThisDocument};
 use starbase_design::menus;
 use starbase_design::saved::{Facts, Info, Kind};
 use starbase_design::ui::character_picker::Half;
-use starbase_design::ui::{MENU_KEYS_SIZE, menu_words};
+use starbase_design::ui::{Look, MENU_KEYS_SIZE, menu_words};
 use wordcraft_ui_egui::{CommentsBeside, WordApp};
 
 use crate::own_windows::{self, OwnWindow};
@@ -1992,7 +1993,7 @@ impl Shell {
         self.restart_numbering(app, ui.ctx());
         self.bin_open = link.is_some_and(|l| l.bin_ui(app, ui.ctx(), |window| to_bin_window(ui.ctx(), window)));
         let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-        if let Some(agreed) = self.sign_out.ui(ui.ctx(), look, reply(app), unsaved(app), target) {
+        if let Some(agreed) = self.sign_out_ui(app, ui.ctx(), look, link) {
             starbase_design::browser_file::sign_out(ui.ctx(), agreed);
         }
         if std::mem::take(&mut self.flags.new_here)
@@ -3368,15 +3369,36 @@ pub(crate) fn save_bars(ctx: &egui::Context, link: &Link, typing: bool) {
     }
 }
 
+impl Shell {
+    /// Sign out's question, with the document's own changes named; Stay sends them.
+    fn sign_out_ui(&mut self, app: &WordApp, ctx: &egui::Context, look: &Look, link: Option<&Link>) -> Option<Agreed> {
+        let document = document_unsaved(app);
+        let mut this = ThisDocument { unsent: document, ..Default::default() };
+        if let Some(link) = link.filter(|_| self.sign_out.is_open()) {
+            this = link.for_sign_out(document);
+        }
+        let agreed = self.sign_out.ui_with(ctx, look, reply(app), dictionary_unsaved(), &this, target);
+        if let (Some(earlier), Some(link)) = (self.sign_out.stayed(), link) {
+            link.send_or_say_why(earlier);
+        }
+        agreed
+    }
+}
+
 /// A reply being typed in the engine's comments, which can't be a `Draft`.
 fn reply(app: &WordApp) -> Option<&'static str> {
     (!app.replies_typed().is_empty()).then_some("a reply to a comment")
 }
 
-/// Signing out now would lose a change: the same things the browser asks about.
-fn unsaved(app: &WordApp) -> bool {
+/// A word for the person's dictionary isn't on the server yet.
+fn dictionary_unsaved() -> bool {
+    cfg!(target_arch = "wasm32") && crate::words::unsent()
+}
+
+/// Signing out now would lose a change to the document.
+fn document_unsaved(app: &WordApp) -> bool {
     #[cfg(target_arch = "wasm32")]
-    if crate::words::unsent() || crate::server::unsaved() {
+    if crate::server::unsaved() {
         return true;
     }
     app.session.dirty

@@ -16,6 +16,17 @@ pub enum How {
     Saved,
 }
 
+/// What became of that file here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Now {
+    /// It is on everybody's screen.
+    Opened,
+    /// What is in it can't be opened.
+    Unreadable,
+    /// The storage doesn't give it.
+    Away,
+}
+
 /// The last such file of each open room: its version, and how it came. Written before anybody else can look at the file,
 /// so a room that finds it before it hears of it says what is true as well.
 #[derive(Default)]
@@ -62,19 +73,21 @@ impl How {
         }
     }
 
-    /// What everybody with the file open reads. `opened`: that version is on their screen now. `kept`: where the typing
-    /// that wasn't saved yet is (None: there was none).
-    pub(super) fn told(self, opened: bool, kept: Option<&str>) -> Option<String> {
+    /// What everybody with the file open reads. `kept`: where the typing that wasn't saved yet is (None: there was none).
+    pub(super) fn told(self, now: Now, kept: Option<&str>) -> Option<String> {
         let what = self.said();
         let what = if self == How::Outside { format!("{what} (for example in Excel)") } else { what.to_string() };
-        let kept = kept.map(|kept| format!("the changes made here that weren't saved yet are {kept}."));
-        Some(match (opened, kept) {
+        let kept = kept.map(|kept| format!("; the changes made here that weren't saved yet are {kept}")).unwrap_or_default();
+        const BEFORE: &str = "You're seeing the file as it was before, to view only, until";
+        Some(match now {
             // Such saves come one after another while the other page is open.
-            (true, None) if self == How::Saved => return None,
-            (true, None) => format!("{what}, so it was opened again."),
-            (true, Some(kept)) => format!("{what}. You're now seeing that version; {kept}"),
-            (false, None) => format!("{what}, but Starbase can't open it. You still see the file as it was before."),
-            (false, Some(kept)) => format!("{what}, but Starbase can't open it. You still see the file as it was before; {kept}"),
+            Now::Opened if kept.is_empty() && self == How::Saved => return None,
+            Now::Opened if kept.is_empty() => format!("{what}, so it was opened again."),
+            Now::Opened => format!("{what}. You're now seeing that version{kept}."),
+            Now::Unreadable => format!(
+                "{what}, but Starbase can't open it: it may have a password or be damaged. {BEFORE} a version that opens is restored or uploaded{kept}."
+            ),
+            Now::Away => format!("{what}, but it can't be read right now. {BEFORE} it can be read again{kept}."),
         })
     }
 }

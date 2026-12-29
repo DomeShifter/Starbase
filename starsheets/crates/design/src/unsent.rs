@@ -13,6 +13,8 @@
 //!   the one key before that). They are never deleted for it, and offered once the file is open
 //!   ([`Kept::look`]); a file that can't be opened doesn't show them ([`Kept::all`]). A username is never
 //!   empty and never holds a slash, so no key is read as another person's.
+//! - Signing out may delete one account's copies ([`left`], [`delete`], card 542). A page that was open then
+//!   writes none again ([`SIGNED_OUT`]) until a save of it has reached the server.
 
 use std::hash::{Hash, Hasher};
 
@@ -20,6 +22,10 @@ use crate::save::{UNSENT_PREFIX, Unsent, offline_words, unsent_key, unsent_words
 
 /// Send was pressed, but that copy is gone from the store.
 pub const GONE: &str = "Already sent or discarded in another tab.";
+
+/// Who signed out and had their copies deleted: a line for each of them, new with every time. Not under
+/// [`UNSENT_PREFIX`]: it is no copy.
+const SIGNED_OUT: &str = "starbase.signed-out";
 
 /// How long all must be kept before the bar says so again after typing, so it doesn't change at every
 /// pause (milliseconds).
@@ -96,6 +102,144 @@ impl Whose {
     fn named(&self) -> Option<String> {
         Some(format!("{UNSENT_PREFIX}{}/{}/{}/", self.app, self.name.as_ref()?, self.file))
     }
+
+    /// Where a copy goes.
+    fn prefix(&self) -> Option<String> {
+        self.own().or_else(|| self.named())
+    }
+}
+
+/// Who is signing out, as the page's replies named them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Me {
+    pub account: Option<String>,
+    pub name: Option<String>,
+}
+
+impl Me {
+    /// How their lines in [`SIGNED_OUT`] start.
+    fn lines(&self) -> Vec<String> {
+        let account = self.account.iter().map(|id| format!("account/{id} "));
+        account.chain(self.name.iter().map(|n| format!("name/{n} "))).collect()
+    }
+}
+
+/// One copy as it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copy {
+    pub key: String,
+    text: String,
+    file: String,
+    /// The document's name; `None`: the copy can't be read.
+    pub name: Option<String>,
+}
+
+/// What somebody's signing out would leave in this browser.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Left {
+    /// The copies that are surely theirs, newest first.
+    pub copies: Vec<Copy>,
+    /// How many more are only under their username: those name no account, so they are counted, never named
+    /// and never deleted.
+    pub others: usize,
+}
+
+/// Every copy of `me`, of all files, also those that can't be read. `own`: the open page's keys
+/// ([`Kept::keys`]), theirs whatever they are called.
+pub fn left(store: &dyn Store, me: &Me, own: &[String]) -> Left {
+    let mut found = Left::default();
+    let mut copies = Vec::new();
+    for key in store.keys() {
+        let Some((app, rest)) = key.strip_prefix(UNSENT_PREFIX).and_then(|k| k.split_once('/').or_else(|| k.split_once('.'))) else { continue };
+        let (whose, file) = match rest.strip_prefix("/account/") {
+            Some(rest) => {
+                let Some((id, file)) = rest.split_once('/') else { continue };
+                (me.account.as_deref() == Some(id), file)
+            }
+            None => (false, rest.split_once('/').map_or(rest, |r| r.1)),
+        };
+        if whose || own.contains(&key) {
+            let Some(text) = store.get(&key) else { continue };
+            let u = Unsent::parse(&text);
+            let file = file.split('/').next().unwrap_or_default().to_string();
+            copies.push((u.as_ref().map_or(0.0, |u| u.at), Copy { text, file, name: u.map(|u| u.name), key }));
+        } else if let Some(name) = me.name.as_ref()
+            && [format!("{app}/{name}/"), format!("{app}.{name}.")].iter().any(|p| key[UNSENT_PREFIX.len()..].starts_with(p.as_str()))
+        {
+            found.others += 1;
+        }
+    }
+    copies.sort_by(|a, b| b.0.total_cmp(&a.0));
+    found.copies = copies.into_iter().map(|c| c.1).collect();
+    found
+}
+
+/// The server ended the session and the person had agreed: deletes the copies `shown` that are still what they
+/// were, and `own` whatever they hold now. Gives what is left, looked up again. Pages open now keep nothing
+/// here any more: `mark` is new every time.
+pub fn delete(store: &dyn Store, me: &Me, shown: &Left, own: &[String], mark: &str) -> Left {
+    let sign = || {
+        let old = store.get(SIGNED_OUT).unwrap_or_default();
+        let lines = me.lines();
+        let kept = old.lines().filter(|l| !lines.iter().any(|p| l.starts_with(p))).map(str::to_string);
+        let all: Vec<String> = kept.chain(lines.iter().map(|p| format!("{p}{mark}"))).collect();
+        store.set(SIGNED_OUT, &all.join("\n"))
+    };
+    let signed = sign();
+    for c in &shown.copies {
+        if store.get(&c.key).as_ref() == Some(&c.text) {
+            store.remove(&c.key);
+        }
+    }
+    own.iter().for_each(|key| store.remove(key));
+    // The store was full: now there is room.
+    if !signed {
+        sign();
+    }
+    left(store, me, own)
+}
+
+impl Left {
+    /// The documents, each once, in quotes; a copy without a name or that can't be read says so. `this`: the
+    /// open one's name when it has something unsent, and its keys.
+    pub fn names(&self, this: Option<&str>, own: &[String]) -> Vec<String> {
+        let quoted = |name: &str, none: &str| {
+            let short: String = name.chars().take(60).collect();
+            let more = if short.len() < name.len() { "…" } else { "" };
+            if name.is_empty() { none.to_string() } else { format!("\"{short}{more}\"") }
+        };
+        let mut names: Vec<String> = this.map(|n| quoted(n, "this document")).into_iter().collect();
+        // The file before the visit, in every key of today.
+        let mut files: Vec<&str> = own.iter().filter(|_| this.is_some()).filter_map(|k| k.rsplit('/').nth(1)).collect();
+        let of_a_file = |c: &Copy| self.copies.iter().filter(|o| o.file == c.file).find_map(|o| o.name.as_deref());
+        for c in &self.copies {
+            if !files.contains(&c.file.as_str()) {
+                files.push(&c.file);
+                names.push(of_a_file(c).map_or("a document that can't be read".into(), |n| quoted(n, "a document without a name")));
+            }
+        }
+        names
+    }
+
+    /// Without what can't be read: nothing can send that.
+    pub fn to_be_sent(&self) -> Self {
+        Left { copies: self.copies.iter().filter(|c| c.name.is_some()).cloned().collect(), others: 0 }
+    }
+
+    /// The copies of the page's own document (`own`: its keys).
+    pub fn of_file<'a>(&'a self, own: &'a [String]) -> impl Iterator<Item = &'a Copy> {
+        self.copies.iter().filter(|c| own.iter().any(|k| k.rsplit('/').nth(1) == Some(c.file.as_str())))
+    }
+}
+
+/// "A", "A and B", "A, B, C and 2 more".
+pub fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] if names.len() <= 3 => format!("{} and {last}", first.join(", ")),
+        _ => format!("{} and {} more", names[..3].join(", "), names.len() - 3),
+    }
 }
 
 /// Whose page this is: the person it was loaded for (`page`, [`crate::page_person`]). Only where no
@@ -131,6 +275,15 @@ pub enum Keeping {
     Nothing,
 }
 
+/// See [`Kept::stay_sends`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sends {
+    /// What was typed on this visit.
+    pub words: bool,
+    /// The key of an earlier visit's copy.
+    pub earlier: Option<String>,
+}
+
 /// One page's copies.
 pub struct Kept {
     visit: String,
@@ -150,11 +303,14 @@ pub struct Kept {
     sent: Option<(String, Unsent)>,
     /// This visit's copies of saves that are to become a copy beside the file: turn and key.
     aside: Vec<(u64, String)>,
+    /// [`SIGNED_OUT`] as this page knows it; and as it was found changed, with the last save made by then.
+    knew: Option<String>,
+    found: Option<(String, u64)>,
 }
 
 impl Default for Kept {
     fn default() -> Self {
-        Self::new(crate::browser::visit_id())
+        Self::opened(&Browser)
     }
 }
 
@@ -178,7 +334,51 @@ impl Kept {
             going: None,
             sent: None,
             aside: Vec::new(),
+            knew: None,
+            found: None,
         }
+    }
+
+    /// The page is loaded now.
+    pub(crate) fn opened(store: &dyn Store) -> Self {
+        Kept { knew: store.get(SIGNED_OUT), ..Self::new(crate::browser::visit_id()) }
+    }
+
+    /// Every key this page has a copy under, or would keep the next one under.
+    pub fn keys(&self, whose: Option<&Whose>) -> Vec<String> {
+        let next = whose.and_then(Whose::prefix).map(|p| p + &self.visit);
+        self.own.iter().map(|o| o.0.clone()).chain(self.aside.iter().map(|a| a.1.clone())).chain(next).collect()
+    }
+
+    /// What "Stay and send it" sends: the button, the sending and the sentence after it all go by this. `unsent`: this
+    /// visit's words may not be on the server; `may`: this page can save. Of the earlier copies only the one that the
+    /// bar offers now, and none that is kept under a username: that may be somebody else's.
+    pub fn stay_sends(&self, whose: Option<&Whose>, unsent: bool, may: bool) -> Sends {
+        let own = whose.and_then(Whose::own).filter(|_| may && !self.offline);
+        let offered = self.offered.as_ref().map(|o| &o.0);
+        let earlier = offered.filter(|key| own.is_some_and(|own| key.starts_with(&own))).cloned();
+        Sends { words: unsent && may, earlier }
+    }
+
+    /// Somebody signed out since this page was loaded, or since a save of it that was made after that.
+    fn look_for_sign_out(&mut self, store: &dyn Store) {
+        let now = store.get(SIGNED_OUT).filter(|now| self.knew.as_ref() != Some(now));
+        if now.as_ref() != self.found.as_ref().map(|f| &f.0) {
+            self.found = now.map(|now| (now, self.turns));
+        }
+    }
+
+    /// It was this page's person, and what they had here was deleted.
+    fn signed_out(&mut self, store: &dyn Store, whose: &Whose) -> bool {
+        self.look_for_sign_out(store);
+        let Some((now, _)) = &self.found else { return false };
+        let account = match &whose.owner {
+            Some(Owner::Account(id)) => Some(id.clone()),
+            _ => None,
+        };
+        let lines = Me { account, name: whose.name.clone() }.lines();
+        let knew = self.knew.as_deref().unwrap_or_default();
+        now.lines().any(|l| lines.iter().any(|p| l.starts_with(p)) && !knew.lines().any(|k| k == l))
     }
 
     /// A save is made of what is on the page, whose words were typed by `at_ms`.
@@ -199,7 +399,11 @@ impl Kept {
     /// Keeps `u`, the save `made`, as this visit's copy. Refused: the copy before it stays. True: the words
     /// of that save are in this browser.
     pub fn keep(&mut self, store: &dyn Store, whose: Option<&Whose>, u: &Unsent, made: Made) -> bool {
-        let Some(prefix) = whose.and_then(|w| w.own().or_else(|| w.named())) else { return false };
+        let Some((whose, prefix)) = whose.and_then(|w| Some((w, w.prefix()?))) else { return false };
+        if self.signed_out(store, whose) {
+            self.own.take_if(|o| store.get(&o.0).is_none());
+            return false;
+        }
         // An older save's try has failed again while a newer one is kept already.
         if self.own.as_ref().is_some_and(|o| o.1.turn > made.turn) {
             return true;
@@ -223,6 +427,10 @@ impl Kept {
     /// ones, goes. Not of those still to become such a copy ([`Kept::put_aside`]).
     pub fn confirmed(&mut self, store: &dyn Store, turn: u64) {
         self.offline = false;
+        self.look_for_sign_out(store);
+        if let Some((now, _)) = self.found.take_if(|f| turn > f.1) {
+            self.knew = Some(now);
+        }
         for (_, key) in self.aside.extract_if(.., |a| a.0 == turn) {
             store.remove(&key);
         }
@@ -395,6 +603,7 @@ impl Kept {
 
     /// Another tab changed the store. True when the copy offered is gone (sent or discarded there).
     pub fn changed(&mut self, store: &dyn Store) -> bool {
+        self.look_for_sign_out(store);
         self.own.take_if(|o| store.get(&o.0).is_none());
         let Some((key, _)) = self.offered.take() else { return false };
         self.offered = read(store, &key).map(|u| (key, u));

@@ -222,7 +222,15 @@ impl Got {
 }
 
 async fn send(app: &Shared, method: &str, uri: &str, cookie: &str, body: Value) -> Got {
+    send_from(app, method, uri, cookie, body, None).await
+}
+
+/// `page`: whose page it says it comes from.
+async fn send_from(app: &Shared, method: &str, uri: &str, cookie: &str, body: Value, page: Option<&str>) -> Got {
     let mut b = axum::http::Request::builder().method(method).uri(uri).header(header::HOST, "sheets.example.com");
+    if let Some(page) = page {
+        b = b.header("x-starbase-page-person", page);
+    }
     if !cookie.is_empty() {
         b = b.header(header::COOKIE, cookie);
     }
@@ -425,7 +433,11 @@ async fn linking_an_account_and_signing_out_at_the_provider() {
     let g = sign_in(&app, &f, &person("sub-boss", "james", &[])).await;
     let s = session(&g);
     assert_eq!(me(&app, &s).await["user"]["username"], "boss");
-    let out = send(&app, "POST", "/api/logout", &s, Value::Null).await;
+    // Somebody else's page neither ends it nor learns the provider's address; their own does.
+    let no = send_from(&app, "POST", "/api/logout", &s, Value::Null, Some("linkwrong")).await;
+    assert_eq!((no.status, no.json.get("logout_url").is_none()), (422, true));
+    assert_eq!(me(&app, &s).await["signed_in"], true);
+    let out = send_from(&app, "POST", "/api/logout", &s, Value::Null, Some("boss")).await;
     let url = out.json["logout_url"].as_str().unwrap();
     assert!(url.starts_with(&format!("{}/end?id_token_hint=", f.issuer)) && url.contains("post_logout_redirect_uri=https"), "{url}");
     assert_eq!(me(&app, &s).await["signed_in"], false);
