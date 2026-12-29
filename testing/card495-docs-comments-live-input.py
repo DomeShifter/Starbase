@@ -807,6 +807,7 @@ def hislost(d):
     """The server stores his save and the answer never comes: the newer file is his own."""
     s, res, gone = d.s, d.res, []
     ada_first(d)
+    d.bob_reads_again()  # his page has her words: nobody but he changes the file after this
     watch_bob(d)
 
     def swallow(route):
@@ -836,22 +837,23 @@ def hislost(d):
 
 
 def hislater(d):
-    """After a refusal the bar says his comments are kept: also one that the server is too busy for."""
+    """After a refusal the bar says his comments are kept: also one that is answered "signed out"
+    (a 503 counts as offline, and those were always kept)."""
     ada_first(d)
     watch_bob(d)
     d.bob.comment("Which students")
     d.s.need(d.comes(lambda: kept_for_bob(d, "Which students"), 20), "the refused one is kept")
-    busy = []
+    out = []
 
     def answer(route):
         if route.request.method != "PUT":
             return route.continue_()
-        busy.append(1)
-        return route.fulfill(status=503, body="busy")
+        out.append(1)
+        return route.fulfill(status=401, body='{"error":"not signed in"}', headers=J)
 
     d.bob.pg.route(f"**/api/files/{d.fid}", answer)
     d.bob.comment("Second remark", 9)
-    d.s.need(d.comes(lambda: busy or d.s.pg.wait_for_timeout(50), 15), "the second was answered 503")
+    d.s.need(d.comes(lambda: out, 15), "the second was answered 401")
     d.res["the second is kept too"] = d.comes(lambda: kept_for_bob(d, "Which students", "Second remark"), 5)
     d.res["the page stays"] = same_page(d)
 

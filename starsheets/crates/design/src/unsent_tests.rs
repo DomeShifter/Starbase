@@ -413,7 +413,7 @@ fn after_a_refused_save_every_later_one_is_kept_first() {
     assert!(!p.keep_first());
     p.refused();
     p.answered(false);
-    assert!(p.keep_first(), "signed out or busy is an answer too");
+    assert!(p.keep_first(), "signed out is an answer too");
     let made = p.made(T);
     p.confirmed(&store, made.turn);
     assert!(!p.keep_first() && !p.was_refused(), "taken");
