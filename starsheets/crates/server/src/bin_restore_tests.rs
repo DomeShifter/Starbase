@@ -322,6 +322,73 @@ async fn a_drives_editor_puts_back_what_another_deleted() {
     assert_eq!(w.put_back_lines(&id), ["bob"]);
 }
 
+/// Before anything goes: which of the pictures may, and into whose Bins. The answer changes nothing, and of
+/// the rest it says only that they are not among them.
+#[tokio::test]
+async fn the_question_before_says_what_may_go_and_whose_bin() {
+    let w = shelves("ask").await;
+    w.put("ann/Seen/look.jpg", &picture(92));
+    w.put("ann/ZZSECRETup/private.jpg", &picture(93));
+    w.scan();
+    w.share_folder("ann/Seen", &[("bob", Role::View)], Role::None);
+    let may = w.ids(&["ann/ZZSECRETup/Trip/p0.jpg", "ann/ZZSECRETup/Trip/p1.jpg", "cem/Pics/p0.jpg", "bob/Own/mine.jpg"]);
+    let mut not = w.ids(&["ann/Seen/look.jpg", "ann/ZZSECRETup/private.jpg", "ann/ZZSECRETup/Trip/p2.jpg"]);
+    w.ok("ann", "POST", "/api/photos/locked/add", json!({"files": [not[2]]})).await;
+    // Shared on its own: the folder it goes back to isn't shared with bob.
+    let single = w.id("ann/One/single.jpg");
+    not.push("0123456789abcdef".into());
+    let all: Vec<String> = may.iter().chain(&not).chain([&single, &may[0]]).cloned().collect();
+    let v = w.ok("bob", "POST", "/api/files/batch", json!({"op": "ask_bin", "ids": all})).await;
+    let has = |id: &String| v["may"].get(id).is_some();
+    assert!(may.iter().all(has) && !not.iter().any(has), "{v}");
+    let whose: Vec<&str> = may.iter().map(|id| v["may"][id].as_str().unwrap()).collect();
+    assert_eq!(whose, ["ann", "ann", "cem", "bob"], "{v}");
+    assert!(!v.to_string().contains(SECRET) && not.iter().all(|id| !v.to_string().contains(id)), "{v}");
+    assert!(w.bins().is_empty() && may.iter().all(|id| w.at(id).is_some()), "asking changed something");
+    // What it says may go does go, and all of it comes back.
+    let go: Vec<String> = v["may"].as_object().unwrap().keys().cloned().collect();
+    let g = w.ask("bob", "POST", "/api/files/batch", json!({"op": "bin", "ids": go, "bins": ["ann", "bob", "cem"]})).await;
+    let v = w.ended("bob", g.json["job"].as_str().unwrap()).await;
+    assert_eq!((&v["binned"], &v["failed"]), (&json!(go.len()), &json!([])), "{v}");
+    let mut rows = v["results"].as_array().unwrap().clone();
+    for r in rows.iter_mut().filter(|r| !r["space"].is_string()) {
+        r["space"] = json!("bob");
+    }
+    let v = w.put_back("bob", &rows).await;
+    assert_eq!((&v["restored"], &v["failed"]), (&json!(go.len()), &json!([])), "{v}");
+    assert!(go.iter().all(|id| w.at(id).is_some()));
+}
+
+/// The person said yes to cem's Bin. What isn't in cem's folder any more by then, or can't be brought back, stays.
+#[tokio::test]
+async fn a_job_keeps_to_the_bins_that_were_said() {
+    let w = shelves("said").await;
+    let ids = w.ids(&["cem/Pics/p0.jpg", "ann/ZZSECRETup/Trip/p0.jpg", "cem/Pics/p1.jpg"]);
+    w.ok("cem", "POST", "/api/photos/locked/add", json!({"files": [ids[2]]})).await;
+    let g = w.ask("bob", "POST", "/api/files/batch", json!({"op": "bin", "ids": ids, "bins": ["cem"], "mark": "m1"})).await;
+    assert_eq!(g.status, 202, "{}", g.json);
+    let v = w.ended("bob", g.json["job"].as_str().unwrap()).await;
+    assert_eq!((&v["binned"], v["failed"].as_array().unwrap().len()), (&json!(1), 2), "{v}");
+    assert!(v.to_string().contains("moved to another person's folder") && !v.to_string().contains(SECRET), "{v}");
+    // The page that got no answer to its start finds the job by its own mark.
+    let mine = w.ok("bob", "GET", "/api/files/batch", Value::Null).await;
+    assert_eq!((&mine[0]["mark"], mine.as_array().unwrap().len()), (&json!("m1"), 1), "{mine}");
+    assert_eq!(w.in_bins_of(&ids[0]), ["cem"]);
+    assert!(w.at(&ids[1]).is_some() && w.at(&ids[2]).is_some());
+}
+
+/// In a shared drive an Editor may, a Viewer gets none.
+#[tokio::test]
+async fn the_question_before_in_a_shared_drive() {
+    let w = shelves("ask-drive").await;
+    let (drive, id) = w.drive_picture().await;
+    let ask = json!({"op": "ask_bin", "ids": [id]});
+    let v = w.ok("cem", "POST", "/api/files/batch", ask.clone()).await;
+    assert_eq!(v, json!({"may": {}}), "a Viewer");
+    let v = w.ok("bob", "POST", "/api/files/batch", ask).await;
+    assert_eq!(v["may"][&id], json!(format!("+{drive}")), "an Editor: {v}");
+}
+
 /// Whoever deletes something while a job is still on its way to it did that themselves: the job doesn't count
 /// it and its Undo leaves it. In a person's own Bin and in a shared drive.
 #[tokio::test]

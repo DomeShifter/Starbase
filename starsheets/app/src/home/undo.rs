@@ -32,8 +32,8 @@ pub(super) enum Step {
     /// A folder made with New folder.
     Made { path: String },
     /// Something moved to the bin: its name in the bin, and where it was. `id`: a file's, for the picture shown after
-    /// the undo ("" for a folder); the server is never asked by it.
-    Binned { bin: String, original: String, id: String },
+    /// the undo ("" for a folder). `space`: whose Bin, "" for my own; the server is asked by `id` only there.
+    Binned { bin: String, original: String, id: String, space: String },
     /// Photos: a picture's star was turned `on` (undo: back to the other).
     Star { id: String, on: bool },
     /// Photos: these pictures were added to an album (undo: take them out again).
@@ -44,10 +44,10 @@ pub(super) enum Step {
     Rotate { id: String, left: bool },
     /// A sharing change made in Drive's panel (card 236): `body` posted to `url` puts it back.
     Share { url: String, body: String },
-    /// Many files binned as one job (card 189): (name in the Bin, where it was) each; undone as
+    /// Many files binned as one job (card 189): undone as
     /// one restore job on the job bar (batch.rs), not request by request. `elsewhere`: how many went
-    /// to someone else's Bin, which only that person can restore from.
-    Batch { items: Vec<(String, String)>, elsewhere: usize },
+    /// to someone else's Bin in a way only that person can restore them from.
+    Batch { items: Vec<super::batch::Back>, elsewhere: usize },
     /// Many files moved as one job: the server's own `undo` item for each (folder, from, as); undone as one move job.
     BatchMove { items: Vec<Json> },
 }
@@ -95,7 +95,10 @@ impl Step {
                 (Method::Post, format!("api/folders/move?path={}&to={}&as={}{}", enc(now), enc(&was_parent(was)), enc(&was_name(was)), id_q(id)))
             }
             Step::Made { path } => (Method::Delete, format!("api/folders?path={}&if_empty=1", enc(path))),
-            Step::Binned { bin, original, .. } => (Method::Post, format!("api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original))),
+            Step::Binned { bin, original, id, space } => {
+                let theirs = if space.is_empty() { String::new() } else { format!("&space={}&id={}", enc(space), enc(id)) };
+                (Method::Post, format!("api/bin/restore?name={}&expect={}&exact=1{theirs}", enc(bin), enc(original)))
+            }
             Step::Star { .. }
             | Step::AlbumAdd { .. }
             | Step::AlbumRemove { .. }
@@ -665,12 +668,12 @@ impl Home {
         self.refresh(ctx);
         // A bin or restore undone in Photos: list the grid again, as Pasted does, and keep listing
         // a short while: the server indexes the restored pictures after it answers (card 181 row 12).
-        if let Some(f) = self.photos.folder.clone().filter(|_| self.photos.on) {
+        if self.photos.on && self.photos.folder.is_some() {
             self.photos.relist_until = now + photos::PASTE_RELIST_FOR;
             // Pictures this undo put back may be ones the timeline's months were told to keep out.
             self.photos.months.fresh = true;
             if !self.photos.person_files_changed(ctx, &self.store, true) {
-                self.photos.list(ctx, &self.store, &f);
+                self.photos.list_here(ctx, &self.store);
             }
         }
     }
@@ -730,7 +733,7 @@ impl Home {
         let Some(b) = self.binned.take() else { return };
         let text = b.note();
         let own = b.space.is_empty() || b.space == self.space;
-        let step = (own && !b.bin.is_empty()).then_some(Step::Binned { bin: b.bin, original: b.original, id: b.id });
+        let step = (own && !b.bin.is_empty()).then_some(Step::Binned { bin: b.bin, original: b.original, id: b.id, space: String::new() });
         let serial = self.undo.record("Moved to bin".into(), step.into_iter().collect());
         self.undo.note = Some(Note { text, serial, until: bar_until(ctx.input(|i| i.time), serial.is_some()), left_out: 0, opening: true });
         ctx.request_repaint();
@@ -815,7 +818,7 @@ mod tests {
     #[test]
     fn card539_undo_of_a_job_waits_while_another_job_is_on_the_bar() {
         let mut u = Undo::default();
-        let step = Step::Batch { items: vec![("a.txt".into(), "ada/a.txt".into())], elsewhere: 0 };
+        let step = Step::Batch { items: vec![super::super::batch::Back::mine("a.txt", "ada/a.txt")], elsewhere: 0 };
         let g = u.record("30 items moved to the Bin".into(), vec![step]);
         assert!(matches!(u.ask(0.0, None, true), Ask::Queued));
         assert!(u.due(true).is_none());
@@ -830,7 +833,7 @@ mod tests {
         for i in 0..KEEP {
             u.made(format!("me/{i}"));
         }
-        u.answered(g, Some(Step::Batch { items: vec![("a".into(), "me/a".into())], elsewhere: 0 }), 2.0);
+        u.answered(g, Some(Step::Batch { items: vec![super::super::batch::Back::mine("a", "me/a")], elsewhere: 0 }), 2.0);
         assert_eq!(u.done.len(), KEEP);
         assert!(u.due(true).is_none(), "the job bar shows another job: it waits for that too");
         assert!(u.due(false).is_some_and(|a| a.label == "Big"));
@@ -857,8 +860,12 @@ mod tests {
         assert_eq!(req(folder("", "me/X", "me/Y")), "api/folders/rename?path=me%2FY&name=X&exact=1");
         assert_eq!(Step::Made { path: "me/N".into() }.undo_request(), (Method::Delete, "api/folders?path=me%2FN&if_empty=1".into(), None));
         assert_eq!(
-            req(Step::Binned { bin: "a.xlsx".into(), original: "me/A/a.xlsx".into(), id: "f1".into() }),
+            req(Step::Binned { bin: "a.xlsx".into(), original: "me/A/a.xlsx".into(), id: "f1".into(), space: String::new() }),
             "api/bin/restore?name=a.xlsx&expect=me%2FA%2Fa.xlsx&exact=1"
+        );
+        assert_eq!(
+            req(Step::Binned { bin: "a.jpg".into(), original: "ann/A/a.jpg".into(), id: "f1".into(), space: "ann".into() }),
+            "api/bin/restore?name=a.jpg&expect=ann%2FA%2Fa.jpg&exact=1&space=ann&id=f1"
         );
     }
 
