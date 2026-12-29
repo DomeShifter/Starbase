@@ -27,7 +27,7 @@ use egui::text::CharIndex;
 use egui::{Event, TextBuffer};
 
 use crate::ui::{Confirm, Look, confirm_dialog_at, message_bar, question_dialog_later};
-use crate::unsent::{Browser, Left, Me, Sends, Store, delete, left, listed};
+use crate::unsent::{Browser, Copy, Left, Me, Sends, Store, delete, left, listed};
 
 thread_local! {
     /// The half-written ones, the last one changed at the end.
@@ -44,6 +44,7 @@ thread_local! {
     static AGREED: RefCell<Option<Agreed>> = const { RefCell::new(None) };
     /// The page holds something that isn't saved, as [`SignOutQuestion::ui`] last saw it.
     static UNSAVED: Cell<bool> = const { Cell::new(false) };
+    static REFUSED: RefCell<Refused> = const { RefCell::new(Refused::No) };
 }
 
 struct Words {
@@ -233,6 +234,85 @@ pub(crate) fn withdraw() {
     AGREED.take();
 }
 
+/// Who is signed in now, as far as this page knows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SignedIn {
+    /// The page's own person, or nobody.
+    Own,
+    /// Somebody else, in the words of [`crate::page_person::refused`].
+    Other(String),
+    /// The server is being asked.
+    Asked,
+    /// It gave no answer.
+    Unknown,
+}
+
+/// Signing out belongs to the person whose page it is. Once it was refused because somebody else was signed in, the
+/// next press asks the server who is now, before any window opens.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    No,
+    Yes,
+    /// The number of the question that is on its way.
+    Asked(u64),
+    Answered(SignedIn),
+}
+
+impl Refused {
+    /// Every frame while signing out is chosen. `heard`: what a reply said about somebody else.
+    pub(crate) fn signed_in(&mut self, heard: Option<String>, ask: impl FnOnce(u64)) -> SignedIn {
+        if let Some(words) = heard {
+            *self = Self::Yes;
+            return SignedIn::Other(words);
+        }
+        match std::mem::replace(self, Self::No) {
+            Self::No | Self::Answered(SignedIn::Own) => return SignedIn::Own,
+            Self::Answered(who) => {
+                *self = Self::Yes;
+                return who;
+            }
+            Self::Asked(number) => *self = Self::Asked(number),
+            Self::Yes => {
+                let number = next();
+                *self = Self::Asked(number);
+                ask(number);
+            }
+        }
+        SignedIn::Asked
+    }
+
+    /// The answer to question `number`; one to an older question counts no more.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
+    pub(crate) fn answered(&mut self, number: u64, who: SignedIn) {
+        if *self == Self::Asked(number) {
+            *self = Self::Answered(who);
+        }
+    }
+}
+
+/// The server refused to sign out: somebody else is signed in.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
+pub(crate) fn refused() {
+    withdraw();
+    REFUSED.set(Refused::Yes);
+}
+
+/// [`Refused::answered`] for this page.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
+pub(crate) fn answered(number: u64, who: SignedIn) {
+    REFUSED.with(|r| r.borrow_mut().answered(number, who));
+}
+
+/// `home`: as in [`SignOutQuestion::chosen`].
+#[cfg_attr(not(all(target_arch = "wasm32", feature = "history-client")), allow(unused_variables, reason = "only the browser asks"))]
+fn signed_in(ctx: &egui::Context, home: &str) -> SignedIn {
+    let ask = |number: u64| {
+        #[cfg(all(target_arch = "wasm32", feature = "history-client"))]
+        crate::browser_file::ask_who(ctx, home, number);
+    };
+    REFUSED.with(|r| r.borrow_mut().signed_in(crate::page_person::somebody_else_once(), ask))
+}
+
 /// The yes that counts now, for an answer of the server that may come late.
 #[cfg_attr(not(feature = "history-client"), allow(dead_code, reason = "`browser_file` uses it"))]
 pub(crate) fn agreed_to(agreed: Agreed) {
@@ -305,6 +385,9 @@ pub struct SignOutQuestion {
     /// What Stay sends, as the window's button says it.
     sends: Sends,
     stayed: Option<bool>,
+    home: &'static str,
+    /// "Checking who is signed in" was said.
+    checking: bool,
 }
 
 /// The page's own document, for [`SignOutQuestion::ui_with`].
@@ -325,8 +408,7 @@ pub struct ThisDocument {
 pub(crate) struct Here<'a> {
     pub store: &'a dyn Store,
     pub me: Me,
-    /// Somebody else is signed in by now ([`crate::page_person::somebody_else`]).
-    pub other: Option<String>,
+    pub signed_in: SignedIn,
 }
 
 /// Whose page this is.
@@ -338,10 +420,11 @@ pub(crate) fn me() -> Me {
 }
 
 impl SignOutQuestion {
-    /// The row in the account menu. [`Self::ui`] does the rest.
-    pub fn chosen(&mut self, ctx: &egui::Context) {
+    /// The row in the account menu. [`Self::ui`] does the rest. `home`: the way from this page to the home page ("" is
+    /// the home page itself).
+    pub fn chosen(&mut self, ctx: &egui::Context, home: &'static str) {
         withdraw();
-        (self.open, self.shown, self.stayed) = (true, None, None);
+        (self.open, self.shown, self.stayed, self.home) = (true, None, None, home);
         ctx.request_repaint();
     }
 
@@ -378,7 +461,8 @@ impl SignOutQuestion {
         this: &ThisDocument,
         target: impl Fn(&egui::Context, &str, egui::Rect),
     ) -> Option<Agreed> {
-        let here = Here { store: &Browser, me: me(), other: self.open.then(crate::page_person::somebody_else_once).flatten() };
+        let signed_in = if self.open { signed_in(ctx, self.home) } else { SignedIn::Own };
+        let here = Here { store: &Browser, me: me(), signed_in };
         self.ui_in(ctx, look, engine, unsaved, this, &here, target)
     }
 
@@ -411,11 +495,22 @@ impl SignOutQuestion {
         if !self.open {
             return None;
         }
-        // Signing out now would end the other one's session.
-        if let Some(words) = &here.other {
-            self.open = false;
-            message_bar::say_until_closed(ctx, BAR, words);
+        let asked_before = std::mem::replace(&mut self.checking, here.signed_in == SignedIn::Asked);
+        let why_not = match &here.signed_in {
+            SignedIn::Own => None,
+            SignedIn::Asked if asked_before => return None,
+            SignedIn::Asked => Some("Checking who is signed in…".to_string()),
+            // Signing out now would end the other one's session.
+            SignedIn::Other(words) => Some(words.clone()),
+            SignedIn::Unknown => Some(could_not(here.store, &here.me)),
+        };
+        if let Some(words) = why_not {
+            self.open = self.checking;
+            message_bar::say_until_closed(ctx, BAR, &words);
             return None;
+        }
+        if asked_before {
+            message_bar::clear(ctx, BAR);
         }
         if self.unsent && !this.unsent {
             // Just sent: its copy is gone.
@@ -503,9 +598,9 @@ fn stay_words(this: &ThisDocument, now: &Left, sends: &Sends) -> String {
     let others = &now.to_be_sent().names(Some(""), &this.keys)[1..];
     let their = if others.len() == 1 { "its" } else { "their" };
     let open = (!others.is_empty()).then(|| format!("Open {} to send {their} changes.", listed(others)));
-    let goes = |key: &String| (sends.words && this.keys.contains(key)) || sends.earlier.as_ref() == Some(key) || sends.on_the_way.contains(key);
+    let goes = |c: &Copy| (sends.words && this.keys.contains(&c.key)) || sends.earlier.as_ref() == Some(&c.key) || sends.has_on_the_way(c);
     let other = if *sends == Sends::default() { "Unsent" } else { "Other unsent" };
-    let own = now.of_file(&this.keys).any(|c| !goes(&c.key));
+    let own = now.of_file(&this.keys).any(|c| !goes(c));
     let kept = own.then(|| format!("{other} changes to {} are still in this browser.", listed(&Left::default().names(Some(&this.name), &[]))));
     open.into_iter().chain(kept).collect::<Vec<_>>().join(" ")
 }
