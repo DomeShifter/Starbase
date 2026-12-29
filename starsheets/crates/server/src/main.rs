@@ -1310,7 +1310,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             || (m == "PUT" && p.len() == 3 && p[0] == "files" && p[1] == "uploads")
             // Card 701: or the start that finds that upload finished (its last answer was lost).
             || (m == "POST" && p.len() == 2 && p[0] == "files" && p[1] == "uploads"));
-    let (m2, p2) = (m.clone(), p.clone());
+    let (m2, p2, over) = (m.clone(), p.clone(), replaced.clone());
     let act_q = q.clone();
     let app2 = app.clone();
     let me2 = me.clone();
@@ -1367,6 +1367,19 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
         let r = app2.store.route(&m, &p, &q, &by, if_match.as_deref(), &body);
+        // Card 682: before anybody else can look at the file, so its open room says what really happened to it.
+        if let (Some(id), Ok(Reply::Json(v, 200))) = (&over, &r) {
+            use live::replaced::How;
+            let uploaded = if_match.as_deref().is_some_and(|m| m.trim() == "*");
+            let how = if restored {
+                How::Restored
+            } else if uploaded {
+                How::Uploaded
+            } else {
+                How::Saved
+            };
+            app2.rooms.replacements.note(id, v["version"].as_str().unwrap_or_default(), how);
+        }
         drop(_g);
         // Card 318: a "being moved" refusal names what moves only to someone who may see it.
         r.map_err(|b| place::worded_for_user(&app2.store, app2.auth, me2.as_ref(), b))
