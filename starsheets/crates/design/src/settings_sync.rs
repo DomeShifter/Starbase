@@ -452,7 +452,7 @@ pub fn test_state(snapshot: &mut Value) {
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{CACHE_KEY, Local};
+    use super::{CACHE_KEY, Local, tells_who};
     use serde_json::Value;
     use std::cell::{Cell, RefCell};
     use wasm_bindgen::JsCast;
