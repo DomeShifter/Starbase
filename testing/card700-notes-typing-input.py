@@ -295,7 +295,11 @@ def run(case):
         if case == "box":
             with s.setup():
                 nb = notebook("Box", [note("n1", "Eggs", "six")])
+                js(rq.put(f"{s.base}/api/notes/{nb}/share", data=json.dumps({"people": {"ada": "edit"}}), headers=H))
                 show(nb)
+            # Shared with somebody: the empty box says so, before anything is typed.
+            rec("the empty box says that others see it", s.wait_for(lambda: nt().get("boxHint") == "Take a note… Others see it as you write", 12), nt())
+            s.shot(f"{BR}-box-hint")
             wall = lambda: [n["text"] for n in nt()["notes"]]
             typed = lambda words: s.pg.keyboard.type(words, delay=30)
             s.click_text("notes:new-text")

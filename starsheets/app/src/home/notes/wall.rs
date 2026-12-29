@@ -554,7 +554,7 @@ impl Notes {
         let open = self.note_box().is_some();
         let mut e = if open { self.editor.take() } else { None }.unwrap_or_else(Editor::boxed);
         e.keyboard.draws();
-        let (mut add, mut focused) = (false, false);
+        let (mut add, mut focused, mut in_text) = (false, false, false);
         ui.add_space(house::S);
         let row = ui.horizontal_top(|ui| {
             ui.add_space(pad);
@@ -582,7 +582,7 @@ impl Notes {
                                 let mut lines = e.lines();
                                 let mut words = SavedAsTyped(&mut lines);
                                 let field = edit_lines(&mut words)
-                                    .hint_text(if e.list { "One list item on each line" } else { "Take a note…" })
+                                    .hint_text(self.box_hint(e.list))
                                     .desired_rows(rows)
                                     .frame(egui::Frame::NONE)
                                     .desired_width(text_w);
@@ -608,7 +608,8 @@ impl Notes {
                             text.request_focus();
                             focused = true;
                         }
-                        focused |= text.has_focus();
+                        in_text = text.has_focus();
+                        focused |= in_text;
                         if open {
                             ui.horizontal(|ui| {
                                 let button = ui.add(house::primary("Add note"));
@@ -637,8 +638,9 @@ impl Notes {
         if self.editor.is_none() && (focused || holds) {
             self.editor = Some(e);
         }
-        if add || away || keyed {
-            self.commit_draft();
+        if (add || away || keyed) && self.commit_draft() && keyed && in_text {
+            // The next note is typed on in the empty box, also when this one's field was a new one (somebody else's words).
+            self.draft_focus = true;
         }
     }
 

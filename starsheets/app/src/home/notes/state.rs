@@ -53,6 +53,8 @@ pub(super) struct ShelfRow {
     pub role: String,
     /// The owner's display name, for rows shared with me.
     pub owner: String,
+    /// How many other people one of mine is shared with; 0 for rows shared with me.
+    pub shared_with: u64,
     /// ok / unavailable / too_big / ...
     pub state: String,
 }
@@ -60,6 +62,10 @@ pub(super) struct ShelfRow {
 impl ShelfRow {
     pub(super) fn mine(&self) -> bool {
         starbase_design::Role::parse(&self.role) == Some(starbase_design::Role::Owner)
+    }
+    /// Others can open it: it is somebody else's, or mine and shared.
+    pub(super) fn others_see_it(&self) -> bool {
+        !self.mine() || self.shared_with > 0
     }
     pub(super) fn reachable(&self) -> bool {
         self.state == "ok"
@@ -114,6 +120,7 @@ impl Shelf {
                 count: r["notes"].as_u64().map(|n| n as usize),
                 role: text(r, "role"),
                 owner: text(r, "owner"),
+                shared_with: r["shared_with"].as_u64().unwrap_or(0),
                 state: if r["state"].is_null() { "unavailable".into() } else { text(r, "state") },
             })
             .collect();
@@ -922,6 +929,17 @@ impl Notes {
         starbase_design::Role::parse(self.role()) == Some(starbase_design::Role::Owner)
     }
 
+    /// The hint in the empty "Take a note" box. What is typed there is saved while it is typed, so where others can open
+    /// the notebook it says that they see it.
+    pub(super) fn box_hint(&self, list: bool) -> &'static str {
+        match (self.shelf.row(&self.id).is_some_and(ShelfRow::others_see_it), list) {
+            (true, false) => "Take a note… Others see it as you write",
+            (true, true) => "One list item on each line. Others see it as you write",
+            (false, false) => "Take a note…",
+            (false, true) => "One list item on each line",
+        }
+    }
+
     /// The next notebook's screen (a side-menu click, the list opening one, Back / Forward). It keeps
     /// what belongs to Notes as a whole: the list and Bin, the inbox with the answers still on their way,
     /// what is waiting to be sent, a notebook delete's Undo and a toast. The notebook's own state starts
@@ -955,6 +973,7 @@ impl Notes {
             count: None,
             role: String::new(),
             owner: String::new(),
+            shared_with: 0,
             state: String::new(),
         });
         next.look_for(id);

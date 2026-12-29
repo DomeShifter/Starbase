@@ -8,8 +8,15 @@ use super::unsaved_tests::{Line, Server, frame, page, settle, type_in};
 
 fn mine() -> (Notes, Server) {
     let (mut n, s) = page();
-    n.shelf.rows =
-        vec![ShelfRow { id: "f1".into(), name: "Work".into(), count: None, role: "owner".into(), owner: String::new(), state: String::new() }];
+    n.shelf.rows = vec![ShelfRow {
+        id: "f1".into(),
+        name: "Work".into(),
+        count: None,
+        role: "owner".into(),
+        owner: String::new(),
+        shared_with: 0,
+        state: String::new(),
+    }];
     (n, s)
 }
 

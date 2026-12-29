@@ -457,7 +457,7 @@ impl Notes {
             "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
             "noteDialog": dialog.map(|e| e.id.clone()), "newNotebookDialog": self.new_book.is_some(),
             "draftOpen": self.note_box().is_some(), "draftList": self.note_box().is_some_and(|e| e.list), "draftNote": self.note_box().map(|e| e.id.clone()),
-            "draftFocus": self.draft_focused,
+            "draftFocus": self.draft_focused, "boxHint": self.box_hint(self.note_box().is_some_and(|e| e.list)),
             "draftChars": self.note_box().map_or(0, |e| e.title.chars().count() + e.lines().chars().count()),
             "noteList": dialog.map(|e| e.list), "noteItems": dialog.map(|e| e.items.clone()), "undo": self.undo, "confirm": self.confirm.as_ref().map(Sure::name), "urlNotes": query_notes(), "notes": notes,
             "shelfReach": format!("{:?}", self.shelf.reach), "shelf": self.shelf.rows.iter().map(|r| serde_json::json!({ "id": r.id, "name": r.name, "role": r.role, "owner": r.owner, "state": r.state })).collect::<Vec<_>>(),

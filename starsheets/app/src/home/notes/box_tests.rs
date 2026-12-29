@@ -377,8 +377,89 @@ fn notes_box_on_screen_takes_in_what_others_wrote() {
     }
 }
 
-/// Two pages with a box each: they pause, lose answers, delete each other's notes and end at any moment. What a page called
-/// saved is there, and no word stands in two notes.
+/// Ctrl+Enter adds the note and the next one is typed on in the box, also after somebody else's words came into it.
+#[test]
+fn notes_box_on_screen_keeps_the_keyboard_after_ctrl_enter() {
+    let letters = |h: &mut egui_kittest::Harness<'static, Notes>, words: &str| {
+        h.input_mut().events.push(egui::Event::Text(words.into()));
+        h.run_steps(2);
+    };
+    for theirs in [false, true] {
+        let (n, mut s) = page();
+        let mut h = draw(n);
+        press(&mut h, "notes:new-text");
+        letters(&mut h, "flour");
+        run(h.state_mut(), &mut s, 0.0, 5);
+        if theirs {
+            s.other(|b| b.notes[0].text = "rye flour".into());
+            look(h.state_mut(), &s);
+            h.run_steps(3);
+            assert_eq!(box_says(h.state()).as_deref(), Some("rye flour"));
+        }
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        h.run_steps(4);
+        letters(&mut h, "salt");
+        assert_eq!(box_says(h.state()).as_deref(), Some("salt"), "somebody else's words: {theirs}");
+        press(&mut h, "notes:add");
+        settle(h.state_mut(), &mut s);
+        is_first(&s, &[": salt", if theirs { ": rye flour" } else { ": flour" }]);
+    }
+}
+
+/// The empty box says that others see what is typed there, where others can open the notebook, and only there.
+#[test]
+fn notes_box_says_that_others_see_it() {
+    fn texts(s: &egui::Shape, out: &mut Vec<String>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+            _ => {}
+        }
+    }
+    let row = |id: &str, role: &str, with: u64| {
+        let mut r = serde_json::json!({ "id": id, "name": id, "role": role, "owner": "", "state": "ok", "notes": 2 });
+        // As the server says it: a number for one's own, nothing for somebody else's.
+        if role == "owner" {
+            r["shared_with"] = with.into();
+        }
+        r
+    };
+    let other = || row("f2", "owner", 3);
+    for (rows, others) in [
+        (vec![], false),
+        (vec![row("f1", "owner", 0), other()], false),
+        (vec![row("f1", "owner", 1), other()], true),
+        (vec![row("f1", "edit", 0), other()], true),
+    ] {
+        for list in [false, true] {
+            let mut n = page().0;
+            n.reply("list", 200, &serde_json::json!({ "state": "ok", "rows": rows }));
+            let mut h = draw(n);
+            if list {
+                press(&mut h, "notes:new-list");
+            }
+            let mut said = vec![];
+            h.output().shapes.iter().for_each(|s| texts(&s.shape, &mut said));
+            let hint = if list { "One list item on each line" } else { "Take a note…" };
+            let want = match (others, list) {
+                (false, _) => hint.to_string(),
+                (true, false) => format!("{hint} Others see it as you write"),
+                (true, true) => format!("{hint}. Others see it as you write"),
+            };
+            assert_eq!(said.iter().filter(|t| t.starts_with(hint)).collect::<Vec<_>>(), [&want], "{rows:?}");
+        }
+    }
+}
+
+/// Two pages with a box each: they pause, lose answers, delete each other's notes, empty the box, make it a checklist and
+/// back, and end at any moment. What a page called saved is there, and no word stands in two notes. What was saved from a
+/// box that is then emptied and left is still there, in the Bin.
 #[test]
 fn notes_box_pages_that_end_lose_only_what_was_not_saved() {
     for seed in 1..=60u32 {
@@ -395,7 +476,8 @@ fn notes_box_pages_that_end_lose_only_what_was_not_saved() {
             answer(&mut n, Response::Opened(Notebook::parse(s.book.as_bytes()).unwrap(), s.book.clone()));
             n
         };
-        let mut pages = [(fresh(&s), vec![]), (fresh(&s), vec![])];
+        // The page, the words that must be there, and whether this box was emptied before: the Bin gets the fullest version.
+        let mut pages = [(fresh(&s), vec![], false), (fresh(&s), vec![], false)];
         let once = |s: &Server, step: u32, words: u32| {
             for w in 1..=words {
                 let twice = all(s).iter().filter(|x| x.contains(&format!("w{w}w"))).count();
@@ -405,19 +487,20 @@ fn notes_box_pages_that_end_lose_only_what_was_not_saved() {
         let mut words = 0;
         for step in 0..400 {
             let who = roll(2) as usize;
-            let (n, typed) = &mut pages[who];
-            match roll(12) {
+            let (n, typed, emptied) = &mut pages[who];
+            *emptied &= box_says(n).is_some();
+            match roll(14) {
                 0..=4 => {
                     words += 1;
                     let word = format!("w{words}w");
                     let was = box_says(n).unwrap_or_default();
-                    type_box(n, &format!("{was} {word}"));
+                    type_box(n, &format!("{was}{}{word}", if roll(3) == 0 { "\n" } else { " " }));
                     typed.push(word);
                 }
                 5 => look(n, &s),
                 6 if roll(3) == 0 => assert!(n.commit_draft()),
                 7 if roll(6) == 0 => {
-                    pages[who] = (fresh(&s), vec![]);
+                    pages[who] = (fresh(&s), vec![], false);
                     continue;
                 }
                 8 if roll(6) == 0 => {
@@ -428,9 +511,22 @@ fn notes_box_pages_that_end_lose_only_what_was_not_saved() {
                         delete(n, &id);
                     }
                 }
+                9 if roll(2) == 0 && box_says(n).is_some() => {
+                    let list = in_box(n).list;
+                    in_box(n).set_list(!list);
+                }
+                10 if roll(3) == 0 && box_says(n).is_some() => {
+                    let was = box_says(n).unwrap();
+                    let left = roll(2) == 0;
+                    // Taken out by hand: only what was saved, and is left at once, has to be in the Bin.
+                    typed.retain(|w: &String| !was.contains(w.as_str()) || left && !*emptied && s.book.contains(w.as_str()));
+                    type_box(n, "");
+                    *emptied = true;
+                    assert!(!left || n.commit_draft());
+                }
                 _ => {}
             }
-            let (n, typed) = &mut pages[who];
+            let (n, typed, _) = &mut pages[who];
             let line = [Line::Fine, Line::Fine, Line::Fine, Line::Away, Line::Lost][roll(5) as usize];
             tick(n, &mut s, line, f64::from(step) * 0.7);
             if !n.unsaved_work() && n.arrived.is_none() {
@@ -442,7 +538,7 @@ fn notes_box_pages_that_end_lose_only_what_was_not_saved() {
                 once(&s, step, words);
             }
         }
-        for (mut n, typed) in pages {
+        for (mut n, typed, _) in pages {
             settle(&mut n, &mut s);
             assert!(n.commit_draft());
             settle(&mut n, &mut s);

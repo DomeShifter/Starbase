@@ -9,7 +9,15 @@ use super::state::{Closing, Editor, ItemOp, Leave, Notes, Response, ShelfRow, Wo
 const TYPED: &str = "words typed just now";
 
 fn row(id: &str) -> ShelfRow {
-    ShelfRow { id: id.into(), name: format!("{id}.notes"), count: Some(1), role: "owner".into(), owner: "me".into(), state: "ok".into() }
+    ShelfRow {
+        id: id.into(),
+        name: format!("{id}.notes"),
+        count: Some(1),
+        role: "owner".into(),
+        owner: "me".into(),
+        shared_with: 0,
+        state: "ok".into(),
+    }
 }
 
 /// Notebook f1 with note "a" open and `TYPED` in it, nothing sent yet.
