@@ -2021,10 +2021,14 @@ impl Store {
             eprintln!("{} is missing or damaged: read from its last whole write ({}.tmp).", path.display(), path.display());
             (bytes, map) = (t, Some(m));
         }
-        if let Some(e) = missing.filter(|_| map.is_none())
+        if let Some(e) = missing.as_ref().filter(|_| map.is_none())
             && HAD.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
         {
-            return failed(&e);
+            return failed(e);
+        }
+        // Card 518: it was missing and came while it was read, so it isn't whole yet.
+        if !exists && missing.is_none() && map.is_none() {
+            return failed(&io::Error::other("it is just being put back"));
         }
         let damaged = map.is_none() && exists;
         if damaged && (journaled || !journals(path).is_empty()) {
