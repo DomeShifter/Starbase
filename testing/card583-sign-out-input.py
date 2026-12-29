@@ -737,11 +737,16 @@ def twenty_nine(p, s):
         pg.close(run_before_unload=False)
 
 
-def closed_copy(p, s, words):
-    """Words of a visit that is over, kept in the browser."""
-    p.doc("Letter")
+def closed_copy(p, s, words, name="Letter"):
+    """Words of a visit that is over, kept in the browser and nowhere else."""
+    p.doc(name)
     p.offline(words)
+    # `no_files` ends while the tab closes: a retry at that moment reached the server. This lasts as long as the page.
+    s.pg.evaluate("() => { window.fetch = () => Promise.reject(new TypeError('no network')); }")
     s.pg.close(run_before_unload=False)
+    time.sleep(1)
+    now = words_of(s, p.made[name])
+    s.need("<w:document" in now and words not in now, "the words are not on the server", now[-300:])
 
 
 def twenty_seven(p, s):
@@ -756,7 +761,7 @@ def twenty_seven(p, s):
     for other in (False, True):
         how = "another document is unsent too" if other else "nothing else is unsent"
         if other:
-            p.doc("Budget-notes"); p.offline("about money"); s.pg.close(run_before_unload=False)
+            closed_copy(p, s, "about money", "Budget-notes")
         p.doc("Letter")
         s.need(there(), "it is offered", sorted(p.targets())[:60])
         p.sign_out()
