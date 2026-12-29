@@ -21,7 +21,10 @@ fn index_of(store: &Store) -> io::Result<Option<Arc<Photos>>> {
         return Ok(Some(p));
     }
     // Without an index the decision lines can still be there: a new index is made from them.
-    let files = [super::cache_root(store).join("index.sqlite"), store.meta().join(super::decisions_move::FILE)];
+    // So can a copy it would start with (card 702).
+    let index = super::cache_root(store).join("index.sqlite");
+    let mut files = super::index_start::places(&index, &store.meta());
+    files.extend([index, store.meta().join(super::decisions_move::FILE)]);
     if files.iter().all(|f| matches!(f.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)) {
         return Ok(None);
     }
