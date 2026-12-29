@@ -9,89 +9,173 @@
 //!   zip and roxmltree the server already uses) and out of plain-text files (.txt, .md, .csv,
 //!   .tsv, .json). PDF is not searched: there is no pure-Rust text extractor among the server's
 //!   dependencies.
-//! - The index is a cache of each file's extracted text, filled the first time a search looks at
-//!   the file and refreshed when its size or modified time changes (so a save or upload is
-//!   picked up by the next search; nothing runs in the background). It holds text only, never
-//!   who may see it.
+//! - The text of a file is kept (compressed; `kept.rs`) from the first search that looks at the file and
+//!   read again when its size or modified time changes (so a save or upload is picked up by the next
+//!   search; nothing runs in the background). It holds text only, never who may see it.
+//! - A search runs beside everybody's saves (card 693), one at a time per person, and one file is unpacked at a
+//!   time on the whole server.
 //! - Who may see a hit is decided on every search with the same checks as the file list: the
 //!   caller's own files and those shared with them by name (`Access::file_listed` and a role
-//!   of at least View). Anyone-with-the-link files that are not in their list are not searched.
+//!   of at least View). Anyone-with-the-link files that are not in their list are not searched. The files
+//!   take a while to read, so each hit is checked again right before the answer.
+//! - With `&part=1` an answer comes after about [`PART`]: `{hits, next}`, and `&after=<next>` goes on from there;
+//!   without `next` it was the last part. `unread`: how many files could not be read this time.
 //! - Bounds: files over 25 MB are skipped, each file keeps its first 512 KB of text, a zip is
 //!   read for at most 16 MB of XML in total, and a search returns at most 50 files.
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{self, Read, Seek};
+use std::os::unix::fs::MetadataExt;
+#[cfg(test)]
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::http::Response;
+use axum::http::{HeaderMap, Response};
 use serde_json::{Value, json};
 
 use crate::auth::User;
+use crate::photos::sidecar::{Limits, prescan};
 use crate::sharing::{Access, Role};
-use crate::store::Store;
-use crate::{Shared, blocking, error, send_json};
+use crate::store::{Store, failed_reads};
+use crate::{App, Shared, error, listcache, lockstat, send_json};
+
+mod kept;
 
 const MAX_FILE: u64 = 25 * 1024 * 1024;
 const MAX_TEXT: usize = 512 * 1024;
 const MAX_XML: u64 = 16 * 1024 * 1024;
 const MAX_HITS: usize = 50;
-const MAX_CACHED: usize = 20_000;
+/// How long one part of a search goes on looking.
+const PART: Duration = Duration::from_secs(2);
 /// Characters of context kept each side of the match.
 const AROUND: usize = 45;
+/// A document's XML has far less of each: Word nests some 30 deep, and names its namespaces again at each picture.
+const LIMITS: Limits = Limits { attrs_per_element: 1_000, attrs: 4_000_000, depth: 256, ns_per_element: 100, ns: 50_000 };
 
-/// file id → (modified ms, size, extracted text).
-type Cache = HashMap<String, (u128, u64, Arc<str>)>;
-static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+/// One file is unpacked at a time, whoever searches: up to 25 MB of file and 16 MB of XML in memory. (Tokio's
+/// lock, for its order: who came first goes first.)
+static UNPACKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Ask {
+    text: String,
+    /// Stop after [`PART`] and say where to go on.
+    part: bool,
+    /// Only files with an id after this one.
+    after: String,
+}
+
+struct Hit {
+    id: String,
+    path: String,
+    snippet: String,
+}
 
 /// The route: `Some(answer)` for `/api/content-search`, `None` for anything else.
-pub(crate) async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, String>, me: Option<User>) -> Option<Response<Body>> {
+pub(crate) async fn route(
+    app: &Shared,
+    headers: &HeaderMap,
+    m: &str,
+    p: &[String],
+    q: &HashMap<String, String>,
+    me: Option<User>,
+) -> Option<Response<Body>> {
     if p.len() != 1 || p[0] != "content-search" {
         return None;
     }
     if m != "GET" {
         return Some(error(405, "use GET"));
     }
-    let text = q.get("q").cloned().unwrap_or_default();
-    let found = blocking(app, move |a| search(&a.store, a.auth, me.as_ref(), &text)).await;
-    Some(match found {
-        Some(Ok(v)) => send_json(&v, 200),
-        Some(Err((code, why))) => error(code, why),
-        None => error(500, "server error"),
+    if app.auth && me.is_none() {
+        return Some(error(401, "please sign in"));
+    }
+    let of = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let ask = Ask { text: of("q"), part: of("part") == "1", after: of("after") };
+    let who = me.as_ref().map_or("", |u| u.username.as_str());
+    let turn = listcache::turn(&format!("content-search\n{}\n{who}", app.store.root.display())).await;
+    let (app, headers) = (app.clone(), headers.clone());
+    let found = lockstat::spawn_blocking(move || {
+        // Moved in here: the search goes on when the page that asked has gone, and so does its turn.
+        let _turn = turn;
+        search(&app, &headers, me.as_ref(), &ask)
+    });
+    Some(match found.await {
+        Ok(Ok(v)) => send_json(&v, 200),
+        Ok(Err((code, why))) => error(code, why),
+        Err(_) => error(500, "server error"),
     })
 }
 
-/// `{hits: [{id, snippet}]}`: the files `me` can see whose text contains `text`.
-pub(crate) fn search(store: &Store, auth: bool, me: Option<&User>, text: &str) -> Result<Value, (u16, &'static str)> {
-    if auth && me.is_none() {
-        return Err((401, "please sign in"));
+fn may_open(a: &Access, id: &str) -> bool {
+    a.file_listed(id) && a.file_role(id) >= Role::View
+}
+
+/// `{hits: [{id, snippet}]}`: the files `me` can see whose text contains the words, in the order of their
+/// ids (so a file that comes or goes between two parts moves no other).
+fn search(app: &App, headers: &HeaderMap, me: Option<&User>, ask: &Ask) -> Result<Value, (u16, &'static str)> {
+    const BUSY: (u16, &str) = (503, "Starbase couldn't read its records a moment ago. Try again.");
+    let store = &app.store;
+    let needle = fold(ask.text.trim());
+    match needle.chars().count() {
+        0..2 => return Ok(json!({ "hits": [] })),
+        2..=100 => {}
+        _ => return Err((400, "That search is too long.")),
     }
-    let needle = fold(text.trim());
-    if needle.len() < 2 {
-        return Ok(json!({ "hits": [] }));
+    let start = Instant::now();
+    let failed = failed_reads::count_here_but_locks();
+    let a = Access::cached(store, app.auth, me, false);
+    if failed_reads::count_here_but_locks() != failed {
+        return Err(BUSY);
     }
-    if needle.len() > 100 {
-        return Err((400, "That search is too long."));
-    }
-    let a = Access::new(store, auth, me);
-    let mut files: Vec<(&String, &String)> = a.file_paths.iter().filter(|(_, p)| searchable(p)).collect();
-    files.sort_by(|x, y| x.1.cmp(y.1));
-    let mut hits = Vec::new();
-    for (id, path) in files {
-        if hits.len() >= MAX_HITS {
+    let mut files: Vec<(&String, &String)> = a.file_paths.iter().filter(|(id, p)| **id > ask.after && searchable(p)).collect();
+    files.sort_unstable();
+    let mut files = files.into_iter().filter(|(id, _)| may_open(&a, id)).peekable();
+    let (mut hits, mut unread, mut next, mut swept) = (Vec::new(), 0, None, false);
+    while let Some((id, path)) = files.next() {
+        match text_of(store, id, path, &mut swept) {
+            Ok(Some(text)) => {
+                hits.extend(snippet(&text, &needle).map(|snippet| Hit { id: id.clone(), path: path.clone(), snippet }));
+            }
+            Ok(None) => {}
+            Err(_) => unread += 1,
+        }
+        let over = start.elapsed() >= PART;
+        #[cfg(test)]
+        let over = over || hooks::at(store, "part");
+        // Only after a file: every part gets further, however slow the disk is.
+        if hits.len() >= MAX_HITS || (ask.part && over) {
+            next = (ask.part && files.peek().is_some()).then_some(id);
             break;
-        }
-        if !a.file_listed(id) || a.file_role(id) < Role::View {
-            continue;
-        }
-        let Some(body) = text_of(store, id, path) else { continue };
-        if let Some(snippet) = snippet(&body, &needle) {
-            hits.push(json!({ "id": id, "snippet": snippet }));
         }
     }
     #[cfg(test)]
     hooks::at(store, "answer");
-    Ok(json!({ "hits": hits }))
+    if !hits.is_empty() {
+        // Made before the lock is taken; nearly always it still counts under it.
+        Access::cached(store, app.auth, me, false);
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let failed = failed_reads::count_here_but_locks();
+        let now = crate::current_user(app, headers);
+        let a = Access::cached(store, app.auth, now.as_ref(), false);
+        if failed_reads::count_here_but_locks() != failed {
+            return Err(BUSY);
+        }
+        if now.map(|u| u.id) != me.map(|u| u.id.clone()) {
+            return Err((401, "please sign in"));
+        }
+        // The text was read at this path; the id may be somewhere else now.
+        hits.retain(|h| a.file_paths.get(&h.id) == Some(&h.path) && may_open(&a, &h.id));
+    }
+    let hits: Vec<Value> = hits.iter().map(|h| json!({ "id": h.id, "snippet": h.snippet })).collect();
+    let mut answer = json!({ "hits": hits });
+    if let Some(next) = next {
+        answer["next"] = json!(next);
+    }
+    if unread > 0 {
+        answer["unread"] = json!(unread);
+    }
+    Ok(answer)
 }
 
 fn ext_of(path: &str) -> String {
@@ -130,38 +214,63 @@ fn searchable(path: &str) -> bool {
     !path.split('/').any(|p| p.starts_with('.')) && family(&ext_of(path)).is_some()
 }
 
-/// The file's text, from the cache when its size and time are unchanged.
-fn text_of(store: &Store, id: &str, path: &str) -> Option<Arc<str>> {
-    let full = store.safe_file(path)?;
-    let meta = std::fs::metadata(&full).ok()?;
-    if meta.len() > MAX_FILE {
-        return None;
+/// The file's text, the kept one when its size and time are unchanged. `Ok(None)`: no file there, or one too
+/// big. `Err`: it is there and could not be read this time; nothing is kept of that.
+fn text_of(store: &Store, id: &str, path: &str, swept: &mut bool) -> io::Result<Option<String>> {
+    let stamp = |m: std::fs::Metadata| (m.mtime(), m.mtime_nsec(), m.len());
+    let Some(full) = store.safe_file(path) else { return not_opened(store, path) };
+    let Ok(now) = std::fs::symlink_metadata(full).map(stamp) else { return not_opened(store, path) };
+    if now.2 > MAX_FILE {
+        return Ok(None);
     }
-    let stamp = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
-    if let Some((t, n, text)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(id)
-        && (*t, *n) == (stamp, meta.len())
-    {
-        return Some(text.clone());
+    if let Some(text) = kept::get(id, now) {
+        return Ok(Some(text));
     }
     #[cfg(test)]
-    hooks::at(store, "read");
-    let text: Arc<str> = extract(&full, &ext_of(path)).unwrap_or_default().into();
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() >= MAX_CACHED {
-        cache.clear();
+    if hooks::at(store, "read") {
+        return Err(io::ErrorKind::Other.into());
     }
-    cache.insert(id.to_string(), (stamp, meta.len(), text.clone()));
-    Some(text)
+    let _one = UNPACKING.blocking_lock();
+    // Whoever had the turn before may have read this very file.
+    if let Some(text) = kept::get(id, now) {
+        return Ok(Some(text));
+    }
+    let Some(file) = store.open_safe(path) else { return not_opened(store, path) };
+    let now = stamp(file.metadata()?);
+    if now.2 > MAX_FILE {
+        return Ok(None);
+    }
+    let text = extract(file, &ext_of(path))?;
+    kept::put(id, now, &text, swept, || store.index());
+    Ok(Some(text))
 }
 
-fn extract(full: &std::path::Path, ext: &str) -> Option<String> {
-    let raw = match family(ext)? {
-        Family::Plain => {
+/// Why there is nothing to read at `path`: no file (`Ok`), or one that can't be opened.
+fn not_opened(store: &Store, path: &str) -> io::Result<Option<String>> {
+    match std::fs::symlink_metadata(store.full(path)) {
+        Ok(_) if store.safe_file(path).is_some() => Err(io::ErrorKind::PermissionDenied.into()),
+        Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Err(e),
+        _ => Ok(None),
+    }
+}
+
+/// The text of `file`, whose name ends in `ext`; empty for a damaged one. `Err`: the disk gave an error.
+fn extract(file: impl Read + Seek, ext: &str) -> io::Result<String> {
+    let raw = match family(ext) {
+        None => return Ok(String::new()),
+        Some(Family::Plain) => {
             let mut buf = Vec::new();
-            std::fs::File::open(full).ok()?.take(MAX_TEXT as u64).read_to_end(&mut buf).ok()?;
+            file.take(MAX_TEXT as u64).read_to_end(&mut buf)?;
             String::from_utf8_lossy(&buf).into_owned()
         }
-        family => zip_text(full, family, MAX_XML)?,
+        Some(family) => {
+            let failed = Cell::new(None);
+            let text = zip_text(Noted(file, &failed), family, MAX_XML);
+            if let Some(e) = failed.take() {
+                return Err(e);
+            }
+            text.unwrap_or_default()
+        }
     };
     // One line of single spaces, so a snippet reads cleanly and a match can't hide in a break.
     let mut out = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -172,13 +281,29 @@ fn extract(full: &std::path::Path, ext: &str) -> Option<String> {
         }
         out.truncate(cut);
     }
-    Some(out)
+    Ok(out)
+}
+
+/// A file that remembers that reading it failed: the zip reader's own errors don't tell a damaged document
+/// from a disk that gave none of it.
+struct Noted<'a, F>(F, &'a Cell<Option<io::Error>>);
+
+impl<F: Read> Read for Noted<'_, F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf).inspect_err(|e| self.1.set(Some(e.kind().into())))
+    }
+}
+
+impl<F: Seek> Seek for Noted<'_, F> {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
 }
 
 /// The text of an Office / OpenDocument file: its XML parts, paragraph by paragraph.
 /// `budget`: the most bytes unpacked for the whole file.
-fn zip_text(full: &std::path::Path, family: Family, mut budget: u64) -> Option<String> {
-    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(full).ok()?)).ok()?;
+fn zip_text(file: impl Read + Seek, family: Family, mut budget: u64) -> Option<String> {
+    let mut zip = zip::ZipArchive::new(io::BufReader::new(file)).ok()?;
     let mut names: Vec<String> = zip
         .file_names()
         .filter(|n| match family {
@@ -211,37 +336,50 @@ fn zip_text(full: &std::path::Path, family: Family, mut budget: u64) -> Option<S
             continue;
         }
         let Ok(xml) = String::from_utf8(bytes) else { continue };
-        let Ok(doc) = roxmltree::Document::parse(&xml) else { continue };
-        for para in doc.descendants().filter(|n| n.is_element() && paras.contains(&n.tag_name().name())) {
-            for t in para.descendants().filter(|n| n.is_text()) {
-                let under = t.parent().map(|p| p.tag_name().name()).unwrap_or("");
-                if runs.is_empty() || runs.contains(&under) {
-                    out.push_str(t.text().unwrap_or(""));
-                }
-            }
-            out.push(' ');
+        if prescan(xml.as_bytes(), &LIMITS).is_some() {
+            continue;
         }
+        let Ok(doc) = roxmltree::Document::parse(&xml) else { continue };
+        // Each piece of text once, under the nearest paragraph around it.
+        let mut last = None;
+        for t in doc.descendants().filter(|n| n.is_text()) {
+            let under = t.parent().map_or("", |p| p.tag_name().name());
+            if !runs.is_empty() && !runs.contains(&under) {
+                continue;
+            }
+            let Some(para) = t.ancestors().find(|n| paras.contains(&n.tag_name().name())) else { continue };
+            if last.replace(para.id()) != Some(para.id()) {
+                out.push(' ');
+            }
+            out.push_str(t.text().unwrap_or(""));
+            if out.len() > MAX_TEXT {
+                break;
+            }
+        }
+        out.push(' ');
     }
     Some(out)
 }
 
 /// Lower-case, one char for one char (so positions line up with the original text).
-fn fold(s: &str) -> Vec<char> {
+fn fold(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
 }
 
 /// A short piece of `text` around the first match of `needle`, with "…" where it is cut.
-fn snippet(text: &str, needle: &[char]) -> Option<String> {
-    let chars: Vec<char> = text.chars().collect();
+fn snippet(text: &str, needle: &str) -> Option<String> {
     let low = fold(text);
-    let at = low.windows(needle.len()).position(|w| w == needle)?;
+    let at = low[..low.find(needle)?].chars().count();
     let from = at.saturating_sub(AROUND);
-    let to = (at + needle.len() + AROUND).min(chars.len());
-    let mut s: String = chars[from..to].iter().collect();
+    let mut rest = text.chars().skip(from);
+    let mut s: String = rest.by_ref().take(at - from + needle.chars().count() + AROUND).collect();
     if from > 0 {
         s.insert(0, '…');
     }
-    if to < chars.len() {
+    if rest.next().is_some() {
         s.push('…');
     }
     Some(s)
@@ -300,7 +438,7 @@ pub(crate) mod tests {
         );
         zipped(&dir.join("d.odt"), &[("content.xml", r#"<o xmlns:t="t"><t:p>An <t:span>ODF</t:span> kangaroo</t:p></o>"#)]);
         std::fs::write(dir.join("e.md"), "# Notes\n\nthe  Kangaroo\nhops").unwrap();
-        let got: Vec<String> = ["a.docx", "b.xlsx", "c.pptx", "d.odt", "e.md"].iter().map(|f| extract(&dir.join(f), &ext_of(f)).unwrap()).collect();
+        let got: Vec<String> = ["a.docx", "b.xlsx", "c.pptx", "d.odt", "e.md"].iter().map(|f| words(&dir.join(f))).collect();
         assert_eq!(got[0], "The kangaroo jumped");
         assert!(got[1..].iter().all(|t| t.to_lowercase().contains("kangaroo")), "{got:?}");
         assert_eq!(got[3], "An ODF kangaroo");
@@ -346,7 +484,7 @@ pub(crate) mod tests {
                     ),
                     (_, FileKind::Board | FileKind::Legacy) => unreachable!("{ending} is read: write one here"),
                 }
-                let text = extract(&full, &ext_of(&name)).unwrap_or_default();
+                let text = words(&full);
                 if !text.contains("kangaroo") || text.contains("wombat") || text.contains("PLATYPUS") {
                     wrong.push(format!("{name}: read as {text:?}"));
                 }
@@ -391,8 +529,8 @@ pub(crate) mod tests {
         std::fs::write(&damaged, raw).unwrap();
         let (one, both) = (good.len() as u64, (good.len() + first.len()) as u64);
         for (what, full) in [("readable", write("a.pptx", &first)), ("damaged", damaged), ("not text", write("c.pptx", &not_text))] {
-            assert!(zip_text(&full, Family::PowerPoint, both).unwrap().contains("kangaroo"), "{what}: room for both parts");
-            assert!(!zip_text(&full, Family::PowerPoint, one).unwrap().contains("kangaroo"), "{what}: the first part counts");
+            assert!(zip_text(open(&full), Family::PowerPoint, both).unwrap().contains("kangaroo"), "{what}: room for both parts");
+            assert!(!zip_text(open(&full), Family::PowerPoint, one).unwrap().contains("kangaroo"), "{what}: the first part counts");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -412,7 +550,46 @@ pub(crate) mod tests {
     }
 
     fn words(full: &std::path::Path) -> String {
-        extract(full, &ext_of(full.to_str().unwrap())).unwrap()
+        extract(open(full), &ext_of(full.to_str().unwrap())).unwrap()
+    }
+
+    fn open(full: &std::path::Path) -> std::fs::File {
+        std::fs::File::open(full).unwrap()
+    }
+
+    /// The XML reader goes one call deeper for each level: such a part is left out, the rest is read.
+    #[test]
+    fn a_part_nested_beyond_any_document_is_left_out() {
+        let dir = crate::testapp::temp_folder("starsheets-cs-deep");
+        std::fs::create_dir_all(&dir).unwrap();
+        let slide = |levels: usize, word: &str| {
+            let (open, close) = ("<a:p>".repeat(levels), "</a:p>".repeat(levels));
+            format!(r#"<p:sld xmlns:p="p" xmlns:a="a">{open}<a:r><a:t>{word}</a:t></a:r>{close}</p:sld>"#)
+        };
+        let parts = [slide(20_000, "wombat"), slide(200, "kangaroo")];
+        zipped(&dir.join("a.pptx"), &[("ppt/slides/slide1.xml", &parts[0]), ("ppt/slides/slide2.xml", &parts[1])]);
+        assert_eq!(words(&dir.join("a.pptx")), "kangaroo");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A damaged document has no text; one the disk gives an error for says so.
+    #[test]
+    fn a_disk_error_is_not_a_document_without_words() {
+        struct Bad;
+        impl Read for Bad {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::TimedOut.into())
+            }
+        }
+        impl Seek for Bad {
+            fn seek(&mut self, _: io::SeekFrom) -> io::Result<u64> {
+                Ok(1_000)
+            }
+        }
+        for ext in ["docx", "ods", "txt"] {
+            assert_eq!(extract(Bad, ext).unwrap_err().kind(), io::ErrorKind::TimedOut, "{ext}");
+            assert!(!extract(io::Cursor::new(b"not a zip"), ext).unwrap().contains("kangaroo"), "{ext}");
+        }
     }
 
     #[test]
@@ -422,6 +599,7 @@ pub(crate) mod tests {
         assert!(s.starts_with('…') && s.ends_with('…') && s.contains("Kangaroo") && s.chars().count() < 120, "{s}");
         assert_eq!(snippet("a kangaroo", &fold("kangaroo")).as_deref(), Some("a kangaroo"));
         assert_eq!(snippet("nothing here", &fold("kangaroo")), None);
+        assert_eq!(snippet("Ein GRÜNES Känguru İm Zoo", &fold("KÄNGURU i")).as_deref(), Some("Ein GRÜNES Känguru İm Zoo"));
     }
 
     /// Through the real router: signed-in people, an owner's document, a stranger, a person it is shared with.

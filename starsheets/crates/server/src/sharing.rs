@@ -614,16 +614,17 @@ impl Access {
     }
 
     /// `with_locked`, from a short-lived cache (card 187): a screenful of thumbnails builds the
-    /// view once, not once per picture. The key holds the server folder, the person, the Locked
-    /// choice and [`access_gen`], which every saved setting and id change moves on, so nobody is
-    /// ever given another person's view, and a share removed counts on the very next request.
+    /// view once, not once per picture. The key holds the server folder, the person and whether they
+    /// own the server (an owner's view shows everything), the Locked choice and [`access_gen`],
+    /// which every saved setting and id change moves on, so nobody is ever given another person's
+    /// view, and a share removed counts on the very next request.
     pub fn cached(store: &Store, auth: bool, user: Option<&User>, with_locked: bool) -> Arc<Access> {
         // Card 312 S2: the last part is `mounts::table_stamp`: what is mounted right now and the
         // size/time/inode of every settings file the build reads (mounts.json, mount-access.json,
         // sharing.json, users.json, locked.json, retired.json, missing.json, index.json,
         // folders.json, each drive's record), none of which a hand edit or a mount moves
         // `access_gen` for: any such change builds the view again, as a fresh build would see it.
-        type Key = (std::path::PathBuf, Option<String>, bool, bool, u64, u64);
+        type Key = (std::path::PathBuf, Option<(String, bool)>, bool, bool, u64, u64);
         type Cache = Mutex<HashMap<Key, (Instant, Arc<Access>)>>;
         static CACHE: LazyLock<Cache> = LazyLock::new(Default::default);
         const KEEP: Duration = Duration::from_secs(120);
@@ -638,7 +639,7 @@ impl Access {
         // Tests: a view made with the hiding switched off is never given once it is on again.
         #[cfg(test)]
         let stamp = stamp ^ u64::from(crate::hidepath::shown_whole::sources_off(&store.root));
-        let key = (store.root.clone(), user.map(|u| u.username.clone()), auth, open, access_gen(&store.root), stamp);
+        let key = (store.root.clone(), user.map(|u| (u.username.clone(), u.owner)), auth, open, access_gen(&store.root), stamp);
         let hit = {
             let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
             cache.get_mut(&key).and_then(|(at, acc)| {
