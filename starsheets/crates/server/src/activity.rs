@@ -6,6 +6,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
@@ -22,14 +23,40 @@ fn path(store: &Store, file: &str) -> PathBuf {
     store.meta().join("activity").join(format!("{safe}.jsonl"))
 }
 
-fn read(store: &Store, file: &str) -> Vec<Value> {
-    let text = crate::store::read_file(&path(store, file)).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
-    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+/// One stored line: its bytes as they are in the file, and what they say (`None` = damaged).
+pub(crate) struct Line {
+    pub(crate) raw: Vec<u8>,
+    pub(crate) says: Option<Value>,
 }
 
-/// Whether the file's log says `kind` already.
+impl Line {
+    pub(crate) fn new(says: Value) -> Line {
+        Line { raw: says.to_string().into_bytes(), says: Some(says) }
+    }
+}
+
+/// The lines of the log at `p`, oldest first. Not there = none yet; any other failure is an error,
+/// and whoever wanted to add a line must then write nothing. A damaged line is kept as it is: it
+/// isn't shown, but nothing is thrown away and the lines after it still count.
+pub(crate) fn lines(p: &Path) -> io::Result<Vec<Line>> {
+    let bytes = match crate::store::read_file(p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let full = bytes.split(|b| *b == b'\n').filter(|l| !l.trim_ascii().is_empty());
+    Ok(full.map(|l| Line { raw: l.to_vec(), says: serde_json::from_slice(l).ok().filter(Value::is_object) }).collect())
+}
+
+/// The newest `keep` of `all` as the file's bytes.
+pub(crate) fn bytes_of(all: &[Line], keep: usize) -> Vec<u8> {
+    all[all.len().saturating_sub(keep)..].iter().flat_map(|l| l.raw.iter().copied().chain([b'\n'])).collect()
+}
+
+/// Whether the file's log says `kind` already. A log that can't be read may say it: yes, so that
+/// nothing is noted twice.
 pub fn has(store: &Store, file: &str, kind: &str) -> bool {
-    read(store, file).iter().any(|e| e["kind"] == kind)
+    lines(&path(store, file)).map_or(true, |all| all.iter().filter_map(|l| l.says.as_ref()).any(|e| e["kind"] == kind))
 }
 
 /// Notes that `who` did `kind` (created, edited, renamed, moved, shared, unshared, link,
@@ -46,30 +73,40 @@ pub(crate) fn note_with(store: &Store, file: &str, who: &str, kind: &str, detail
     add(store, file, json!({ "at": crate::store::now() as i64, "by": who, "kind": kind, "detail": detail }), write);
 }
 
+/// One reader-and-writer at a time: two at once would each write the log without the other's line.
+static ADDING: Mutex<()> = Mutex::new(());
+
 fn add(store: &Store, file: &str, entry: Value, write: &Writer) {
-    let now = entry["at"].as_i64().unwrap_or(0);
     let p = path(store, file);
-    let _ = fs::create_dir_all(p.parent().unwrap_or(&p));
-    let mut all = read(store, file);
-    if entry["kind"] == "edited"
-        && let Some(last) = all.last_mut()
-        && last["kind"] == "edited"
-        && last["by"] == entry["by"]
-        && now - last["at"].as_i64().unwrap_or(0) < MERGE_SECS
-    {
-        last["at"] = json!(now);
-    } else {
-        all.push(entry);
+    let _one = ADDING.lock().unwrap_or_else(|e| e.into_inner());
+    // A log that can't be read or written is logged and stays as it is; what was done to the file
+    // itself has already succeeded.
+    if let Err(e) = add_to(store, &p, entry, write) {
+        eprintln!("Could not add to the activity log {}: {e}", p.display());
     }
-    if all.len() > KEEP {
-        all.drain(..all.len() - KEEP);
+}
+
+fn add_to(store: &Store, p: &Path, entry: Value, write: &Writer) -> io::Result<()> {
+    let mut all = lines(p)?;
+    // A job asking again for what it noted.
+    if entry["job"].is_string() && all.iter().filter_map(|l| l.says.as_ref()).any(|e| e["kind"] == entry["kind"] && e["job"] == entry["job"]) {
+        return Ok(());
     }
-    let text: String = all.iter().map(|e| format!("{e}\n")).collect();
+    let now = entry["at"].as_i64().unwrap_or(0);
+    let merges = |last: &Value| last["kind"] == "edited" && last["by"] == entry["by"] && now - last["at"].as_i64().unwrap_or(0) < MERGE_SECS;
+    match all.last_mut().and_then(|l| l.says.as_mut()).filter(|last| entry["kind"] == "edited" && merges(last)) {
+        Some(last) => {
+            last["at"] = json!(now);
+            let merged = last.take();
+            all.pop();
+            all.push(Line::new(merged));
+        }
+        None => all.push(Line::new(entry)),
+    }
+    let _ = fs::create_dir_all(p.parent().unwrap_or(p));
     // Whole-file replace through the temp-file-and-rename helper: a crash leaves the old log or
-    // the new one, never a cut one. A failure is logged, and the old log stays (card 331 B14).
-    if let Err(e) = write(store, &p, text.as_bytes()) {
-        eprintln!("Could not save the activity log {}: {e}", p.display());
-    }
+    // the new one, never a cut one (card 331 B14).
+    write(store, p, &bytes_of(&all, KEEP))
 }
 
 /// [`note`] for many files at once (a batch job's chunk, card 189): the same entry each file
@@ -86,9 +123,6 @@ pub(crate) fn note_put_back(store: &Store, files: &[String], who: &str, job: &st
     for f in files {
         let mut entry = json!({ "at": crate::store::now() as i64, "by": who, "kind": "put_back", "detail": "" });
         if !job.is_empty() {
-            if read(store, f).iter().any(|e| e["kind"] == "put_back" && e["job"] == job) {
-                continue;
-            }
             entry["job"] = json!(job);
         }
         add(store, f, entry, &Store::write_file);
@@ -98,9 +132,11 @@ pub(crate) fn note_put_back(store: &Store, files: &[String], who: &str, job: &st
 /// The entries, newest first, each with the person's display name.
 pub fn list(store: &Store, file: &str) -> Value {
     let users = crate::auth::users(store);
-    let out: Vec<Value> = read(store, file)
+    let out: Vec<Value> = lines(&path(store, file))
+        .unwrap_or_default()
         .into_iter()
         .rev()
+        .filter_map(|l| l.says)
         .map(|mut e| {
             let by = e["by"].as_str().unwrap_or("").to_string();
             let name = users.iter().find(|u| u.username == by).map_or(by.as_str(), |u| u.name.as_str()).to_string();
