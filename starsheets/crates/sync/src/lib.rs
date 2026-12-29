@@ -541,6 +541,46 @@ pub fn same_cell(a: Option<&gridcraft_engine::model::Cell>, b: Option<&gridcraft
     }
 }
 
+/// Whether two workbooks hold the same in everything a file keeps, unlike [`fingerprint`], which leaves out comments, charts,
+/// rules and more (card 518). Only the results of formulas, the sheet in view and the selection may differ, and what never
+/// travels between a tab and the server. Anything else that differs, even if nobody would see it, counts as not the same.
+pub fn same_content(a: &Workbook, b: &Workbook) -> bool {
+    let rest = |w: &Workbook| {
+        let mut w = w.clone();
+        w.sheets = Vec::new();
+        w.active_sheet = Default::default();
+        (w.preserved, w.source_dir, w.source_path, w.region) = (None, None, None, a.region);
+        w
+    };
+    a.sheets.len() == b.sheets.len() && a.sheets.iter().zip(&b.sheets).all(|(a, b)| Arc::ptr_eq(a, b) || same_sheet_content(a, b)) && rest(a) == rest(b)
+}
+
+fn same_sheet_content(a: &Sheet, b: &Sheet) -> bool {
+    if a.cells.diff(&b.cells).into_iter().any(|at| !same_cell(a.cells.get(at), b.cells.get(at))) {
+        return false;
+    }
+    let mut b = b.clone();
+    b.cells = a.cells.clone();
+    (b.spill, b.spill_ranges) = (a.spill.clone(), a.spill_ranges.clone());
+    (b.file_id, b.preserved) = (a.file_id, a.preserved.clone());
+    (b.view_active, b.view_top_left) = (a.view_active, a.view_top_left);
+    b == *a
+}
+
+/// Whether `file`, a workbook read from a file, is what this tab had as `ours`: as it is here, or as it is read back after it
+/// was saved (writing a file can settle small things, like the numbers of styles).
+pub fn same_file(ours: &Workbook, file: &Workbook) -> bool {
+    let read_back = || {
+        let mut wb = ours.clone();
+        into_host(&mut wb);
+        let bytes = gridcraft_engine::io::save_bytes(&wb, "a.xlsx").ok()?;
+        let (mut wb, _) = gridcraft_engine::io::open_bytes("a.xlsx", &bytes).ok()?;
+        from_host(&mut wb);
+        Some(wb)
+    };
+    same_content(ours, file) || read_back().is_some_and(|wb| same_content(&wb, file))
+}
+
 /// Puts back what one change (`from` → `to`) did to cells, on top of later changes by others:
 /// each cell it changed goes back to its `from` state, provided nobody has changed that cell
 /// since (it still holds its `to` state). Only a change that touched nothing but cells (values,

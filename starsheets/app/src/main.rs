@@ -114,6 +114,8 @@ mod continueto;
 mod copy_name_tests;
 #[cfg(target_arch = "wasm32")]
 mod copyto;
+#[cfg(any(target_arch = "wasm32", test))]
+mod copyjob;
 mod currency;
 mod customdate;
 mod customnumber;

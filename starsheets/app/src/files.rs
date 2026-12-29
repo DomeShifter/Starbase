@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::copyjob::{CopyJob, CopyOf};
 use crate::filename::{copy_name, display_name, rename_to, stem};
 use crate::notopen::{Absent, NOT_OPEN};
 use crate::shell::{SaveState, SaveStatus};
@@ -64,9 +65,13 @@ enum Reply {
         /// Where the file is now (`None`: the server didn't say).
         folder: Option<String>,
     },
+    /// What the save of this workbook as the whole of its file was answered.
+    Put(Arc<Workbook>, Box<Reply>),
     /// An .xlsx copy of what is open was made (its id), to open in this tab; or why not.
     Copied(Arc<Workbook>, Result<String, String>),
     Failed(String),
+    /// The copy was not made, as it is bigger than the server takes.
+    CopyTooBig(String),
     /// The file of the address could not be read.
     NotOpened(Why),
     /// Nor this time: nobody is signed in any more.
@@ -108,15 +113,6 @@ enum Reply {
     Navigate(String),
     /// An import saved to the server, to open in a new tab.
     OpenTab(String),
-}
-
-/// Why what was open went into a copy, and of which file.
-#[derive(Clone)]
-struct CopyOf {
-    name: String,
-    folder: String,
-    /// The file holds one sheet, and there were more.
-    sheets: bool,
 }
 
 #[derive(Default)]
@@ -161,6 +157,11 @@ pub struct Files {
     /// and the person signed in again.
     pause: SavePause,
     back: (u32, u32),
+    /// The workbook last sent as the whole of an open file.
+    pub(crate) whole: crate::liveline::WholeSave,
+    /// The document whose changes can't go into its file any more: they go into a copy beside it. Until the copy is there
+    /// live editing rests, and a copy that failed is tried again.
+    copy: CopyJob,
     /// Who is signed in ("" with sign-in off), once /api/info has answered: the sheet each
     /// person was last on is remembered per file and person.
     user: Option<String>,
@@ -199,6 +200,11 @@ impl Files {
         self.link.as_ref().map(|l| l.version.clone()).filter(|v| !v.is_empty())
     }
 
+    /// Whether what was done to `doc` is on its way into a copy of its file (live.rs leaves it alone meanwhile).
+    pub fn copying(&self, doc: u64) -> bool {
+        self.copy.wanted(doc)
+    }
+
     /// Card 667: nothing adds a sheet to a .csv or .tsv; a message offers an .xlsx copy instead. Before anything
     /// is saved or sent.
     pub fn keep_one_sheet(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
@@ -227,7 +233,7 @@ impl Files {
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let made = post_beside(&name, bytes, folder.as_deref(), "", outside).await;
-            inbox.borrow_mut().push(Reply::Copied(sent, made.map(|v| v["id"].as_str().unwrap_or("").to_string())));
+            inbox.borrow_mut().push(Reply::Copied(sent, made.map(|v| v["id"].as_str().unwrap_or("").to_string()).map_err(|(_, why)| why)));
             ctx.request_repaint();
         });
     }
@@ -547,6 +553,8 @@ impl Files {
                     d.path = None;
                 }
                 if let Some(of) = copy {
+                    self.copy.made();
+                    self.whole = Default::default();
                     // Said once it is there, by the name and place it got.
                     let beside = link.folder == of.folder;
                     let text = if of.sheets {
@@ -565,8 +573,17 @@ impl Files {
             }
             // Someone saved this file elsewhere since we opened it: keep both.
             Reply::Conflict { doc, sent, folder } => {
-                self.copies += 1;
-                self.save_copy(ctx, doc, sent, folder, false);
+                self.copy.want(doc, false);
+                self.save_copy(app, ctx, doc, sent, folder);
+            }
+            Reply::CopyTooBig(why) => {
+                self.copy.too_big();
+                self.handle(app, ctx, Reply::Failed(why));
+            }
+            Reply::Put(sent, reply) => {
+                let version = if let Reply::Saved { link, .. } = &*reply { Some(link.version.clone()) } else { None };
+                self.whole.heard(&sent, version);
+                self.handle(app, ctx, *reply);
             }
             Reply::Failed(e) if e == "please sign in" => {
                 self.save_failed();
@@ -747,26 +764,36 @@ impl Files {
 
     /// What is open goes into a new .xlsx beside its file (`folder`: where the server says that is now), and is
     /// that file's from then on. An .xlsx also of a .csv, so that everything in it is kept, as the server's own
-    /// copies are. Until it is there the page stays with the file it has, unsaved, and tries again.
-    fn save_copy(&mut self, ctx: &egui::Context, doc: u64, sent: Arc<Workbook>, folder: Option<String>, sheets: bool) {
-        let bytes = match xlsx(&sent, "copy.xlsx") {
-            Ok(b) => b,
+    /// copies are. Until it is there the page stays with the file it has, unsaved, and tries again (copyjob.rs).
+    fn save_copy(&mut self, app: &mut SheetApp, ctx: &egui::Context, doc: u64, sent: Arc<Workbook>, folder: Option<String>) {
+        self.busy = true; // so that a copy that can't even be made waits before the next try
+        let begun = self.copy.begun(doc);
+        let of = self.link.as_ref().filter(|l| l.doc == doc);
+        let new_folder = &self.new_folder;
+        let place = |sheets: bool| {
+            // No date in the name: the server adds " (2)" if this name is taken too.
+            let name = match of {
+                Some(l) if sheets => onesheet::copy_name(&l.name),
+                _ => copy_name(of.map(|l| l.name.as_str())),
+            };
+            let folder = folder.or(of.map(|l| l.folder.clone())).unwrap_or_else(|| new_folder.clone());
+            (name, CopyOf { name: of.map_or(String::new(), |l| l.name.clone()), folder, sheets })
+        };
+        let job = self.copy.next(&mut app.session, (doc, sent), place, new_token);
+        // For Move to bin (to_bin.rs): what was typed goes into another file.
+        if !begun && !job.as_ref().is_ok_and(|j| j.of.sheets) {
+            self.copies += 1;
+        }
+        match job {
+            Ok(j) => {
+                let folder = j.of.folder.clone();
+                post_new(doc, j.sent, j.bytes, j.name, &folder, &self.new_folder, Some(j.of), j.once, self.inbox.clone(), ctx.clone());
+            }
             Err(e) => {
                 self.save_failed();
                 self.error = Some(e);
-                return;
             }
-        };
-        self.busy = true;
-        let of = self.link.as_ref().filter(|l| l.doc == doc);
-        // No date in the name: the server adds " (2)" if this name is taken too.
-        let name = match of {
-            Some(l) if sheets => onesheet::copy_name(&l.name),
-            _ => copy_name(of.map(|l| l.name.as_str())),
-        };
-        let folder = folder.or(of.map(|l| l.folder.clone())).unwrap_or_else(|| self.new_folder.clone());
-        let copy = CopyOf { name: of.map_or(String::new(), |l| l.name.clone()), folder: folder.clone(), sheets };
-        post_new(doc, sent, bytes, name, &folder, &self.new_folder, Some(copy), self.inbox.clone(), ctx.clone());
+        }
     }
 
     /// A request failed. If it was a save, the next one waits.
@@ -784,7 +811,11 @@ impl Files {
             self.save_now = false;
             return;
         }
+        if let Some(doc) = crate::live::take_copy_wanted() {
+            self.copy.want(doc, false);
+        }
         let Some(d) = app.session.active() else { return };
+        let copying = self.copying(d.uid);
         // A new spreadsheet that has just arrived on the server as it was before its first edits:
         // those edits are live editing's to send (as changes the server can undo), in a moment.
         // Saving here too put them in the file first, and the first edit could not be undone.
@@ -792,12 +823,12 @@ impl Files {
         let waiting = self.link.as_ref().is_some_and(|l| l.doc == d.uid)
             && app.session.sync_log.as_ref().is_some_and(|steps| steps.iter().any(|s| s.doc == d.uid));
         let leaving_new = (waiting || crate::live::new_file_unsent(d.uid)) && unload_guard::wants_save_now();
-        if waiting && !leaving_new {
+        if waiting && !leaving_new && !copying {
             ctx.request_repaint();
             return;
         }
         // A file open for live editing is saved by the server.
-        if crate::live::handles(d.uid) && !leaving_new {
+        if crate::live::handles(d.uid) && !leaving_new && !copying {
             return;
         }
         let key = (d.uid, Arc::as_ptr(&d.wb) as usize);
@@ -811,7 +842,7 @@ impl Files {
         if linked {
             self.save_now = false;
         }
-        if self.busy || self.renaming || !(now_wanted || self.needs_save(d)) || app.editor.is_some() {
+        if self.busy || self.whole.out() || self.renaming || !(now_wanted || copying || self.needs_save(d)) || app.editor.is_some() {
             return;
         }
         // The tab is closing or being hidden (unload_guard.rs): save now, don't wait.
@@ -837,13 +868,18 @@ impl Files {
         }
         let sent = d.wb.clone();
         let doc = d.uid;
+        if copying {
+            self.save_copy(app, ctx, doc, sent, None);
+            return;
+        }
         let title = display_name(d);
         let file = self.link.as_ref().filter(|l| l.doc == doc).map(|l| l.name.clone());
         let bytes = match onesheet::save_as(d, file.as_deref()) {
             Ok(Save::File(b)) => b,
             // More sheets than the file can hold, whatever made them: never as text into it.
             Ok(Save::Copy) => {
-                self.save_copy(ctx, doc, sent, None, true);
+                self.copy.want(doc, true);
+                self.save_copy(app, ctx, doc, sent, None);
                 return;
             }
             // Its format can't be written: nothing is sent, the changes stay here, and the page says so.
@@ -861,9 +897,11 @@ impl Files {
                 self.error = Some("Not saved: this file's version is unknown, so saving could overwrite someone else's changes. Open it again from the home screen.".into());
             }
             Some(l) => {
-                let inbox = self.inbox.clone();
+                self.whole.send(doc, sent.clone());
+                let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
                 let sent2 = sent.clone();
-                send(Method::Put, format!("{API}/{}", l.id), Some(bytes), Some(l.version.clone()), inbox, ctx.clone(), move |status, _, body| {
+                let (url, version) = (format!("{API}/{}", l.id), l.version.clone());
+                let then = move |status: u16, _: web_sys::Headers, body: Vec<u8>| {
                     let (status, body) = match ours(Ok((status, body)), &["version"]) {
                         Ok(answer) => answer,
                         Err(why) => return Reply::Failed(format!("Not saved: {why}.")),
@@ -881,6 +919,11 @@ impl Files {
                         link: Link { version: v["version"].as_str().unwrap_or("").to_string(), name, folder, saved, by, ..l },
                         copy: None,
                     }
+                };
+                wasm_bindgen_futures::spawn_local(async move {
+                    let reply = ask(Method::Put, url, Some(bytes), Some(version), then).await;
+                    inbox.borrow_mut().push(Reply::Put(sent, Box::new(reply)));
+                    ctx.request_repaint();
                 });
             }
             None => {
@@ -895,7 +938,7 @@ impl Files {
                         (sent, bytes)
                     }
                 };
-                post_new(doc, sent, bytes, title, &self.new_folder, &self.new_folder, None, self.inbox.clone(), ctx.clone());
+                post_new(doc, sent, bytes, title, &self.new_folder, &self.new_folder, None, String::new(), self.inbox.clone(), ctx.clone());
             }
         }
     }
@@ -1469,20 +1512,31 @@ fn send(
     ctx: egui::Context,
     then: impl FnOnce(u16, web_sys::Headers, Vec<u8>) -> Reply + 'static,
 ) {
-    let failed = if method == Method::Put { "Not saved" } else { "That didn't work" };
     wasm_bindgen_futures::spawn_local(async move {
-        let reply = match fetch(method, &url, body, if_match).await {
-            Ok((status, headers, bytes)) if status < 400 || status == 409 => then(status, headers, bytes),
-            Ok((status, _, bytes)) if !is_ours(status, &bytes, &[]) => Reply::Failed(no_answer(failed, FOREIGN)),
-            Ok((status, _, bytes)) => {
-                let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
-                Reply::Failed(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))
-            }
-            Err(e) => Reply::Failed(e),
-        };
+        let reply = ask(method, url, body, if_match, then).await;
         inbox.borrow_mut().push(reply);
         ctx.request_repaint();
     });
+}
+
+/// [`send`], with the Reply handed back.
+async fn ask(
+    method: Method,
+    url: String,
+    body: Option<Vec<u8>>,
+    if_match: Option<String>,
+    then: impl FnOnce(u16, web_sys::Headers, Vec<u8>) -> Reply,
+) -> Reply {
+    let failed = if method == Method::Put { "Not saved" } else { "That didn't work" };
+    match fetch(method, &url, body, if_match).await {
+        Ok((status, headers, bytes)) if status < 400 || status == 409 => then(status, headers, bytes),
+        Ok((status, _, bytes)) if !is_ours(status, &bytes, &[]) => Reply::Failed(no_answer(failed, FOREIGN)),
+        Ok((status, _, bytes)) => {
+            let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
+            Reply::Failed(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))
+        }
+        Err(e) => Reply::Failed(e),
+    }
 }
 
 /// A plain GET (used for the web fonts).
@@ -1652,19 +1706,19 @@ async fn fetch_send(
 }
 
 /// Makes a new file called `name` in `folder`; where this person may not add files there (or it is gone), in
-/// `own`. The server's answer, or in words why there is none.
-async fn post_beside(name: &str, bytes: Vec<u8>, folder: Option<&str>, own: &str, more: &str) -> Result<Json, String> {
+/// `own`. The server's answer, or its status (0: none) and in words why there is no file.
+async fn post_beside(name: &str, bytes: Vec<u8>, folder: Option<&str>, own: &str, more: &str) -> Result<Json, (u16, String)> {
     let post = async |folder: &str, bytes| {
-        let (status, _, body) = fetch(Method::Post, &format!("{API}?name={}&folder={}{more}", enc(name), enc(folder)), Some(bytes), None).await?;
-        let (status, body) = ours(Ok((status, body)), &["id", "version"])?;
-        Ok::<_, String>((status, serde_json::from_slice::<Json>(&body).unwrap_or_default()))
+        let (status, _, body) = fetch(Method::Post, &format!("{API}?name={}&folder={}{more}", enc(name), enc(folder)), Some(bytes), None).await.map_err(|why| (0, why))?;
+        let (status, body) = ours(Ok((status, body)), &["id", "version"]).map_err(|why| (status, why))?;
+        Ok::<_, (u16, String)>((status, serde_json::from_slice::<Json>(&body).unwrap_or_default()))
     };
     let first = folder.unwrap_or(own);
     let (mut status, mut v) = post(first, bytes.clone()).await?;
     if matches!(status, 403 | 404) && first != own {
         (status, v) = post(own, bytes).await?;
     }
-    onesheet::made(status, &v).map(|()| v)
+    onesheet::made(status, &v).map(|()| v).map_err(|why| (status, why))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1676,21 +1730,23 @@ fn post_new(
     folder: &str,
     own: &str,
     copy: Option<CopyOf>,
+    more: String,
     inbox: Rc<RefCell<Vec<Reply>>>,
     ctx: egui::Context,
 ) {
     let (folder, own) = (folder.to_string(), own.to_string());
     wasm_bindgen_futures::spawn_local(async move {
         // With its ending: the server would take that of a name like "Sales.csv" for the file's own.
-        let reply = match post_beside(&format!("{name}.xlsx"), bytes, Some(&folder), &own, "").await {
+        let reply = match post_beside(&format!("{name}.xlsx"), bytes, Some(&folder), &own, &more).await {
             Ok(v) => {
                 let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
                 let (saved, by) = last_save(LastSave::from_answer(&v));
                 let link = Link { doc, id: s("id"), name: s("name"), version: s("version"), folder: s("folder"), saved, by };
                 Reply::Saved { doc, sent, link, copy }
             }
-            Err(why) if why == FOREIGN => Reply::Failed(format!("Not saved: {why}.")),
-            Err(e) => Reply::Failed(e),
+            Err((413, why)) if copy.is_some() => Reply::CopyTooBig(why),
+            Err((_, why)) if why == FOREIGN => Reply::Failed(format!("Not saved: {why}.")),
+            Err((_, why)) => Reply::Failed(why),
         };
         inbox.borrow_mut().push(reply);
         ctx.request_repaint();
