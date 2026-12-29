@@ -377,6 +377,11 @@ mod browser {
             }
         }
 
+        /// As the Slides viewer: without it the lines before the file is there stand on dark grey.
+        fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+            [0.957, 0.961, 0.980, 1.0]
+        }
+
         fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
             if self.docs.ui(ui)
                 && let Some(w) = web_sys::window()
