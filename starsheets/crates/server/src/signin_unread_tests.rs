@@ -246,7 +246,9 @@ async fn signed_in_answers(p: &Person, method: &str, uri: &str, body: Value) -> 
         }
         let g = &got[n];
         let who = g.status == 401 && g.json["error"].as_str().is_some_and(|e| e.contains("sign in") || e.contains("signed-in"));
-        assert!(who || [200, 503].contains(&g.status), "{uri}, read {n}: {} {:?}", g.status, g.json);
+        // Card 514: a password that was saved is said to be, and what is still to do.
+        let saved = g.json["error"].as_str().is_some_and(|e| e.starts_with("The new password is saved, but"));
+        assert!(who || saved || [200, 503].contains(&g.status), "{uri}, read {n}: {} {:?}", g.status, g.json);
     }
     panic!("the reads never ended");
 }
