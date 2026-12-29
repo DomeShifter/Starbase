@@ -743,6 +743,8 @@ mod guard_341_tests;
 mod have_tests;
 #[path = "index_read_503_tests.rs"]
 mod index_read_503_tests;
+#[path = "index_start_tests.rs"]
+mod index_start_tests;
 #[path = "index_tmp_race_tests.rs"]
 mod index_tmp_race_tests;
 #[path = "info_tests.rs"]
