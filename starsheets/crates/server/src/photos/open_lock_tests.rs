@@ -99,6 +99,10 @@ async fn a_share_removed_counts_on_the_next_answer_even_mid_build() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_lock_log_names_the_photos_route_and_the_code_that_held_it() {
+    // The log is one per process, and other tests' requests get the same name.
+    if !crate::testapp::alone(module_path!(), "the_lock_log_names_the_photos_route_and_the_code_that_held_it") {
+        return;
+    }
     let (app, _) = server("s2b-label").await;
     assert_eq!(get(&app, "/api/photos/faces", Some("ann"), &[]).await.status, 200);
     let lines = crate::lockstat::TEST_LINES.lock().unwrap().clone();

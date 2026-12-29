@@ -157,3 +157,125 @@ fn a_copy_from_a_newer_starbase_is_never_passed_over() {
     assert_eq!(ready(&index, &meta).unwrap_err(), index::NEWER_INDEX);
     assert!(std::fs::read(&copy).unwrap() == was && !index.exists());
 }
+
+/// A file that is there and can't be read, now or ever: a link to itself.
+fn unreadable(p: &Path) {
+    let _ = std::fs::remove_file(p);
+    std::os::unix::fs::symlink(p.file_name().unwrap(), p).unwrap();
+}
+
+/// The second copy is the first one of an earlier night: with the first one good, it isn't missed.
+#[test]
+fn the_older_of_two_copies_that_cannot_be_read_does_not_stop_photos() {
+    for old_list in [false, true] {
+        let (index, meta) = dirs("ixs-second");
+        let [one, two] = index_copy::local_copies(&index);
+        list(&one, Some("ada/New"), 20);
+        unreadable(&two);
+        if old_list {
+            list(&index, Some("ada/Old"), 10);
+        }
+        let taken = ready(&index, &meta).unwrap_or_else(|e| panic!("old list {old_list}: {e}"));
+        assert_eq!(taken.map(|t| t.0), Some(one), "old list {old_list}");
+        assert_eq!(folders(&index), ["ada/New"], "old list {old_list}");
+        assert!(two.symlink_metadata().is_ok(), "old list {old_list}: it is left where it is");
+    }
+    // The copy that is taken lies elsewhere and was used as late as the first one, or later.
+    let (index, meta) = dirs("ixs-second-meta");
+    let [one, two] = index_copy::local_copies(&index);
+    list(&one, Some("ada/New"), 20);
+    list(&meta.join(index_copy::META_COPY), Some("ada/Newest"), 30);
+    unreadable(&two);
+    ready(&index, &meta).unwrap();
+    assert_eq!(folders(&index), ["ada/Newest"]);
+}
+
+/// Where the copy that can't be read may be the newest, Photos still stops.
+#[test]
+fn a_copy_that_may_be_the_newest_still_stops_photos() {
+    // What is wrong with the first copy; the second one can't be read.
+    for first in ["empty", "damaged", "missing", "unread", "elsewhere"] {
+        let (index, meta) = dirs("ixs-second-stop");
+        let [one, two] = index_copy::local_copies(&index);
+        let inside = index_copy::local_copies(&meta.join("photos-cache/index.sqlite"));
+        list(&meta.join(index_copy::META_COPY), Some("ada/Old"), 10);
+        unreadable(&two);
+        match first {
+            "empty" => list(&one, None, 20),
+            "damaged" => {
+                list(&one, Some("ada/New"), 20);
+                // Its settings read well; the damage is in a part only the check reads.
+                Connection::open(&one)
+                    .unwrap()
+                    .execute_batch("CREATE TABLE junk(a); INSERT INTO junk VALUES(zeroblob(60000)); PRAGMA writable_schema = ON; UPDATE sqlite_master SET rootpage = 3 WHERE name = 'junk';")
+                    .unwrap();
+                assert!(matches!(look(&one), Found::List(_)) && !index_copy::check(&one), "control");
+            }
+            "unread" => unreadable(&one),
+            "elsewhere" => list(&inside[0], Some("ada/New"), 20),
+            _ => {}
+        }
+        let said = ready(&index, &meta).err().unwrap_or_else(|| panic!("{first}: an older list was taken"));
+        assert!(said.contains(&two.display().to_string()), "{first}: {said}");
+        assert!(!index.exists(), "{first}");
+    }
+}
+
+/// What the message says happens after the named files are moved is what happens.
+#[test]
+fn moving_the_named_files_does_what_the_message_says() {
+    // Another good copy is there; none; none, and an older list is in place.
+    for (other, old_list) in [(true, false), (false, false), (false, true)] {
+        let (index, meta) = dirs("ixs-words");
+        let [one, two] = index_copy::local_copies(&index);
+        unreadable(&one);
+        if other {
+            list(&two, Some("ada/Good"), 10);
+        }
+        if old_list {
+            list(&index, Some("ada/Old"), 5);
+            // Newer than the list in place, so it is wanted; it can't be put there.
+            std::fs::remove_file(&one).unwrap();
+            list(&one, Some("ada/New"), 20);
+            std::fs::create_dir(index_copy::tmp_of(&index)).unwrap();
+        }
+        let said = ready(&index, &meta).unwrap_err();
+        assert!(said.contains(&one.display().to_string()), "{said}");
+        assert!(said.contains("Photos then takes another good copy if there is one"), "{said}");
+        let last = if old_list { "goes on with the older list" } else { "starts with an empty list" };
+        assert!(said.contains(last), "{said}");
+        std::fs::rename(&one, meta.join("moved away")).unwrap();
+        let taken = ready(&index, &meta).unwrap();
+        assert_eq!(taken.is_some(), other);
+        let want: &[&str] = if other {
+            &["ada/Good"]
+        } else if old_list {
+            &["ada/Old"]
+        } else {
+            &[]
+        };
+        assert_eq!(folders(&index), want);
+    }
+}
+
+/// Photos on for a folder only because it was shared: nobody chose anything in that list.
+#[test]
+fn a_switch_made_by_a_share_is_nobodys_choice() {
+    let (index, meta) = dirs("ixs-share");
+    let ix = Index::open(&index).unwrap();
+    ix.enable("ada/Shared", index::SHARE_ON).unwrap();
+    ix.mark_used(true).unwrap();
+    assert!(!ix.may_replace_copies().unwrap(), "it never replaces a good copy");
+    drop(ix);
+    list(&meta.join(index_copy::META_COPY), Some("ada/Chosen"), 10);
+    ready(&index, &meta).unwrap().expect("the copy with choices is taken");
+    assert_eq!(folders(&index), ["ada/Chosen"]);
+    // Somebody switches the shared folder on: now it counts, also after it is off again.
+    let (index, _) = dirs("ixs-share-real");
+    let ix = Index::open(&index).unwrap();
+    ix.enable("ada/Shared", index::SHARE_ON).unwrap();
+    ix.enable("ada/Shared", "ada").unwrap();
+    assert!(ix.may_replace_copies().unwrap());
+    ix.disable("ada/Shared").unwrap();
+    assert!(ix.may_replace_copies().unwrap());
+}

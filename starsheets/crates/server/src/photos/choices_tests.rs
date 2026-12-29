@@ -288,18 +288,71 @@ async fn without_a_readable_file_no_copy_is_taken() {
     }
 }
 
+/// Makes `list` one from before the file.
+fn older(root: &Path, list: &Path) {
+    let _ = std::fs::remove_file(meta(root).join(FILE));
+    let c = rusqlite::Connection::open(list).unwrap();
+    c.execute("DELETE FROM settings WHERE k = 'choices'", []).unwrap();
+    assert!(c.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get::<_, String>(0)).is_ok());
+}
+
+/// From before the file too: a deletion for everyone that the list in place doesn't know (its line
+/// couldn't be read once). Only a copy is brought up to date with it, also when the server stopped
+/// right after the copy was put in place, or was a repair; a healthy list keeps its faces.
+#[tokio::test]
+async fn an_unknown_deletion_empties_a_copy_and_never_a_healthy_list() {
+    let l = two_people("pch-known").await;
+    first_minute(&l.ph);
+    let before = state(&l.ph);
+    let (healthy, damaged) = (tmp("pch-known-live"), tmp("pch-known-damaged"));
+    copy_tree(&l.app.store.root, &healthy);
+    copy_tree(&l.app.store.root, &damaged);
+    delete(&l, "boss", true).await;
+    first_minute(&l.ph);
+    let said = "photos-decisions.jsonl";
+    for data in [&healthy, &damaged] {
+        std::fs::copy(meta(&l.app.store.root).join(said), meta(data).join(said)).unwrap();
+    }
+    let list = |root: &Path| meta(root).join("photos-cache/index.sqlite");
+
+    // A copy, and a stop before anything was done to it.
+    let data = as_restored(&l.app.store.root, "pch-known-copy");
+    older(&data, &meta(&data).join(META_COPY));
+    std::fs::create_dir_all(list(&data).parent().unwrap()).unwrap();
+    index_start::ready(&list(&data), &meta(&data)).unwrap().expect("control: taken");
+    let ph = start_at(&data, None);
+    assert_eq!(state(&ph)[..2], ["", ""], "the copy, after a stop");
+    assert_eq!(rows(&ph, "SELECT k FROM settings WHERE k = 'list_copied'"), "", "in use now: no longer a copy");
+    ph.stop();
+
+    // A damaged list repaired from a copy, and the same stop.
+    let copies = index_copy::copies(&list(&damaged), Some(&meta(&damaged)));
+    for c in copies.iter().filter(|c| c.is_file()) {
+        older(&damaged, c);
+    }
+    // Its journal goes too: it would heal the file.
+    let _ = std::fs::remove_file(list(&damaged).with_extension("sqlite-wal"));
+    std::fs::write(list(&damaged), [5u8; 3000]).unwrap();
+    let (ix, opened) = Index::open_or_rebuild(&list(&damaged), &copies).unwrap();
+    assert!(opened.restored.is_some(), "control: repaired");
+    drop(ix);
+    let ph = start_at(&damaged, None);
+    assert_eq!(state(&ph)[..2], ["", ""], "the repaired list, after a stop");
+    ph.stop();
+
+    // Its own healthy list.
+    older(&healthy, &list(&healthy));
+    let ph = start_at(&healthy, None);
+    assert_eq!(state(&ph), before, "a healthy list keeps everything");
+    ph.stop();
+}
+
 /// A server from before the file: its first start writes the file from the list. A copy from before
 /// it is taken without one, and a deletion for everyone still shows in the decisions.
 #[tokio::test]
 async fn a_server_from_before_the_file_gets_it_at_its_first_start() {
     let l = two_people("pch-first").await;
     first_minute(&l.ph);
-    let older = |root: &Path, list: &Path| {
-        let _ = std::fs::remove_file(meta(root).join(FILE));
-        let c = rusqlite::Connection::open(list).unwrap();
-        c.execute("DELETE FROM settings WHERE k = 'choices'", []).unwrap();
-        assert!(c.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get::<_, String>(0)).is_ok());
-    };
     // Its own healthy list.
     let data = tmp("pch-first-live");
     copy_tree(&l.app.store.root, &data);
