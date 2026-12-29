@@ -472,7 +472,7 @@ impl Editor {
 }
 
 /// The words in the "List item" field become the checklist's last row.
-fn keep_new_item(editor: &mut Editor) {
+pub(super) fn keep_new_item(editor: &mut Editor) {
     let words = std::mem::take(&mut editor.new_item);
     if !words.trim().is_empty() && editor.items.len() < book::MAX_ITEMS {
         editor.items.push((false, words));
@@ -1506,15 +1506,12 @@ impl Notes {
             if !typed || empty {
                 return true;
             }
-            let id = new_id();
-            added = if items.is_empty() { book.add(&id, &editor.title, &editor.text, &now) } else { book.add_list(&id, &editor.title, &items, &now) };
+            added = editor.goes_on_new(book);
             if !added {
                 self.said = Some(FULL.into());
                 self.editor = Some(editor);
                 return false;
             }
-            editor.id = id;
-            editor.was_added(book);
             if !delete {
                 self.said = Some(TYPED_IS_NEW.into());
             }
@@ -1526,7 +1523,10 @@ impl Notes {
             return true;
         }
         let mut copy = None;
-        if !emptied {
+        if emptied {
+            // Before `queue_op`, which sends the words ahead of the delete if there is something to save.
+            self.dirty |= !editor.moved_on(book) && editor.put_back(book);
+        } else {
             let Some(laid) = editor.lay_over(book) else {
                 self.said = Some(FULL.into());
                 self.editor = Some(editor);

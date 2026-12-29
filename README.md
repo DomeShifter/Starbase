@@ -220,6 +220,7 @@ them itself when it stops). Then pull the new image and start it with the same c
 
 - Quick notes and checklists in notebooks, with labels, colours, pins, an archive, a Bin (30
   days) and search. A notebook is one `.notes` file in Drive, shared like any other file.
+- An open note is saved while you write. In a checklist, press Enter to keep a row; a hidden tab does it for you.
 
 <p align="center">
   <img src="docs/images/notes.png" alt="Starbase Notes: coloured notes with Docker Compose snippets and a monthly checklist" width="800">
