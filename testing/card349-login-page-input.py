@@ -10,6 +10,10 @@ saves for real once the server answers again.
            may do, all of it) and the live line is cut. WANTED: she is told, once and with the reason; when the server answers again
            the words are saved without a click, there is one file, and what she types next is saved too. Sheets with its live line (everysheets)
            sends no saves of its own: it says Offline, and that the changes are only in this tab; everyblocked never has that line.
+  nodocs, noslides, noblocked : the same, and the page says no (403) instead of yes. WANTED: the same; she isn't made a viewer.
+  copyto : Sheets > a tab's menu > Copy to > New spreadsheet. WANTED: told that it wasn't copied and why, never "was copied"; then it is.
+  restoredocs, restoreslides, restoresheets : Version history > Restore. WANTED: told why not, never "was restored"; the file and the page keep
+           the newest words, the next edit is saved in the same file; then Restore works.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import base64, html, io, json, os, re, secrets, sys, time, traceback, zipfile
 from pathlib import Path
@@ -18,7 +22,8 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session, context_menu, drive_search  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-CASES = ["edits", "export", "info", "upload", "everydocs", "everyslides", "everysheets", "everyblocked"]
+CASES = ["edits", "export", "info", "upload", "everydocs", "everyslides", "everysheets", "everyblocked",
+         "nodocs", "noslides", "noblocked", "copyto", "restoredocs", "restoreslides", "restoresheets"]
 LONG = 45  # s: the role is asked every 10 s, a failed ask again after 20 s
 FOREIGN = "something other than Starbase answered. Sign in on the home screen in another tab"
 # As in photos_editor_savecopy_input.py: 96 x 64, one colour.
@@ -37,16 +42,17 @@ class Page:
     def __init__(self, s):
         self.s, self.at, self.met = s, None, 0
         self.all, self.asked = False, []  # every request / which ones it answered then
+        self.code = 200
         s.pg.route("**/api/**", self.meet)
 
     def meet(self, route):
         r = route.request
         if self.at and r.method == self.at[0] and re.search(self.at[1], r.url.split("?")[0]):
             self.met += 1
-            return route.fulfill(status=200, body="<html>Sign in</html>", headers={"content-type": "text/html"})
+            return route.fulfill(status=self.code, body="<html>Sign in</html>", headers={"content-type": "text/html"})
         if self.all:
             self.asked.append((r.method, r.url.split("?")[0]))
-            return route.fulfill(status=200, body="<html>Sign in</html>", headers={"content-type": "text/html"})
+            return route.fulfill(status=self.code, body="<html>Sign in</html>", headers={"content-type": "text/html"})
         return route.continue_()
 
 
@@ -180,78 +186,97 @@ def with_a_box(b):
     return out.getvalue()
 
 
-def every(s, res, case):
-    blocked = case == "everyblocked"
-    app, stem = "sheets" if blocked else case[5:], "c349-" + secrets.token_hex(4)
-    ext, address = {"docs": ("docx", "/docs/"), "slides": ("pptx", "/slides/"), "sheets": ("csv", "/")}[app]
-    # Read by a session of her own: nothing answers in its place.
-    me = s.pw.request.new_context()
-    r = me.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers={"content-type": "application/json"})
-    s.need(r.status == 200, "ada signed in", r.status)
+class File:
+    """ada's file, open in its app."""
 
-    def get(path):
-        r = me.get(s.base + path)
-        s.need(r.status == 200, path, r.status) if r.status != 200 else None
+    def __init__(self, s, app, blocked=False):
+        self.s, self.app, self.stem = s, app, "c349-" + secrets.token_hex(4)
+        self.ext, address = {"docs": ("docx", "/docs/"), "slides": ("pptx", "/slides/"), "sheets": ("csv", "/")}[app]
+        # Read by a session of her own: nothing answers in its place.
+        self.me = s.pw.request.new_context()
+        r = self.me.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}), headers={"content-type": "application/json"})
+        s.need(r.status == 200, "ada signed in", r.status)
+        with s.setup():
+            if app == "sheets":
+                data = b"name;amount\r\nrent;1200\r\n"
+            else:
+                blank = ask(s, "POST", f"/api/new?kind={'doc' if app == 'docs' else 'slides'}&name=blank-{secrets.token_hex(4)}&folder=&token={self.stem}").json()["id"]
+                data = self.get(f"/api/files/{blank}").body()
+                data = with_a_box(data) if app == "slides" else data
+            self.fid = ask(s, "POST", f"/api/files?folder=ada&name={self.stem}.{self.ext}&as_is=1", data=data).json()["id"]
+            self.page = Page(s)
+            s.pg.add_init_script(LINES + ("; window.__down = true" if blocked else ""))
+            s.open("drive" if app == "sheets" else app, path=f"{address}?file={self.fid}&test")
+            opened = {"docs": lambda: self.shell().get("page") == "live" and self.shell().get("title"), "slides": lambda: self.shell().get("serverName") and s.snapshot("shapeDump"),
+                      "sheets": lambda: self.header().get("chip") and "Opening" not in self.header()["chip"]}[app]
+            s.need(s.wait_for(opened, 60), "opened")
+            s.pg.wait_for_timeout(2500)
+            self.typing("ADAONE")
+            s.need(s.wait_for(lambda: "ADAONE" in self.there() and self.saved(), 60), "the first words are saved", self.says())
+
+    def get(self, path):
+        r = self.me.get(self.s.base + path)
+        if r.status != 200:
+            self.s.need(False, path, r.status)
         return r
-    files = lambda: [f["name"] for f in get("/api/files").json()["files"] if stem in f["name"]]  # noqa: E731
-    with s.setup():
-        if app == "sheets":
-            data = b"name;amount\r\nrent;1200\r\n"
-        else:
-            blank = ask(s, "POST", f"/api/new?kind={'doc' if app == 'docs' else 'slides'}&name=blank-{secrets.token_hex(4)}&folder=&token={stem}").json()["id"]
-            data = get(f"/api/files/{blank}").body()
-            data = with_a_box(data) if app == "slides" else data
-        fid = ask(s, "POST", f"/api/files?folder=ada&name={stem}.{ext}&as_is=1", data=data).json()["id"]
-        there = lambda: text_in(get(f"/api/files/{fid}").body())  # noqa: E731
-        p = Page(s)
-        s.pg.add_init_script(LINES + ("; window.__down = true" if blocked else ""))
-        s.open("drive" if app == "sheets" else app, path=f"{address}?file={fid}&test")
 
-    def shell():
-        return s.snapshot("shell") or {}
+    def files(self, word=None):
+        return [f["name"] for f in self.get("/api/files").json()["files"] if (word or self.stem) in f["name"]]
 
-    def header():
-        st = s.snapshot() or {}
+    def there(self):
+        return text_in(self.get(f"/api/files/{self.fid}").body())
+
+    def shell(self):
+        return self.s.snapshot("shell") or {}
+
+    def header(self):
+        st = self.s.snapshot() or {}
         return st.get("header") or (st.get("shell") or {}).get("header") or {}
 
-    def says():
+    def says(self):
         """What the page says of its saving."""
-        if app == "sheets":
-            return f"{header().get('chip')} ({' / '.join(header().get('more') or [])})"
-        return str(shell().get("saved") or "")
+        if self.app == "sheets":
+            return f"{self.header().get('chip')} ({' / '.join(self.header().get('more') or [])})"
+        return str(self.shell().get("saved") or "")
 
-    def saved():
-        return says().startswith("Saved") if app == "sheets" else says() == "saved"
+    def saved(self):
+        return self.says().startswith("Saved") if self.app == "sheets" else self.says() == "saved"
 
-    def typing(word):
+    def anywhere(self, words):
+        """In what the page tells of itself, wherever it shows it."""
+        return words in json.dumps(self.s.snapshot() or {}, ensure_ascii=False)
+
+    def typing(self, word):
+        s = self.s
         s.pg.bring_to_front()
-        if app == "docs":
-            r = (shell().get("pageRects") or [[200, 150, 800, 400]])[0]
+        if self.app == "docs":
+            r = (self.shell().get("pageRects") or [[200, 150, 800, 400]])[0]
             s.click_xy(r[0] + r[2] / 2, r[1] + 120)
             s.pg.keyboard.press("Control+End")
-        elif app == "slides":
+        elif self.app == "slides":
             s.pg.mouse.dblclick(758, 282)
             s.pg.wait_for_timeout(500)
             s.pg.keyboard.press("Control+End")
         else:
             s.click_xy(300, 300)
         s.pg.keyboard.type(word, delay=25)
-        if app != "docs":
-            s.pg.keyboard.press("Escape" if app == "slides" else "Enter")
+        if self.app != "docs":
+            s.pg.keyboard.press("Escape" if self.app == "slides" else "Enter")
+
+
+def every(s, res, case):
+    blocked = case.endswith("blocked")
+    app = "sheets" if blocked else re.sub("^(every|no)", "", case)
+    f = File(s, app, blocked)
+    p, says, saved, there = f.page, f.says, f.saved, f.there
     with s.setup():
-        opened = {"docs": lambda: shell().get("page") == "live" and shell().get("title"), "slides": lambda: shell().get("serverName") and s.snapshot("shapeDump"),
-                  "sheets": lambda: header().get("chip") and "Opening" not in header()["chip"]}[app]
-        s.need(s.wait_for(opened, 60), "opened")
-        s.pg.wait_for_timeout(2500)
-        typing("ADAONE")
-        s.need(s.wait_for(lambda: "ADAONE" in there() and saved(), 60), "the first words are saved", says())
         before = there()
-        p.all = True
+        p.all, p.code = True, 403 if case.startswith("no") else 200
         lines = s.pg.evaluate("window.__away(true)")
         s.need(lines or app != "sheets", "there was a live line to cut", lines)
         start = time.monotonic()
-        typing("ADATWO")
-    puts = lambda: sum(m == "PUT" and a.endswith(f"/api/files/{fid}") for m, a in p.asked)  # noqa: E731
+        f.typing("ADATWO")
+    puts = lambda: sum(m == "PUT" and a.endswith(f"/api/files/{f.fid}") for m, a in p.asked)  # noqa: E731
     # Until the first save is answered the page may still say "saved" of the words before.
     why = "Offline (Your changes are only in this tab" if case == "everysheets" else FOREIGN
     early, late, bar, told, first = [], [], False, False, None
@@ -289,6 +314,81 @@ def every(s, res, case):
     res["one file"] = files() == [f"{stem}.{ext}"]
 
 
+def copyto(s, res, _):
+    f = File(s, "sheets")
+    p, new = f.page, f"Copy of {f.stem}"
+    told = lambda: str(s.snapshot("copyTo") or "")  # noqa: E731
+
+    def copy():
+        tab = next(t for t in (s.snapshot("targets") or {}) if t.startswith("tab:menu:"))
+        s.click_text(tab)
+        s.click_text("Copy to")
+        s.click_text("New spreadsheet")
+    with s.setup():
+        s.need(f.files(new) == [], "no copy yet")
+    p.at = ("POST", r"/api/files$")
+    copy()
+    res["the page answered"] = bool(s.wait_for(lambda: p.met, 15, 0.1))
+    res["says that it isn't copied, and why"] = bool(s.wait_for(lambda: f"The sheet wasn't copied: {FOREIGN}" in told(), 8, 0.1))
+    print("  told:", told(), flush=True)
+    s.shot("copyto-told")
+    res["never called copied"] = "was copied" not in told()
+    s.need(f.files(new) == [], "nothing on the server")
+    p.at = None
+    s.pg.keyboard.press("Escape")
+    s.need(s.wait_for(lambda: not told(), 10), "the message is closed")
+    copy()
+    res["then there is a copy"] = bool(s.wait_for(lambda: len(f.files(new)) == 1, 20))
+    res["and it says so"] = bool(s.wait_for(lambda: "was copied to a new spreadsheet" in told(), 10))
+
+
+def restore(s, res, case):
+    f = File(s, case[7:])
+    p = f.page
+    done = lambda: f.anywhere("was restored") or f.anywhere("Restored")  # noqa: E731
+
+    def older():
+        s.click_text("save-icon")
+        rows = lambda: sorted((t for t in (s.snapshot("targets") or {}) if re.fullmatch(r"history:row-[1-9]\d*", t)), key=lambda t: int(t[12:]))  # noqa: E731
+        s.need(s.wait_for(rows, 20, 0.2), "an older version in the panel")
+        kept = [v["v"] for v in f.get(f"/api/files/{f.fid}/history").json()["versions"]]
+        # Sheets numbers its rows from the top, the others by the version.
+        want = f"history:row-{next(i for i, v in enumerate(kept, 1) if v == first) if f.app == 'sheets' else first}"
+        s.need(want in rows(), "the version with the first words is there", (want, rows()))
+        s.click_text(want)
+        s.need(s.wait_for(lambda: "history:restore" in (s.snapshot("targets") or {}), 20), "Restore is there")
+        s.pg.wait_for_timeout(1500)
+    with s.setup():
+        s.pg.wait_for_timeout(3000)
+        f.typing("ADATWO")
+        s.need(s.wait_for(lambda: "ADATWO" in f.there() and f.saved(), 60), "the second words are saved", f.says())
+        old = lambda v: text_in(f.get(f"/api/files/{f.fid}/versions/{v}").body())  # noqa: E731
+        first = next((v["v"] for v in f.get(f"/api/files/{f.fid}/history").json()["versions"] if "ADAONE" in old(v["v"]) and "ADATWO" not in old(v["v"])), None)
+        s.need(first is not None, "a version with only the first words")
+        newest = f.there()
+        older()
+    s.need(not done(), "nothing said of a restore yet")
+    p.at = ("POST", r"/restore$")
+    s.click_text("history:restore")
+    res["the page answered"] = bool(s.wait_for(lambda: p.met, 15, 0.1))
+    res["says that it isn't restored, and why"] = bool(s.wait_for(lambda: f.anywhere(FOREIGN), 10, 0.1))
+    res["never called restored"] = not s.wait_for(done, 5, 0.1)
+    print("  told:", f.anywhere(FOREIGN), "; called restored:", done(), flush=True)
+    s.shot(f"{case}-told")
+    s.need(f.there() == newest, "nothing on the server")
+    p.at = None
+    if "history:close" in (s.snapshot("targets") or {}):
+        s.click_text("history:close")
+        s.pg.wait_for_timeout(1500)
+    f.typing("ADATHREE")
+    res["what she types next is saved, with the words before"] = bool(s.wait_for(lambda: "ADATHREE" in f.there() and (f.app == "sheets" or "ADATWO" in f.there()) and f.saved(), 60, 1))
+    res["one file"] = f.files() == [f"{f.stem}.{f.ext}"]
+    older()
+    s.click_text("history:restore")
+    res["then it is restored"] = bool(s.wait_for(lambda: "ADAONE" in f.there() and "ADATWO" not in f.there() and "ADATHREE" not in f.there(), 30))
+    res["and it says so"] = bool(s.wait_for(done, 15))
+
+
 def main():
     pos = [x for x in sys.argv[1:] if not x.startswith("--")]
     br = pos[0] if pos else os.environ.get("SBK_BROWSER", "chromium")
@@ -299,7 +399,7 @@ def main():
             with Session(br, base=os.environ.get("SBK_BASE"), outdir="shots") as s:
                 with s.setup():
                     s.sign_in("ada")
-                (upload if case == "upload" else every if case.startswith("every") else photos)(s, res, case)
+                (upload if case == "upload" else copyto if case == "copyto" else restore if case.startswith("restore") else every if case.startswith(("every", "no")) else photos)(s, res, case)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False

@@ -88,6 +88,11 @@ fn open_tab(id: &str) {
 }
 
 impl CopyTo {
+    /// Test-only: what it says now, in the dialog that is open.
+    pub fn says(&self) -> Option<&str> {
+        self.done.as_ref().map(|d| d.0.as_str()).or(self.error.as_deref())
+    }
+
     pub fn logic(&mut self, app: &SheetApp, ctx: &egui::Context, files: &crate::files::Files) {
         for r in std::mem::take(&mut *self.inbox.borrow_mut()) {
             // The list of spreadsheets arriving meanwhile must not let a second Copy through.
