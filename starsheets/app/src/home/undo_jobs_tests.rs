@@ -25,6 +25,8 @@ struct World {
     /// Refused items, with the reason; and items that went to Ann's Bin.
     refused: RefCell<BTreeMap<String, String>>,
     anns: RefCell<BTreeSet<String>>,
+    /// The server doesn't say which file it is in Ann's Bin: nothing to ask it back by.
+    no_ids: Cell<bool>,
     /// The next start is refused.
     no_start: Cell<bool>,
     /// The server has forgotten every job.
@@ -52,6 +54,7 @@ impl World {
             .map(|i| match op.as_str() {
                 "move" => json!({"id": i, "path": format!("ada/Box/{i}.txt"),
                     "undo": {"id": i, "folder": "ada/Trips", "from": format!("ada/Box/{i}.txt"), "as": format!("{i}.txt")}}),
+                _ if self.no_ids.get() && anns.contains(i) => json!({"bin": format!("{i}.txt"), "original": format!("ann/{i}.txt"), "space": "ann"}),
                 _ => json!({key: i, "bin": format!("{}.txt", i.trim_end_matches(".txt")), "original": format!("ada/Trips/{i}.txt"),
                     "space": if anns.contains(i) { "ann" } else { "ada" }}),
             })
@@ -258,6 +261,7 @@ fn kittest_card539_a_delete_that_went_in_part_comes_back_in_that_part_and_says_t
     let (w, mut d) = start();
     w.refused.borrow_mut().insert("f3".into(), "You can only view that.".into());
     w.anns.borrow_mut().extend(["f4".to_string(), "f5".to_string()]);
+    w.no_ids.set(true);
     choose(&mut d, 1..31);
     keys(&mut d, &[DEL, UNDO]);
     ends(&w, &mut d, 1);
@@ -270,11 +274,29 @@ fn kittest_card539_a_delete_that_went_in_part_comes_back_in_that_part_and_says_t
     assert!(painted(&d, "2 are in someone else's Bin"), "what this person can't put back");
 }
 
+/// What went to Ann's Bin is asked back too, by whose Bin it is and which file; the server decides (card 586).
+#[test]
+fn kittest_card586_undo_also_asks_for_what_went_to_anns_bin() {
+    let (w, mut d) = start();
+    w.anns.borrow_mut().extend(["f4".to_string(), "f5".to_string()]);
+    choose(&mut d, 1..31);
+    keys(&mut d, &[DEL, UNDO]);
+    ends(&w, &mut d, 1);
+    assert_eq!(w.items(2).len(), 30);
+    let sent = d.server.sent(Method::Post, "api/files/batch");
+    let hers: Vec<Json> = body(&sent[1])["items"].as_array().unwrap().iter().filter(|i| i["space"] == "ann").cloned().collect();
+    assert_eq!(hers.iter().map(|i| i["id"].as_str().unwrap()).collect::<Vec<_>>(), ["f4", "f5"]);
+    w.refused.borrow_mut().insert("f5.txt".into(), "It is no longer in the Bin.".into());
+    ends(&w, &mut d, 2);
+    assert!(painted(&d, "29 items are back") && painted(&d, "1 couldn't be put back"));
+}
+
 #[test]
 fn kittest_card539_a_delete_that_all_went_to_someone_elses_bin_says_it_cannot_be_undone() {
     let (w, mut d) = start();
     one_deleted_before(&w, &mut d);
     w.anns.borrow_mut().extend(ids(1..31));
+    w.no_ids.set(true);
     choose(&mut d, 1..31);
     keys(&mut d, &[DEL, UNDO]);
     ends(&w, &mut d, 1);
@@ -473,6 +495,7 @@ fn kittest_card539_ctrl_z_after_a_delete_that_cannot_be_undone_does_not_undo_the
     let (w, mut d) = start();
     one_deleted_before(&w, &mut d);
     w.anns.borrow_mut().extend(ids(1..31));
+    w.no_ids.set(true);
     choose(&mut d, 1..31);
     keys(&mut d, &[DEL]);
     ends(&w, &mut d, 1);
@@ -564,17 +587,39 @@ fn kittest_card539_ctrl_z_after_cancelling_an_undo_does_not_undo_the_older_actio
     assert_eq!(w.asked(), ["bin f0"], "20 of the 30 are still in the Bin: Ctrl+Z is not for f0");
 }
 
-/// One file deleted that went to Ann's Bin, or whose answer was lost: Ctrl+Z is not for the older delete.
+/// One file that went to Ann's Bin: Undo asks for that very file there (card 586).
+#[test]
+fn kittest_card586_undo_of_one_file_in_anns_bin_says_whose_and_which() {
+    let (w, s) = world();
+    let mut d = Driver::at_folder(&s, "ada/Trips");
+    one_deleted_before(&w, &mut d);
+    s.on_fn(Method::Delete, "api/files/*", |_| Reply::Json(200, json!({"bin": "x", "space": "ann", "original": "ann/x"})));
+    choose(&mut d, 1..2);
+    keys(&mut d, &[DEL, UNDO]);
+    assert_eq!(w.asked(), ["bin f0", "back x"]);
+    let r = s.sent(Method::Post, "api/bin/restore").remove(0);
+    assert_eq!((r.query("space").as_deref(), r.query("id").as_deref()), (Some("ann"), Some("f1")));
+}
+
+/// One folder deleted that went to Ann's Bin, or a file whose answer was lost: Ctrl+Z is not for the older delete.
 #[test]
 fn kittest_card539_ctrl_z_after_a_small_delete_that_cannot_be_undone_says_so() {
     for lost in [false, true] {
         let (w, s) = world();
         let mut d = Driver::at_folder(&s, "ada/Trips");
         one_deleted_before(&w, &mut d);
-        s.on_fn(Method::Delete, "api/files/*", move |_| {
-            if lost { Reply::Fail("connection lost".into()) } else { Reply::Json(200, json!({"bin": "x", "space": "ann", "original": "ann/x"})) }
-        });
+        s.on_fn(
+            Method::Delete,
+            "api/files/*",
+            move |_| {
+                if lost { Reply::Fail("connection lost".into()) } else { unreachable!("a folder is deleted") }
+            },
+        );
+        s.on(Method::Delete, "api/folders", json!({"bin": "x", "space": "ann", "original": "ann/x"}));
         choose(&mut d, 1..2);
+        if !lost {
+            d.home_mut().selected = [Item::Folder("ada/Box".into())].into_iter().collect();
+        }
         keys(&mut d, &[DEL]);
         keys(&mut d, &[UNDO]);
         assert_eq!(w.asked(), ["bin f0"], "lost: {lost}");

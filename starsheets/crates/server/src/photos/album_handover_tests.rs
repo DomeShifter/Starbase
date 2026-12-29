@@ -241,6 +241,93 @@ async fn a_renamed_folder_is_still_theirs() {
     assert_eq!((w.kept()[0].0, &w.kept()[0].1["files"]), ("boss", &json!(w.files(&["own"]))));
 }
 
+/// Whether `who` is an owner of the server from now on.
+fn make_owner(w: &World, who: &str, owner: bool) {
+    lockstat::as_request(|| {
+        let mut users = auth::load(&w.app.store);
+        users.iter_mut().find(|u| u["username"] == who).unwrap().insert("owner".into(), json!(owner));
+        auth::save(&w.app.store, &users).unwrap();
+    });
+}
+
+/// Bob's album with `own`, which dan is in. boss removed him and has his folder; the album couldn't be
+/// saved with boss and waits. deb is an owner too by now.
+async fn halfway(name: &str) -> (World, String) {
+    let w = world(name).await;
+    let id = w.album("bob", &["own"]).await;
+    w.invite(&format!("bob/{id}"), "bob", json!({"dan": "viewer"})).await;
+    let blocked = w.block("boss");
+    assert!(w.remove_bob().await.status >= 400);
+    std::fs::remove_dir_all(blocked).unwrap();
+    assert!(w.app.store.full("boss/Removed – bob/Own/own.jpg").is_file() && w.kept()[0].0 == "bob");
+    make_owner(&w, "deb", true);
+    (w, id)
+}
+
+async fn put_away_by(w: &World, who: &str) -> Value {
+    let g = send(&w.app, "POST", "/api/users/removal?folder=bob", Some(who), &[], "").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(w.waiting().await, json!([]));
+    g.json
+}
+
+/// One owner has the folder already and another one puts away the rest: it goes to the first, so the pictures
+/// still show in the album. The other one is told who has it, and nothing of what is in that Drive.
+#[tokio::test]
+async fn the_rest_goes_to_the_owner_who_has_the_folder() {
+    for bin in [false, true] {
+        let (w, id) = halfway(&format!("handed-two-{bin}")).await;
+        if bin {
+            let g = send(&w.app, "DELETE", "/api/folders?path=boss/Removed%20%E2%80%93%20bob", Some("boss"), &[], "").await;
+            assert_eq!(g.status, 200, "{}", g.json);
+        }
+        let told = put_away_by(&w, "deb").await;
+        assert_eq!((w.kept().len(), w.kept()[0].0), (1, "boss"), "in the Bin: {bin}");
+        if bin {
+            let g = post(&w.app, "/api/bin/restore?name=Removed%20%E2%80%93%20bob", "boss", json!({})).await;
+            assert_eq!(g.status, 200, "{}", g.json);
+            w.look_again().await;
+        }
+        assert_eq!(w.seen("dan", &format!("boss/{id}")).await, "own*", "in the Bin: {bin}");
+        let boss = json!({"username": "boss", "name": "boss"});
+        assert_eq!((&told["to"], &told["albums"], &told["album_pictures_left"]), (&boss, &json!(1), &json!(0)), "{told}");
+        assert_eq!((&told["folder"], &told["folder_of"]), (&Value::Null, if bin { &Value::Null } else { &boss }), "{told}");
+        assert!(!told.to_string().contains("Removed"), "{told}");
+    }
+}
+
+/// The folder is with no owner any more: the rest goes to the one who puts it away, with the pictures that
+/// owner may pass on. The others are counted, and nobody is told where they are.
+#[tokio::test]
+async fn a_folder_that_is_elsewhere_gives_away_nothing() {
+    for (name, member) in [("lowered", false), ("drive", false), ("drive", true)] {
+        let (w, id) = halfway(&format!("handed-{name}-{member}")).await;
+        if name == "drive" {
+            let drive = post(&w.app, "/api/drives", "boss", json!({"name": "Team"})).await.json["id"].as_str().unwrap().to_string();
+            if member {
+                let body = json!({"members": [["boss", "manager"], ["deb", "manager"]], "version": 1}).to_string();
+                let g = send(&w.app, "PUT", &format!("/api/drives/{drive}/members"), Some("boss"), &[], &body).await;
+                assert_eq!(g.status, 200, "{}", g.json);
+            }
+            let g = post(&w.app, &format!("/api/folders/move?path=boss/Removed%20%E2%80%93%20bob&to=%2B{drive}"), "boss", json!({})).await;
+            assert_eq!(g.status, 200, "{}", g.json);
+        } else {
+            make_owner(&w, "boss", false);
+        }
+        let told = {
+            let g = send(&w.app, "POST", "/api/users/removal?folder=bob", Some("deb"), &[], "").await;
+            assert_eq!(g.status, 200, "{}", g.json);
+            g.json
+        };
+        let files = if member { json!(w.files(&["own"])) } else { json!([]) };
+        assert_eq!((w.kept().len(), w.kept()[0].0, &w.kept()[0].1["files"]), (1, "deb", &files), "{name} {member}: {id}");
+        assert_eq!(told["album_pictures_left"], json!(usize::from(!member)), "{told}");
+        let deb = json!({"username": "deb", "name": "deb"});
+        assert_eq!((&told["to"], &told["folder"], &told["folder_of"]), (&deb, &Value::Null, &Value::Null), "{told}");
+        assert!(!told.to_string().contains("Removed"), "{told}");
+    }
+}
+
 /// A second bob, after the first one's folder came to boss: `own` is boss's now, and bob is given it.
 /// His album holds it, and dan is in the album.
 async fn second_bob(name: &str, role: Role, names: &[&str]) -> (World, String) {

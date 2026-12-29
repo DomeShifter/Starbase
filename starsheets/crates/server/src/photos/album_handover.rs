@@ -12,7 +12,7 @@ use super::albums::{self, files_of};
 use super::shared_albums::{drop_adder, drop_member, edited, is_shared, save_lists, shows};
 use crate::photolink::Handed;
 use crate::sharing::Access;
-use crate::store::{Store, failed_reads};
+use crate::store::{Store, base_of, failed_reads, join, space_of};
 use crate::{auth, spaces};
 
 /// Which pictures of `from`'s albums `to` gets with them. One rule: afterwards nobody sees a picture in
@@ -27,6 +27,8 @@ struct Rights<'a> {
     deleted: HashMap<String, bool>,
     /// Where `from`'s folder went, when an earlier try moved it already. Never a folder that only has such a name.
     folder: Option<String>,
+    /// It is not with `to`: on a shared drive, or with somebody who is no owner any more.
+    elsewhere: bool,
     locked: HashMap<String, String>,
     accs: HashMap<String, Option<Access>>,
 }
@@ -38,11 +40,16 @@ impl<'a> Rights<'a> {
         let paths = ids.into_iter().filter_map(|(id, p)| Some((id, p.as_str()?.to_string()))).collect();
         let locked = super::locked::all(store)?;
         let folder = if users.iter().any(|u| u.username == from) { None } else { spaces::moved_to(store, from)? };
-        let mut rights = Rights { store, from, to, users, paths, deleted: HashMap::new(), folder, locked, accs: HashMap::new() };
+        let elsewhere = folder.as_deref().is_some_and(|at| space_of(at) != to);
+        let mut rights = Rights { store, from, to, users, paths, deleted: HashMap::new(), folder, elsewhere, locked, accs: HashMap::new() };
         for (key, rec) in crate::kept_by_name::whole(store, "bin.json")? {
             let was = rec["original"].as_str().unwrap_or(&key);
-            let theirs = rights.theirs_at(was) && !crate::mounts::private_path(was);
-            rights.deleted.extend(rec["files"].as_object().into_iter().flatten().filter_map(|(_, id)| Some((id.as_str()?.to_string(), theirs))));
+            // The folder that went to somebody can be in their Bin itself, or in a folder that is.
+            let at = join(rec["bin"].as_str().unwrap_or(".bin"), &base_of(&key));
+            for (rest, id) in rec["files"].as_object().into_iter().flatten() {
+                let theirs = (rights.theirs_at(was) || rights.theirs_at(&join(&at, rest))) && !crate::mounts::private_path(was);
+                rights.deleted.extend(id.as_str().map(|id| (id.to_string(), theirs)));
+            }
         }
         Ok(rights)
     }
@@ -67,13 +74,15 @@ impl<'a> Rights<'a> {
             let user = users.iter().find(|u| u.username == who).cloned().or_else(|| (who == from).then(gone))?;
             Some(Access::new(store, true, Some(&user)))
         });
-        acc.as_ref().is_some_and(|acc| acc.may_pass_on(file))
+        // One on a shared drive they aren't in isn't in their view at all.
+        acc.as_ref().is_some_and(|acc| acc.file_paths.contains_key(file) && acc.may_pass_on(file))
     }
 
-    /// Whether `file`, put in by `adder` (none: by `from`), stays in one of `from`'s albums: their own, or one
-    /// that somebody passed on to the whole album until now, and somebody still does.
+    /// Whether `file`, put in by `adder` (none: by `from`), stays in one of `from`'s albums: their own that
+    /// comes to `to`, or one that somebody passed on to the whole album until now, and somebody still does.
     fn stays(&mut self, adder: Option<&str>, file: &str) -> bool {
-        if self.own(file) {
+        let own = self.own(file);
+        if own && !(self.elsewhere && self.paths.get(file).is_none_or(|p| space_of(p) != self.from)) {
             return true;
         }
         // Somebody else's, in a Bin or in a Locked: nobody can tell who will see it when it comes back.
@@ -84,7 +93,8 @@ impl<'a> Rights<'a> {
         if !self.paths.contains_key(file) {
             return true;
         }
-        adder.is_some_and(|who| who != self.from && self.may_pass_on(who, file))
+        own && self.may_pass_on(self.to, file)
+            || adder.is_some_and(|who| who != self.from && self.may_pass_on(who, file))
             || self.may_pass_on(self.from, file) && self.may_pass_on(self.to, file)
     }
 

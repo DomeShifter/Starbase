@@ -11,6 +11,8 @@ mod csv_text;
 mod late_value;
 #[path = "live_one_sheet_tests.rs"]
 pub(crate) mod one_sheet;
+#[path = "live_replaced_tests.rs"]
+mod replaced;
 #[path = "live_stale_tests.rs"]
 mod stale;
 #[path = "live_taken_tests.rs"]

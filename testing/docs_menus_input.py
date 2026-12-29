@@ -5,7 +5,7 @@ Run:  docs_menus_input.py http://<host>:<port> --browser chromium|firefox [--use
 Checks:
  A. Docs right-click menus use Sheets' rows: shots <br>-menus-0-text, -1-sheets (LOOK: same 32 px rows,
     icon column, grey shortcut hints, light dividers).
- B1. Docs File menu: ... Version history >, divider, Move to bin, Settings, divider, Page setup, Print (shot -2-file).
+ B1. Docs File menu: ... Rename, Move to bin, divider, Version history >, Document details, Settings, divider, Page setup, Print (shot -2-file).
  B2. File > Settings: Drive opens with its Settings window open (shot -3-settings).
  B3. A new document with text, File > Move to bin: lands in Drive; the document is in Drive's Bin (shot -4-bin).
  Every step also clicks, types and wheel-scrolls the page afterwards."""

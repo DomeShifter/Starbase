@@ -7,7 +7,7 @@
 //! The job is recorded in `.starsheets/batches.json` (ids, how far it got, the result or the
 //! reason per id, state). `chunk: true` is written BEFORE a chunk's work and cleared with its
 //! results, so a restart knows which chunk was cut off ([`Store::recover_batches`]): Bin records
-//! of items still in their place are dropped, items already in the Bin count as done, and the
+//! of items still in their place are dropped, items it had put in the Bin count as done, and the
 //! job carries on from that chunk. So every item ends in exactly one place, never two.
 //!
 //! An id the person may not change, or one that is gone, fails alone with its reason (checked up
@@ -20,11 +20,12 @@
 //! the Bin, whose folder is gone, or that is not where the caller says fails alone with a reason.
 //! Per chunk every target name is reserved first and written to the job record (`pending`),
 //! then the moves, then bin.json, index.json and folders.json once each; a restart finishes a
-//! cut-off chunk from `pending` ([`Store::recover_batches`]).
+//! cut-off chunk from `pending` ([`Store::recover_batches`]). See `batch_restore.rs`.
 //!
 //! Slice 4: `{"op": "move", …}` moves many files (see `batch_move.rs`).
 //!
-//! Card 586: `{"op": "copy", …}` copies pictures others shared (see `batch_copy.rs`).
+//! Card 586: `"bins"` beside a Bin job's ids: only what the person can bring back, and only into those Bins; `{"op": "ask_bin", …}`
+//! asks that first (see `batch_theirs.rs`). `{"op": "copy", …}` copies pictures others shared (see `batch_copy.rs`).
 
 use super::*;
 use std::collections::HashSet;
@@ -33,9 +34,20 @@ use std::collections::HashSet;
 pub(super) mod copies;
 #[path = "batch_move.rs"]
 pub(crate) mod moves;
+#[path = "batch_restore.rs"]
+pub(crate) mod restore;
+#[path = "batch_theirs.rs"]
+mod theirs;
 
 /// Most ids in one batch (a bigger selection is split by the client).
 pub(crate) const BATCH_MAX: usize = 20_000;
+/// Why an item of a Bin job isn't the job's work: it is gone, or was in the Bin before the job got to it.
+const NO_LONGER: &str = "It is no longer there.";
+const ALREADY: &str = "It was already in the Bin.";
+/// What a job's record keeps in `marks` about an item that failed, for the page to go by (never by the words):
+/// it was in the Bin already; it failed for the moment only and can be asked for again.
+const MARK_ALREADY: &str = "already";
+const MARK_AGAIN: &str = "again";
 /// How long a finished job's record is kept (a page reloaded later still reads its result).
 const KEEP_CLOSED: i64 = 86_400;
 /// How long a closed job keeps its full detail (every id and result) after the watching tab has
@@ -118,6 +130,12 @@ thread_local! {
     pub(crate) static STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
+// Tests: a Bin chunk stops dead after its renames, before the job's own record.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static STOP_AFTER_RENAMES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 // Tests (card 514): run by a chunk of this thread once its moves are planned, before the first.
 #[cfg(test)]
 thread_local! {
@@ -163,6 +181,14 @@ fn s<'a>(rec: &'a Value, k: &str) -> &'a str {
 /// Whether the job isn't over yet.
 fn open(rec: &Value) -> bool {
     ["running", copies::COPYING].contains(&s(rec, "state"))
+}
+
+/// What bin.json says of a file in a Bin.
+struct BinnedAs {
+    key: String,
+    original: String,
+    /// The job that put it there ("" = none).
+    job: String,
 }
 
 fn ids_of(rec: &Value, key: &str) -> Vec<String> {
@@ -219,16 +245,9 @@ impl Store {
 
     /// Records a new Bin job for `ids` (under the store lock); `refused` = {id: why} for the ids
     /// main.rs found the person may not change. Returns the job id; [`Self::spawn_batch`] runs it.
+    #[cfg(test)]
     pub(crate) fn create_batch(&self, who: &str, ids: &[String], refused: &Map<String, Value>) -> io::Result<String> {
         self.new_batch(who, "bin", ids, refused, json!({}))
-    }
-
-    /// Records a restore-many job for Bin `items` = (name in the Bin, where it was) in `space`'s
-    /// Bin. Returns the job id; [`Self::spawn_batch`] runs it.
-    pub(crate) fn create_restore(&self, who: &str, space: &str, items: &[(String, String)]) -> io::Result<String> {
-        let names: Vec<String> = items.iter().map(|(n, _)| n.clone()).collect();
-        let expect: Map<String, Value> = items.iter().filter(|(_, o)| !o.is_empty()).map(|(n, o)| (n.clone(), json!(o))).collect();
-        self.new_batch(who, "restore", &names, &Map::new(), json!({"space": space, "expect": expect}))
     }
 
     fn new_batch(&self, who: &str, op: &str, ids: &[String], refused: &Map<String, Value>, extra: Value) -> io::Result<String> {
@@ -297,23 +316,13 @@ impl Store {
             return Ok(true);
         }
         if s(&rec, "op") == "restore" {
-            let Some(late) = self.restore_chunk(id, &mut rec, &ids[next..end])? else {
-                return Ok(false); // tests: stopped dead inside the chunk
-            };
-            rec["next"] = json!(end);
-            rec["chunk"] = json!(false);
-            rec.as_object_mut().map(|o| o.remove("pending"));
-            late.and(self.save_batch(id, &rec)).map_err(|e| failed_reads::landed(&e))?;
-            return Ok(true);
+            return self.restore_step(id, rec, &ids, next);
         }
         if s(&rec, "op") != "bin" {
             // Never anything else than what was asked: a job this version doesn't know does nothing.
             self.close_batch(id, rec, "failed", "This version of Starbase doesn't know this job. Nothing was changed.")?;
             return Ok(false);
         }
-        // A chunk cut off by a stop: its items already in the Bin are this job's work, and their
-        // Activity entry was not written yet (it is written after the chunk's record).
-        let resumed = rec["resumed"] == json!(true);
         rec["chunk"] = json!(true);
         self.save_batch(id, &rec)?;
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
@@ -325,7 +334,8 @@ impl Store {
         let view = std::cell::OnceCell::new();
         // Card 356: what the starter may do now, not when the job began.
         let starter = crate::starter::Starter::of(self, &rec);
-        let mut in_bin: Option<HashMap<String, (String, String)>> = None;
+        let mut in_bin = None;
+        let mut marks = rec["marks"].as_object().cloned().unwrap_or_default();
         let (mut paths, mut which, mut dropped) = (Vec::new(), Vec::new(), false);
         let mut trashed: Vec<String> = Vec::new();
         for fid in &ids[next..end] {
@@ -334,7 +344,7 @@ impl Store {
             }
             let at = index.get(fid).filter(|_| !self.held('f', fid)).cloned();
             if let Some(p) = at.as_ref().filter(|p| self.full(p).symlink_metadata().is_ok()) {
-                match starter.may_bin(fid, p).map_err(|no| Bad::new(403, no.why)).and_then(|()| self.not_busy(p)) {
+                match self.job_may_bin(&starter, &rec, fid, p).and_then(|()| self.not_busy(p)) {
                     Ok(()) => {
                         paths.push(p.clone());
                         which.push(fid.clone());
@@ -346,27 +356,35 @@ impl Store {
                 }
                 continue;
             }
-            // Not in its place: already in a Bin (a restart cut this chunk off after its renames,
-            // or another tab binned it) counts as done; otherwise it is gone.
+            // Not in its place. In a Bin with this job's id in the record: a stop cut this chunk off after its
+            // renames, so it is this job's work, and its Activity entry was not written yet (that comes after
+            // the chunk's record). In a Bin without it: somebody else's work, or the same person's in another
+            // tab, which this job neither counts nor undoes. Otherwise it is gone.
             let bins = in_bin.get_or_insert_with(|| self.bin_records_by_file());
-            if let Some((key, original)) = bins.get(fid.as_str()) {
+            let Some(BinnedAs { key, original, job }) = bins.get(fid.as_str()) else {
+                failed.insert(fid.clone(), json!(NO_LONGER));
+                continue;
+            };
+            dropped |= index.remove(fid).is_some();
+            if job == id {
                 let space = if self.spaces { space_of(original) } else { "" };
                 let name = key.strip_prefix(&format!("{space}/")).filter(|_| !space.is_empty()).unwrap_or(key).to_string();
                 results.insert(fid.clone(), self.binned_for(original, name, who_, &view));
-                if resumed {
-                    trashed.push(fid.clone());
-                }
-                dropped |= index.remove(fid).is_some();
+                trashed.push(fid.clone());
+            } else if starter.may_bring_back(fid, original).unwrap_or(false) {
+                failed.insert(fid.clone(), json!(ALREADY));
+                marks.insert(fid.clone(), json!(MARK_ALREADY));
             } else {
-                failed.insert(fid.clone(), json!("It is no longer there."));
+                // Who can't reach it there isn't told that it is there.
+                failed.insert(fid.clone(), json!(NO_LONGER));
             }
         }
         if dropped {
             self.save_index(&index)?;
         }
-        let out = self.to_bin_many_by(&paths, &mut index, who_);
+        let out = self.to_bin_many_by(&paths, &mut index, who_, id);
         #[cfg(test)]
-        if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
+        if CRASH_AFTER_RECORD.with(std::cell::Cell::get) || STOP_AFTER_RENAMES.get() {
             return Ok(false);
         }
         for ((fid, path), r) in which.into_iter().zip(&paths).zip(out) {
@@ -380,9 +398,9 @@ impl Store {
         }
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);
+        rec["marks"] = Value::Object(marks);
         rec["next"] = json!(end);
         rec["chunk"] = json!(false);
-        rec["resumed"] = json!(false);
         self.save_batch(id, &rec)?;
         // Activity (Details): "moved it to the bin" per file, as a single DELETE writes it.
         crate::activity::note_many(self, &trashed, s(&rec, "who"), "trashed", "");
@@ -404,170 +422,14 @@ impl Store {
         Ok(out)
     }
 
-    /// One chunk of a restore-many job (under the store lock): every target name reserved and
-    /// written to the record (`pending`) first, then the moves, then the records and ids saved
-    /// once each. Some = what could not be saved after items had moved; None = tests only: stopped
-    /// dead after the moves. An error = nothing moved.
-    fn restore_chunk(&self, id: &str, rec: &mut Value, names: &[String]) -> io::Result<Option<io::Result<()>>> {
-        let space = s(rec, "space").to_string();
-        let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
-        let mut results = rec["results"].as_object().cloned().unwrap_or_default();
-        let items = self.bin_items(&space)?;
-        // Card 514: the ids are read before anything moves too.
-        self.load_index();
-        self.load_folders();
-        self.records_read()?;
-        // Card 381 B (data review r2): unreadable = an error, nothing moves (an empty read would
-        // miss a leftover "forgetting" mark and the ids would never go back).
-        let bins = self.try_load_json(&self.bin_index_path())?;
-        let mut planned: Vec<(String, PathBuf, String)> = Vec::new();
-        let mut taken = BTreeSet::new();
-        for name in names {
-            if failed.contains_key(name) || results.contains_key(name) {
-                continue;
-            }
-            let Some(dir) = items.get(name).filter(|_| !name.contains('/')) else {
-                failed.insert(name.clone(), json!("It is no longer in the Bin."));
-                continue;
-            };
-            let info = bins.get(&self.bin_key(&space, name)).cloned().unwrap_or(json!({}));
-            let why = match self.back_target(&space, name, dir, &info, rec["expect"][name].as_str(), false, true) {
-                Ok(Back::To(t)) if matches!(probe(self.lstat(&t)), Probe::Unknown(_)) => {
-                    "Starbase couldn't see whether its place is free. Try again.".to_string()
-                }
-                Ok(Back::To(t)) if taken.insert(t.clone()) => {
-                    planned.push((name.clone(), dir.clone(), t));
-                    continue;
-                }
-                Ok(Back::To(_)) => "Another item is going back under that name: put this one back on its own.".to_string(),
-                Ok(Back::Copy(..)) => "It was on another disk: put it back on its own from the Bin.".to_string(),
-                Err(b) => b.msg,
-            };
-            failed.insert(name.clone(), json!(why));
-        }
-        // Card 381 B (data review MUST 1): leftover "forgetting" marks of the items going back are
-        // cleared and saved BEFORE any move (read strictly: unreadable = nothing moves).
-        let keys: Vec<String> = planned.iter().map(|(n, _, _)| self.bin_key(&space, n)).collect();
-        if keys.iter().any(|k| bins.get(k).is_some_and(|i| i.get("forgetting").is_some())) {
-            let unmarked = self.try_load_json(&self.bin_index_path()).and_then(|mut fresh| self.unmark_put_back(&keys, &mut fresh));
-            if let Err(e) = unmarked {
-                planned.iter().for_each(|(_, _, t)| self.free_reserved(t));
-                return Err(e);
-            }
-        }
-        #[cfg(test)]
-        after_planning(self);
-        rec["pending"] = Value::Object(planned.iter().map(|(n, _, t)| (n.clone(), json!(t))).collect());
-        rec["failed"] = Value::Object(failed.clone());
-        rec["chunk"] = json!(true);
-        // Card 514: read whole right before the first move: planning looks at the records too.
-        // Card 535: and without the ids of what stood at those places later.
-        let places: Vec<&str> = planned.iter().map(|(_, _, t)| t.as_str()).collect();
-        let free = || planned.iter().for_each(|(_, _, t)| self.free_reserved(t));
-        let mut index = self.load_index();
-        let left = self.forget_left_at(&mut index, &places).inspect_err(|_| free())?;
-        let ready = self.before(&index, &["bin.json"]).and_then(|before| self.save_batch(id, rec).map(|()| before));
-        let mut before = match ready {
-            Ok(before) => before,
-            Err(e) => {
-                free();
-                if let Some(left) = left {
-                    self.give_back(left, &mut index, &places.join(", "))?;
-                }
-                return Err(e);
-            }
-        };
-        #[cfg(test)]
-        super::tests::meanwhile();
-        let mut empty: Vec<String> = Vec::new();
-        let mut back = Vec::new();
-        for (name, dir, target) in planned {
-            match self.move_back(&dir, &name, &target) {
-                Ok(()) => {
-                    crate::spaces::away_binned(self, &dir.join(&name), &self.full(&target));
-                    back.push((name, target));
-                }
-                Err(b) => {
-                    self.free_reserved(&target);
-                    if !free_place::went(fs::symlink_metadata(dir.join(&name)), self.lstat(&target)) {
-                        empty.push(target);
-                    }
-                    failed.insert(name, json!(b.msg));
-                }
-            }
-        }
-        #[cfg(test)]
-        if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
-            return Ok(None);
-        }
-        let given = match &left {
-            Some(left) if !empty.is_empty() => {
-                let empty: Vec<&str> = empty.iter().map(String::as_str).collect();
-                self.give_back_some(left, &mut before.index, &mut before.folders, &empty)
-            }
-            _ => Ok(()),
-        };
-        let late = self.finish_restored(&space, &back, &mut results, before).and(given);
-        let restored: Vec<String> = back.iter().map(|(name, _)| format!("{space}/{name}")).collect();
-        crate::drive_activity::note_items(self, s(rec, "who"), "restored", &restored);
-        rec["failed"] = Value::Object(failed);
-        rec["results"] = Value::Object(results);
-        Ok(Some(late))
-    }
-
-    /// A name reserved for a move that did not happen (an empty file) is freed again.
-    pub(super) fn free_reserved(&self, target: &str) {
-        let f = self.full(target);
-        if f.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
-            let _ = fs::remove_file(f);
-        }
-    }
-
-    /// Items moved back to their targets: their ids go back in index.json and folders.json (one
-    /// pass each), then their Bin records go (bin.json last, and only once the ids are saved).
-    /// `before` = the ids, and the Bin's records.
-    fn finish_restored(
-        &self,
-        space: &str,
-        back: &[(String, String)],
-        results: &mut Map<String, Value>,
-        mut before: whole_change::Before,
-    ) -> io::Result<()> {
-        if back.is_empty() {
-            return Ok(());
-        }
-        let mut bins = before.others.pop().map(|(_, bins)| bins).unwrap_or_default();
-        let (mut files, mut folders_back) = (Vec::new(), Vec::new());
-        for (name, target) in back {
-            let info = bins.remove(&self.bin_key(space, name)).unwrap_or(json!({}));
-            let at = |sub: &str| if sub.is_empty() { target.clone() } else { format!("{target}/{sub}") };
-            for (kind, out) in [("files", &mut files), ("folders", &mut folders_back)] {
-                for (sub, fid) in info[kind].as_object().into_iter().flatten() {
-                    if let Some(fid) = fid.as_str() {
-                        out.push((fid.to_string(), at(sub)));
-                    }
-                }
-            }
-            results.insert(name.clone(), json!({"bin": name, "original": info["original"].as_str().unwrap_or(name), "path": target}));
-        }
-        let put = |map: &mut Index, back: Vec<(String, String)>| {
-            let paths: HashSet<String> = back.iter().map(|(_, p)| p.clone()).collect();
-            map.retain(|_, p| !paths.contains(p.as_str()));
-            map.extend(back);
-        };
-        put(&mut before.index, files);
-        put(&mut before.folders, folders_back);
-        let index = self.save_whole(&self.index_path(), || self.save_index(&before.index));
-        let folders = self.save_whole(&self.folders_path(), || self.save_folders(&before.folders));
-        index.and(folders)?;
-        let bins = Value::Object(bins);
-        self.save_whole(&self.bin_index_path(), || self.save_json(&self.bin_index_path(), &bins))
-    }
-
-    /// File id -> (bin.json key, original path), for every file's own Bin record.
-    fn bin_records_by_file(&self) -> HashMap<String, (String, String)> {
+    /// File id -> its own Bin record.
+    fn bin_records_by_file(&self) -> HashMap<String, BinnedAs> {
         let bins = self.load_json(&self.bin_index_path());
-        bins.into_iter().filter_map(|(k, v)| Some((v["files"][""].as_str()?.to_string(), (k, s(&v, "original").to_string())))).collect()
+        let row = |(key, v): (String, Value)| {
+            let id = v["files"][""].as_str()?.to_string();
+            Some((id, BinnedAs { key, original: s(&v, "original").to_string(), job: s(&v, "job").to_string() }))
+        };
+        bins.into_iter().filter_map(row).collect()
     }
 
     /// Job `id` can't go on (`why`): closed as failed. A move that still has transfers going begins
@@ -701,7 +563,7 @@ impl Store {
 
     /// At start (under the store lock): a job a restart cut off carries on from the chunk it was
     /// in. Bin records that chunk wrote for items still in their place are dropped (they would
-    /// otherwise be binned twice); items already in the Bin count as done at its next step.
+    /// otherwise be binned twice); items it had put in the Bin count as done at its next step.
     /// Old closed records are dropped.
     pub fn recover_batches(&self) {
         let mut all = self.load_batches();
@@ -733,43 +595,11 @@ impl Store {
                 }
                 let _ = self.save_batch(&id, &rec);
             } else if rec["chunk"] == json!(true) && s(&rec, "op") == "restore" {
-                // Moved before the stop: ids and records finished now. Not moved: the reserved
-                // name is freed and the next step tries it again.
-                let space = s(&rec, "space").to_string();
-                let pending = rec["pending"].as_object().cloned().unwrap_or_default();
-                let listed = self.bin_items(&space).and_then(|items| {
-                    // The Bin a record names may be on a share that is away now.
-                    let before = self.before(&self.load_index(), &["bin.json"])?;
-                    let bins = &before.others[0].1;
-                    let mut named = pending.keys().filter_map(|name| bins.get(&self.bin_key(&space, name)));
-                    named.try_for_each(|info| fs::metadata(self.record_bin(&space, info)).map(|_| ()))?;
-                    Ok((items, before))
-                });
-                let (items, before) = match listed {
-                    Ok(read) => read,
-                    Err(e) => {
-                        // Card 514: which items are back is not known: left for the next start.
-                        eprintln!("batch {id}: its Bin or the records can't be read, left as it is: {e}");
-                        continue;
-                    }
-                };
-                let mut back = Vec::new();
-                for (name, t) in pending {
-                    let Some(t) = t.as_str() else { continue };
-                    if items.contains_key(&name) {
-                        self.free_reserved(t);
-                    } else {
-                        back.push((name, t.to_string()));
-                    }
+                if let Err(e) = self.recover_restore_chunk(&id, &mut rec) {
+                    // Card 514: which items are back is not known: left for the next start.
+                    eprintln!("batch {id}: couldn't finish a cut-off chunk, left as it is: {e}");
+                    continue;
                 }
-                let mut results = rec["results"].as_object().cloned().unwrap_or_default();
-                if let Err(e) = self.finish_restored(&space, &back, &mut results, before) {
-                    eprintln!("batch {id}: couldn't finish a cut-off chunk: {e}");
-                }
-                rec["results"] = Value::Object(results);
-                rec.as_object_mut().map(|o| o.remove("pending"));
-                rec["chunk"] = json!(false);
-                let _ = self.save_batch(&id, &rec);
             } else if rec["chunk"] == json!(true) && s(&rec, "op") == "bin" {
                 let ids = ids_of(&rec, "ids");
                 let next = rec["next"].as_u64().unwrap_or(0) as usize;
@@ -787,7 +617,6 @@ impl Store {
                     let _ = self.save_json(&self.bin_index_path(), &Value::Object(bins));
                 }
                 rec["chunk"] = json!(false);
-                rec["resumed"] = json!(true);
                 let _ = self.save_batch(&id, &rec);
             }
             self.spawn_batch(&id);
@@ -805,16 +634,29 @@ impl Store {
         let none = Map::new();
         let failed = rec["failed"].as_object().unwrap_or(&none);
         let results = rec["results"].as_object().unwrap_or(&none);
-        // A bin job's items are file ids; a restore job's are names in the Bin.
-        let key = if s(rec, "op") == "restore" { "bin" } else { "id" };
+        let marks = rec["marks"].as_object().unwrap_or(&none);
+        // A bin job's items are file ids; a restore job's are names in a Bin.
+        let named = |f: &str, mut row: Value| {
+            if s(rec, "op") == "restore" {
+                restore::name_row(rec, f, &mut row)
+            } else {
+                row["id"] = json!(f)
+            }
+            row
+        };
+        let no = |f: &str, why: &Value| {
+            let mut row = named(f, json!({"why": why}));
+            if let Some(mark) = marks.get(f).and_then(Value::as_str) {
+                row[mark] = json!(true);
+            }
+            row
+        };
         // A slimmed record (closed a while ago) has only its counts.
         let n = |k: &str, live: usize| rec[k].as_u64().map_or(live, |v| v as usize);
         let mut done_results = Vec::new();
         for fid in &ids {
             if let Some(r) = results.get(fid) {
-                let mut r = r.clone();
-                r[key] = json!(fid);
-                done_results.push(r);
+                done_results.push(named(fid, r.clone()));
             }
         }
         let state = if open(rec) { "running" } else { s(rec, "state") };
@@ -824,12 +666,19 @@ impl Store {
             "done": n("ok", results.len()) + n("failed_n", failed.len()) + besides, "binned": n("ok", results.len()),
             "restored": n("ok", results.len()), "moved": n("ok", results.len()),
             "failed": if ids.is_empty() {
-                failed.iter().map(|(f, why)| json!({key: f, "why": why})).collect::<Vec<_>>()
+                failed.iter().map(|(f, why)| no(f, why)).collect::<Vec<_>>()
             } else {
-                ids.iter().filter_map(|f| Some(json!({key: f, "why": failed.get(f)?}))).collect::<Vec<_>>()
+                ids.iter().filter_map(|f| Some(no(f, failed.get(f)?))).collect::<Vec<_>>()
             },
             "results": done_results, "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
         });
+        if rec["mark"].is_string() {
+            v["mark"] = rec["mark"].clone();
+        }
+        if rec["total"].is_u64() {
+            // Slimmed: the refused items have lost their marks, so none there doesn't mean that there was none.
+            v["summary"] = json!(true);
+        }
         if s(rec, "op") == "copy" {
             copies::status(rec, &mut v);
             v["folder"] = json!(self.copy_folder_now(rec));
@@ -859,39 +708,13 @@ impl Store {
                 let fid = f["id"].as_str().unwrap_or("").to_string();
                 let to = &rec["moves"][&fid];
                 let at = index.get(&fid).map(String::as_str);
-                let places: Vec<&str> = [at, to["folder"].as_str(), to["from"].as_str(), rec["space"].as_str()].into_iter().flatten().collect();
+                let space = f["space"].as_str().or(rec["space"].as_str());
+                let places: Vec<&str> = [at, to["folder"].as_str(), to["from"].as_str(), space].into_iter().flatten().collect();
                 let all_known = op == "restore" || (at.is_some() && (op != "move" || to["folder"].is_string()));
                 f["why"] = view.why(&f["why"], &places, all_known);
             }
         }
         v
-    }
-
-    /// POST files/batch with `{"op": "restore", "items": [{"bin": name, "original": path} or name, …]}`:
-    /// names in the caller's own Bin (`space`, set by main.rs from the sign-in).
-    fn start_restore(&self, by: &Caller, v: &Value) -> R<Reply> {
-        let items: Vec<(String, String)> = v["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|i| match i {
-                Value::String(n) => Some((n.clone(), String::new())),
-                _ => Some((i["bin"].as_str()?.to_string(), s(i, "original").to_string())),
-            })
-            .collect();
-        if items.is_empty() {
-            return Err(Bad::new(400, "no items"));
-        }
-        if items.len() > BATCH_MAX {
-            return Err(Bad::new(413, format!("at most {BATCH_MAX} at once")));
-        }
-        let space = if self.spaces { by.space.as_str() } else { "" };
-        if self.spaces && (space.is_empty() || space.contains('/')) {
-            return Err(Bad::new(400, "which bin?"));
-        }
-        let id = self.create_restore(&by.who, space, &items)?;
-        self.spawn_batch(&id);
-        Ok(Reply::Json(json!({"job": id, "total": items.len()}), 202))
     }
 
     /// POST files/batch (start), GET files/batch (the caller's jobs), GET files/batch/<id>,
@@ -912,7 +735,8 @@ impl Store {
                 if s(&v, "op") == "copy" {
                     return self.start_copy(by, &v);
                 }
-                if s(&v, "op") != "bin" {
+                let ask = s(&v, "op") == "ask_bin";
+                if !ask && s(&v, "op") != "bin" {
                     return Err(Bad::new(400, "\"op\" is \"bin\", \"copy\", \"move\" or \"restore\""));
                 }
                 let ids = ids_of(&v, "ids");
@@ -922,7 +746,15 @@ impl Store {
                 if ids.len() > BATCH_MAX {
                     return Err(Bad::new(413, format!("at most {BATCH_MAX} at once")));
                 }
-                let id = self.create_batch(who, &ids, by.checked()?)?;
+                if ask {
+                    return self.ask_bin(by, &ids);
+                }
+                let mut extra = if v["bins"].is_array() { json!({"bins": ids_of(&v, "bins")}) } else { json!({}) };
+                // The page's own word for this start: it finds the job by it when the answer got lost.
+                if let Some(mark) = v["mark"].as_str().filter(|m| m.len() <= 64) {
+                    extra["mark"] = json!(mark);
+                }
+                let id = self.new_batch(who, "bin", &ids, by.checked()?, extra)?;
                 self.spawn_batch(&id);
                 Ok(Reply::Json(json!({"job": id, "total": ids.len()}), 202))
             }
