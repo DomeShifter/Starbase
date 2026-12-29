@@ -496,13 +496,17 @@ async fn a_bin_record_without_a_job_is_told_by_its_time() {
     {
         let row = w.binned_as_job("bob", &id, "cem").await;
         let (job, bin) = (row["job"].as_str().unwrap(), format!("cem/{}", row["bin"].as_str().unwrap()));
-        w.rewrite("batches.json", |all| (all[job]["started"], all[job]["ended"]) = (json!(1000), json!(1010)));
+        let mut ended = 0;
+        w.rewrite("batches.json", |all| {
+            ended = all[job]["ended"].as_i64().unwrap() - 60;
+            (all[job]["started"], all[job]["ended"]) = (json!(ended - 10), json!(ended));
+        });
         w.rewrite("bin.json", |all| {
             assert!(all[&bin].as_object_mut().unwrap().remove("job").is_some(), "control");
             all[&bin]["deleted"] = json!(match deleted {
-                "before" => 999,
-                "after" => 1011,
-                _ => 1005,
+                "before" => ended - 11,
+                "after" => ended + 1,
+                _ => ended - 5,
             });
         });
         // An ended job's record goes after a day.

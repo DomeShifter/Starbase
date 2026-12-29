@@ -86,6 +86,8 @@ pub(super) struct Job {
     pub state: String,
     /// The server's sentence about why it broke off.
     pub message: String,
+    /// It broke off and the server couldn't save how far it was: `moved` may be too low.
+    pub unsure: bool,
     /// (name, why) of refused items.
     pub refused: Vec<(String, String)>,
     /// What an Undo sends back.
@@ -192,10 +194,14 @@ impl Job {
         let mut more = Vec::new();
         if broke_off {
             bar.warn = true;
-            if self.moved == 0 {
+            if self.unsure {
+                bar.title = "The Undo broke off".into();
+                let places = if self.op == "move" { self.look() } else { "in the folder and the Bin" };
+                more.push(format!("Look {places} to see what is back."));
+            } else if self.moved == 0 {
                 bar.title = if self.op == "move" { "Nothing was moved back" } else { "Nothing was put back" }.into();
             }
-            if !self.message.is_empty() {
+            if !self.unsure && !self.message.is_empty() {
                 more.push(self.message.clone());
             }
         }
@@ -282,6 +288,7 @@ impl Job {
         self.op = v["op"].as_str().unwrap_or(&self.op).to_string();
         self.state = v["state"].as_str().unwrap_or("running").to_string();
         self.message = v["message"].as_str().unwrap_or("").to_string();
+        self.unsure = v["unsure"] == true;
         self.total = v["total"].as_u64().map_or(self.total, |n| n as usize);
         self.done = v["done"].as_u64().unwrap_or(0) as usize;
         let results = v["results"].as_array().cloned().unwrap_or_default();

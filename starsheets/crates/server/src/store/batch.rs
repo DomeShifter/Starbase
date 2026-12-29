@@ -459,6 +459,10 @@ impl Store {
         rec["chunk"] = json!(false);
         rec["message"] = json!(message);
         rec["ended"] = json!(now() as i64);
+        // Things had moved and that couldn't be saved here: the counts are too low, and nobody knows by how much.
+        if state == "failed" && rec["pending"].as_object().is_some_and(|p| !p.is_empty()) {
+            rec["unsure"] = json!(true);
+        }
         self.save_batch(id, &rec)
     }
 
@@ -683,6 +687,9 @@ impl Store {
         });
         if rec["mark"].is_string() {
             v["mark"] = rec["mark"].clone();
+        }
+        if rec["unsure"] == json!(true) {
+            v["unsure"] = json!(true);
         }
         if rec["total"].is_u64() {
             // Slimmed: the refused items have lost their marks, so none there doesn't mean that there was none.

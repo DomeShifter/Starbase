@@ -7,7 +7,7 @@
 //!   chunk that was cut off, and refuses the rest (it asks nobody's rights).
 //! - Who may put an item back is asked again in every chunk, under the lock ([`Store::bin_who`]).
 //! - `jobs` says which job deleted each item, as far as the page knows it: only what is in the Bin by that job's
-//!   delete goes back, not what was deleted again since under the same name.
+//!   delete goes back, not what was deleted again since under the same name ([`Store::binned_by`]).
 //! - `moving` says beside `pending` which file each item is. After a stop an item counts as back only when that very
 //!   file is at its target: meanwhile somebody may have renamed it, or put another one there.
 use super::*;
@@ -276,7 +276,7 @@ impl Store {
                 self.not_in_bin(&space, &who, &key, want, &mut failed, &mut results);
                 continue;
             };
-            if rec["jobs"][&key].as_str().is_some_and(|job| job != s(&info, "job")) {
+            if rec["jobs"][&key].as_str().is_some_and(|job| !self.binned_by(job, &info)) {
                 failed.insert(key, json!(DELETED_AGAIN));
                 continue;
             }
@@ -400,6 +400,17 @@ impl Store {
         rec["marks"] = Value::Object(marks);
         rec["results"] = Value::Object(results);
         Ok(Chunk::Done(late))
+    }
+
+    /// Whether `job` put the item with this Bin record there. A record that names no job (a single delete's, or one
+    /// of a server from before) is the job's when it was made while that job ran, both seconds included.
+    fn binned_by(&self, job: &str, info: &Value) -> bool {
+        if !s(info, "job").is_empty() {
+            return s(info, "job") == job;
+        }
+        let Some(rec) = self.batch_rec(job) else { return false };
+        let (Some(at), Some(from)) = (info["deleted"].as_i64(), rec["started"].as_i64()) else { return false };
+        from <= at && rec["ended"].as_i64().is_none_or(|to| at <= to)
     }
 
     /// Activity: `who` put the file `id` back ("" = it was a folder).
