@@ -176,6 +176,7 @@ def do_lost(s, arrives):
 def do_wait(s):
     with s.setup():
         ada = Api(s.base, "ada", "adapassword")
+        ada.ok("GET", "/api/files")  # the server looks through its folders: one just made there is listed after that
         assert WAITING in ada.ok("GET", "/api/users/removal")["folders"], "a folder without an account"
         s.sign_in("ada", "adapassword")
         s.open("drive")
@@ -185,7 +186,7 @@ def do_wait(s):
     s.shot(f"{BR}-waiting")
     s.click_text(put)
     s.need_text("people:put-away:ok")
-    rec("the question says who else may get it", said(s, "If another owner has the files already"))
+    # Sentences are painted, so the script can't read them: they are in the picture and in removal_words_tests.rs.
     s.shot(f"{BR}-put-question")
     s.click_text("people:put-away:ok")
     rec("put away", s.wait_for(lambda: WAITING not in ada.ok("GET", "/api/users/removal")["folders"], 15))
@@ -260,7 +261,8 @@ def do_shots(s):
                 s.need_text("people:put-away:ok")
                 s.shot(f"{t}-H")
                 s.click_text("people:put-away:ok")
-                rec("it says who has the files", said(s, "Files: in Olga's Drive"))
+                rec("the question is answered", s.wait_for(lambda: "people:put-away:ok" not in targets(s), 20))
+                s.pg.wait_for_timeout(2500)  # "Files: in Olga's Drive" is painted: see the picture
                 rec("no button to a folder of somebody else", not shown(s, "Open folder"))
                 s.shot(f"{t}-H-other")
                 s.click_text("Close")
