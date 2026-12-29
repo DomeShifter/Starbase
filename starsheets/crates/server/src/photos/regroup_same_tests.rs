@@ -223,7 +223,7 @@ fn sixteen_at_once_are_the_same_numbers_as_one_at_a_time() {
     let mut r = Rng(552);
     for round in 0..600 {
         let dim = 1 + r.below(70);
-        let mut one = |r: &mut Rng| {
+        let one = |r: &mut Rng| {
             let mut v: Vec<f32> = (0..dim).map(|_| r.part()).collect();
             if r.one_in(6) {
                 let odd = ODD[r.below(5)];
