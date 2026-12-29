@@ -1,0 +1,284 @@
+//! Card 364: Rename, Move, Copy and Delete of a folder read no tree while they hold the store lock:
+//! with many files everybody else's saves waited for that. The folder's id comes from the saved
+//! record; only while something is held (a storage that is away for a moment) the tree is read as
+//! before. What bob sees of it, through the real routes, is in folder_no_walk_tests.rs.
+
+use super::rewalk_unlocked_tests::{id_of, new_store};
+use super::tests::{STAT_FAILS, UNREACHABLE, walks_under_lock};
+use super::*;
+use std::sync::Arc;
+
+/// Box/Old (x.csv, Sub/y.csv), Box/Stays and Other, all with ids.
+fn world() -> Arc<Store> {
+    let (dir, store) = new_store("folderid");
+    for d in ["Box/Old/Sub", "Box/Stays", "Other"] {
+        fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    fs::write(dir.join("Box/Old/x.csv"), b"x").unwrap();
+    fs::write(dir.join("Box/Old/Sub/y.csv"), b"y").unwrap();
+    store.synced_index().unwrap();
+    store.synced_folders().unwrap();
+    assert!(!store.missing_path().exists(), "as an earlier version leaves it: no list of what is away");
+    store
+}
+
+/// One request under the store lock, as the server does it.
+fn ask(store: &Store, method: &str, route: &[&str], q: &[(&str, &str)]) -> (u16, Value) {
+    let p: Vec<String> = route.iter().map(|s| s.to_string()).collect();
+    let q: HashMap<String, String> = q.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match store.route_said(method, &p, &q, None, b"") {
+        Ok(Reply::Json(v, code)) => (code, v),
+        Ok(_) => panic!("not a list or a file"),
+        Err(b) => (b.code, json!({"error": b.msg})),
+    }
+}
+
+fn rename(store: &Store, path: &str, name: &str, id: &str) -> (u16, Value) {
+    ask(store, "POST", &["folders", "rename"], &[("path", path), ("name", name), ("exact", "1"), ("id", id)])
+}
+
+fn id_at(store: &Store, path: &str) -> String {
+    id_of(&store.raw_folders(), path).unwrap_or_else(|| panic!("no id for {path}"))
+}
+
+/// Every file and folder people have, with its bytes.
+fn disk(store: &Store) -> Vec<String> {
+    fn look(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(dir).unwrap().flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
+            let (p, name) = (e.path(), e.path().strip_prefix(root).unwrap().to_string_lossy().into_owned());
+            if p.is_dir() {
+                out.push(name);
+                look(&p, root, out);
+            } else {
+                out.push(format!("{name}: {}", String::from_utf8_lossy(&fs::read(&p).unwrap())));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    look(&store.root, &store.root, &mut out);
+    out.sort();
+    out
+}
+
+/// Each action on Box/Old, and the Undo of it. The Undo names the folder by `id`.
+fn act(store: &Store, how: &str) -> Value {
+    let path = ("path", "Box/Old");
+    let (code, v) = match how {
+        "rename" => ask(store, "POST", &["folders", "rename"], &[path, ("name", "New")]),
+        "move" | "copy" => ask(store, "POST", &["folders", how], &[path, ("to", "Other")]),
+        _ => ask(store, "DELETE", &["folders"], &[path]),
+    };
+    assert_eq!(code, 200, "{how}: {v}");
+    v
+}
+
+fn undo(store: &Store, how: &str, did: &Value, id: &str) -> (u16, Value) {
+    let at = did["path"].as_str().unwrap_or("");
+    match how {
+        "rename" => rename(store, at, "Old", id),
+        "move" => ask(store, "POST", &["folders", "move"], &[("path", at), ("to", "Box"), ("as", "Old"), ("id", id)]),
+        "copy" => ask(store, "DELETE", &["folders"], &[("path", at)]),
+        _ => ask(store, "POST", &["bin", "restore"], &[("name", did["bin"].as_str().unwrap())]),
+    }
+}
+
+const ACTIONS: [&str; 4] = ["rename", "move", "copy", "delete"];
+
+/// The point of the card. And after the Undo all is as it was: the disk, and the ids of the folder
+/// and of all in it.
+#[test]
+fn no_folder_action_reads_the_tree_under_the_lock() {
+    for how in ACTIONS {
+        let store = world();
+        let was = (disk(&store), store.load_folders(), store.load_index());
+        {
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let n = walks_under_lock(&store.root);
+            store.synced_folders().unwrap();
+            assert_eq!(walks_under_lock(&store.root), n + 1, "control: such a reading is counted");
+        }
+        let before = walks_under_lock(&store.root);
+        let did = act(&store, how);
+        assert_eq!(walks_under_lock(&store.root) - before, 0, "{how}");
+        let id = id_of(&was.1, "Box/Old").unwrap();
+        if ["rename", "move"].contains(&how) {
+            assert_eq!(did["id"], json!(id), "{how}: the Undo gets the folder's id");
+            let (code, v) = undo(&store, how, &did, "another");
+            assert_eq!(code, 409, "{how}: another folder's id is refused: {v}");
+        }
+        let before = walks_under_lock(&store.root);
+        let (code, v) = undo(&store, how, &did, &id);
+        assert_eq!(code, 200, "Undo of {how}: {v}");
+        if how != "delete" {
+            assert_eq!(walks_under_lock(&store.root) - before, 0, "Undo of {how}");
+        }
+        store.synced_index().unwrap();
+        store.synced_folders().unwrap();
+        assert_eq!((disk(&store), store.load_folders(), store.load_index()), was, "{how} and its Undo");
+    }
+}
+
+/// Put in on the disk just before, so no id is on record: it gets one, which the answer, the record
+/// and the next list agree on, and the others keep theirs.
+#[test]
+fn a_folder_put_in_by_hand_just_before_gets_its_id_there_and_then() {
+    for how in ACTIONS {
+        let store = world();
+        fs::remove_dir_all(store.full("Box/Old")).unwrap();
+        store.synced_index().unwrap();
+        store.synced_folders().unwrap();
+        fs::create_dir_all(store.full("Box/Old/Inside")).unwrap();
+        fs::write(store.full("Box/Old/hand.csv"), b"by hand").unwrap();
+        let (was, others) = (disk(&store), store.load_folders());
+        assert!(id_of(&others, "Box/Old").is_none(), "control: no id yet");
+        let before = walks_under_lock(&store.root);
+        let did = act(&store, how);
+        assert_eq!(walks_under_lock(&store.root) - before, 0, "{how}");
+        let id = did["id"].as_str().unwrap_or("").to_string();
+        if ["rename", "move"].contains(&how) {
+            assert!(!id.is_empty(), "{how}: {did}");
+            assert_eq!(id_at(&store, did["path"].as_str().unwrap()), id, "{how}: on record");
+            assert_eq!(store.synced_folders().unwrap().get(&id).map(String::as_str), did["path"].as_str(), "{how}: the list keeps it");
+        }
+        let (code, v) = undo(&store, how, &did, &id);
+        assert_eq!((code, disk(&store)), (200, was), "Undo of {how}: {v}");
+        let now = store.synced_folders().unwrap();
+        assert!(others.iter().all(|(id, p)| now.get(id) == Some(p)), "{how}: {others:?} {now:?}");
+        assert_eq!(now.values().filter(|p| *p == "Box/Old").count(), 1, "{how}: one id: {now:?}");
+    }
+}
+
+/// An Undo that names the folder which was there before does nothing to one put in by hand since.
+#[test]
+fn a_folder_put_in_by_hand_is_not_the_one_an_undo_names() {
+    let store = world();
+    let id = id_at(&store, "Box/Old");
+    assert_eq!(rename(&store, "Box/Old", "New", &id).0, 200);
+    fs::create_dir(store.full("Box/Old")).unwrap();
+    let was = disk(&store);
+    let (code, v) = ask(&store, "DELETE", &["folders"], &[("path", "Box/Old"), ("id", &id)]);
+    assert_eq!((code, disk(&store)), (409, was), "{v}");
+    assert_eq!(id_at(&store, "Box/New"), id);
+}
+
+/// Gone, or a file in its place: "no such folder", and nothing changes. Another folder of the same
+/// name put there on the disk cannot be told from the first; it has the id, as after any list.
+#[test]
+fn a_folder_that_is_gone_or_was_replaced() {
+    let store = world();
+    let id = id_at(&store, "Box/Old");
+    fs::remove_dir_all(store.full("Box/Old")).unwrap();
+    for file in [false, true] {
+        if file {
+            fs::write(store.full("Box/Old"), b"a file").unwrap();
+        }
+        let was = disk(&store);
+        for (method, route) in [("DELETE", vec!["folders"]), ("POST", vec!["folders", "rename"]), ("POST", vec!["folders", "move"])] {
+            let (code, v) = ask(&store, method, &route, &[("path", "Box/Old"), ("name", "New"), ("to", "Other"), ("id", &id)]);
+            assert_eq!((code, disk(&store)), (404, was.clone()), "file {file}: {route:?}: {v}");
+        }
+    }
+    fs::remove_file(store.full("Box/Old")).unwrap();
+    fs::create_dir(store.full("Box/Old")).unwrap();
+    let (code, v) = rename(&store, "Box/Old", "New", &id);
+    assert_eq!((code, &v["id"]), (200, &json!(id)), "{v}");
+    assert_eq!(store.synced_folders().unwrap().get(&id).map(String::as_str), Some("Box/New"));
+}
+
+/// Sent twice, or pressed twice: the second finds no such folder, or changes nothing.
+#[test]
+fn the_same_rename_twice() {
+    let store = world();
+    let id = id_at(&store, "Box/Old");
+    assert_eq!(rename(&store, "Box/Old", "New", &id).0, 200);
+    let was = (disk(&store), store.load_folders());
+    assert_eq!(rename(&store, "Box/Old", "New", &id).0, 404);
+    let (code, v) = rename(&store, "Box/New", "New", &id);
+    assert_eq!((code, &v["path"]), (200, &json!("Box/New")), "its own name");
+    assert_eq!((disk(&store), store.load_folders()), was);
+}
+
+/// Two ids at one path (an earlier fault left one behind): the last one counts, as in the lists.
+#[test]
+fn of_two_ids_at_one_path_the_last_counts() {
+    let store = world();
+    let mut ids = store.load_folders();
+    ids.retain(|_, p| p != "Box/Old");
+    ids.insert("00first".into(), "Box/Old".into());
+    ids.insert("zzlast".into(), "Box/Old".into());
+    store.save_folders(&ids).unwrap();
+    assert_eq!(rename(&store, "Box/Old", "New", "00first").0, 409);
+    assert_eq!(rename(&store, "Box/Old", "New", "zzlast").0, 200);
+}
+
+/// A record that can't be read or written, or a disk that doesn't answer, is never taken for "there
+/// is none": the action is refused, and neither the disk nor a record has changed.
+#[test]
+fn an_error_of_the_disk_refuses_the_action_and_changes_nothing() {
+    for by_hand in [false, true] {
+        for what in ["what is away", "the ids", "the ids can't be written", "the folder"] {
+            // The folder is only looked at, and the ids only written, when it has no id yet.
+            if !by_hand && ["the ids can't be written", "the folder"].contains(&what) {
+                continue;
+            }
+            for (method, route) in [("DELETE", vec!["folders"]), ("POST", vec!["folders", "rename"]), ("POST", vec!["folders", "move"])] {
+                let store = world();
+                if by_hand {
+                    fs::create_dir(store.full("Box/Hand")).unwrap();
+                }
+                let path = if by_hand { "Box/Hand" } else { "Box/Old" };
+                let was = (disk(&store), fs::read(store.folders_path()).unwrap(), fs::read(store.index_path()).unwrap());
+                let block = store.meta().join("folders.json.tmp/x");
+                match what {
+                    "what is away" => UNREACHABLE.with(|f| f.borrow_mut().extend([store.missing_path(), store.missing_bak_path()])),
+                    "the ids" => {
+                        forget_kept(&store.folders_path());
+                        UNREACHABLE.with(|f| f.borrow_mut().push(store.folders_path()));
+                    }
+                    "the folder" => STAT_FAILS.with(|f| f.borrow_mut().push(path.into())),
+                    _ => fs::create_dir_all(&block).unwrap(),
+                }
+                let q = [("path", path), ("name", "New"), ("to", "Other")];
+                let (code, v) = ask(&store, method, &route, &q);
+                UNREACHABLE.with(|f| f.borrow_mut().clear());
+                STAT_FAILS.with(|f| f.borrow_mut().clear());
+                let _ = fs::remove_dir_all(block.parent().unwrap());
+                forget_kept(&store.folders_path());
+                let how = format!("{what}, by hand {by_hand}: {method} {route:?}: {v}");
+                assert!(code >= 500, "refused: {code}: {how}");
+                let now = (disk(&store), fs::read(store.folders_path()).unwrap(), fs::read(store.index_path()).unwrap());
+                assert_eq!(now, was, "{how}");
+                let (code, v) = ask(&store, method, &route, &q);
+                assert_eq!(code, 200, "once the disk answers again: {how}: {v}");
+            }
+        }
+    }
+}
+
+/// Two people rename the same folder at the same moment: one of them does, the other is told, and the
+/// folder has one name and its id.
+#[test]
+fn two_people_at_once() {
+    for _ in 0..20 {
+        let store = world();
+        let id = id_at(&store, "Box/Old");
+        let start = Arc::new(std::sync::Barrier::new(2));
+        let both: Vec<_> = ["Anns", "Bobs"]
+            .into_iter()
+            .map(|name| {
+                let (store, id, start) = (store.clone(), id.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    (name, rename(&store, "Box/Old", name, &id).0)
+                })
+            })
+            .collect();
+        let said: Vec<_> = both.into_iter().map(|t| t.join().unwrap()).collect();
+        let done: Vec<_> = said.iter().filter(|(_, code)| *code == 200).collect();
+        assert!(done.len() == 1 && said.iter().any(|(_, code)| *code == 404), "{said:?}");
+        let at = format!("Box/{}", done[0].0);
+        assert!(store.full(&at).join("Sub/y.csv").is_file());
+        assert_eq!(store.synced_folders().unwrap().get(&id), Some(&at));
+    }
+}

@@ -92,6 +92,8 @@ mod folder_fresh_tests;
 mod folder_ident_tests;
 #[cfg(test)]
 mod folder_leak_tests;
+#[cfg(test)]
+mod folder_no_walk_tests;
 mod folderlive;
 mod gate;
 #[cfg(test)]

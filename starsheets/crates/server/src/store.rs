@@ -816,6 +816,8 @@ pub(crate) mod failed_reads;
 mod file_list;
 #[cfg(test)]
 pub(crate) mod file_list_tests;
+#[cfg(test)]
+mod folder_id_tests;
 mod free_place;
 pub use file_list::{FileList, FileRow};
 #[cfg(test)]

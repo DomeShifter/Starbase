@@ -242,6 +242,27 @@ fn one_that_fails_leaves_the_others() {
     no_stage(&store);
 }
 
+/// Card 364: into a folder bob put in on the disk just now, which has no id yet. The job is told one,
+/// nobody's save waits while the tree is read, and the pictures arrive.
+#[test]
+fn a_copy_into_a_folder_put_in_by_hand_reads_no_tree_under_the_lock() {
+    let (store, ids) = world(2);
+    fs::create_dir(store.full("bob/ByHand")).unwrap();
+    let by = Caller { who: "bob".into(), refused: Some(Default::default()), ..Default::default() };
+    let (reply, walks) = {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let before = crate::store::tests::walks_under_lock(&store.root);
+        let reply = store.start_copy(&by, &json!({"op": "copy", "folder": "bob/ByHand", "ids": ids}));
+        (reply, crate::store::tests::walks_under_lock(&store.root) - before)
+    };
+    let Ok(Reply::Json(v, 202)) = reply else { panic!("not started") };
+    let r = wait_closed(&store, v["job"].as_str().unwrap());
+    assert_eq!(names(&store, "bob/ByHand"), ["p000.jpg", "p001.jpg"], "{r}");
+    let id = r["folder_id"].as_str().unwrap_or("");
+    assert_eq!(folder_id(&store, "bob/ByHand"), id, "the id the list gives: {r}");
+    assert_eq!(walks, 0);
+}
+
 /// Without accounts nothing is shared.
 #[test]
 fn without_accounts_there_is_nothing_to_copy() {
