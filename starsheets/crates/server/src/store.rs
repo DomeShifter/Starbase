@@ -792,6 +792,9 @@ mod bin_crash_tests;
 pub(crate) mod bin_handover;
 mod binroles;
 mod caller;
+pub(crate) mod change_line;
+#[cfg(test)]
+mod change_line_tests;
 pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
@@ -3846,7 +3849,7 @@ impl Store {
             if version_ext(&prev) != ext || !small(&prev) || !small(path) {
                 return None;
             }
-            crate::summary::summarize(&fs::read(&prev).ok()?, &fs::read(path).ok()?, &ext)
+            change_line::compare(&fs::read(&prev).ok()?, &fs::read(path).ok()?, &ext)
         });
         // Taken out at the very end: a copy that fails leaves the name for the next save.
         let current = meta.get("current").and_then(Value::as_object).cloned().unwrap_or_default();
