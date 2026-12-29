@@ -8,9 +8,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use starbase_design::browser_file::changed;
 use starbase_design::reconnect::{Reconnect, VERSION_EVERY, VersionWatch, retryable};
 
-use crate::store::{Done, Method, Pasted, Store};
+use crate::store::{Answer, Done, Method, Pasted, Store};
 
 /// A load waiting for the server.
 struct Load {
@@ -107,6 +108,11 @@ fn send(inner: Rc<dyn Store>, state: Rc<RefCell<State>>, clock: Rc<dyn Fn() -> f
     );
 }
 
+/// A change is done only when the server itself says so (`changed`), not a page before it.
+fn own_yes(answer: Answer) -> Answer {
+    changed(answer.map(|(status, body)| (status, (), body))).map(|(status, (), body)| (status, body))
+}
+
 impl Store for Retrying {
     fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done) {
         self.call_if(ctx, method, url, body, None, done);
@@ -115,6 +121,7 @@ impl Store for Retrying {
     fn call_if(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, if_match: Option<String>, done: Done) {
         self.state.borrow_mut().ctx = Some(ctx.clone());
         if method != Method::Get || body.is_some() {
+            let done = if method == Method::Get { done } else { Box::new(move |a: Answer| done(own_yes(a))) };
             return self.inner.call_if(ctx, method, url, body, if_match, done);
         }
         self.send(ctx, Load { url: url.to_string(), if_match, done }, false);

@@ -144,6 +144,9 @@ pub(super) fn lost(status: u16) -> bool {
     matches!(status, 0 | 500 | 502 | 504)
 }
 
+/// The status [`super::call_any`] gives an answer that isn't the server's (511: a network's sign-in page). Nothing was done.
+pub(super) const NOT_OURS: u16 = 511;
+
 /// The body of a rotate request.
 pub(super) fn rotate_body(left: bool) -> Vec<u8> {
     format!("{{\"dir\":\"{}\"}}", if left { "left" } else { "right" }).into_bytes()
@@ -222,6 +225,8 @@ pub(super) struct Undo {
     pub(super) undoing: Option<(usize, Vec<String>, String)>,
     /// That undo's action, and the pictures it puts back (none for a job).
     puts_back: (u64, Vec<String>),
+    /// The same action with the steps a page before the server answered: they are still to be undone.
+    again: Option<Action>,
     pub(super) note: Option<Note>,
     /// `note` was said since the last look (see [`Home::newest_message`]).
     fresh: bool,
@@ -380,6 +385,13 @@ impl Undo {
 
     /// An action whose undo could not begin: nothing was undone, so it can be asked for again.
     pub(super) fn put_back(&mut self, a: Action) {
+        self.keep(a);
+    }
+
+    /// [`Self::put_back`], with its Undo beside it on the bar again.
+    fn offer(&mut self, a: Action, now: f64) {
+        self.note = Some(Note { text: a.label.clone(), serial: Some(a.serial), until: bar_until(now, true), left_out: 0, opening: false });
+        self.fresh = true;
         self.keep(a);
     }
 
@@ -584,6 +596,7 @@ impl Home {
         if action.is_job() {
             return self.undo_as_job(ctx, action);
         }
+        self.undo.again = Some(Action { steps: Vec::new(), label: action.label.clone(), serial: action.serial });
         self.undo.undoing = Some((action.steps.len(), Vec::new(), action.label));
         self.undo.puts_back = (action.serial, action.steps.iter().flat_map(Step::puts_back).collect());
         for step in action.steps.into_iter().rev() {
@@ -611,6 +624,9 @@ impl Home {
                     && v["moving"] == true
                 {
                     return Reply::Moving(start, v);
+                }
+                if matches!(r, Err((NOT_OURS, _))) {
+                    return Reply::NotUndone(step);
                 }
                 // A turned picture's new thumbnail version, so the grid and viewer redraw it.
                 Reply::Undone(
@@ -642,13 +658,23 @@ impl Home {
         self.undo_part(ctx, refused, false);
     }
 
+    /// A page before the server answered `step`: it wasn't undone, and Undo is offered again for it.
+    pub(super) fn not_undone(&mut self, ctx: &egui::Context, step: Step) {
+        if let Some(a) = self.undo.again.as_mut() {
+            a.steps.push(step);
+        }
+        self.undo_part(ctx, Some(format!("{FOREIGN}.")), false);
+    }
+
     /// One part of the undo is answered: done, refused, or carried out by the server `as_job` (its
     /// own bar tells how that goes, so nothing is called undone yet).
     pub(super) fn undo_part(&mut self, ctx: &egui::Context, refused: Option<String>, as_job: bool) {
         let now = ctx.input(|i| i.time);
         let Some((left, errors, label)) = self.undo.undoing.as_mut() else { return };
         *left -= 1;
-        errors.extend(refused);
+        if let Some(e) = refused.filter(|e| !errors.contains(e)) {
+            errors.push(e);
+        }
         if as_job {
             label.clear();
         }
@@ -657,6 +683,9 @@ impl Home {
         }
         let (_, errors, label) = self.undo.undoing.take().expect("there");
         let (serial, back) = std::mem::take(&mut self.undo.puts_back);
+        if let Some(a) = self.undo.again.take().filter(|a| !a.steps.is_empty()) {
+            self.undo.offer(a, now);
+        }
         if errors.is_empty() {
             self.photos.undone(serial, &back);
             if !label.is_empty() {
