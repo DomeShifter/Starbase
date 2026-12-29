@@ -344,6 +344,7 @@ impl Kept {
             turns: 0,
             own: None,
             offline: false,
+            refused: false,
             unkept_at: None,
             looked: false,
             earlier: Vec::new(),
