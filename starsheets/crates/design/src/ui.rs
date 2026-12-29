@@ -61,7 +61,9 @@ pub use units::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod fold_row;
+mod form_fields;
 pub use fold_row::*;
+pub use form_fields::*;
 mod list_heading;
 pub use list_heading::*;
 pub mod find_step;
@@ -83,7 +85,7 @@ pub use borders::{
     colour_grid, colour_grid_width, line_choices, paint_border_line,
 };
 pub use dropdown::{ARROW_W, Dropdown, dropdown_button, dropdown_menu, list_below, menu_below, paint_dropdown_arrow};
-pub use page_picture::{PageShape, page_picture};
+pub use page_picture::{PageShape, Shares, page_picture, page_picture_columns};
 mod scroll_bars;
 pub use scroll_bars::*;
 pub mod find_bar;

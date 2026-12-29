@@ -6,6 +6,8 @@
 //!   one Bin: `space` names it and `pending` is keyed by the plain name, so a server from before this finishes a
 //!   chunk that was cut off, and refuses the rest (it asks nobody's rights).
 //! - Who may put an item back is asked again in every chunk, under the lock ([`Store::bin_who`]).
+//! - `jobs` says which job deleted each item, as far as the page knows it: only what is in the Bin by that job's
+//!   delete goes back, not what was deleted again since under the same name ([`Store::binned_by`]).
 //! - `moving` says beside `pending` which file each item is. After a stop an item counts as back only when that very
 //!   file is at its target: meanwhile somebody may have renamed it, or put another one there.
 use super::*;
@@ -14,17 +16,19 @@ use crate::store::binroles::{self, BinWho, Mine};
 use std::os::unix::fs::MetadataExt;
 
 const NOT_IN_BIN: &str = "It is no longer in the Bin.";
+const DELETED_AGAIN: &str = "It was deleted again after that.";
 const BIN_UNREAD: &str = "Starbase couldn't look into that Bin. Try again.";
 const NOT_FOUND_AGAIN: &str =
     "Starbase stopped while this went back, and it was moved or changed since. Look for it in its folder, and check who it is shared with.";
 
-/// One thing to put back. `original` (where it was) and `id` as far as the page knows them.
+/// One thing to put back. `original` (where it was), `id` and the `job` that deleted it as far as the page knows them.
 #[derive(Clone, Default)]
 pub(crate) struct BackItem {
     pub space: String,
     pub name: String,
     pub original: String,
     pub id: String,
+    pub job: String,
 }
 
 /// An item that is at its target again. `known`: what is known of it when the Bin has no record of it any more.
@@ -106,8 +110,12 @@ impl Store {
     /// Tests: [`Self::create_restore_of`] for things all in `space`'s Bin; `items` = (name there, where it was).
     #[cfg(test)]
     pub(crate) fn create_restore(&self, who: &str, space: &str, items: &[(String, String)]) -> io::Result<String> {
-        let item =
-            |(name, original): &(String, String)| BackItem { space: space.into(), name: name.clone(), original: original.clone(), id: String::new() };
+        let item = |(name, original): &(String, String)| BackItem {
+            space: space.into(),
+            name: name.clone(),
+            original: original.clone(),
+            ..Default::default()
+        };
         self.create_restore_of(who, space, &items.iter().map(item).collect::<Vec<_>>())
     }
 
@@ -127,7 +135,7 @@ impl Store {
         items.sort_by_key(|i| first[i.space.as_str()]);
         let there: HashMap<&str, bool> =
             first.keys().map(|sp| (*sp, *sp == home || (self.spaces && !who.is_empty() && self.plain_space(sp)))).collect();
-        let (mut keys, mut refused, mut expect, mut want) = (Vec::new(), Map::new(), Map::new(), Map::new());
+        let (mut keys, mut refused, mut expect, mut want, mut jobs) = (Vec::new(), Map::new(), Map::new(), Map::new(), Map::new());
         for i in items {
             let key = key_of(&extra, &i.space, &i.name);
             if !there[i.space.as_str()] || i.name.contains('/') {
@@ -139,17 +147,23 @@ impl Store {
             if !i.id.is_empty() {
                 want.insert(key.clone(), json!(i.id));
             }
+            if !i.job.is_empty() {
+                jobs.insert(key.clone(), json!(i.job));
+            }
             keys.push(key);
         }
         extra["expect"] = Value::Object(expect);
         if !want.is_empty() {
             extra["want"] = Value::Object(want);
         }
+        if !jobs.is_empty() {
+            extra["jobs"] = Value::Object(jobs);
+        }
         self.new_batch(who, "restore", &keys, &refused, extra)
     }
 
-    /// POST files/batch with `{"op": "restore", "items": [{"bin": name, "original": path, "space": whose Bin, "id": file id}
-    /// or name, …]}`; without `space` in the caller's own Bin (`by.space`, set by gate.rs from the sign-in).
+    /// POST files/batch with `{"op": "restore", "items": [{"bin": name, "original": path, "space": whose Bin, "id": file id,
+    /// "job": the job that deleted it} or name, …]}`; without `space` in the caller's own Bin (`by.space`, set by gate.rs from the sign-in).
     pub(super) fn start_restore(&self, by: &Caller, v: &Value) -> R<Reply> {
         let home = if self.spaces { by.space.as_str() } else { "" };
         let items: Vec<BackItem> = v["items"]
@@ -159,7 +173,8 @@ impl Store {
             .filter_map(|i| {
                 let (name, space) = (i.as_str().or(i["bin"].as_str())?.to_string(), s(i, "space"));
                 let space = if self.spaces && !space.is_empty() { space } else { home };
-                Some(BackItem { space: space.to_string(), name, original: s(i, "original").to_string(), id: s(i, "id").to_string() })
+                let f = |k: &str| s(i, k).to_string();
+                Some(BackItem { space: space.to_string(), name, original: f("original"), id: f("id"), job: f("job") })
             })
             .collect();
         if items.is_empty() {
@@ -261,6 +276,10 @@ impl Store {
                 self.not_in_bin(&space, &who, &key, want, &mut failed, &mut results);
                 continue;
             };
+            if rec["jobs"][&key].as_str().is_some_and(|job| !self.binned_by(job, &info)) {
+                failed.insert(key, json!(DELETED_AGAIN));
+                continue;
+            }
             let original = info["original"].as_str().unwrap_or(&name);
             // The id says which file is meant; the place may read otherwise to them now.
             let expect = rec["expect"][&key].as_str().filter(|_| want.is_empty());
@@ -381,6 +400,17 @@ impl Store {
         rec["marks"] = Value::Object(marks);
         rec["results"] = Value::Object(results);
         Ok(Chunk::Done(late))
+    }
+
+    /// Whether `job` put the item with this Bin record there. A record that names no job (a single delete's, or one
+    /// of a server from before) is the job's when it was made while that job ran, both seconds included.
+    fn binned_by(&self, job: &str, info: &Value) -> bool {
+        if !s(info, "job").is_empty() {
+            return s(info, "job") == job;
+        }
+        let Some(rec) = self.batch_rec(job) else { return false };
+        let (Some(at), Some(from)) = (info["deleted"].as_i64(), rec["started"].as_i64()) else { return false };
+        from <= at && rec["ended"].as_i64().is_none_or(|to| at <= to)
     }
 
     /// Activity: `who` put the file `id` back ("" = it was a folder).
@@ -522,22 +552,31 @@ impl Store {
         }
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
-        let mut back = Vec::new();
+        let (mut back, mut followed) = (Vec::new(), Vec::new());
         for (name, target) in pending {
             let Some(target) = target.as_str().map(str::to_string) else { continue };
             let (key, in_bin) = (key_of(rec, &space, &name), items.get(&name));
             let was = &rec["moving"][&name];
+            let record = bins.get(&self.bin_key(&space, &name));
+            let bin = match was["bin"].as_str() {
+                Some(bin) => self.full(bin),
+                None => record.map_or_else(|| self.bin(&space), |info| self.record_bin(&space, info)),
+            };
+            let from = bin.join(&name);
             if !was.is_object() {
                 // From a server that didn't note which file it was.
                 match in_bin {
                     Some(_) => self.free_reserved(&target),
-                    None => back.push(Landed { key, name, target, known: None }),
+                    None => {
+                        followed.push((from, self.full(&target)));
+                        back.push(Landed { key, name, target, known: None });
+                    }
                 }
                 continue;
             }
             let (file, folder) = (s(was, "id"), was["folder"] == json!(true));
             let is_it = |path: &Path| was["ino"].is_u64() && inode(path) == was["ino"].as_u64();
-            let record = bins.get(&self.bin_key(&space, &name)).is_some_and(|i| {
+            let record = record.is_some_and(|i| {
                 id_in_record(i) == file && i["deleted"] == was["deleted"] && i["original"].as_str().unwrap_or(&name) == s(was, "original")
             });
             if in_bin.is_some_and(|dir| record || is_it(&dir.join(&name))) {
@@ -551,6 +590,7 @@ impl Store {
                 let ids = if file.is_empty() { json!({}) } else { json!({"": file}) };
                 let kind = if folder { "folders" } else { "files" };
                 let known = (!record).then(|| json!({"original": was["original"], kind: ids}));
+                followed.push((from, self.full(&target)));
                 back.push(Landed { key, name, target, known });
             } else if elsewhere.is_some_and(|p| is_it(&self.full(p)))
                 && let Some(path) = self.already_back(&who, file)
@@ -564,6 +604,7 @@ impl Store {
         let shown = |place: &str| self.bin_place(foreign, &who, place);
         let mut ids = Vec::new();
         self.finish_restored(&space, &back, &mut results, &mut ids, &shown, before)?;
+        followed.iter().for_each(|(from, to)| crate::spaces::away_binned(self, from, to));
         self.note_put_back(id, &who, &space, &back, &ids);
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);

@@ -74,11 +74,15 @@ pub(crate) fn marks(method: &str, url: &str, origin: &str) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{account, answered_other, current, install, other, somebody_else};
+pub use web::{account, answered_other, current, install, other, somebody_else, somebody_else_once};
 
 /// Off the browser no reply names anybody.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn somebody_else() -> Option<String> {
+    None
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn somebody_else_once() -> Option<String> {
     None
 }
 
@@ -127,6 +131,12 @@ mod web {
     /// The same for the last reply that named a person: somebody else is signed in now.
     pub fn somebody_else() -> Option<String> {
         words(LAST.with(|l| l.borrow().clone())?)
+    }
+
+    /// The same, said once: they may have left since, which a page that asks for nothing never hears. Until a
+    /// reply names them again it is the server that refuses ([`super::STATUS`]).
+    pub fn somebody_else_once() -> Option<String> {
+        words(LAST.take()?)
     }
 
     fn words(said: super::Person) -> Option<String> {

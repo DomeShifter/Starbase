@@ -142,6 +142,15 @@ pub struct Left {
     /// How many more are only under their username: those name no account, so they are counted, never named
     /// and never deleted.
     pub others: usize,
+    /// One of those is of the page's own document.
+    pub others_here: bool,
+}
+
+/// The file of `key` when it is under the username `name` (`rest`: after the app). A username may hold a dot; a
+/// file's id is made of hexadecimal digits.
+fn under_name<'a>(rest: &'a str, name: &str) -> Option<&'a str> {
+    let of = |mark: char| rest.strip_prefix(name)?.strip_prefix(mark);
+    of('/').and_then(|r| r.split('/').next()).or_else(|| of('.').filter(|file| !file.contains(['.', '/'])))
 }
 
 /// Every copy of `me`, of all files, also those that can't be read. `own`: the open page's keys
@@ -150,7 +159,7 @@ pub fn left(store: &dyn Store, me: &Me, own: &[String]) -> Left {
     let mut found = Left::default();
     let mut copies = Vec::new();
     for key in store.keys() {
-        let Some((app, rest)) = key.strip_prefix(UNSENT_PREFIX).and_then(|k| k.split_once('/').or_else(|| k.split_once('.'))) else { continue };
+        let Some((_, rest)) = key.strip_prefix(UNSENT_PREFIX).and_then(|k| k.split_once('/').or_else(|| k.split_once('.'))) else { continue };
         let (whose, file) = match rest.strip_prefix("/account/") {
             Some(rest) => {
                 let Some((id, file)) = rest.split_once('/') else { continue };
@@ -163,10 +172,9 @@ pub fn left(store: &dyn Store, me: &Me, own: &[String]) -> Left {
             let u = Unsent::parse(&text);
             let file = file.split('/').next().unwrap_or_default().to_string();
             copies.push((u.as_ref().map_or(0.0, |u| u.at), Copy { text, file, name: u.map(|u| u.name), key }));
-        } else if let Some(name) = me.name.as_ref()
-            && [format!("{app}/{name}/"), format!("{app}.{name}.")].iter().any(|p| key[UNSENT_PREFIX.len()..].starts_with(p.as_str()))
-        {
+        } else if let Some(file) = me.name.as_ref().and_then(|name| under_name(rest, name)) {
             found.others += 1;
+            found.others_here |= is_of(file, own);
         }
     }
     copies.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -223,13 +231,18 @@ impl Left {
 
     /// Without what can't be read: nothing can send that.
     pub fn to_be_sent(&self) -> Self {
-        Left { copies: self.copies.iter().filter(|c| c.name.is_some()).cloned().collect(), others: 0 }
+        Left { copies: self.copies.iter().filter(|c| c.name.is_some()).cloned().collect(), ..Left::default() }
     }
 
     /// The copies of the page's own document (`own`: its keys).
     pub fn of_file<'a>(&'a self, own: &'a [String]) -> impl Iterator<Item = &'a Copy> {
-        self.copies.iter().filter(|c| own.iter().any(|k| k.rsplit('/').nth(1) == Some(c.file.as_str())))
+        self.copies.iter().filter(|c| is_of(&c.file, own))
     }
+}
+
+/// The page's own document is `file` (`own`: its keys; in every key of today the file is before the visit).
+fn is_of(file: &str, own: &[String]) -> bool {
+    own.iter().any(|k| k.rsplit('/').nth(1) == Some(file))
 }
 
 /// "A", "A and B", "A, B, C and 2 more".
@@ -282,6 +295,8 @@ pub struct Sends {
     pub words: bool,
     /// The key of an earlier visit's copy.
     pub earlier: Option<String>,
+    /// The keys of those that Send was pressed for: they go without being asked for again.
+    pub on_the_way: Vec<String>,
 }
 
 /// One page's copies.
@@ -357,7 +372,8 @@ impl Kept {
         let own = whose.and_then(Whose::own).filter(|_| may && !self.offline);
         let offered = self.offered.as_ref().map(|o| &o.0);
         let earlier = offered.filter(|key| own.is_some_and(|own| key.starts_with(&own))).cloned();
-        Sends { words: unsent && may, earlier }
+        let on_the_way = self.going.iter().chain(&self.sent).filter(|_| may).map(|c| c.0.clone()).collect();
+        Sends { words: unsent && may, earlier, on_the_way }
     }
 
     /// Somebody signed out since this page was loaded, or since a save of it that was made after that.

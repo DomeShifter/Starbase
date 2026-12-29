@@ -490,7 +490,7 @@ impl eframe::App for WebShell {
         if !self.not_open(ui) {
             self.app.ui(ui);
         }
-        crate::shell::own_about(&mut self.app, ui.ctx());
+        self.shell.take_dialogs(&mut self.app, ui.ctx(), self.link.as_ref());
         if let Some(link) = &self.link {
             link.keep_own(&mut self.app);
         }

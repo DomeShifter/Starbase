@@ -2,7 +2,7 @@
 
 use super::book::{Item, MAX_NOTES, Notebook, State};
 use super::clicks_tests::{draw, drawn, press};
-use super::state::{Editor, Eyes, FULL, MOVING_KEEPS_BOX, Notes, Response, TYPED_IS_NEW};
+use super::state::{Closing, Editor, Eyes, FULL, MOVING_KEEPS_BOX, Notes, Response, TYPED_IS_NEW};
 use super::typing_tests::{all, run, tick};
 use super::unsaved_tests::{Line, Server, answer, delete, frame, look, page, settle, undo};
 
@@ -255,7 +255,7 @@ fn notes_box_a_checklist_is_saved_line_by_line() {
     assert_eq!(items(&s), of(&[(true, "flour"), (false, "butter"), (false, "yeast"), (false, "salt")]));
 }
 
-/// A full notebook: nothing is said at a pause, the words stay in the box, and "Add note" says why.
+/// A full notebook: that is said at the pause, once, the words stay in the box, and "Add note" says it again.
 #[test]
 fn notes_box_in_a_full_notebook_keeps_its_words() {
     let (mut n, _) = page();
@@ -264,7 +264,8 @@ fn notes_box_in_a_full_notebook_keeps_its_words() {
     type_box(&mut n, "flour");
     for t in [0.0, 2.0, 20.0] {
         n.write_open(t, Eyes::Here);
-        assert!(!n.dirty && n.said.is_none() && n.unsaved_work());
+        assert!(!n.dirty && n.unsaved_work());
+        assert_eq!(n.said.take().as_deref(), (t == 2.0).then_some(FULL), "{t}");
     }
     assert!(!n.commit_draft());
     assert_eq!((n.said.as_deref(), box_says(&n).as_deref()), (Some(FULL), Some("flour")));
@@ -321,7 +322,7 @@ fn notes_box_turned_into_a_checklist_and_back_keeps_its_lines() {
     assert_eq!((book.notes[0].text.as_str(), book.notes[0].items.len()), ("flour\n\n yeast", 0));
 }
 
-/// A note is opened while words are in the box: both are kept. If they can't be, the note stays closed and that is said.
+/// A note is opened while words are in the box: both are kept. If they can't be now, that is said and the box waits.
 #[test]
 fn notes_box_goes_in_before_another_note_opens() {
     let (mut n, mut s) = page();
@@ -334,7 +335,9 @@ fn notes_box_goes_in_before_another_note_opens() {
     type_box(&mut n, "tea");
     n.moving.set(true);
     n.open_from_wall("a");
-    assert_eq!((n.said.as_deref(), box_says(&n).as_deref()), (Some(MOVING_KEEPS_BOX), Some("tea")));
+    assert_eq!((n.said.as_deref(), n.editor.as_ref().map(|e| e.id.as_str())), (Some(MOVING_KEEPS_BOX), Some("a")));
+    assert!(n.close_note(Closing::Done));
+    assert_eq!(box_says(&n).as_deref(), Some("tea"));
     n.moving.set(false);
     n.open_from_wall("a");
     assert!(n.editor.as_ref().is_some_and(|e| e.id == "a"));

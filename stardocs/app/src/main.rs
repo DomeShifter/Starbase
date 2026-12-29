@@ -28,6 +28,7 @@ mod bundled_fonts;
 mod character_pictures;
 mod characters;
 mod columns;
+mod columns_window;
 mod corrections;
 // Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
@@ -48,6 +49,7 @@ mod joining;
 // Card 631: the engine's keys that have no place in Docs; paper and unit from the account.
 #[cfg(any(target_arch = "wasm32", test))]
 mod keys_out;
+mod lengths;
 mod line_spacing;
 mod link_window;
 mod looks;
@@ -138,6 +140,8 @@ mod about_tests;
 // Cards 631, 622, 623: keys that are out, grey rows for viewers, paper and unit, Word count, Columns.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod columns_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod columns_window_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
 #[cfg(test)]

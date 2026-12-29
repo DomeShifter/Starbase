@@ -336,8 +336,8 @@ fn grid(ui: &mut Ui, notes: &[&Note], first: usize, offer: Offer<'_>, one_column
 }
 
 /// The rows of a checklist in the note dialog: a grip to drag a row, its tick box, its words and a
-/// button to remove it; ticked rows sink under "Done"; a last field adds a row.
-fn list_rows(ui: &mut Ui, editor: &mut Editor) {
+/// button to remove it; ticked rows sink under "Done"; a last field adds a row, or it is said why not.
+fn list_rows(ui: &mut Ui, editor: &mut Editor) -> Option<&'static str> {
     editor.count_rows();
     let order = book::shown_order(&editor.items);
     let open = editor.items.iter().filter(|item| !item.0).count();
@@ -412,13 +412,14 @@ fn list_rows(ui: &mut Ui, editor: &mut Editor) {
     let add = editor.keyboard.field(ui, Field::NewRow, id, field);
     house::target(ui.ctx(), "notes:item-new", add.rect);
     if add.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        keep_new_item(editor);
         add.request_focus();
+        return editor.enter_row();
     }
+    None
 }
 
-/// The notebook's labels as buttons to switch on or off for the open note, and a field for a new one.
-fn label_picker(ui: &mut Ui, editor: &mut Editor, catalog: &[String]) {
+/// The notebook's labels as buttons to switch on or off for the open note, and a field for a new one, or it is said why not.
+fn label_picker(ui: &mut Ui, editor: &mut Editor, catalog: &[String]) -> Option<&'static str> {
     let known: Vec<String> = catalog.iter().chain(editor.created.iter()).cloned().collect();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(house::XS, house::XS);
@@ -443,43 +444,13 @@ fn label_picker(ui: &mut Ui, editor: &mut Editor, catalog: &[String]) {
     );
     house::target(ui.ctx(), "notes:note-label-new", field.rect);
     if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        let name = std::mem::take(&mut editor.new_label).trim().to_string();
-        let same = known.iter().find(|l| l.to_lowercase() == name.to_lowercase()).cloned();
-        if let Some(existing) = same {
-            if !editor.labels.contains(&existing) {
-                editor.labels.push(existing);
-            }
-        } else if !name.is_empty() && name.chars().count() <= book::MAX_LABEL && known.len() < book::MAX_LABELS {
-            editor.created.push(name.clone());
-            editor.labels.push(name);
-        }
         field.request_focus();
+        return editor.enter_label(catalog);
     }
+    None
 }
 
-impl Editor {
-    /// A checklist becomes text or a text a checklist: the lines become rows, or the rows become lines.
-    pub(super) fn turn(&mut self) {
-        if self.list {
-            keep_new_item(self);
-            self.text = book::to_text(&self.items);
-            self.items.clear();
-        } else {
-            self.items = book::to_items(&self.text);
-            self.text.clear();
-        }
-        self.list = !self.list;
-        self.drag = None;
-    }
-}
-
-/// The words in the "List item" field become the checklist's last row.
-pub(super) fn keep_new_item(editor: &mut Editor) {
-    let words = std::mem::take(&mut editor.new_item);
-    if !words.trim().is_empty() && editor.items.len() < book::MAX_ITEMS {
-        editor.items.push((false, words));
-    }
-}
+const LABEL_THERE: &str = "There is already a label with that name.";
 
 impl Notes {
     pub(super) fn body(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, narrow: bool) -> Option<Leave> {
@@ -551,8 +522,11 @@ impl Notes {
         let width = ui.available_width().min(560.0);
         let pad = ((ui.available_width() - width) / 2.0).max(0.0);
         let inner = width - 2.0 * house::L;
-        let open = self.note_box().is_some();
-        let mut e = if open { self.editor.take() } else { None }.unwrap_or_else(Editor::boxed);
+        // Behind an open note it shows the words that wait there.
+        let waits = self.box_waits.is_some();
+        let open = self.note_box().is_some() || waits;
+        let e = if waits { self.box_waits.take() } else { self.editor.take_if(|e| e.boxed) };
+        let mut e = e.unwrap_or_else(Editor::boxed);
         e.keyboard.draws();
         let (mut add, mut focused, mut in_text) = (false, false, false);
         ui.add_space(house::S);
@@ -618,7 +592,7 @@ impl Notes {
                                 let list = ui.add(house::quiet_with(Some("check_box"), "Checklist", e.list));
                                 house::target(ui.ctx(), "notes:new-list", list.rect);
                                 if list.on_hover_text("Make this note a checklist: every line becomes a row to tick").clicked() {
-                                    e.set_list(!e.list);
+                                    self.said = e.set_list(!e.list).map(Into::into).or(self.said.take());
                                 }
                             });
                         }
@@ -635,7 +609,9 @@ impl Notes {
         // both releases at once, so the frame-end `i.modifiers` no longer shows Ctrl and the note was not added.
         let keyed = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let holds = e.list || !e.id.is_empty() || !e.title.is_empty() || !e.text.is_empty();
-        if self.editor.is_none() && (focused || holds) {
+        if waits {
+            self.box_waits = Some(e);
+        } else if self.editor.is_none() && (focused || holds) {
             self.editor = Some(e);
         }
         if (add || away || keyed) && self.commit_draft() && keyed && in_text {
@@ -658,7 +634,7 @@ impl Notes {
     /// The note that stands in the box and is in the notebook already.
     fn in_box(&self) -> Option<&Note> {
         // While the notebook is being moved the box isn't shown.
-        let e = self.note_box().filter(|_| self.can_edit())?;
+        let e = self.note_box().or(self.box_waits.as_ref()).filter(|_| self.can_edit())?;
         self.book.as_ref()?.get(&e.id)
     }
 
@@ -678,16 +654,18 @@ impl Notes {
         book.count(State::Active) - usize::from(in_box)
     }
 
-    /// Opens a note from the wall. What is in the box goes into the notebook first; if it can't, the box stays and the
-    /// note isn't opened.
+    /// Opens a note from the wall. What is in the box goes into the notebook first; if it can't, that is said and the box
+    /// waits behind the note.
     pub(super) fn open_from_wall(&mut self, id: &str) {
-        if !self.commit_draft() {
-            if self.moving.on() {
-                self.said = Some(MOVING_KEEPS_BOX.into());
-            }
-            return;
+        let kept = self.commit_draft();
+        if !kept && self.moving.on() {
+            self.said = Some(MOVING_KEEPS_BOX.into());
         }
-        self.editor = self.book.as_ref().and_then(|b| b.get(id)).map(Editor::of);
+        let Some(note) = self.book.as_ref().and_then(|b| b.get(id)).map(Editor::of) else { return };
+        let before = self.editor.replace(note);
+        if !kept {
+            self.box_waits = before;
+        }
         // With what others wrote in it since: two windows side by side are never hidden.
         self.look = true;
     }
@@ -1359,6 +1337,7 @@ impl Notes {
         let (mut close, mut changed, mut finished) = (false, false, false);
         let now = now();
         let mut rebuild = false;
+        let mut why = None;
         // In place of the list, so that the question is the only window (card 700).
         if let Some(name) = ui_state.asks.clone() {
             let line = match book.labelled(&name) {
@@ -1385,10 +1364,14 @@ impl Notes {
             house::target(ui.ctx(), "notes:label-new", field.rect);
             let add = ui.add_enabled(can_edit && !ui_state.new.trim().is_empty(), house::primary("Add label"));
             house::target(ui.ctx(), "notes:label-add", add.rect);
-            if (add.clicked() || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) && book.add_label(&ui_state.new) {
-                ui_state.new.clear();
-                changed = true;
-                rebuild = true;
+            if add.clicked() || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                if book.add_label(&ui_state.new) {
+                    ui_state.new.clear();
+                    changed = true;
+                    rebuild = true;
+                } else if !ui_state.new.trim().is_empty() {
+                    why = book::no_room_for_label(&ui_state.new, book.labels.len()).filter(|_| !book.has_label(&ui_state.new)).or(Some(LABEL_THERE));
+                }
             }
             house::gap(ui);
             for (i, (name, typed)) in ui_state.rows.iter_mut().enumerate() {
@@ -1401,7 +1384,10 @@ impl Notes {
                         if book.rename_label(name, typed, &now) {
                             changed = true;
                         } else {
-                            // Blank or taken: back to the name it had.
+                            // Blank, too long or taken: back to the name it had.
+                            if !typed.trim().is_empty() {
+                                why = Some(book::no_room_for_label(typed, 0).unwrap_or(LABEL_THERE));
+                            }
                             *typed = name.clone();
                         }
                         rebuild = true;
@@ -1422,14 +1408,26 @@ impl Notes {
             house::target(ui.ctx(), "notes:labels-done", done.rect);
             finished = done.clicked();
         });
-        close |= finished;
+        close |= finished || starbase_design::typing::escape_pressed(ctx);
+        // Typed, and no Enter: only "Done" takes it.
+        if finished && can_edit && !ui_state.new.trim().is_empty() && !book.has_label(&ui_state.new) {
+            if book.add_label(&ui_state.new) {
+                changed = true;
+            } else {
+                why = book::no_room_for_label(&ui_state.new, book.labels.len());
+                close = false;
+            }
+        }
+        if let Some(why) = why {
+            self.said = Some(why.into());
+        }
         if rebuild {
             ui_state.rows = book.labels.iter().map(|l| (l.clone(), l.clone())).collect();
         }
         if changed {
             self.dirty = true;
         }
-        if close || starbase_design::typing::escape_pressed(ctx) {
+        if close {
             self.labels_ui = None;
         }
     }
@@ -1439,6 +1437,7 @@ impl Notes {
         let can_edit = self.can_edit();
         let Some(editor) = self.editor.as_mut().filter(|e| !e.boxed) else { return };
         let (mut close, mut done, mut delete, mut archive) = (false, false, false, false);
+        let mut why = None;
         let catalog = self.book.as_ref().map(|b| b.labels.clone()).unwrap_or_default();
         house::dialog(ctx, "notes_note", 460.0, "Note", Some(&mut close), |ui| {
             ui.add_enabled_ui(can_edit, |ui| {
@@ -1450,7 +1449,7 @@ impl Notes {
                 house::target(ui.ctx(), "notes:note-title", title.rect);
                 egui::ScrollArea::vertical().id_salt("notes_note_text").max_height(320.0).show(ui, |ui| {
                     if editor.list {
-                        list_rows(ui, editor);
+                        why = list_rows(ui, editor);
                     } else {
                         let id = ui.make_persistent_id(("notes_note_text", editor.fields.1));
                         let mut words = SavedAsTyped(&mut editor.text);
@@ -1464,7 +1463,7 @@ impl Notes {
                     let list = ui.add(house::quiet_with(Some("check_box"), "Checklist", editor.list));
                     house::target(ui.ctx(), "notes:note-list", list.rect);
                     if list.on_hover_text("Switch between a checklist and plain text: every line is a row").clicked() {
-                        editor.turn();
+                        why = editor.turn();
                     }
                     let pin = ui.add(house::quiet_with(None, if editor.pinned { "Pinned" } else { "Pin to top" }, editor.pinned));
                     house::target(ui.ctx(), "notes:note-pin", pin.rect);
@@ -1475,7 +1474,7 @@ impl Notes {
                 if let Some(colour) = swatches(ui, editor.colour.as_deref()) {
                     editor.colour = colour;
                 }
-                label_picker(ui, editor, &catalog);
+                why = label_picker(ui, editor, &catalog).or(why);
             });
             house::gap(ui);
             ui.horizontal(|ui| {
@@ -1492,6 +1491,9 @@ impl Notes {
                 }
             });
         });
+        if let Some(why) = why {
+            self.said = Some(why.into());
+        }
         if !(close || done || delete || archive || starbase_design::typing::escape_pressed(ctx)) {
             return;
         }
@@ -1508,6 +1510,14 @@ impl Notes {
     /// Closes the open note, or the box, and puts what was typed into the notebook: Done, "Add note", and every way of
     /// leaving (card 545). False if it can't go there now: the note stays open with its text.
     pub(super) fn close_note(&mut self, how: Closing) -> bool {
+        let closed = self.closes(how);
+        if closed && self.editor.is_none() {
+            self.editor = self.box_waits.take();
+        }
+        closed
+    }
+
+    fn closes(&mut self, how: Closing) -> bool {
         let can_edit = self.can_edit();
         let Some(mut editor) = self.editor.take() else { return true };
         let Some(book) = &mut self.book else { return true };
@@ -1520,10 +1530,12 @@ impl Notes {
         }
         let now = now();
         let (delete, archive) = (how == Closing::Delete, how == Closing::Archive);
-        // A note emptied of all its words goes to the bin as it was, like a deleted one.
-        if editor.list {
-            keep_new_item(&mut editor);
+        if let Some(why) = editor.ready(&book.labels, delete) {
+            self.said = Some(why.into());
+            self.editor = Some(editor);
+            return false;
         }
+        // A note emptied of all its words goes to the bin as it was, like a deleted one.
         let items = if editor.list { book::tidy(&editor.items) } else { Vec::new() };
         let mut added = false;
         // Undone here a moment ago: the server's answer to the delete shows it in the Bin until the restore is
