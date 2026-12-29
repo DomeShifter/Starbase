@@ -24,7 +24,7 @@
 //!   [`keep`] carries the mark over to the same box when a picture is looked at again, so a
 //!   re-scan never brings a doll back.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
@@ -443,6 +443,13 @@ pub fn todo(ix: &Index, model: &str, n: usize) -> rusqlite::Result<Vec<String>> 
          ORDER BY p.taken DESC LIMIT ?2",
     )?;
     st.query_map(params![model, n as i64], |r| r.get(0))?.collect()
+}
+
+/// The next `n` thumbnails of [`todo`], none of `skip`, in the same order. (Card 552: `ahead`
+/// will hold what was asked for in advance.)
+pub fn todo_next(ix: &Index, model: &str, n: usize, skip: &HashSet<String>, _ahead: &mut VecDeque<String>) -> rusqlite::Result<Vec<String>> {
+    // Asked for as many more as may be left out, so those never hide what comes after them.
+    Ok(todo(ix, model, n + skip.len())?.into_iter().filter(|t| !skip.contains(t)).take(n).collect())
 }
 
 /// Thumbnails of ready pictures that lie only in shared drives (card 585: nobody's faces are

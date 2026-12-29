@@ -423,6 +423,7 @@ impl Photos {
         &self,
         active: Option<&std::collections::HashMap<String, std::collections::HashSet<String>>>,
         model: &str,
+        ahead: &mut std::collections::VecDeque<String>,
     ) -> (bool, Vec<(String, String)>) {
         const AT_ONCE: usize = 16;
         let Ok(skip) = self.faceless() else { return Default::default() };
@@ -434,7 +435,7 @@ impl Photos {
             jobs.unwrap_or_default().into_iter().filter(|t| !skip.contains(t)).take(AT_ONCE).map(|t| (t, model.to_string())).collect()
         };
         let n = AT_ONCE + skip.len();
-        let fresh = pick(self.with_db(|ix| faces::todo(ix, model, n)));
+        let fresh = pick(self.with_db(|ix| faces::todo_next(ix, model, AT_ONCE, &skip, ahead)));
         if fresh.is_empty() { (true, pick(self.with_db(|ix| faces::recheck_todo(ix, model, n)))) } else { (false, fresh) }
     }
 
@@ -492,6 +493,8 @@ impl Photos {
         super::low_priority();
         let model = self.face_model().to_string();
         let mut engine: Option<Box<dyn Engine>> = None;
+        // The pictures to look at next (faces::todo_next). Only in memory: a restart asks again.
+        let mut ahead = Default::default();
         // A regroup cut short by a crash or stop is finished first (faces::REGROUP_UNFINISHED).
         if faces::regroup_unfinished(&self.db_lock().lock().unwrap_or_else(|e| e.into_inner())) {
             self.ml.dirty.store(true, Ordering::Relaxed);
@@ -554,7 +557,7 @@ impl Photos {
             }
             // New pictures first; then, once, pictures an older face finder looked at
             // (faces::DETECT_VERSION): only faces it missed are added, nothing is changed.
-            let (recheck, todo) = self.face_jobs(active.as_ref(), &model);
+            let (recheck, todo) = self.face_jobs(active.as_ref(), &model, &mut ahead);
             self.note_first_scan(recheck);
             if todo.is_empty() {
                 self.ml.say("Up to date.");

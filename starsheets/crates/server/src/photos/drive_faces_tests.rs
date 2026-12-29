@@ -52,7 +52,7 @@ fn thumb(ph: &Photos, path: &str) -> String {
 
 fn jobs(ph: &Photos) -> (bool, BTreeSet<String>) {
     let model = ph.face_model().to_string();
-    let (recheck, jobs) = ph.face_jobs(ph.active_face_libraries(&model).as_ref(), &model);
+    let (recheck, jobs) = ph.face_jobs(ph.active_face_libraries(&model).as_ref(), &model, &mut Default::default());
     (recheck, jobs.into_iter().map(|(t, _)| t).collect())
 }
 
