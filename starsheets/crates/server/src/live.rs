@@ -2549,6 +2549,8 @@ fn save_file(
         let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
         crate::store::base_of(&find()?)
     };
+    #[cfg(test)]
+    tests::on_save(&app.store.root).map_err(|e| failed(e.into()))?;
     // Card 667: text of one sheet would take the others away, for everyone who has the file.
     let one = starbase_templates::kinds::holds_one_sheet(&name);
     if one && wb.sheets.len() > 1 {
@@ -2557,8 +2559,6 @@ fn save_file(
     let bytes = gridcraft_engine::io::save_bytes(&wb, &name).map_err(|e| failed(e.to_string().into()))?;
     // The contents are hashed before the lock too: a big file takes a while.
     let shown = points::Shown { sha: points::hash(&bytes), look };
-    #[cfg(test)]
-    tests::on_save(&app.store.root).map_err(|e| failed(e.into()))?;
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
     crate::listcache::changed();
     let path = find()?;
