@@ -5,7 +5,20 @@ use super::*;
 /// What such a file can hold, all named Plan.csv.
 fn not_text() -> Vec<(&'static str, Vec<u8>)> {
     let half = [b"a,b\r\none,1\r\n".as_slice(), &[0; 500]].concat();
-    vec![("a workbook", sheet("words")), ("an old Excel file", locked(0)), ("half written", half)]
+    let (book, cut) = (sheet("words"), sheet("words").len() / 2);
+    vec![("a workbook, half of it", book[..cut].to_vec()), ("an old Excel file", locked(0)), ("half written", half), ("only zeros", vec![0; 900])]
+}
+
+/// Card 667: a whole workbook under such a name opens as the workbook it is.
+#[tokio::test]
+async fn a_whole_workbook_opens_as_what_it_is() {
+    let d = Desk::csv().await;
+    std::fs::write(&d.full, sheet("words")).unwrap();
+    let mut boss = d.open("boss");
+    assert_eq!(d.shown(), "words");
+    assert_eq!(refused(&d, &mut boss, "C1"), None);
+    past_a_save();
+    println!("after typing it is a workbook: {}", d.on_disk().starts_with(b"PK"));
 }
 
 #[tokio::test]
