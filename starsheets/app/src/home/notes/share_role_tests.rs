@@ -50,7 +50,7 @@ fn s349j_a_share_of_a_notebook_a_page_answered_is_not_called_saved() {
     answer(&mut n, a_page("shared"));
     let ui = n.share.as_ref().expect("the window stays");
     assert!(ui.dialog.error.as_deref().is_some_and(|e| e.contains("something other than Starbase answered")), "{:?}", ui.dialog.error);
-    assert_eq!(bobs_access(ui), None, "what was picked is still picked");
+    assert!(!ui.dialog.ticked("bob"), "what was picked is still picked");
     assert!(n.said.is_none() && n.waiting.is_none());
     answer(&mut n, super::state::answered("shared", Ok((200, b"{}".to_vec()))));
     assert!(n.share.is_none() && n.said.is_some(), "control: the server's own yes");

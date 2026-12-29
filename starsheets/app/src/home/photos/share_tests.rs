@@ -229,6 +229,8 @@ fn s349j_an_album_share_a_page_answered_is_not_called_saved() {
     for (what, pick) in picks {
         let (s, mut d) = world();
         s.on_fn(Method::Post, "api/photos/albums/ann/t1/members", |_| Reply::Bytes(200, b"<html>Sign in</html>".to_vec()));
+        crate::fonts::install();
+        d.h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
         pick(d.home_mut().photos.alb.share.dialog.as_mut().unwrap());
         d.frames(2);
         d.click("Save");

@@ -1182,6 +1182,8 @@ fn s349j_a_turn_answered_by_a_page_is_not_called_done() {
     for code in [200, 201, 403, 404] {
         let mut t = grid(Tab::Favourites);
         egui_extras::install_image_loaders(&t.d.h.ctx);
+        crate::fonts::install();
+        t.d.h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
         t.d.frames(1);
         t.d.server.on_fn(Method::Post, "api/photos/rotate/*", move |_| Reply::Bytes(code, b"<html>Sign in</html>".to_vec()));
         let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
