@@ -265,7 +265,7 @@ fn a_table() -> Harness<'static, Win> {
     let mut h = window(1400.0);
     type_text(&mut h, "Keep");
     run(&mut h, "text.newParagraph", json!({}));
-    run(&mut h, "table.insert", json!({"rows": 2, "cols": 2}));
+    run(&mut h, "insert.table", json!({"rows": 2, "cols": 2}));
     for (i, word) in ["Fern", "three", "Moss", "seven"].into_iter().enumerate() {
         in_cell(&mut h, i / 2, i % 2);
         type_text(&mut h, word);
