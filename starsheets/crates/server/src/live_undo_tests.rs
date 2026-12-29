@@ -468,3 +468,6 @@ fn undo_answers_are_the_ones_the_page_is_tested_with() {
     };
     assert!(without_sheets(&now) == without_sheets(&recorded), "undo_answers.json should be:\n{now}\n");
 }
+
+#[path = "live_undo_moved_tests.rs"]
+mod moved;
