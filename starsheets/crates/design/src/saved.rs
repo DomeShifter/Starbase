@@ -217,6 +217,11 @@ impl Facts {
         self.trouble.clone().unwrap_or_else(|| (Kind::Problem, plain(why).to_string()))
     }
 
+    /// Something other than the server answered the newest save ([`FOREIGN`]).
+    pub fn foreign(&self) -> bool {
+        self.trouble.as_ref().is_some_and(|(_, said)| said == FOREIGN)
+    }
+
     /// The browser said the network is back since the last call ([`times_back_online`]).
     pub fn back_online(&mut self, times: u32) -> bool {
         std::mem::replace(&mut self.back, times) != times

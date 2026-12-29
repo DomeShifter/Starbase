@@ -1,6 +1,6 @@
 //! The words and addresses Docs and Slides share, as each app had them before the move (card 349).
 
-use crate::browser_file::{FOREIGN, MadeCopy, api, home_address, is_a_file, kept, names, ours, reason, restored_words, said, sign_in_address, title};
+use crate::browser_file::{FOREIGN, MadeCopy, api, home_address, is_a_file, kept, names, ours, reason, restored_words, said, sign_in_address, tells_role, title};
 use std::future::Future as _;
 use std::task::{Context, Poll, Waker};
 
@@ -184,4 +184,17 @@ fn s349h_said_is_the_servers_reason_or_why_nothing_came() {
     assert_eq!(said(&Ok(500), br#"{"error":"disk full"}"#), "disk full");
     assert_eq!(said(&Ok(502), b"<html>"), "error 502");
     assert_eq!(said(&Err(FOREIGN.to_string()), b""), FOREIGN);
+}
+
+#[test]
+fn s349h_a_page_that_says_yes_tells_no_role() {
+    for role in ["owner", "edit", "comment", "view", "a word of a later version"] {
+        assert!(tells_role(200, format!(r#"{{"folder":false,"people":[],"you":"{role}"}}"#).as_bytes()), "{role}");
+    }
+    for body in ["<html>Sign in</html>", "", "{}", r#"{"you":""}"#, r#"{"you":null}"#, r#"{"you":true}"#, r#"{"moving":true}"#] {
+        assert!(!tells_role(200, body.as_bytes()), "{body}");
+    }
+    for code in [403, 404] {
+        assert!(tells_role(code, br#"{"error":"You can't open that."}"#), "taken away: {code}");
+    }
 }

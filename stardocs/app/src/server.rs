@@ -60,7 +60,7 @@ use crate::template::Want;
 use crate::versions::Req;
 use starbase_design::browser_file::{
     FOREIGN, MadeCopy, enc, go_home, header, home_address, is_a_file, keep_copy, names, now, ours, put_kept, query_param, reason, restored_words,
-    said, set_title, sign_in_and_return,
+    said, set_title, sign_in_and_return, tells_role,
 };
 pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with};
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
@@ -355,8 +355,11 @@ impl Link {
             let got = fetch("GET", &url, None, None).await;
             // Card 424: somebody else is signed in on this browser now. What they may do with the
             // document is not this page's: a failed ask, asked again.
-            let got =
-                got.and_then(|r| if starbase_design::page_person::answered_other(&r.1) { Err("answered to somebody else".into()) } else { Ok(r) });
+            let got = got.and_then(|r| match () {
+                () if starbase_design::page_person::answered_other(&r.1) => Err("answered to somebody else".into()),
+                () if !tells_role(r.0, &r.2) => Err(FOREIGN.into()),
+                () => Ok(r),
+            });
             let ok = matches!(got, Ok((200 | 403 | 404, ..)));
             if ok {
                 let mut s = link.state.borrow_mut();
@@ -1225,6 +1228,10 @@ impl Link {
     /// save was made of yet.
     pub fn offline_words(&self, typing: bool) -> Option<String> {
         let mut s = self.state.borrow_mut();
+        // The title row says that something else answers: "Offline" beside it would be a second reason.
+        if s.facts.foreign() {
+            return None;
+        }
         let aside = s.saves.aside_made().is_some();
         let words = s.kept.bar(now(), typing, aside, offset_min(now()))?;
         self.ctx.request_repaint_after(std::time::Duration::from_secs(1));

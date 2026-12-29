@@ -28,8 +28,8 @@ use crate::savequeue::{
     Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, may_save, may_show, next, next_step, saves, typed_too_early,
 };
 use starbase_design::browser_file::{
-    MadeCopy, enc, go_home, header, home_address, keep_copy, now, ours, put_kept, query_param, reason, restored_words, said, set_title,
-    sign_in_and_return,
+    FOREIGN, MadeCopy, enc, go_home, header, home_address, keep_copy, now, ours, put_kept, query_param, reason, restored_words, said, set_title,
+    sign_in_and_return, tells_role,
 };
 pub(crate) use starbase_design::browser_file::{api, fetch};
 use starbase_design::save::Reply;
@@ -260,8 +260,11 @@ impl Link {
             let got = fetch("GET", &url, None, None).await;
             // Card 424: somebody else is signed in on this browser now. What they may do with the
             // presentation is not this page's: a failed ask, asked again.
-            let got =
-                got.and_then(|r| if starbase_design::page_person::answered_other(&r.1) { Err("answered to somebody else".into()) } else { Ok(r) });
+            let got = got.and_then(|r| match () {
+                () if starbase_design::page_person::answered_other(&r.1) => Err("answered to somebody else".into()),
+                () if !tells_role(r.0, &r.2) => Err(FOREIGN.into()),
+                () => Ok(r),
+            });
             let ok = matches!(got, Ok((200 | 403 | 404, ..)));
             {
                 let mut s = link.state.borrow_mut();

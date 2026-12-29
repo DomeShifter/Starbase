@@ -9,6 +9,8 @@ use std::{cell::RefCell, rc::Rc};
 
 #[cfg(target_arch = "wasm32")]
 use crate::files::{Method, enc, fetch};
+#[cfg(target_arch = "wasm32")]
+use starbase_design::browser_file::tells_role;
 
 /// How often a shown move is asked about again.
 #[cfg(target_arch = "wasm32")]
@@ -112,14 +114,15 @@ impl Watch {
     }
 }
 
-/// Asks whether this person can open the file; `None`: no telling (no network, somebody else signed in).
+/// Asks whether this person can open the file; `None`: no telling (no network, somebody else signed in,
+/// a page that is not the server's).
 #[cfg(target_arch = "wasm32")]
 pub fn ask_whether_there(ctx: &egui::Context, id: &str, out: Rc<RefCell<Option<Option<bool>>>>) {
     let (ctx, url) = (ctx.clone(), format!("api/files/{}/sharing", enc(id)));
     wasm_bindgen_futures::spawn_local(async move {
         let there = match fetch(Method::Get, &url, None, None).await {
             Ok((_, headers, _)) if starbase_design::page_person::answered_other(&headers) => None,
-            Ok((200, ..)) => Some(true),
+            Ok((200, _, body)) => tells_role(200, &body).then_some(true),
             Ok((403 | 404, ..)) => Some(false),
             _ => None,
         };

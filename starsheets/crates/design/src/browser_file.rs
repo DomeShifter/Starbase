@@ -59,6 +59,12 @@ pub fn ours(answer: Result<(u16, Vec<u8>), String>, needs: &[&str]) -> Result<(u
     }
 }
 
+/// Whether an answer to `api/files/ID/sharing` tells what this person may do. The server always says it with
+/// a "yes" (`you`); a "yes" without it is a page of something else, and the app asks again.
+pub fn tells_role(code: u16, body: &[u8]) -> bool {
+    code != 200 || names(body, &["you"])
+}
+
 /// Whether a "yes" to reading a file is one: the server `named` it (X-File-Name), or it is an Office file.
 pub fn is_a_file(named: bool, bytes: &[u8]) -> bool {
     named || bytes.starts_with(b"PK")

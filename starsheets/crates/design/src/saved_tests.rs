@@ -143,6 +143,19 @@ fn a_failed_save_becomes_one_state() {
 }
 
 #[test]
+fn s349h_only_a_foreign_answer_takes_the_offline_bar_away() {
+    let mut f = Facts::default();
+    assert!(!f.foreign(), "nothing was saved yet");
+    for (said, foreign) in [("TypeError: Failed to fetch", false), (crate::saved::FOREIGN, true), ("no answer", false)] {
+        f.answered(&Err(said.into()), &Next::Offline(said.into()), said, false);
+        assert_eq!(f.foreign(), foreign, "{said}");
+    }
+    f.answered(&Err(crate::saved::FOREIGN.into()), &Next::Offline(crate::saved::FOREIGN.into()), crate::saved::FOREIGN, false);
+    f.answered(&Ok(200), &Next::Saved, "", false);
+    assert!(!f.foreign(), "saved");
+}
+
+#[test]
 fn a_page_keeps_the_facts() {
     let mut f = Facts::default();
     assert_eq!(f.failed("Not saved: the version is unknown"), (Kind::Problem, "the version is unknown".to_string()));

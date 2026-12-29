@@ -941,6 +941,7 @@ def loginsave(d):
         s.pg.wait_for_timeout(200)
     d.res["never called saved, tried again"] = never and d.logins >= 2
     d.res["nothing on the server"] = d.bytes() == before and len(made()) == 1
+    d.res["one reason, not Offline as well"] = not d.shell().get("offlineBar")
     d.login = None
     d.res["then saved by itself"] = bool(s.wait_for(d.saved, 40))
     files = [f for f in made() if f["name"].endswith(".docx")]
