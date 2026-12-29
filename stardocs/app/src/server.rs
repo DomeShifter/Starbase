@@ -59,7 +59,8 @@ use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, co
 use crate::template::Want;
 use crate::versions::Req;
 use starbase_design::browser_file::{
-    MadeCopy, enc, go_home, header, home_address, keep_copy, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
+    FOREIGN, MadeCopy, enc, go_home, header, home_address, is_a_file, keep_copy, names, now, ours, put_kept, query_param, reason, restored_words,
+    said, set_title, sign_in_and_return, tells_role,
 };
 pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with};
 use starbase_design::half_written::ThisDocument;
@@ -355,8 +356,11 @@ impl Link {
             let got = fetch("GET", &url, None, None).await;
             // Card 424: somebody else is signed in on this browser now. What they may do with the
             // document is not this page's: a failed ask, asked again.
-            let got =
-                got.and_then(|r| if starbase_design::page_person::answered_other(&r.1) { Err("answered to somebody else".into()) } else { Ok(r) });
+            let got = got.and_then(|r| match () {
+                () if starbase_design::page_person::answered_other(&r.1) => Err("answered to somebody else".into()),
+                () if !tells_role(r.0, &r.2) => Err(FOREIGN.into()),
+                () => Ok(r),
+            });
             let ok = matches!(got, Ok((200 | 403 | 404, ..)));
             if ok {
                 let mut s = link.state.borrow_mut();
@@ -495,6 +499,8 @@ impl Link {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             match fetch("POST", &api(&format!("api/files/{id}/copy")), None, None).await {
+                // A large file's copy is still being made: the answer names the job, not the file.
+                Ok((200 | 201, _, body)) if !names(&body, &["id"]) && !names(&body, &["job"]) => link.news(format!("No copy made: {FOREIGN}.")),
                 Ok((200 | 201, _, body)) => {
                     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                     link.news(format!("Made \"{}\"", v["name"].as_str().unwrap_or("a copy")));
@@ -1223,6 +1229,10 @@ impl Link {
     /// save was made of yet.
     pub fn offline_words(&self, typing: bool) -> Option<String> {
         let mut s = self.state.borrow_mut();
+        // The title row says that something else answers: "Offline" beside it would be a second reason.
+        if s.facts.foreign() {
+            return None;
+        }
         let aside = s.saves.aside_made().is_some();
         let words = s.kept.bar(now(), typing, aside, offset_min(now()))?;
         self.ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -1886,7 +1896,8 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             let url = vc::request(API, &id, &Req::Copy(v)).map_or_else(|| format!("{API}/{id}"), |(_, url)| url);
             let bytes = match fetch("GET", &api(&url), None, None).await {
-                Ok((200, _, bytes)) => bytes,
+                Ok((200, h, bytes)) if is_a_file(header(&h, "X-File-Name").is_some(), &bytes) => bytes,
+                Ok((200, ..)) => return link.news(format!("No copy made: {FOREIGN}.")),
                 Ok((code, _, body)) => return link.news(format!("Couldn't copy that version ({})", reason(code, &body))),
                 Err(e) => return link.news(format!("Couldn't reach the server: {e}")),
             };
@@ -2190,11 +2201,12 @@ impl Link {
             None => self.create(&folder, &name, bytes).await,
         };
         use crate::save_answer::{Next, Who, next, renamed_meanwhile, restoring};
-        let (answer, body) = match r {
-            Ok((code, _, body)) => (Ok(code), body),
+        let needs: &[&str] = if id.is_some() && importing.is_none() { &["version"] } else { &["id", "version"] };
+        let (answer, body) = match ours(r.map(|(code, _, body)| (code, body)), needs) {
+            Ok((code, body)) => (Ok(code), body),
             Err(e) => (Err(e), Vec::new()),
         };
-        let said = reason(answer.as_ref().copied().unwrap_or(0), &body);
+        let said = said(&answer, &body);
         let step = {
             let mut s = self.state.borrow_mut();
             s.joins.heard(save, &answer);
@@ -2301,7 +2313,10 @@ impl Link {
             }
             Next::Offline(why) => {
                 self.went_offline(save);
-                return Some(Answer::TryAgain(Reply::Offline(why)));
+                if why != FOREIGN {
+                    return Some(Answer::TryAgain(Reply::Offline(why)));
+                }
+                format!("Not saved: {why}")
             }
             Next::TryAgain(why) => why,
         };

@@ -6,6 +6,7 @@
 pub use web::{fetch, fetch_with, go_home, header, keep_copy, now, put_kept, query_param, set_title, sign_in_and_return, sign_out, sign_out_from};
 
 use crate::save_rules::{copy_in_own_files, copy_words};
+pub use crate::saved::FOREIGN;
 pub use crate::ui::version_client::enc;
 
 /// The server's address for `path` (`api/…`): each app sits in its own folder beside the home page.
@@ -43,6 +44,38 @@ pub fn sign_out(ctx: &egui::Context, agreed: crate::half_written::Agreed) {
 pub fn reason(code: u16, body: &[u8]) -> String {
     let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
     v.get("error").and_then(|e| e.as_str()).map_or_else(|| format!("error {code}"), str::to_string)
+}
+
+/// Whether the answer `body` has each of the fields `needs` as text that isn't empty.
+pub fn names(body: &[u8], needs: &[&str]) -> bool {
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    needs.iter().all(|key| v[*key].as_str().is_some_and(|s| !s.is_empty()))
+}
+
+/// The answer to a request that stores something, as it came. A "yes" without what the server always says
+/// with it (`needs`: a file's `version`, a new file's `id`, the `etag` of Notes and Photos) isn't the
+/// server's: nothing was stored, and it is a failed request like any other ([`FOREIGN`]).
+pub fn ours(answer: Result<(u16, Vec<u8>), String>, needs: &[&str]) -> Result<(u16, Vec<u8>), String> {
+    match answer {
+        Ok((200..=299, body)) if !names(&body, needs) => Err(FOREIGN.to_string()),
+        answer => answer,
+    }
+}
+
+/// Whether an answer to `api/files/ID/sharing` tells what this person may do. The server always says it with
+/// a "yes" (`you`); a "yes" without it is a page of something else, and the app asks again.
+pub fn tells_role(code: u16, body: &[u8]) -> bool {
+    code != 200 || names(body, &["you"])
+}
+
+/// Whether a "yes" to reading a file is one: the server `named` it (X-File-Name), or it is an Office file.
+pub fn is_a_file(named: bool, bytes: &[u8]) -> bool {
+    named || bytes.starts_with(b"PK")
+}
+
+/// Why a save was not taken: the server's reason, or why there is no answer.
+pub fn said(answer: &Result<u16, String>, body: &[u8]) -> String {
+    answer.as_ref().map_or_else(String::clone, |code| reason(*code, body))
 }
 
 /// Said after a Restore that found unsaved work. `copy`: what to call the copy

@@ -4,6 +4,7 @@
 use crate::savequeue::{
     Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, may_save, may_show, next, next_step, saves, typed_too_early,
 };
+use starbase_design::browser_file::FOREIGN;
 use starbase_design::save::Reply;
 
 /// Seconds, as every time here (card 349: the queue is the one Docs uses, which counts in seconds).
@@ -236,6 +237,7 @@ fn s417b_only_changed_elsewhere_makes_a_copy() {
         (Ok(403), "You can only view that.", Next::NotAllowed),
         (Ok(500), "disk full", said("Not saved (disk full)")),
         (Err("cut".to_string()), "", said("Not saved: couldn't reach the server (cut)")),
+        (Err(FOREIGN.to_string()), "", said("Not saved: something other than Starbase answered. Sign in on the home screen in another tab")),
     ] {
         assert_eq!(next(answer.clone(), why, false), want, "{answer:?} {why}");
         let restoring = if want == Next::KeepCopy { Next::AwaitRestore } else { want };

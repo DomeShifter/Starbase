@@ -56,6 +56,11 @@ ada types in a real browser; bob saves through the API; failed and held requests
       (403), and does not ask once everything is saved.
   loginpage : (card 349) as beside, but something before the server answers the first copy with its own page (200, no
       file). WANTED: that is no copy: she is told it isn't saved, and the next try makes one copy with her words.
+  loginsave : (card 349) an ordinary save is answered by such a page. WANTED: it is not called saved, it says why, and the
+      words are saved in the file as soon as the server answers again.
+  loginfirst : (card 349) the same with the first save of an old .rtf.
+  logincopy : (card 349) such a page answers "Make a copy", of an older version and of the document. WANTED: no copy, and
+      she is told so; then a real one is made.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
@@ -64,7 +69,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title", "alone", "beside", "moved", "restoremoved", "inflight", "undone", "lostanswer", "undotyped", "undofails", "firstsave", "copyof", "waits", "leaving", "loginpage"]
+CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title", "alone", "beside", "moved", "restoremoved", "inflight", "undone", "lostanswer", "undotyped", "undofails", "firstsave", "copyof", "waits", "leaving", "loginpage", "loginsave", "loginfirst", "logincopy"]
 COMMENTERS = ("commenter", "earlycommenter")
 GUESTS = ("guest", "guestback", "alone", *COMMENTERS)  # bob has the page, on ada's file
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
@@ -126,6 +131,7 @@ class Doc:
         self.restore, self.restores = None, []  # "done" / "fails" / "cut": a Restore's answer waits in `restores`
         self.refusals = []                  # the words in each save that was answered 403
         self.login_page = 0                 # so many copies are answered 200 with a page instead of a file
+        self.login, self.logins = None, 0   # (method, address) that a sign-in page answers with 200, and how often it did
         self.times = {"save": [], "copy": []}  # when each save, and each refused try to make a copy, reached the network
         self.codes = []                     # what the server really answered to saves
         self.slow_read, self.reads = False, []  # the reading of the file waits in `reads`
@@ -139,7 +145,7 @@ class Doc:
                 r = self.owner.post(s.base + f"/api/folders?name={self.stem}-{f}&path=ada")
                 s.need(r.status in (200, 201), f"folder {f}", (r.status, r.text()[:200]))
             folder = f"ada/{self.stem}-from"
-        if case == "firstsave":
+        if case in ("firstsave", "loginfirst"):
             self.seed = rb"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\f0\fs24 \pard OLDLETTER\par}"
             r = self.owner.post(s.base + f"/api/files?folder={folder}&name={self.stem}.rtf&as_is=1", data=self.seed)
         else:
@@ -177,6 +183,9 @@ class Doc:
         r = route.request
         if self.cut:
             return route.abort()
+        if self.login and r.method == self.login[0] and re.search(self.login[1], r.url.split("?")[0]):
+            self.logins += 1
+            return route.fulfill(status=200, body="<html>Sign in</html>", headers={"content-type": "text/html"})
         copies = r.method == "POST" and "/api/files?" in r.url
         if self.out and (copies or (r.method == "GET" and re.search(r"/api/files/[0-9a-f]+$", r.url))):
             self.res["signed out was met"] = True
@@ -906,6 +915,75 @@ def loginpage(d):
     d.res["the file keeps bob's"] = "BOBNEW" in d.server() and "ADATWO" not in d.server()
 
 
+FOREIGN = "something other than Starbase answered. Sign in on the home screen in another tab"
+
+
+def loginsave(d):
+    """loginsave, loginfirst."""
+    s, first = d.s, d.case == "loginfirst"
+    made = lambda: [f for f in d.get("/api/files").json()["files"] if d.stem in f["name"]]  # noqa: E731
+    with s.setup():
+        if first:
+            s.need("OLDLETTER" in d.text(), "the letter is open")
+        else:
+            d.typed_and_saved("ADAONE")
+        before = d.bytes()
+        d.login = ("POST", r"/docx$") if first else ("PUT", r"/api/files/[0-9a-f]+$")
+        d.typed("ADATWO")
+        s.need(s.wait_for(lambda: d.logins, 20, 0.1), "the save was answered with a page")
+    says = lambda: (d.shell().get("saved") or "").startswith(f"failed: Not saved: {FOREIGN}")  # noqa: E731
+    d.res["said that it isn't saved, and why"] = bool(s.wait_for(says, 10, 0.1))
+    print("  told:", d.shell().get("saved"), flush=True)
+    s.shot(f"{d.case}-told")
+    never = True
+    for _ in range(25):
+        never &= not d.saved()
+        s.pg.wait_for_timeout(200)
+    d.res["never called saved, tried again"] = never and d.logins >= 2
+    d.res["nothing on the server"] = d.bytes() == before and len(made()) == 1
+    d.res["one reason, not Offline as well"] = not d.shell().get("offlineBar")
+    d.login = None
+    d.res["then saved by itself"] = bool(s.wait_for(d.saved, 40))
+    files = [f for f in made() if f["name"].endswith(".docx")]
+    d.res["one file, with her words"] = len(files) == 1 and "ADATWO" in d.server(files[0]["id"]) and (not first or d.bytes() == d.seed)
+
+
+def logincopy(d):
+    s = d.s
+    made = lambda: [f["name"] for f in d.get("/api/files").json()["files"] if d.stem in f["name"]]  # noqa: E731
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.pick_oldest("ADAONE")
+        d.login = ("GET", r"/versions/[^/]+$")
+    s.click_text("history:copy")
+    s.wait_for(lambda: d.logins, 15, 0.2)
+    s.pg.wait_for_timeout(1500)
+    s.pg.bring_to_front()  # a tab for the copy may be in front (see copyof)
+    d.res["an older version: she is told"] = d.logins == 1 and d.notice_has(f"No copy made: {FOREIGN}", secs=10)
+    d.res["and there is none"] = made() == [f"{d.stem}.docx"]
+    s.shot("logincopy-older")
+    d.login = None
+    s.click_text("history:copy")
+    d.res["then a real one"] = bool(s.wait_for(lambda: len(made()) == 2, 20))
+    s.pg.wait_for_timeout(1500)
+    s.pg.bring_to_front()
+    s.need(d.notice_has('Made "Copy of', secs=15), "the other words are gone", d.shell().get("notice"))
+    s.click_text("history:close")
+    s.need(s.wait_for(lambda: d.page() == "live" and "ADAONE" in d.text(), 30, 0.2), "back in the document")
+    d.login, d.logins = ("POST", r"/copy$"), 0
+    s.hook("stardocs.makeCopy")
+    s.wait_for(lambda: d.logins, 15, 0.2)
+    s.pg.wait_for_timeout(1500)
+    s.pg.bring_to_front()
+    d.res["the document: she is told"] = d.logins == 1 and d.notice_has(f"No copy made: {FOREIGN}", secs=10)
+    d.res["and there is no other"] = len(made()) == 2
+    s.shot("logincopy-document")
+    d.login = None
+    s.hook("stardocs.makeCopy")
+    d.res["then a real one too"] = bool(s.wait_for(lambda: len(made()) == 3, 20))
+    print("  made:", made(), flush=True)
+
+
 def fast(d):
     s = d.s
     with s.setup():
@@ -941,7 +1019,7 @@ def main():
                     s.sign_in(*(("bob", PASSWORDS["bob"]) if case in GUESTS else ("ada",)))
                     d = Doc(s, case)
                 res = d.res
-                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title, "alone": first_come, "beside": first_come, "moved": first_come, "inflight": during_restore, "undone": during_restore, "lostanswer": during_restore, "undotyped": undo, "undofails": undo, "firstsave": firstsave, "copyof": copyof, "waits": waits, "leaving": leaving, "loginpage": loginpage}.get(case, failed_save)(d)
+                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title, "alone": first_come, "beside": first_come, "moved": first_come, "inflight": during_restore, "undone": during_restore, "lostanswer": during_restore, "undotyped": undo, "undofails": undo, "firstsave": firstsave, "copyof": copyof, "waits": waits, "leaving": leaving, "loginpage": loginpage, "loginsave": loginsave, "loginfirst": loginsave, "logincopy": logincopy}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False
