@@ -94,7 +94,7 @@ impl World {
             if v["state"] != json!("running") {
                 return v;
             }
-            assert!(t.elapsed() < Duration::from_secs(60), "never ended: {v}");
+            assert!(t.elapsed() < Duration::from_secs(60), "never ended: {v} {}", job_test::jobs_report());
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
@@ -107,12 +107,17 @@ impl World {
     async fn held(&self, ids: &[String]) -> String {
         job_test::pause_next(self.store());
         let job = self.started("bob", "bob/Copies", ids).await;
+        self.one_copied(&job).await;
+        job
+    }
+    /// Until the first file of the paused `job` is copied. Only then can it be let go: before its thread
+    /// has begun there is nothing to let go, and it would wait for ever.
+    async fn one_copied(&self, job: &str) {
         let t = Instant::now();
-        while job_test::progress(&job).is_none_or(|p| p.1 == 0) {
-            assert!(t.elapsed() < Duration::from_secs(60), "nothing was copied");
+        while job_test::progress(job).is_none_or(|p| p.1 == 0) {
+            assert!(t.elapsed() < Duration::from_secs(60), "nothing was copied: {}", job_test::jobs_report());
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        job
     }
     /// What lies in `folder` on the disk, hidden names too.
     fn on_disk(&self, folder: &str) -> Vec<String> {
@@ -592,6 +597,7 @@ async fn the_pages_pretend_server_says_what_this_one_says() {
     job_test::pause_next(w.store());
     replies["started"] = reply(w.copy("bob", "bob/Copies", &ids[..2]).await);
     let asked = replies["started"][1]["job"].as_str().unwrap().to_string();
+    w.one_copied(&asked).await;
     status["running"] = w.status("bob", &asked).await;
     replies["answer_running"] = reply(w.ask("bob", "POST", &at(&asked, "/there"), json!({"again": false})).await);
     job_test::resume_job(&asked);
@@ -684,4 +690,37 @@ async fn the_status_names_the_folder_as_it_is_now() {
     assert_eq!(w.status("bob", job).await["folder"], "bob/Holiday");
     let list = w.ok("bob", "GET", "/api/files/batch", Value::Null).await;
     assert_eq!(list[0]["folder"], "bob/Holiday", "{list}");
+}
+
+/// Two big moves or copies between disks hold both copy places: the person reads that the copy waits,
+/// not "0 of 1" for as long as they take.
+#[tokio::test]
+async fn a_copy_behind_two_transfers_says_that_it_waits() {
+    let w = world("queue").await;
+    let ahead: Vec<String> = ["One", "Two"]
+        .iter()
+        .map(|name| {
+            job_test::pause_next(w.store());
+            let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            match w.store().begin_transfer(true, "ann/Trip", &format!("ann/{name} copy"), None, "ann") {
+                Ok(store::Reply::Json(v, _)) => v["job"].as_str().unwrap().to_string(),
+                Ok(_) => panic!("no job"),
+                Err(b) => panic!("{}", b.msg),
+            }
+        })
+        .collect();
+    for job in &ahead {
+        w.one_copied(job).await;
+    }
+    let job = w.started("bob", "bob/Copies", &w.ids(&["ann/One/single.jpg"])).await;
+    let t = Instant::now();
+    while job_test::progress(&job).is_none() {
+        assert!(t.elapsed() < Duration::from_secs(60), "never asked for a place: {}", job_test::jobs_report());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let v = w.status("bob", &job).await;
+    assert_eq!((&v["state"], &v["waiting"], &v["done"]), (&json!("running"), &json!(true), &json!(0)), "{v}");
+    ahead.iter().for_each(|j| job_test::resume_job(j));
+    let v = w.ended("bob", &job).await;
+    assert_eq!((&v["copied"], &v["waiting"]), (&json!(1), &json!(false)), "{v}");
 }
