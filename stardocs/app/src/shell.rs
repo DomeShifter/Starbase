@@ -3384,17 +3384,12 @@ fn reply(app: &WordApp) -> Option<&'static str> {
     (!app.replies_typed().is_empty()).then_some("a reply to a comment")
 }
 
-/// Signing out now would lose a change: the same things the browser asks about.
-fn unsaved(app: &WordApp) -> bool {
-    dictionary_unsaved() || document_unsaved(app)
-}
-
 /// A word for the person's dictionary isn't on the server yet.
 fn dictionary_unsaved() -> bool {
     cfg!(target_arch = "wasm32") && crate::words::unsent()
 }
 
-/// The same for the document alone, without the person's dictionary.
+/// Signing out now would lose a change to the document.
 fn document_unsaved(app: &WordApp) -> bool {
     #[cfg(target_arch = "wasm32")]
     if crate::server::unsaved() {
