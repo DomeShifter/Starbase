@@ -39,7 +39,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["later", "between", "answers", "typing", "resolve", "offline", "offlinemore", "lost", "text", "killed", "killedolder", "noroom", "noroomlater", "reworded", "older", "restore", "demoted", "hiswords", "hisreply", "hisnoroom", "renumbered"]
+CASES = ["later", "between", "answers", "typing", "resolve", "offline", "offlinemore", "lost", "text", "killed", "killedolder", "noroom", "noroomlater", "reworded", "older", "restore", "demoted", "hiswords", "hisreply", "hisnoroom", "renumbered", "hislost", "hislater", "hissend"]
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
 # As in card546-docs-offline-truth-input.py: to the last character.
@@ -629,8 +629,7 @@ def demoted(d):
 
 
 # ---- card 683: bob's own words when ada's save is there first
-NOW = "Not saved: this document was changed while you were commenting. Copy what you wrote, load the page again and add it there."
-SENT = "Not sent: this document has changed since these comments were written. Copy what you wrote, load the page again and add it there."
+MAYBE = "This document has changed, so what you wrote may not be saved. Copy it, load the page again and add only what is missing there."
 HERE = " Your posted comments are also kept in this browser."
 ONLY = " Not all of it could be kept in this browser, so copy it before you close this tab."
 
@@ -678,7 +677,7 @@ def hiswords(d):
     ada_first(d)
     watch_bob(d)
     d.bob.comment("Which students")
-    res["told"] = bob_told(d, NOW + HERE)
+    res["told"] = bob_told(d, MAYBE + HERE)
     res["kept in the browser"] = d.comes(lambda: kept_for_bob(d, "Which students"), 5)
     d.bob.comment("Second remark", 9)
     res["the second is kept with the first"] = d.comes(lambda: kept_for_bob(d, "Which students", "Second remark"), 20)
@@ -691,7 +690,7 @@ def hiswords(d):
     d.bob_reads_again()
     res["offered after loading again"] = d.comes(lambda: d.bob.shell().get("unsent"), 15)
     s.click_text("save:unsent-send")
-    res["Send says so"] = bob_told(d, SENT + HERE)
+    res["Send says so"] = bob_told(d, MAYBE + HERE)
     res["still kept after Send"] = kept_for_bob(d, "Which students", "Second remark") and len(bobs_copies(d)) == 1
     res["her file is untouched by Send"] = hers_untouched(d, "Which students", "Second remark")
     s.shot("hiswords-sent")
@@ -722,21 +721,21 @@ def hiswords(d):
     res["with her words"] = "memory ADAONE in" in d.text()
 
 
-def starts_reply(d, text):
+def starts_reply(d, text, cards=2):
     """Bob's Comments panel is open and `text` is in the reply box of his older comment, not posted. That is the last
-    card: a comment just written is above it, with Cancel where a reply box would be."""
+    of `cards`: a comment just written is above it, with Cancel where a reply box would be."""
     s = d.s
     if not d.bob.shell().get("commentsPaneOpen"):
         s.click_text("bar:comments")
         s.need(s.wait_for(lambda: s.snapshot("paneCards"), 10, 0.3), "his panel shows the comment")
     s.pg.wait_for_timeout(800)
-    s.need(len(s.snapshot("paneCards")) == 2, "both of his comments are in the panel")
+    s.need(len(s.snapshot("paneCards") or []) == cards, "his comments are in the panel")
     x, y, w, h = s.snapshot("paneCards")[-1]["rect"]
     s.click_xy(x + w / 2, y + h - 26)
     s.pg.keyboard.type(text, delay=30)
     s.pg.wait_for_timeout(400)
     s.shot("reply-started")
-    s.need(len(s.snapshot("paneCards")) == 2 and s.snapshot("paneCards")[-1]["rect"][3] > h + 10, "his reply is in the box (the card grew by its buttons)")
+    s.need(len(s.snapshot("paneCards")) == cards and s.snapshot("paneCards")[-1]["rect"][3] > h + 10, "his reply is in the box (the card grew by its buttons)")
 
 
 def posts_reply(d):
@@ -762,7 +761,7 @@ def hisreply(d):
     starts_reply(d, "half a reply")
     d.bob.pg.unroute(f"**/api/files/{d.fid}")
     held.pop(0).continue_()
-    res["told"] = bob_told(d, NOW + HERE)
+    res["told"] = bob_told(d, MAYBE + HERE)
     res["the page stays"] = same_page(d)
     s.shot("hisreply-refused")
     posts_reply(d)
@@ -775,7 +774,7 @@ def hisnoroom(d):
     watch_bob(d)
     print("  the store refuses with", d.bob.pg.evaluate(FILL), flush=True)
     d.bob.comment("Which students")
-    d.res["told that it isn't kept"] = bob_told(d, NOW + ONLY)
+    d.res["told that it isn't kept"] = bob_told(d, MAYBE + ONLY)
     d.res["nothing is kept"] = not bobs_copies(d)
     d.res["on his page"] = len(d.s.snapshot("balloons") or []) >= 1 and same_page(d)
     d.res["her file is untouched"] = hers_untouched(d, "Which students")
@@ -802,6 +801,84 @@ def renumbered(d):
     res["the whole reply is in the file"] = d.comes(lambda: on(d.bytes(), "half a reply and more") is not None, 20)
     res["then it is read again"] = d.comes(lambda: d.reads, 20) and d.comes(lambda: d.bob.shell().get("page") == "live")
     res["each once"] = all(times(d.bytes(), t) == 1 for t in ("Is this right", "Another remark", "half a reply and more"))
+
+
+def hislost(d):
+    """The server stores his save and the answer never comes: the newer file is his own."""
+    s, res, gone = d.s, d.res, []
+    ada_first(d)
+    watch_bob(d)
+
+    def swallow(route):
+        if route.request.method != "PUT":
+            route.continue_()
+        elif gone:
+            route.abort()
+        else:
+            gone.append(route.fetch().status)
+            route.abort()
+
+    d.bob.pg.route(f"**/api/files/{d.fid}", swallow)
+    d.bob.comment("Which students")
+    s.need(d.comes(lambda: gone == [200] and times(d.bytes(), "Which students") == 1), "his save is stored, its answer is lost", gone)
+    s.pg.wait_for_timeout(2000)
+    d.bob.pg.unroute(f"**/api/files/{d.fid}")
+    res["told that it may be there"] = d.comes(lambda: d.bob.says()["bar"] == MAYBE + HERE, 60)
+    print("  bob reads:", d.bob.says(), flush=True)
+    res["the page stays"] = same_page(d)
+    s.shot("hislost-told")
+    d.bob_reads_again()
+    res["there after loading again"] = d.comes(lambda: len(s.snapshot("balloons") or []) == 1, 15)
+    s.need(d.comes(lambda: d.bob.shell().get("unsent"), 15), "the kept copy is offered")
+    s.click_text("save:unsent-send")
+    res["Send says the same"] = bob_told(d, MAYBE + HERE)
+    res["once in the file"] = times(d.bytes(), "Which students") == 1 and "memory ADAONE in" in d.text()
+
+
+def hislater(d):
+    """After a refusal the bar says his comments are kept: also one that the server is too busy for."""
+    ada_first(d)
+    watch_bob(d)
+    d.bob.comment("Which students")
+    d.s.need(d.comes(lambda: kept_for_bob(d, "Which students"), 20), "the refused one is kept")
+    busy = []
+
+    def answer(route):
+        if route.request.method != "PUT":
+            return route.continue_()
+        busy.append(1)
+        return route.fulfill(status=503, body="busy")
+
+    d.bob.pg.route(f"**/api/files/{d.fid}", answer)
+    d.bob.comment("Second remark", 9)
+    d.s.need(d.comes(lambda: busy or d.s.pg.wait_for_timeout(50), 15), "the second was answered 503")
+    d.res["the second is kept too"] = d.comes(lambda: kept_for_bob(d, "Which students", "Second remark"), 5)
+    d.res["the page stays"] = same_page(d)
+
+
+def hissend(d):
+    """Send on a kept copy while a reply is half typed: the page isn't taken from under it."""
+    s, res = d.s, d.res
+    d.bob_says("Is this right")
+    d.bob_reads_again()
+    ada_first(d)
+    d.bob.comment("Which students", 9)
+    s.need(d.comes(lambda: kept_for_bob(d, "Which students"), 20), "the refused one is kept")
+    d.bob_reads_again()
+    s.need(d.comes(lambda: d.bob.shell().get("unsent"), 15), "offered")
+    starts_reply(d, "half a reply", 1)
+    s.click_text("save:unsent-send")
+    res["told to finish it"] = d.comes(lambda: "Not sent yet: a reply to a comment is half typed." in json.dumps(d.bob.says()), 5)
+    print("  bob reads:", d.bob.says(), flush=True)
+    s.shot("hissend-waits")
+    res["still offered"] = bool(d.bob.shell().get("unsent"))
+    x, y, w, h = s.snapshot("paneCards")[-1]["rect"]
+    s.click_xy(x + w / 2, y + h - 62)
+    posts_reply(d)
+    res["the whole reply is in the file"] = d.comes(lambda: on(d.bytes(), "half a reply and more") is not None, 20)
+    s.click_text("save:unsent-send")
+    res["then Send tries"] = bob_told(d, MAYBE + HERE)
+    res["the copy is still kept"] = kept_for_bob(d, "Which students")
 
 
 def over_http(base):

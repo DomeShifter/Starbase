@@ -58,7 +58,8 @@ use crate::opening::{self, Got};
 use crate::own_format;
 use crate::save_answer::{Mode, Told, not_taken, refused, told};
 use crate::saves::{
-    Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, may_send_unsent, next_step, no_download, send_step, typed_too_early,
+    Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, half_typed, may_send_unsent, next_step, no_download, send_step,
+    typed_too_early,
 };
 use crate::template::Want;
 use crate::versions::Req;
@@ -959,6 +960,7 @@ impl Link {
 
     /// The unsent changes take the page once nothing else is unsaved.
     fn send_when_free(&self, app: &mut WordApp) {
+        let half = crate::shell::half_written(app);
         let (u, cycle) = {
             let mut s = self.state.borrow_mut();
             if !s.unsent_send {
@@ -971,8 +973,13 @@ impl Link {
             if s.moving || s.placing.is_some() {
                 return;
             }
-            match send_step(s.page, app.session.dirty, &s.saves) {
+            match send_step(s.page, app.session.dirty, half.is_some(), &s.saves) {
                 SendStep::Wait => return,
+                SendStep::HalfTyped => {
+                    s.unsent_send = false;
+                    s.news.push(half_typed(half.unwrap_or_default()));
+                    return;
+                }
                 SendStep::OfferAgain => {
                     s.unsent_send = false;
                     s.news.push("Not sent: your newest changes aren't saved yet".into());
@@ -1965,7 +1972,7 @@ impl Link {
             self.news("You can view this document but not change it, so nothing is saved.".to_string());
             return;
         }
-        let first = {
+        let (first, unkept) = {
             let mut s = self.state.borrow_mut();
             if s.page != Page::Live {
                 return;
@@ -1978,11 +1985,14 @@ impl Link {
             // A newer save replaces one that failed; one on its way makes it wait.
             let save = Save { bytes, base: s.version.clone(), made: s.kept.made(at_ms) };
             // The next try may hang, and behind a newer file it waits: kept before it is sent.
-            if s.kept.offline() || s.joins.waiting() {
-                s.keep(&save);
-            }
-            s.saves.queue(save)
+            // After a refusal the page says what is kept: also when that stops being so.
+            let first = s.kept.keep_first();
+            let unkept = (first || s.joins.waiting()) && !s.keep(&save) && s.kept.was_refused();
+            (s.saves.queue(save), unkept)
         };
+        if unkept {
+            self.say_not_saved(&not_taken(false).0);
+        }
         if let Some(save) = first {
             self.run(save);
         }
@@ -2010,7 +2020,7 @@ impl Link {
             let mut s = self.state.borrow_mut();
             next = s.saves.answered(save, answer, now() / 1000.0);
             // It may hang as well: kept before it is sent.
-            if let Some(next) = next.as_ref().filter(|_| s.kept.offline()) {
+            if let Some(next) = next.as_ref().filter(|_| s.kept.keep_first()) {
                 s.keep(next);
             }
         }
@@ -2291,9 +2301,9 @@ impl Link {
             Next::KeepHere => {
                 let (words, answer) = {
                     let mut s = self.state.borrow_mut();
-                    let sent = s.kept.sending();
                     let newest = s.saves.waiting().cloned();
-                    not_taken(sent, s.keep(newest.as_ref().unwrap_or(save)))
+                    s.kept.refused();
+                    not_taken(s.keep(newest.as_ref().unwrap_or(save)))
                 };
                 self.say_not_saved(&words);
                 return Some(answer);

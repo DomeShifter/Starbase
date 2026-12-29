@@ -18,17 +18,25 @@ pub fn may_send_unsent(page: Page, typing: bool, unsaved: bool) -> bool {
 pub enum SendStep {
     Now,
     Wait,
+    /// Something is half typed, which only its person can finish: they are told ([`half_typed`]).
+    HalfTyped,
     /// Waiting can't help: the unsent changes are offered again.
     OfferAgain,
 }
 
 /// Send was pressed: see [`may_send_unsent`].
-pub fn send_step(page: Page, typing: bool, saves: &Saves) -> SendStep {
+/// `half`: a reply or another box is half typed.
+pub fn send_step(page: Page, typing: bool, _half: bool, saves: &Saves) -> SendStep {
     if may_send_unsent(page, typing, saves.unsaved()) {
         return SendStep::Now;
     }
     let refused = page == Page::Live && !typing && saves.refused();
     if refused || page == Page::NotOpened { SendStep::OfferAgain } else { SendStep::Wait }
+}
+
+/// What the person reads when Send waits for `what` ([`SendStep::HalfTyped`]).
+pub fn half_typed(what: &str) -> String {
+    format!("Not sent yet: {what} is half typed. Finish or cancel it, then choose Send.")
 }
 
 /// Card 647: the document the address names, as long as it has never been on the page. A page says why in

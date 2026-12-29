@@ -62,20 +62,15 @@ pub fn refused(said: &str) -> String {
 }
 
 /// A commenter's save was refused because the file is newer ([`Next::KeepHere`]): what they read, and what
-/// becomes of the save. `sent`: it came from an earlier visit's kept copy. `kept`: this browser has it.
-pub fn not_taken(sent: bool, kept: bool) -> (String, crate::saves::Answer) {
-    let what = if sent {
-        "Not sent: this document has changed since these comments were written."
-    } else {
-        "Not saved: this document was changed while you were commenting."
-    };
-    // A reply still being typed is in no save, so only what was posted is called kept.
+/// becomes of the save. `kept`: this browser has it.
+pub fn not_taken(kept: bool) -> (String, crate::saves::Answer) {
     let kept = if kept {
         "Your posted comments are also kept in this browser."
     } else {
         "Not all of it could be kept in this browser, so copy it before you close this tab."
     };
-    (format!("{what} Copy what you wrote, load the page again and add it there. {kept}"), crate::saves::Answer::Refused)
+    let what = "Not saved: this document was changed while you were commenting. Copy what you wrote, load the page again and add it there.";
+    (format!("{what} {kept}"), crate::saves::Answer::Refused)
 }
 
 /// What a commenter reads after a save that was taken ([`told`]).

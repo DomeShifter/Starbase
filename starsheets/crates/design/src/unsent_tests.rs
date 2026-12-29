@@ -404,6 +404,23 @@ fn s546_a_sent_copy_goes_once_it_is_on_the_server() {
     assert_eq!(offered(&p).as_deref(), Some("first"));
 }
 
+/// Card 683: after a refusal the page says that what was posted is kept. So every later save is kept before it
+/// is sent, whatever the server answers it, until one is taken.
+#[test]
+fn after_a_refused_save_every_later_one_is_kept_first() {
+    let store = Fake::new();
+    let mut p = opens(&store, T);
+    assert!(!p.keep_first());
+    p.refused();
+    p.answered(false);
+    assert!(p.keep_first(), "signed out or busy is an answer too");
+    let made = p.made(T);
+    p.confirmed(&store, made.turn);
+    assert!(!p.keep_first() && !p.was_refused(), "taken");
+    p.answered(true);
+    assert!(p.keep_first(), "offline, as before");
+}
+
 /// Another tab, still open, kept newer words in its copy after it was shown or sent here: they stay.
 #[test]
 fn s546_newer_words_in_another_tabs_copy_are_never_deleted() {
