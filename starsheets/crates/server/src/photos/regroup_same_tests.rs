@@ -272,6 +272,23 @@ fn index() -> Mutex<Index> {
     Mutex::new(Index::open(&dir.join("index.sqlite")).unwrap())
 }
 
+/// A face exactly as like one person as another goes to the one the map happens to give first, and
+/// that differs per reading of the index: so it was before card 552. Two readings can therefore
+/// only be compared without such faces; one reading ([`plans_agree`]) with them.
+#[test]
+fn between_equally_alike_people_chance_decided_before_too() {
+    let t = Thresholds { group_cut: 0.3, suggest: 0.5, auto: 0.7 };
+    let mut chosen = HashSet::new();
+    for _ in 0..60 {
+        let people = (1..=2).map(|p| (p, vec![vec![1.0, 0.0]])).collect();
+        let snap = Snapshot { loose: vec![(1, vec![1.0, 0.0], true)], people, ..Snapshot::default() };
+        let l = Library { snap, t, tuning: Tuning::default(), most: 4 };
+        plans_agree(&l, "a draw");
+        chosen.insert(before::plan_with(&l.snap, t, l.tuning, l.most)[0].1);
+    }
+    assert_eq!(chosen, HashSet::from([Some(1), Some(2)]));
+}
+
 /// The way the worker does it: from the index, with only the pictures the accounts chose, and
 /// what is then written.
 #[test]
@@ -280,7 +297,13 @@ fn accounts_with_chosen_folders_get_the_same_groups_as_before() {
     for seed in 0..60 {
         let r = &mut Rng(9000 + seed);
         let lock = index();
-        let faces_of = Faces { odd: Vec::new(), ..Faces::new(r) };
+        // No face equally like two people: see `between_equally_alike_people_chance_decided_before_too`.
+        let faces_of = loop {
+            let f = Faces::new(r);
+            if !f.whole && f.centres[0].len() >= 8 {
+                break Faces { odd: Vec::new(), ..f };
+            }
+        };
         let pictures = 20 + r.below(40);
         let mut accounts: Vec<HashSet<String>> = vec![HashSet::new(); 3];
         {
