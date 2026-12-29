@@ -40,14 +40,6 @@ thread_local! {
     static HANDLED: RefCell<Option<u64>> = const { RefCell::new(None) };
     /// A new spreadsheet whose first edits are not with the server yet (see `new_file_unsent`).
     static NEW_UNSENT: RefCell<Option<u64>> = const { RefCell::new(None) };
-    /// The document whose changes were not made on the file the server has (see `take_copy_wanted`).
-    static COPY_WANTED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
-}
-
-/// The document of which a copy must be saved (files.rs), once: somebody else changed its file before this tab ever got in,
-/// so the server can't put what was done here in it.
-pub fn take_copy_wanted() -> Option<u64> {
-    COPY_WANTED.take()
 }
 
 /// Whether `doc` is a new spreadsheet that is on the server as it was before its first edits,
@@ -93,8 +85,6 @@ enum Event {
     Unreadable,
     /// With the code the connection was closed with.
     Closed(u16),
-    /// After a connection that failed: whether the server answers at all.
-    Answers(bool),
 }
 
 pub struct Live {
@@ -126,12 +116,6 @@ pub struct Live {
     failures: u32,
     /// This server has no live editing (or runs another build): the tab saves as before.
     unsupported: bool,
-    /// Before this tab ever got in: whether the server has live editing.
-    first: crate::liveline::FirstJoin,
-    /// The version of the file this tab has, as files.rs last said.
-    version: Option<String>,
-    /// The server's fingerprint of the version this tab opened, when this tab reads that file a little differently.
-    opened: Option<String>,
     server_dirty: bool,
     /// Why the server couldn't save the file, until it could.
     save_problem: Option<String>,
@@ -180,9 +164,6 @@ impl Default for Live {
             retry_at: 0.0,
             failures: 0,
             unsupported: false,
-            first: Default::default(),
-            version: None,
-            opened: None,
             server_dirty: false,
             save_problem: None,
             saved_at: None,
@@ -217,7 +198,6 @@ impl Live {
             *self = Live { client: self.client.clone(), unsupported: self.unsupported, ..Live::default() };
             self.file = target.clone();
             self.have = files.linked_version();
-            self.version = self.have.clone();
             // Steps from before the file was on the server: an undo among them (pressed while
             // the upload was on its way) makes them one change.
             if let Some((doc, _)) = &target
@@ -241,11 +221,6 @@ impl Live {
             HANDLED.with(|h| *h.borrow_mut() = None);
             return;
         };
-        if !self.joined && self.ws.is_none() && self.first.none_here() && !self.unsupported {
-            // An older server, or a plain web host. Save as before.
-            log::warn!("live editing: the server has none; saving the usual way");
-            self.unsupported = true;
-        }
         if self.unsupported {
             app.session.sync_log = None;
             STATUS.with(|s| *s.borrow_mut() = None);
@@ -264,30 +239,13 @@ impl Live {
             STATUS.with(|s| *s.borrow_mut() = Some(status));
             return;
         }
-        if files.copying(doc) {
-            // What was done here goes into a copy of the file (files.rs), and live editing goes on there. What is done
-            // meanwhile is kept for it, as for a new spreadsheet.
-            self.disconnect();
-            self.inbox = Default::default();
-            app.session.sync_log.get_or_insert_with(Vec::new);
-            STATUS.with(|s| *s.borrow_mut() = None);
-            HANDLED.with(|h| *h.borrow_mut() = None);
-            return;
-        }
         // The network is back: no waiting out the pause.
         let woken = ctx.clone();
         let back = starbase_design::saved::times_back_online(move || woken.request_repaint());
         if std::mem::replace(&mut self.back, back) != back {
             self.retry_at = 0.0;
         }
-        // A new spreadsheet whose page was being left before it got in is on its way whole (files.rs): not in before that is
-        // over, or what is in the file by then would be sent to it once more.
-        let on_its_way = files.whole.out() && !self.joined;
-        if on_its_way && self.ws.is_some() {
-            self.disconnect();
-            (self.inbox, self.first, self.retry_at) = Default::default();
-        }
-        if self.ws.is_none() && now_ms() >= self.retry_at && !on_its_way && !self.first.asking() {
+        if self.ws.is_none() && now_ms() >= self.retry_at {
             self.connect(ctx);
         }
         let views = sheet_views(app);
@@ -302,20 +260,9 @@ impl Live {
                 arrived::say(app, title, text, None);
             }
         }
-        // It was taken: this tab has the version it made, and only what was done since still waits.
-        if !self.joined && files.linked_version() != self.version {
-            self.version = files.linked_version();
-            self.have = self.version.clone();
-            if let Some(sent) = self.version.as_deref().and_then(|v| files.whole.made(doc, v)) {
-                self.queue.saved_whole(&app.session, sent);
-            }
-        }
         let events: Vec<Event> = std::mem::take(&mut *self.inbox.borrow_mut());
         for ev in events {
-            changed |= self.handle(app, notes, files, ev);
-        }
-        if self.first.ask() {
-            self.ask_whether_it_answers(ctx);
+            changed |= self.handle(app, notes, ev);
         }
         // At once as a rule; whose page it is may come a moment later.
         // A box that is open comes first.
@@ -389,10 +336,8 @@ impl Live {
         }
     }
 
-    fn handle(&mut self, app: &mut SheetApp, notes: &mut crate::notes::Notes, files: &crate::files::Files, ev: Event) -> bool {
+    fn handle(&mut self, app: &mut SheetApp, notes: &mut crate::notes::Notes, ev: Event) -> bool {
         match ev {
-            // Of a connection this tab has just ended itself.
-            Event::Open | Event::Msg(_) | Event::Unreadable if self.ws.is_none() => false,
             Event::Open => {
                 self.open = true;
                 if let Some((_, id)) = &self.file {
@@ -424,22 +369,15 @@ impl Live {
                 if self.failures >= 2 {
                     crate::account::check_session();
                 }
-                if !self.joined {
-                    self.first.failed();
+                if !self.joined && self.failures >= 3 {
+                    // Never got in: an older server, or a plain web host. Save as before.
+                    log::warn!("live editing: no connection to the server; saving the usual way");
+                    self.unsupported = true;
                 }
-                let wait = (500.0 * f64::from(self.failures.min(20))).min(10_000.0);
-                // Every wait up to half shorter, at random: the tabs that lost the same server don't all come back at one
-                // moment. Only the first two of a tab that never got in are whole: they decide with `first` whether the
-                // server has live editing, and one that has just started gets the time it always had.
-                let whole = !self.joined && self.failures <= 2;
-                self.retry_at = now_ms() + if whole { wait } else { starbase_design::reconnect::spread(wait) };
+                self.retry_at = now_ms() + (500.0 * f64::from(self.failures.min(20))).min(10_000.0);
                 false
             }
-            Event::Answers(yes) => {
-                self.first.heard(yes);
-                false
-            }
-            Event::Msg(m) => self.message(app, notes, files, m),
+            Event::Msg(m) => self.message(app, notes, m),
             Event::Unreadable => {
                 self.queue.doubt();
                 false
@@ -452,7 +390,7 @@ impl Live {
         self.moving.on()
     }
 
-    fn message(&mut self, app: &mut SheetApp, notes: &mut crate::notes::Notes, files: &crate::files::Files, m: ToClient) -> bool {
+    fn message(&mut self, app: &mut SheetApp, notes: &mut crate::notes::Notes, m: ToClient) -> bool {
         match m {
             ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done, dirty, save_problem, saved_at, binned, since } => {
                 self.queue.doubt(); // until it is taken
@@ -475,7 +413,6 @@ impl Live {
                             }
                             None => {
                                 log::warn!("live editing: this tab's copy isn't the server's; getting it whole");
-                                self.opened = hash;
                                 self.disconnect();
                                 self.retry_at = 0.0;
                                 return false;
@@ -493,16 +430,6 @@ impl Live {
                 app.session.read_only = crate::moving::read_only(can_edit, self.moving.on());
                 match wb {
                     Ok(wb) => {
-                        // Before this tab ever got in: what waits must have been made on the file as the server has it.
-                        // Otherwise it goes into a copy, so that nothing typed is only on the screen.
-                        if let Some(doc) = self.file.as_ref().map(|(doc, _)| *doc)
-                            && !self.queue.made_on(&app.session, seq, &wb, self.opened.as_deref(), files.whole.sent(doc))
-                            && can_edit
-                        {
-                            COPY_WANTED.set(Some(doc));
-                            self.disconnect();
-                            return true;
-                        }
                         self.joined = true;
                         self.open = true;
                         self.failures = 0;
@@ -820,16 +747,6 @@ impl Live {
         if let Some(ms) = self.watch.wait(now_ms()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(ms.max(500.0) as u64));
         }
-    }
-
-    /// After a connection that failed: does the server answer anything? Another file on the page has another inbox.
-    fn ask_whether_it_answers(&self, ctx: &egui::Context) {
-        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
-        wasm_bindgen_futures::spawn_local(async move {
-            let answers = crate::files::server_info().await.is_some();
-            inbox.borrow_mut().push(Event::Answers(answers));
-            ctx.request_repaint();
-        });
     }
 
     fn disconnect(&mut self) {
