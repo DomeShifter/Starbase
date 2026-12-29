@@ -359,7 +359,7 @@ fn what_putting_away_did_is_told_as_it_is() {
                     // boss has the folder, whoever asked.
                     assert!(case.truth("folder_after"), "{at}");
                     assert_eq!(body.contains("in “Removed – ann” in your Drive"), !another, "{at}");
-                    assert_eq!(body.contains("Files: in boss's Drive") && body.contains("1 album: with boss's"), another, "{at}");
+                    assert_eq!(body.contains("Files: in Boss's Drive") && body.contains("1 album: with Boss's"), another, "{at}");
                     assert_eq!(then == Then::Nothing, another, "{at}");
                     others += usize::from(another);
                 }
