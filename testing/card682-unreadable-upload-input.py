@@ -20,6 +20,7 @@ B = os.environ.get("SBK_BROWSER") or "chromium"
 RESTORED = "An earlier version of this file was restored"
 DAMAGED = ("A new version of this file was uploaded, but Starbase can't open it: it may have a password or be damaged. You're seeing "
            "the file as it was before, to view only, until a version that opens is restored or uploaded")
+HALF = "This spreadsheet became view only while you were typing, so this was not entered:\n\nHalfTyped"
 FAILS = []
 
 
@@ -124,16 +125,16 @@ def main():
             got = (wait(lambda: len(copies(c)) >= 2 and copies(c), 30) or copies(c)) if words else copies(c)
             check(f"{tag}: {'bob\'s words are in a copy next to it and one of his own' if words else 'no copy is made'}",
                   len(got) == (2 if words else 0) and all(has(data(f["id"]), words) for f in got), [f["name"] for f in got])
+            if not words:
+                c["pb"].bring_to_front()
+                ok = wait(lambda: said(c["pb"]) == HALF, 20); check(f"{tag}: the cell bob was typing in is closed, a message has his words", bool(ok), said(c["pb"]))
+                c["pb"].screenshot(path=os.path.join(s.shots, f"{B}-{tag}-half.png"))
+                if ok: click_target(c["pb"], "arrived:close")
             for who, p, where in (("bob", c["pb"], "at the top of your own files"), ("ada", c["pa"], "in the same folder")):
                 want = DAMAGED + (f"; the changes made here that weren't saved yet are kept in “{got[0]['name'] if got else '?'}” {where}." if words else ".")
                 p.bring_to_front(); ok = wait(lambda: said(p) == want, 20)
                 check(f"{tag}: {who}'s sheet says it, word for word", bool(ok), said(p))
                 p.screenshot(path=os.path.join(s.shots, f"{B}-{tag}-{who}.png"))
-            if not words:
-                c["pb"].bring_to_front(); c["pb"].keyboard.press("Enter"); time.sleep(2)
-                now = state(c["pb"]); seen = [said(c["pb"]), now.get("message"), now.get("typing")]
-                check(f"{tag}: the cell bob was typing in: his words still stand somewhere", "HalfTyped" in str(seen), seen)
-                c["pb"].screenshot(path=os.path.join(s.shots, f"{B}-{tag}-half.png")); c["pb"].keyboard.press("Escape"); time.sleep(0.5)
             typed(c["pb"], "TypedAfter", 620); time.sleep(1); now = state(c["pb"])
             check(f"{tag}: what bob types next doesn't go in: view only", str(now.get("saveStatus")).startswith("View only") and not now.get("typing"),
                   [now.get("saveStatus"), now.get("typing"), said(c["pb"])])
