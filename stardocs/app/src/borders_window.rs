@@ -16,6 +16,7 @@ use wordcraft_engine::{Selection, Session};
 use wordcraft_ui_egui::{WordApp, dialogs::Dialog};
 
 use crate::borders::{self, Kind, Paint, Patch, Seen, Sides, State, Target, Words};
+use crate::own_windows::OwnWindow;
 use crate::shell::target;
 
 /// The window inside its 24 px margins (440 with them).
@@ -141,6 +142,22 @@ enum Act {
     Cancel,
     Apply,
 }
+
+/// Format › Borders and shading.
+pub(crate) const TEXT: OwnWindow = OwnWindow {
+    command: "stardocs.borders",
+    grey: |app| app.session.why_disabled("para.borders").is_some(),
+    file: |_, _| false,
+    open: |shell, app, _, _, _| shell.borders.open(app, false),
+};
+
+/// Format › Page border.
+pub(crate) const PAGE: OwnWindow = OwnWindow {
+    command: "stardocs.pageBorder",
+    grey: |app| app.session.why_disabled("design.pageBorders").is_some(),
+    file: |_, _| false,
+    open: |shell, app, _, _, _| shell.borders.open(app, true),
+};
 
 impl BordersWindow {
     pub fn is_open(&self) -> bool {
