@@ -412,16 +412,18 @@ fn notes_box_on_screen_keeps_the_keyboard_after_ctrl_enter() {
     }
 }
 
+/// The words drawn in `s`.
+fn texts(s: &egui::Shape, out: &mut Vec<String>) {
+    match s {
+        egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+        egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+        _ => {}
+    }
+}
+
 /// The empty box says that others see what is typed there, where others can open the notebook, and only there.
 #[test]
 fn notes_box_says_that_others_see_it() {
-    fn texts(s: &egui::Shape, out: &mut Vec<String>) {
-        match s {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
-            egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
-            _ => {}
-        }
-    }
     let row = |id: &str, role: &str, with: u64| {
         let mut r = serde_json::json!({ "id": id, "name": id, "role": role, "owner": "", "state": "ok", "notes": 2 });
         // As the server says it: a number for one's own, nothing for somebody else's.
