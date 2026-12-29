@@ -564,12 +564,23 @@ pub fn note_reset(c: &Connection, by: &str) -> rusqlite::Result<usize> {
     if !ids.is_empty() {
         note(c, "reset:faces", json!({"clears": ids}), by)?;
         // Choices from the file still waiting are cleared too: never applied later (#1151).
+        let_go(c, None)?; // s6b3-reset-waiting
+    }
+    Ok(ids.len())
+}
+
+/// The same deletion done again to a copy of the list (choices.rs): only the lines still waiting are
+/// let go of, `user`'s names and the face lines `waiting` (None: all). No new line: it would be newer
+/// than what was chosen since, and take that.
+pub fn let_go(c: &Connection, user: Option<(&str, &[String])>) -> rusqlite::Result<()> {
+    let Some((user, waiting)) = user else {
         c.execute(
             "UPDATE decision_line SET applied = 1 WHERE applied = 0 AND (k LIKE 'face:%' OR k LIKE 'name:%' OR k LIKE 'cover:%' OR k LIKE 'merge:%')",
             [],
-        )?; // s6b3-reset-waiting
-    }
-    Ok(ids.len())
+        )?;
+        return Ok(());
+    };
+    keys_with(c, &format!("name:{user}:"))?.iter().chain(waiting).try_for_each(|k| supersede(c, k))
 }
 
 /// "Delete all face data…" for one account: `null` lines for every name `user` gave, for each

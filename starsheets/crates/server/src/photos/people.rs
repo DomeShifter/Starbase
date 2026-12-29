@@ -251,7 +251,8 @@ fn toggle(a: &App, owner: bool, b: &Value) -> Answer {
         return Err(error(400, "STARBASE_PHOTOS_FACES decides this on this server."));
     }
     let on = b["on"].as_bool().ok_or_else(|| error(400, "Send {\"on\": true} or false."))?;
-    s.with_db(|ix| faces::set_setting(ix, "faces", if on { "on" } else { "off" })).map_err(|_| error(500, "couldn't save"))?;
+    s.with_db(|ix| super::choices::change(ix, &s.meta, None, || faces::set_setting(ix, "faces", if on { "on" } else { "off" })))
+        .map_err(|e| error(500, &e))?;
     s.ml.poke();
     Ok(state(a, owner))
 }

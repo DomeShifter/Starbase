@@ -37,6 +37,7 @@ pub mod best_copy;
 mod best_copy_taken_tests;
 #[cfg(test)]
 mod best_copy_tests;
+mod choices;
 pub mod copy_marks;
 #[cfg(test)]
 mod copy_marks_tests;
@@ -788,7 +789,13 @@ pub fn service(store: &Store) -> Option<Arc<Photos>> {
         let store = Store { root: store.root.clone(), keep: store.keep, spaces: store.spaces };
         let root = store.root.clone();
         let run = move || {
-            let got = Photos::start(&store, cfg);
+            // One that breaks must not leave "getting ready" standing for ever.
+            let start = std::panic::AssertUnwindSafe(|| Photos::start(&store, cfg));
+            let got = std::panic::catch_unwind(start).unwrap_or_else(|_| {
+                let e = "Photos stopped while it got its list of pictures ready. The server's log says where; start Starbase again.";
+                cache_fault(&store.root, Some(e.into()));
+                Err(e.into())
+            });
             let mut all = SERVICES.lock().unwrap_or_else(|e| e.into_inner());
             // Let go of meanwhile ([`release`]).
             if !LIST_WAIT.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&store.root) {
@@ -847,16 +854,27 @@ impl Photos {
             }
         })?;
         let mut fresh = index_start::nothing_at(&index);
-        let (db, opened) = Index::open_or_rebuild(&index, &index_copy::copies(&index, Some(&meta))).map_err(|e| {
-            if !index::is_newer(&e) {
-                cache_fault(&store.root, Some(format!("Photos can't open its list of pictures {} ({e}). Nothing was thrown away.", index.display())));
+        let copies = index_copy::copies(&index, Some(&meta));
+        // A damaged list is repaired from a copy, unless what was deleted since can't be known.
+        let may = choices::may_take(&meta, &copies);
+        let opened = match &may {
+            Ok(()) => Index::open_or_rebuild(&index, &copies),
+            Err(_) => Index::open(&index).map(|ix| (ix, index::Opened::default())),
+        };
+        let (db, opened) = opened.map_err(|e| {
+            if index::is_newer(&e) {
+                return e.to_string();
             }
-            e.to_string()
+            let said = match &may {
+                Err(why) if index_copy::is_damage(&e) => why.clone(),
+                _ => format!("Photos can't open its list of pictures {} ({e}). Nothing was thrown away.", index.display()),
+            };
+            cache_fault(&store.root, Some(said.clone()));
+            said
         })?;
         fresh |= opened.aside.is_some() && opened.restored.is_none();
-        if taken.is_some() || opened.restored.is_some() {
-            index_start::forget_since(&db, &meta)?;
-        }
+        let model = ml::MlConfig::from_env().embedder;
+        choices::catch_up(&db, &cache, &meta, store.spaces, &model).inspect_err(|e| cache_fault(&store.root, Some(e.clone())))?;
         db.mark_used(fresh).map_err(|e| e.to_string())?;
         match (&opened.aside, &opened.restored) {
             (Some(a), Some((from, age))) => eprintln!(

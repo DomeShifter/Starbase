@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use super::index::{self, Index};
-use super::{decisions, faces, forget, index_copy};
+use super::{choices, decisions, faces, forget, index_copy};
 
 /// The setting with the mark: seconds since 1970, or one more than the last one when that is higher.
 const USED: &str = "list_used";
@@ -48,8 +48,12 @@ pub(super) fn places(index: &Path, meta: &Path) -> Vec<PathBuf> {
 enum Found {
     Nothing,
     Newer,
-    /// It can't be read, and why.
-    Unread(String),
+    /// It can't be used, and why. `damaged`: whatever it held is lost; else it may be good, and only
+    /// can't be read just now.
+    Unread {
+        why: String,
+        damaged: bool,
+    },
     List(List),
 }
 
@@ -61,6 +65,13 @@ struct List {
     size: u64,
 }
 
+/// Opens a list on its own, as it is.
+pub(super) fn open(p: &Path) -> rusqlite::Result<Connection> {
+    let c = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    c.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    Ok(c)
+}
+
 fn side(p: &Path, ext: &str) -> PathBuf {
     let mut s = p.as_os_str().to_owned();
     s.push(ext);
@@ -68,29 +79,33 @@ fn side(p: &Path, ext: &str) -> PathBuf {
 }
 
 fn look(p: &Path) -> Found {
+    let unread = |why: String| Found::Unread { why, damaged: false };
     let m = match fs::metadata(p) {
         Ok(m) if m.is_file() => m,
-        Ok(_) => return Found::Unread("not a file".into()),
+        Ok(_) => return unread("not a file".into()),
         Err(e) if e.kind() == ErrorKind::NotFound && p.symlink_metadata().is_err() => return Found::Nothing,
-        Err(e) => return Found::Unread(e.to_string()),
+        Err(e) => return unread(e.to_string()),
     };
+    if let Err(e) = File::open(p).and_then(|mut f| f.read(&mut [0; 1])) {
+        return unread(e.to_string());
+    }
     match index::file_version(p) {
         _ if m.len() == 0 => return Found::Nothing,
         Some(0) => return Found::Nothing,
         Some(v) if v > index::SCHEMA => return Found::Newer,
+        None => return Found::Unread { why: "damaged".into(), damaged: true },
         _ => {}
     }
     // Before it is opened: that may write what its journal still holds.
     let time = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
     let at = time(p).max(time(&side(p, "-wal"))).unwrap_or(SystemTime::UNIX_EPOCH);
     let read = || -> rusqlite::Result<(bool, i64)> {
-        let c = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        c.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        let c = open(p)?;
         Ok((filled(&c)?, setting(&c, USED)?.and_then(|v| v.parse().ok()).unwrap_or(0)))
     };
     match read() {
         Ok((filled, mark)) => Found::List(List { filled, mark, at, size: m.len() }),
-        Err(e) => Found::Unread(e.to_string()),
+        Err(e) => Found::Unread { why: e.to_string(), damaged: index_copy::is_damage(&e) },
     }
 }
 
@@ -98,7 +113,7 @@ fn has(c: &Connection, table: &str) -> rusqlite::Result<bool> {
     c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [table], |r| r.get(0))
 }
 
-fn setting(c: &Connection, k: &str) -> rusqlite::Result<Option<String>> {
+pub(super) fn setting(c: &Connection, k: &str) -> rusqlite::Result<Option<String>> {
     if !has(c, "settings")? {
         return Ok(None);
     }
@@ -122,7 +137,7 @@ impl Index {
         let was: i64 = setting(self.conn(), USED)?.and_then(|v| v.parse().ok()).unwrap_or(0);
         faces::set_setting(self, USED, &now.max(was.saturating_add(1)).to_string())?;
         // One from before the mark that is empty now may have been emptied by its people.
-        if !fresh { faces::set_setting(self, FILLED, "1") } else { Ok(()) }
+        if !fresh && was == 0 { faces::set_setting(self, FILLED, "1") } else { Ok(()) }
     }
 
     /// Whether a copy of this list may take the place of an older copy.
@@ -140,8 +155,8 @@ pub(super) fn nothing_at(index: &Path) -> bool {
 struct Plan {
     /// The copies to try, newest first.
     take: Vec<(PathBuf, List)>,
-    /// Those that can't be read, and why.
-    unread: Vec<(PathBuf, String)>,
+    /// Those that can't be used, and why; `true`: only not readable now, so it may be a good one.
+    unread: Vec<(PathBuf, String, bool)>,
     /// A list is at `index`, but it isn't the one used last.
     stale: bool,
 }
@@ -151,15 +166,15 @@ fn plan(index: &Path, meta: &Path) -> Result<Option<Plan>, String> {
         Found::Nothing => None,
         Found::List(l) => Some(l),
         // Damaged or from a newer version: `Index::open_or_rebuild` sees to it.
-        Found::Newer | Found::Unread(_) => return Ok(None),
+        Found::Newer | Found::Unread { .. } => return Ok(None),
     };
     let mut p = Plan { take: Vec::new(), unread: Vec::new(), stale: live.is_some() };
     for from in places(index, meta) {
         match look(&from) {
             Found::Nothing => {}
             Found::Newer if live.is_none() => return Err(index::NEWER_INDEX.into()),
-            Found::Newer => p.unread.push((from, "made by a newer Starbase".into())),
-            Found::Unread(why) => p.unread.push((from, why)),
+            Found::Newer => p.unread.push((from, "made by a newer Starbase".into(), false)),
+            Found::Unread { why, damaged } => p.unread.push((from, why, !damaged)),
             Found::List(l) => {
                 if live.is_none_or(|now| l.filled && (l.mark > now.mark || now.mark > 0 && !now.filled)) {
                     p.take.push((from, l));
@@ -196,10 +211,15 @@ pub(super) fn ready(index: &Path, meta: &Path) -> Result<Option<(PathBuf, Durati
     let mut taken = None;
     for (from, l) in std::mem::take(&mut p.take) {
         eprintln!("Photos: checking {} ({} MB) ...", from.display(), l.size >> 20);
-        if !index_copy::check(&from) {
-            p.unread.push((from, "damaged".into()));
+        if let Err((why, damaged)) = index_copy::checked(&from) {
+            p.unread.push((from, why, !damaged));
             continue;
         }
+        // One that can't be read now may be the newer one, and the next copy would go over it.
+        if p.unread.iter().any(|u| u.2) {
+            return Err(unusable(index, &p.unread));
+        }
+        choices::may_take(meta, std::slice::from_ref(&from))?;
         match place(&from, index, p.stale) {
             Ok(()) => {
                 let age = l.at.elapsed().unwrap_or_default();
@@ -211,12 +231,8 @@ pub(super) fn ready(index: &Path, meta: &Path) -> Result<Option<(PathBuf, Durati
                 taken = Some((from, age));
                 break;
             }
-            // Not the copy's fault: an older one would only hide that.
-            Err(e) if p.stale => {
-                p.unread.push((from, e));
-                break;
-            }
-            Err(e) => return Err(unusable(index, &[(from, e)])),
+            // Not the copy's fault: an older one, or the list that stayed behind, would only hide that.
+            Err(e) => return Err(unusable(index, &[(from, e, true)])),
         }
     }
     if taken.is_none() && !p.stale {
@@ -224,19 +240,19 @@ pub(super) fn ready(index: &Path, meta: &Path) -> Result<Option<(PathBuf, Durati
     }
     // Photos goes on without these. The next copy must not be written over them.
     let written = index_copy::copies(index, Some(meta));
-    for (from, why) in p.unread {
+    for (from, why, passing) in p.unread {
         eprintln!("Photos: couldn't use {} ({why}).", from.display());
-        if written.contains(&from) {
+        if !passing && written.contains(&from) {
             let _ = fs::rename(&from, side(&from, ".unread"));
         }
     }
     Ok(taken)
 }
 
-fn unusable(index: &Path, why: &[(PathBuf, String)]) -> String {
-    let list: Vec<String> = why.iter().map(|(p, e)| format!("{} ({e})", p.display())).collect();
+fn unusable(index: &Path, why: &[(PathBuf, String, bool)]) -> String {
+    let list: Vec<String> = why.iter().map(|(p, e, _)| format!("{} ({e})", p.display())).collect();
     format!(
-        "Photos doesn't start: its list of pictures {} is missing, and no copy could be used: {}. Nothing was changed. Let the server read these files, or make room on the disk, and start Starbase again. To start with an empty list instead, move these files to another folder first; the folders Photos is on for and its settings are then chosen again.",
+        "Photos doesn't start: its list of pictures {} is missing or isn't the one used last, and the copy to use can't be used: {}. Nothing was changed. Let the server read these files, or make room on the disk, and start Starbase again. To start with an empty list instead, move these files to another folder first; the folders Photos is on for and its settings are then chosen again.",
         index.display(),
         list.join(", ")
     )
@@ -319,7 +335,15 @@ fn place(from: &Path, index: &Path, stale: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// "Delete all face data… Everyone" after the copy was made: the copy's faces and names go too, and
+/// Removes the lists kept aside: they hold the faces that were just deleted.
+pub(super) fn drop_aside(index: &Path, meta: &Path) {
+    let _ = fs::remove_file(side(index, ".moved"));
+    for p in index_copy::copies(index, Some(meta)) {
+        let _ = fs::remove_file(side(&p, ".unread"));
+    }
+}
+
+/// For a list from before choices.rs: "Delete all face data… Everyone" after the copy was made: the copy's faces and names go too, and
 /// People is off. (Names given since are in the decisions file and come from there.)
 pub(super) fn forget_since(ix: &Index, meta: &Path) -> Result<(), String> {
     let lines = match decisions::read(&meta.join(super::decisions_move::FILE)) {

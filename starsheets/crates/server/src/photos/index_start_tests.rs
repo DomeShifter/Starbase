@@ -26,8 +26,12 @@ pub(super) fn store(root: &Path) -> Store {
 /// tests aren't stopped first: their files are as after a power cut.
 pub(super) fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
-    let done = std::process::Command::new("cp").arg("-a").arg(from.join(".")).arg(to).status().unwrap();
-    assert!(done.success());
+    // Again when a file went away under it: these servers still put their last ones in place.
+    let copy = || std::process::Command::new("cp").arg("-a").arg(from.join(".")).arg(to).status().unwrap().success();
+    assert!((0..20).any(|_| copy() || {
+        std::thread::sleep(Duration::from_millis(100));
+        false
+    }));
 }
 
 /// The data folder as Starbase's own backup brings it back: without Photos' cache.
@@ -461,14 +465,13 @@ async fn a_large_list_is_got_ready_while_the_server_answers() {
 async fn an_empty_list_started_twice_still_gives_way() {
     let l = in_use("ixs-twice").await;
     for starts in [1, 2] {
-        let (data, cache) = (tmp("ixs-twice-data"), tmp("ixs-twice-cache"));
+        let (data, mut cache) = (tmp("ixs-twice-data"), tmp("ixs-twice-cache"));
         for _ in 0..starts {
             // A copy each time: the process ended and let its list go.
             start_at(&data, Some(&cache)).stop();
             let next = tmp("ixs-twice-next");
             copy_tree(&cache, &next);
-            std::fs::remove_dir_all(&cache).unwrap();
-            std::fs::rename(&next, &cache).unwrap();
+            cache = next;
         }
         let back = as_restored(&l.app.store.root, "ixs-twice-back");
         let ph = start_at(&back, Some(&cache));

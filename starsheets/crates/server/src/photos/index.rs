@@ -226,7 +226,7 @@ fn is_place(e: &rusqlite::Error) -> bool {
 /// database, so that looking never writes. When a write-ahead log sits beside it, the newest
 /// page-1 frame of that log (made with the log's own salt) says what the version really is: a
 /// newer build that was killed before its last checkpoint leaves its version only there.
-/// None: no file, or not a database header.
+/// None: no file, or not a sound database header.
 pub(super) fn file_version(path: &Path) -> Option<i32> {
     use std::io::Read;
     let mut head = [0u8; 100];
@@ -256,7 +256,9 @@ pub(super) fn file_version(path: &Path) -> Option<i32> {
             }
         }
     }
-    Some(v)
+    // Bytes that no version writes: a damaged header, not a newer Starbase.
+    let sound = page.is_power_of_two() && page >= 512 && head[21..24] == [64, 32, 32] && head[18..20].iter().all(|b| (1..=2).contains(b));
+    (sound && (0..=SCHEMA + 1000).contains(&v)).then_some(v)
 }
 
 /// Steps the schema up to [`SCHEMA`]. A newer schema than this server knows (a downgrade) is
@@ -481,6 +483,10 @@ impl Index {
         // of its own first (index_copy.rs `PRE_SCHEMA18`). No copy, no step: it stays on 17 (the
         // new tables are unused until card 332's writers arrive) and the next start tries again.
         let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if v > SCHEMA {
+            let bad = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+            return Err(rusqlite::Error::SqliteFailure(bad, Some("its header is damaged".into())));
+        }
         let mut upto = SCHEMA;
         if (1..18).contains(&v)
             && let Err(why) = super::index_copy::pre_schema18_copy(&conn, path)

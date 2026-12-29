@@ -148,7 +148,7 @@ async fn faces_found_again_after_a_deletion_are_never_taken_by_it() {
         assert!(now[1].contains("ada:"), "control: {now:?}");
         // With the file as it is now, and with an older one somebody put back by hand.
         for older in [false, true] {
-            let data = as_restored(&l.app.store.root, "pch-again-data");
+            let mut data = as_restored(&l.app.store.root, "pch-again-data");
             if older {
                 std::fs::write(meta(&data).join(FILE), &old).unwrap();
             }
@@ -159,8 +159,7 @@ async fn faces_found_again_after_a_deletion_are_never_taken_by_it() {
                 // The process ended: its list is let go.
                 let next = tmp("pch-again-next");
                 copy_tree(&data, &next);
-                std::fs::remove_dir_all(&data).unwrap();
-                std::fs::rename(&next, &data).unwrap();
+                data = next;
             }
         }
     }
@@ -322,8 +321,8 @@ async fn a_deletion_takes_the_lists_kept_aside() {
 /// The thread that gets a large list ready breaks: the people read that, not "getting ready" for ever.
 #[tokio::test]
 async fn a_large_list_whose_start_breaks_is_said_so() {
-    let root = tmp("pch-broke");
-    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    let l = in_use("pch-broke").await;
+    let s = store(&as_restored(&l.app.store.root, "pch-broke-data"));
     index_start::tests::BREAKS.lock().unwrap().insert(s.meta());
     let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert!(service(&app.store).is_none());

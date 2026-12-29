@@ -22,7 +22,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::index::Index;
-use super::{Photos, faces, service, tags};
+use super::{Photos, choices, faces, service, tags};
 use crate::{App, auth, error};
 
 type Answer = Result<Value, Response<Body>>;
@@ -75,11 +75,23 @@ fn keys(ix: &Index, thumbs: &HashSet<String>) -> rusqlite::Result<()> {
 /// Deletes face data in `scope` (`user` loses all their names). Returns (faces deleted, the
 /// picture keys whose face crops should go; `None` = all of them).
 pub fn delete_faces(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusqlite::Result<(usize, Option<Vec<String>>)> {
+    take_faces(ix, scope, user, model, false)
+}
+
+/// The same for a deletion done before, which a copy of the list doesn't know (choices.rs).
+pub(super) fn delete_faces_again(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusqlite::Result<(usize, Option<Vec<String>>)> {
+    take_faces(ix, scope, user, model, true)
+}
+
+fn take_faces(ix: &Index, scope: &Scope, user: &str, model: &str, again: bool) -> rusqlite::Result<(usize, Option<Vec<String>>)> {
     let c = ix.conn();
-    c.execute_batch("BEGIN")?;
-    let out = (|| match scope {
+    faces::atomic(ix, "forget_faces", || match scope {
         Scope::Everyone => {
-            super::decisions_ix::note_reset(c, user)?; // s3-forget
+            if again {
+                super::decisions_ix::let_go(c, None)?;
+            } else {
+                super::decisions_ix::note_reset(c, user)?; // s3-forget
+            }
             faces::confirmed_table(c)?;
             let n = c.execute("DELETE FROM faces", [])?;
             c.execute_batch(
@@ -103,7 +115,11 @@ pub fn delete_faces(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusql
                 .prepare("SELECT k FROM decision_wait WHERE thumb IN (SELECT thumb FROM forget_keys)")?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            super::decisions_ix::note_forget(c, user, &ids, &waiting, user)?; // s3-forget
+            if again {
+                super::decisions_ix::let_go(c, Some((user, &waiting)))?;
+            } else {
+                super::decisions_ix::note_forget(c, user, &ids, &waiting, user)?; // s3-forget
+            }
             c.execute("DELETE FROM face_not WHERE face IN (SELECT id FROM faces WHERE thumb IN (SELECT thumb FROM forget_keys))", [])?;
             let n = c.execute("DELETE FROM faces WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
             faces::confirmed_table(c)?;
@@ -118,17 +134,14 @@ pub fn delete_faces(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusql
             c.execute("DELETE FROM people WHERE id NOT IN (SELECT person FROM faces WHERE person IS NOT NULL)", [])?;
             Ok((n, Some(gone)))
         }
-    })();
-    c.execute_batch(if out.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
-    out
+    })
 }
 
 /// Deletes the model-made tags and fingerprints in `scope`. Labels people typed are not in these
 /// tables, and "taken off" answers (`ai_tags_removed`) stay too. Returns the tags deleted.
 pub fn delete_tags(ix: &Index, scope: &Scope, model: &str) -> rusqlite::Result<usize> {
     let c = ix.conn();
-    c.execute_batch("BEGIN")?;
-    let out = (|| match scope {
+    faces::atomic(ix, "forget_tags", || match scope {
         Scope::Everyone => {
             let n = c.execute("DELETE FROM ai_tags", [])?;
             c.execute_batch("DELETE FROM ai_tags_done; DELETE FROM ai_fingerprints;")?;
@@ -145,9 +158,7 @@ pub fn delete_tags(ix: &Index, scope: &Scope, model: &str) -> rusqlite::Result<u
             super::lookalike_ai::ai_forget(ix)?;
             Ok(n)
         }
-    })();
-    c.execute_batch(if out.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
-    out
+    })
 }
 
 /// Whether `name` starts with `<key>-` for some key in `keys` (one set lookup per dash in the
@@ -186,8 +197,11 @@ pub fn faces_route(a: &App, me: &Option<auth::User>, owner: bool, b: &Value) -> 
     let scope = scope(a, &s, me, owner, b, false)?;
     let user = me.as_ref().map_or("", |u| u.username.as_str());
     let model = s.face_model().to_string();
-    let (n, crops) = s.with_db(|ix| delete_faces(ix, &scope, user, &model)).map_err(|_| error(500, "couldn't delete the face data"))?;
+    let whose = matches!(scope, Scope::Mine(_)).then_some(user);
+    let (n, crops) =
+        s.with_db(|ix| choices::change(ix, &s.meta, Some(whose), || delete_faces(ix, &scope, user, &model))).map_err(|e| error(500, &e))?;
     drop_crops(&s, crops.as_deref());
+    super::index_start::drop_aside(&s.cache.join("index.sqlite"), &s.meta);
     s.ml.poke();
     Ok(json!({"deleted": n}))
 }
@@ -196,7 +210,11 @@ pub fn tags_route(a: &App, me: &Option<auth::User>, owner: bool, b: &Value) -> A
     let s = service(&a.store).ok_or_else(|| error(503, "Photos aren't available on this server."))?;
     let scope = scope(a, &s, me, owner, b, true)?;
     let model = s.tags_model();
-    let n = s.with_db(|ix| delete_tags(ix, &scope, model)).map_err(|_| error(500, "couldn't delete the AI tags"))?;
+    let n = match scope {
+        // It switches AI tags off too.
+        Scope::Everyone => s.with_db(|ix| choices::change(ix, &s.meta, None, || delete_tags(ix, &scope, model))).map_err(|e| error(500, &e)),
+        Scope::Mine(_) => s.with_db(|ix| delete_tags(ix, &scope, model)).map_err(|_| error(500, "couldn't delete the AI tags")),
+    }?;
     s.ml.poke();
     Ok(json!({"deleted": n}))
 }

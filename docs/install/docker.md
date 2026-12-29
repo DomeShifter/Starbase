@@ -360,6 +360,14 @@ the new place, or an older one is still there, Photos takes the newest good copy
 
 - That copy is usually from the last night, so a choice made in Photos since then may have to be made again.
   To lose nothing, stop Starbase, copy everything from the old cache folder to the new one, and start it again.
+- Face data that was deleted after the copy was made stays deleted, and People and the AI tags are on or off
+  as you left them. That is kept in `.starsheets/photos-choices.json` in the data folder. If Photos needs a
+  copy and can't read that file, it doesn't start and tells the owner; bring the file back from a backup.
+- Coming from a version without that file, Photos makes it at its first start. If that start already needs a
+  copy, only "Delete all face data…" for everyone is still known, and only if somebody had been named. Look in
+  Photos › People then, and delete the face data again if it is back.
+- If you restore a whole older backup, that file is as old as the backup: face data deleted since then comes
+  back with it, so delete it again. AI tags deleted since the copy can come back too.
 - The previews are made again. That can take hours for a large library.
 - A list of several GB takes some minutes. Starbase works meanwhile, and Photos says that it is getting its
   list ready; the log says how far it is. Let it finish.

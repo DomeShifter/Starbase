@@ -240,7 +240,10 @@ to the settings folder about once a day (`photos-index-copy.sqlite`), and backup
 index is missing, or isn't the one used last (the cache folder was changed), Photos takes the newest good
 copy at its start, from the settings folder, the old cache folder inside the storage folder, or the two
 copies beside the index; one that was replaced is kept as `index.sqlite.moved`. Pictures changed since are
-read again, and choices made since the copy are lost. With copies there and none usable, Photos doesn't
+read again, and most choices made since the copy are lost. Not these: every "Delete all face data…" and the
+switches of People and AI tags are written to `photos-choices.json` in the settings folder first (when that
+fails, the request answers 500 and changes nothing), and each start does what the list hasn't had. Without a
+readable `photos-choices.json` no copy is taken; a healthy list goes on. With copies there and none usable, Photos doesn't
 start and tells the owner why. A damaged index is moved aside (`index.sqlite.broken-<time>`) and repaired
 from a copy in the same way; only when every copy is damaged too, a new one is made. Thumbnails of deleted pictures, or of folders where
 Photos was turned off, are deleted straight away.

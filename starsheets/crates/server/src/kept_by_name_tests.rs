@@ -52,6 +52,8 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("photos/decisions_move.rs", "n", Not("a copy from before the lines")),
     ("photos/decisions_sync.rs", "\"index.json\"", K("file ids")),
     ("photos/decisions_sync.rs", "FILE", K("names in Photos")),
+    ("photos/choices.rs", "FILE", Not("only that face data was deleted; stays for older copies of the list")),
+    ("photos/choices.rs", "format!(\"{FILE}.tmp\")", Not("half written, never read")),
     ("photos/index_start.rs", "\"photos-cache\"", Not("only read, to find the index used last")),
     ("photos/index_start.rs", "super::decisions_move::FILE", Not("only read here; decisions_sync.rs has it")),
     ("photos/index_copy.rs", "META_COPY", Not("a copy of the index, for when that is damaged")),
@@ -267,6 +269,7 @@ fn every_kind_is_looked_for_and_taken_away() {
         "changed.json",
         "photos-decisions.jsonl",
         "photos-index-copy.sqlite",
+        "photos-choices.json",
     ];
     let mut todo = vec![s.meta()];
     while let Some(dir) = todo.pop() {
