@@ -128,7 +128,7 @@ impl Saves {
         self.run.retry_at().is_some() || !self.aside.is_empty()
     }
 
-    /// Drops what waits or failed (a commenter's document is read again, so it is out of date).
+    /// Drops what waits or failed: it is held elsewhere (a copy, the page).
     pub fn drop_pending(&mut self) {
         self.run.drop_pending();
         self.refused = None;
