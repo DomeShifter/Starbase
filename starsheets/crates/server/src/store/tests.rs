@@ -310,6 +310,7 @@ fn keep_version_notes_what_changed() {
     store.keep_version(&id, &f).unwrap();
     fs::write(&f, doc("<p><t>One</t></p><p><t>Two</t></p>")).unwrap();
     store.keep_version(&id, &f).unwrap();
+    change_line::work_off(&store);
     let list = store.version_list(&id).unwrap();
     assert_eq!((list[0]["summary"].as_str(), list[1]["summary"].as_str()), (Some("Changed 1 paragraph"), Some("")), "{list:?}");
     let _ = fs::remove_dir_all(&dir);

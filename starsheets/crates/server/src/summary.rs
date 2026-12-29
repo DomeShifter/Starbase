@@ -1,6 +1,6 @@
 //! One-line change summaries for version history (card 151): what a save changed compared
-//! with the version before it, e.g. "Edited 14 cells, added tab Summary". Worked out when a
-//! version is kept, bounded in bytes, and optional: unknown formats or anything too big give
+//! with the version before it, e.g. "Edited 14 cells, added tab Summary". Worked out after
+//! a version is kept (store/change_line.rs), bounded in bytes, and optional: unknown formats or anything too big give
 //! no summary, and the app then shows only "Saved by X".
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -1483,7 +1483,7 @@ impl Account {
                     call(&self.inbox, ctx, Method::Get, "api/users", None, people_from);
                     self.load_waiting(ctx);
                 }
-                "signout" => self.sign_out.chosen(ctx),
+                "signout" => self.sign_out.chosen(ctx, ""),
                 "sso-unlink" => call(&self.inbox, ctx, Method::Post, "api/oidc/unlink", None, |_| Reply::Reload),
                 _ => {}
             }
