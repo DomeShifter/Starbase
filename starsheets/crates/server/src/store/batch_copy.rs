@@ -260,12 +260,11 @@ impl Store {
             return Err(Bad::new(413, format!("at most {BATCH_MAX} at once")));
         }
         self.need_folder(&folder)?;
-        let mut index: Vec<(String, String)> =
-            self.folder_index().iter().filter(|(_, p)| **p == folder).map(|(i, p)| (i.clone(), p.clone())).collect();
-        if index.is_empty() && folder != by.who {
-            index = self.synced_folders()?.into_iter().filter(|(_, p)| *p == folder).collect();
+        let mut id = self.folder_index().iter().rev().find(|(_, p)| **p == folder).map(|(i, _)| i.clone());
+        if id.is_none() && folder != by.who {
+            id = self.folder_id_at(&folder)?;
         }
-        let to = json!({"folder": folder, "folder_id": index.pop().map(|(id, _)| id)});
+        let to = json!({"folder": folder, "folder_id": id});
         self.create_copy(&by.who, &ids, &to, false)
     }
 
