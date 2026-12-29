@@ -6,6 +6,7 @@ the end of each cell), opens it, types one word below the table and waits until 
   settled : real clicks on the cards: accept an added row and reject a deleted one (both stay, without marks),
             reject an added row and accept a deleted one (both go). The saved file says the same.
   undone  : Ctrl+Z for each click. The saved word/document.xml is the one from before the clicks.
+  covered : an added row whose words are not marked: the whole row selected, then Accept. It stays, without its mark.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run). Missing data FAILS.
 The saved files are left beside the pictures."""
 import io, os, re, secrets, subprocess, sys, time, zipfile
@@ -19,7 +20,8 @@ W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 Q = "{" + W + "}"
 DATES = {"Ana": "2026-03-01T10:00:00Z", "Bo": "2026-03-02T11:30:00Z"}
 ROWS = [("", "Plant", "Count"), ("+Ana", "Fern", "3"), ("-Bo", "Moss", "7"), ("+Ana", "", ""),
-        ("", "Ivy", "9"), ("+Bo", "Sage", "5"), ("-Ana", "Reed", "4"), ("", "Total", "28")]
+        ("", "Ivy", "9"), ("+Bo", "Sage", "5"), ("-Ana", "Reed", "4"), ("+Ana*", "Mint", "6"),
+        ("", "Total", "28")]  # *: only the row is marked, the text in its cells is not
 CLICKS = [("Fern", "accept"), ("Moss", "reject"), ("Sage", "reject"), ("Reed", "accept")]
 KIND = {"+": "ins", "-": "del"}
 
@@ -40,7 +42,8 @@ def the_file():
         return f"<w:p><w:pPr><w:rPr>{mark(m)}</w:rPr></w:pPr>{run}</w:p>"
 
     def row(m, *cells):
-        tcs = "".join(f'<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{para(m, c)}</w:tc>' for c in cells)
+        inner, m = "" if m.endswith("*") else m, m.rstrip("*")
+        tcs = "".join(f'<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{para(inner, c)}</w:tc>' for c in cells)
         return f"<w:tr><w:trPr>{mark(m)}</w:trPr>{tcs}</w:tr>"
 
     side = "".join(f'<w:{x} w:val="single" w:sz="4" w:space="0" w:color="auto"/>' for x in ("top", "left", "bottom", "right", "insideH", "insideV"))
@@ -172,10 +175,21 @@ def run(br, base):
             print(f"  {clicks} clicks undone; suggestions {len(groups)} at first, {len(sugg())} now", flush=True)
             res["undone: every row as it came"] = rows(undone) == rows(first)
             res["undone: word/document.xml as before the clicks"] = document(undone) == document(typed) != document(settled)
+
+            at = next(i for i, x in enumerate(ROWS) if x[1] == "Mint")
+            s.hook("select.range", anchor={"story": "body", "path": [1, at, 0, 0], "off": 0},
+                   focus={"story": "body", "path": [1, at, 1, 0], "off": 1})
+            time.sleep(0.6)
+            s.hook("review.accept")
+            covered, want = rows(saved("covered")), rows(first)
+            res["covered: Mint came with a mark on the row only"] = want[at][0] != [] and all(e == [] and all(on == [] for _, on in r) for r, e in want[at][1])
+            want[at] = ([], want[at][1])
+            res["covered: Mint stays without its mark, the other rows as they were"] = covered == want
+            s.shot(f"{br}-6-covered")
     except Exception as e:
         res["error"] = False
         print(f"  [{br}] {type(e).__name__}: {str(e)[:400]}", flush=True)
-    ok = len(res) == 12 and all(res.values())
+    ok = len(res) == 14 and all(res.values())
     print(f"{'PASS' if ok else 'FAIL'} [{br}] {len(res)} checks {res}", flush=True)
     return ok
 
