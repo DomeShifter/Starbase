@@ -132,7 +132,7 @@ fn a_write_that_hangs_holds_up_its_own_file_only() {
     let (other_went_on, again_waited) = std::thread::scope(|s| {
         let store = &store;
         s.spawn(move || {
-            let slow = |st: &Store, p: &std::path::Path, b: &[u8]| {
+            let slow = move |st: &Store, p: &std::path::Path, b: &[u8]| {
                 inside.send(()).unwrap();
                 may_go.recv().unwrap();
                 st.write_file(p, b)
