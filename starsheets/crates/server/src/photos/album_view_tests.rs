@@ -8,6 +8,8 @@ use crate::{Shared, auth, mounts};
 
 #[path = "album_handover_tests.rs"]
 mod album_handover_tests;
+#[path = "info_words_tests.rs"]
+mod info_words_tests;
 
 const DISK: &str = "ann/starbase-mounts/Disk";
 

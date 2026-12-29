@@ -4,8 +4,8 @@
 //!   everything in it. Someone who deleted something there as an editor of a shared place sees
 //!   (with `shared=1` from their own Bin), and may put back, only THEIR OWN deletes
 //!   (`deleted_by` is stamped by the server from the session), and only while they still have
-//!   Edit on the place it came from, checked now from the stored original place. They never
-//!   delete forever. Everything else in that Bin is answered as "not in the Bin".
+//!   Edit on that file (its own share counts, card 586) or on the folder a folder came from, checked
+//!   now from the stored original place. They never delete forever. Everything else in that Bin is answered as "not in the Bin".
 //! - Paths shown to such a person start at the shared folder's own name (`shown_folder`), as the
 //!   Drive does: the folders above it are never shown.
 //! - The list keeps its old shape (an array); every new field is additive and the new
@@ -17,6 +17,9 @@ use crate::sharing::{Access, Role};
 pub const BATCH_NAMES: usize = 200;
 /// Most rows one listing call returns when `limit` is sent.
 pub const MAX_PAGE: usize = 500;
+
+/// What [`Mine::Lost`] is told.
+pub(crate) const LOST: &str = "You can't put that back any more: you no longer have edit access to where it was.";
 
 /// What a person may do with one Bin record.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -160,7 +163,21 @@ impl Store {
             return Mine::No;
         }
         let Some(original) = info.get("original").and_then(Value::as_str) else { return Mine::No };
-        if access.folder_role(&parent_of(original)) >= Role::Edit { Mine::Yes } else { Mine::Lost }
+        let role = match info["files"][""].as_str() {
+            Some(file) => access.role_if_back(self, file, original),
+            None => access.folder_role(&parent_of(original)),
+        };
+        if role >= Role::Edit { Mine::Yes } else { Mine::Lost }
+    }
+
+    /// `path` as `who` is told it: in someone else's Bin (`foreign`) from the shared folder's name on.
+    pub(crate) fn bin_place(&self, foreign: bool, who: &str, path: &str) -> String {
+        if foreign { crate::hidepath::shown_for_bin(self, who, path) } else { path.to_string() }
+    }
+
+    /// `expect` = where the caller says an item was, as they were told it: the record's own `original` if it is that.
+    pub(crate) fn place_meant<'a>(&self, foreign: bool, who: &str, expect: Option<&'a str>, original: &'a str) -> Option<&'a str> {
+        expect.map(|e| if foreign && e == self.bin_place(true, who, original) { original } else { e })
     }
 
     /// The rows `who` may see of `space`'s Bin (and, with `shared=1` in their own Bin, of the
