@@ -21,7 +21,7 @@ use std::collections::HashSet;
 pub(super) const ROUTE: &str = "api/photos/shared?limit=1";
 
 /// Why a picture from a shared album isn't downloaded.
-pub(super) const LOOK_ONLY: &str = "These come from a shared album: you can only look at them";
+pub(in crate::home) const LOOK_ONLY: &str = "These come from a shared album: you can only look at them";
 /// Something couldn't be read on the server. Whether it was for me can't be known, so: "may".
 const MISSING: &str = "Some shared pictures may be missing right now.";
 
@@ -100,6 +100,8 @@ pub(in crate::home) struct Shared {
     all: [Option<bool>; 2],
     /// Listed pictures I reach only through a shared album: to look at only.
     pub look_only: HashSet<String>,
+    /// Listed pictures I may not change (these too).
+    pub view: HashSet<String>,
     /// The listing left out what the server couldn't read.
     pub incomplete: bool,
     /// The same of the folders and albums, and of the drives (Home's).
@@ -159,12 +161,16 @@ impl PhotoMode {
     /// Pictures that are ticked stay when the answer left something out: they may be among that.
     pub(super) fn take_shared_list(&mut self, v: &Json, mut pics: Vec<Pic>) -> Vec<Pic> {
         self.shared.look_only.clear();
+        let viewed = std::mem::take(&mut self.shared.view);
         self.shared.incomplete = false;
         if self.shared_page().is_none() {
             return pics;
         }
         for p in v["photos"].as_array().into_iter().flatten() {
             let Some(id) = p["id"].as_str() else { continue };
+            if p["role"].as_str().is_some_and(|r| !starbase_design::Role::parse(r).is_some_and(|r| r.can_edit())) {
+                self.shared.view.insert(id.to_string());
+            }
             // The album's pass is for what I reach through it alone.
             if let Some(album) = p["album"].as_str() {
                 self.shared.look_only.insert(id.to_string());
@@ -179,6 +185,9 @@ impl PhotoMode {
             for p in self.shell.full.iter().filter(|p| self.alb.selected.contains(&p.id) && !here.contains(&p.id)) {
                 if self.alb.pass.contains_key(&p.id) {
                     self.shared.look_only.insert(p.id.clone());
+                }
+                if viewed.contains(&p.id) {
+                    self.shared.view.insert(p.id.clone());
                 }
                 pics.push(p.clone());
             }
@@ -247,6 +256,15 @@ impl PhotoMode {
             self.ask_shared(ctx, store);
         }
         if let Some(f) = self.folder.clone() {
+            self.list(ctx, store, &f);
+        }
+    }
+
+    /// Lists what is open again: a shared page with its folders and albums, else the folder.
+    pub(in crate::home) fn list_here(&mut self, ctx: &egui::Context, store: &Backend) {
+        if self.shared_page().is_some() {
+            self.page_again(ctx, store);
+        } else if let Some(f) = self.folder.clone() {
             self.list(ctx, store, &f);
         }
     }
@@ -637,6 +655,7 @@ mod tests {
         assert_eq!(pm.guest(), Some(false), "looking only");
         let keys = crate::home::viewer::bar_keys(pm.guest(), false, false, true);
         assert!(!keys.contains(&"edit") && !keys.contains(&"bin"), "no Edit and no Move to bin: {keys:?}");
+        assert!(pm.only_look("p1"), "which I may only look at: the bar adds no Move to bin either");
         assert_eq!(pm.shared_state()["photos"], json!(["Beach.jpg"]));
     }
 

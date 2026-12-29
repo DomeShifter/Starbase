@@ -158,6 +158,8 @@ pub(in crate::home) enum Out {
     /// Onto Starbase's clipboard (the same one Drive's Copy fills).
     Copy(Vec<String>),
     CopyToMine(crate::home::photo_copy::Wanted),
+    /// Others' pictures to their owners' Bins: Home asks first (card 586).
+    AskBin(crate::home::photo_bin::Wanted),
     /// Right-click in the folder: New folder, Paste (Starbase's copy, else pictures on the computer's clipboard).
     NewFolder,
     /// Paste (true: Ctrl+V, whose paste event carries the computer's pictures; false: the menu).
@@ -370,7 +372,7 @@ impl PhotoMode {
     }
 
     /// [`Self::say`] with what the server said about the pictures in it: more to read, so it stays longer.
-    pub(super) fn say_long(&mut self, ctx: &egui::Context, text: String, album: Option<Card>) {
+    pub(in crate::home) fn say_long(&mut self, ctx: &egui::Context, text: String, album: Option<Card>) {
         self.say(ctx, text, album);
         if let Some(note) = &mut self.pick.note {
             note.until += LONG_NOTE;
@@ -406,8 +408,9 @@ impl PhotoMode {
         if act == Act::CopyToMine {
             return self.copy_offer;
         }
-        self.guest().is_none_or(|edit| guest_may(act, edit) || (act == Act::Download && self.shared_page().is_some()))
-            && !(self.drive_view_only() && matches!(act, Act::Delete | Act::Share | Act::RotateLeft | Act::RotateRight))
+        self.guest().is_none_or(|edit| {
+            guest_may(act, edit) || (self.shared_page().is_some() && (act == Act::Download || (act == Act::Delete && self.bin_asks)))
+        }) && !(self.drive_view_only() && matches!(act, Act::Delete | Act::Share | Act::RotateLeft | Act::RotateRight))
     }
 
     /// Whether `act` can do something with the ticked pictures: nothing of a shared album is downloaded or copied (card 586).
@@ -415,6 +418,12 @@ impl PhotoMode {
         let ids = &self.alb.selected;
         self.may(act)
             && !(matches!(act, Act::Download | Act::CopyToMine) && !ids.is_empty() && ids.iter().all(|id| self.shared.look_only.contains(id)))
+            && !(act == Act::Delete && self.bin_asks && !ids.is_empty() && ids.iter().all(|id| self.only_look(id)))
+    }
+
+    /// Whether I may only look at this picture of somebody else, as far as the page knows.
+    pub(in crate::home) fn only_look(&self, id: &str) -> bool {
+        self.shared.look_only.contains(id) || self.shared.view.contains(id) || self.view_files.contains(id)
     }
 
     /// Runs `act` on `ids` (square `at` for Open).
@@ -502,27 +511,29 @@ impl PhotoMode {
             Act::Lock => self.lk.ask = Some(ids),
             Act::Unlock => self.move_locked(ctx, store, ids, false),
             Act::Delete if self.locked_tab() => self.say(ctx, "Move pictures out of the Locked folder first".into(), None),
+            // Others' pictures: the server says first which may go and whose Bin that is (card 586).
+            Act::Delete if self.bin_asks => {
+                let mut want = crate::home::photo_bin::Wanted::default();
+                for id in ids {
+                    if self.only_look(&id) {
+                        want.left_out += 1;
+                        continue;
+                    }
+                    let p = self.pics.iter().find(|p| p.id == id);
+                    if let Some(p) = p {
+                        want.names.insert(p.id.clone(), p.name.clone());
+                        want.names.extend(p.stack.iter().map(|f| (f.id.clone(), f.name.clone())));
+                    }
+                    want.pictures.push(p.map_or_else(|| vec![id.clone()], |p| p.with_stack()));
+                }
+                self.out.push(Out::AskBin(want));
+                ctx.request_repaint();
+            }
             Act::Delete => {
                 // Deleting a stack moves both files (JPEG and RAW) to the bin, which Undo restores.
                 let ids: Vec<String> =
                     ids.iter().flat_map(|id| self.pics.iter().find(|p| &p.id == id).map_or_else(|| vec![id.clone()], |p| p.with_stack())).collect();
-                // The side menu's numbers and a later search drop them too (card 181 row 1).
-                for c in [&mut self.counts, &mut self.drive_counts].into_iter().flatten() {
-                    for p in self.pics.iter().filter(|p| ids.contains(&p.id)) {
-                        if let Some(n) = c.get_mut(&p.folder) {
-                            *n = n.saturating_sub(1);
-                        }
-                    }
-                }
-                let n = self.pics.iter().filter(|p| ids.contains(&p.id)).count().max(1);
-                self.pics.retain(|p| !ids.contains(&p.id));
-                self.shell.full.retain(|p| !ids.contains(&p.id));
-                self.months.forget(&ids);
-                self.person_lost(&ids, n);
-                if let Some(v) = &mut self.viewer {
-                    v.fit_list(self.pics.len());
-                }
-                self.clear_selection();
+                let n = self.take_out(&ids);
                 self.out.push(Out::Delete(ids, n));
             }
             Act::SelectAll => self.select_all(),
@@ -561,6 +572,28 @@ impl PhotoMode {
                 self.say_undo(ctx, format!("Removed {n} from {}", c.name), act);
             }
         }
+    }
+
+    /// These files are on their way to a Bin: the page drops them at once. How many pictures that was.
+    pub(in crate::home) fn take_out(&mut self, ids: &[String]) -> usize {
+        // The side menu's numbers and a later search drop them too (card 181 row 1).
+        for c in [&mut self.counts, &mut self.drive_counts].into_iter().flatten() {
+            for p in self.pics.iter().filter(|p| ids.contains(&p.id)) {
+                if let Some(n) = c.get_mut(&p.folder) {
+                    *n = n.saturating_sub(1);
+                }
+            }
+        }
+        let n = self.pics.iter().filter(|p| ids.contains(&p.id)).count().max(1);
+        self.pics.retain(|p| !ids.contains(&p.id));
+        self.shell.full.retain(|p| !ids.contains(&p.id));
+        self.months.forget(ids);
+        self.person_lost(ids, n);
+        if let Some(v) = &mut self.viewer {
+            v.fit_list(self.pics.len());
+        }
+        self.clear_selection();
+        n
     }
 
     /// Adds `ids` to album `c`; the server's answer brings the note.

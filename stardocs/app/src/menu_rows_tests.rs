@@ -86,6 +86,7 @@ fn a_row_without_settings_does_something_or_is_grey() {
         "file.exportPdf",
         "stardocs.bin",
         "stardocs.rename",
+        "stardocs.share",
         "stardocs.download",
         "stardocs.makeCopy",
         "stardocs.saveTemplate",

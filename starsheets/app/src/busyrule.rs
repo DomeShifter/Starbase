@@ -54,16 +54,19 @@ pub enum Answer {
     Files,
     PersonApps,
     PersonPassword,
+    Removal,
+    Waiting,
 }
 
 /// A quiet read nobody waits for: it never ends the busy of a write that is still in flight.
 /// `PersonPassword` answers a write, but that window has a "sending" of its own (set_password.rs): it
-/// neither sets nor ends this one.
+/// neither sets nor ends this one. So has the window that removes somebody (`Removal`, removal.rs).
 pub fn is_background(a: Answer) -> bool {
     use Answer::*;
     match a {
         PathChecked | MeFresh | Info | Check | LinkPreview | Signup | Backup | FaceSettings | TagSettings | LibraryRoots | PathFolders
-        | BackupList | BackupListFailed | BackupPeopleFailed | BackupPeople | BackupFrees | Devices | Files | PersonApps | PersonPassword => true,
+        | BackupList | BackupListFailed | BackupPeopleFailed | BackupPeople | BackupFrees | Devices | Files | PersonApps | PersonPassword
+        | Removal | Waiting => true,
         ServerFolders | Conflict | Reload | SignedIn | Saved | People | Go | Error | Done | Storage | SetUp | Restarting | TagSettingsSaved
         | Paths | FaceSettingsChanged | FaceModels | Forgot | BackupEnabled | SettingsSaved | BackupKey | BackupDone | DeviceGone | TwoStepState
         | TwoStepSetup | TwoStepCodes => false,
@@ -173,6 +176,8 @@ mod tests {
             Answer::Files,
             Answer::PersonApps,
             Answer::PersonPassword,
+            Answer::Removal,
+            Answer::Waiting,
         ];
         let bg: Vec<String> = all.iter().filter(|a| is_background(**a)).map(|a| format!("{a:?}")).collect();
         assert_eq!(
@@ -197,7 +202,9 @@ mod tests {
                 "Devices",
                 "Files",
                 "PersonApps",
-                "PersonPassword"
+                "PersonPassword",
+                "Removal",
+                "Waiting"
             ]
         );
     }

@@ -286,6 +286,7 @@ impl Home {
             None => self.photos.alb.tab == photos::albums::Tab::Photos && self.photo_folder().is_some_and(|f| self.photos_of_others(&f)),
         };
         self.photos.copy_offer = here && !self.photos.drive_viewer;
+        self.photos.bin_asks = self.photos.copy_offer;
     }
 
     /// The top of my own files: the only place copies go.

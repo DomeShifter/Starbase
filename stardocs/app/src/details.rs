@@ -12,6 +12,8 @@ use starbase_design::ui::{DetailField, DetailsWindow, FormEnd, Look, PickForm, d
 use wordcraft_doc::CoreProps;
 use wordcraft_ui_egui::WordApp;
 
+use crate::own_windows::OwnWindow;
+use crate::server::Link;
 use crate::shell::target;
 
 const COMMAND: &str = "file.properties";
@@ -103,6 +105,20 @@ impl Field {
         self.overtaken = self.differs();
         self.overtaken
     }
+}
+
+/// File › Document details.
+pub(crate) const WINDOW: OwnWindow = OwnWindow {
+    command: "stardocs.details",
+    grey: |_| false,
+    // The page isn't the file.
+    file: |link, _| link.is_some_and(Link::previewing),
+    open: |shell, app, _, link, _| shell.details.open(app, may_change(link)),
+};
+
+/// Whether the person's rights to the file let them change its details.
+pub(crate) fn may_change(link: Option<&Link>) -> bool {
+    !link.is_some_and(|l| l.view_only() || l.comment_only() || l.previewing())
 }
 
 impl Details {

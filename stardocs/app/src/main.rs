@@ -54,6 +54,7 @@ mod looks;
 mod mystyles;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod output_tests;
+mod own_windows;
 mod page_setup;
 mod paper_marks;
 mod pasting;
@@ -151,6 +152,8 @@ mod languages_tests;
 mod menu_face_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_rows_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod menus_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod page_dark_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

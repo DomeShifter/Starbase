@@ -126,7 +126,7 @@ fn keywords_come_from_folders_camera_date_and_labels() {
         ..Default::default()
     };
     let i = sidecar::Info { labels: vec!["holiday".into(), "google".into()], ..Default::default() };
-    assert_eq!(info::keywords("ann/Trips/Cornwall/a.jpg", &d, &i), vec!["Trips", "Cornwall", "Google", "Pixel 8", "2024", "July", "holiday"]);
+    assert_eq!(info::keywords("Trips/Cornwall", &d, &i), vec!["Trips", "Cornwall", "Google", "Pixel 8", "2024", "July", "holiday"]);
 }
 
 async fn put(app: &Shared, id: &str, who: &str, etag: &str, body: &str) -> Got {
