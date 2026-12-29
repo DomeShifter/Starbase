@@ -186,10 +186,26 @@ async fn doing_it_again_says_nothing_new_in_the_decisions() {
 /// The file can't be written: refused in plain words, and nothing is half done.
 #[tokio::test]
 async fn a_deletion_or_switch_that_cannot_be_kept_is_refused() {
+    // Something in the way of the file itself, and only of writing it (it reads as before).
+    for unreadable in [true, false] {
+        refused(unreadable).await;
+    }
+}
+
+async fn refused(unreadable: bool) {
     let l = two_people("pch-full").await;
     let file = meta(&l.app.store.root).join(FILE);
-    let _ = std::fs::remove_file(&file);
-    std::fs::create_dir_all(file.join("in the way")).unwrap();
+    let blocked = if unreadable {
+        let _ = std::fs::remove_file(&file);
+        file.clone()
+    } else {
+        let r = post(&l.app, "/api/photos/faces", "boss", json!({"on": true})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        meta(&l.app.store.root).join(format!("{FILE}.tmp"))
+    };
+    std::fs::create_dir_all(blocked.join("in the way")).unwrap();
+    let text = std::fs::read(&file).ok();
+    assert_eq!(text.is_none(), unreadable);
     let before = state(&l.ph);
     for (uri, body) in [
         ("/api/photos/faces/delete", json!({"everyone": true})),
@@ -206,7 +222,13 @@ async fn a_deletion_or_switch_that_cannot_be_kept_is_refused() {
         assert!(said.contains("Nothing was changed"), "{uri}: {said}");
         assert!(!said.contains(FILE), "no path for the browser: {said}");
         assert_eq!(state(&l.ph), before, "{uri}");
+        assert_eq!(std::fs::read(&file).ok(), text, "{uri}: the file is as it was");
     }
+    // Out of the way again: the same request is done.
+    std::fs::remove_dir_all(&blocked).unwrap();
+    let r = post(&l.app, "/api/photos/faces/delete", "boss", json!({"everyone": true})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_ne!(state(&l.ph), before);
 }
 
 /// The file can't be read, is from a newer version or is gone, and a copy is needed: nothing is
