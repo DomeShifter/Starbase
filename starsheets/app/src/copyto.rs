@@ -14,6 +14,7 @@ use serde_json::{Value as Json, json};
 use crate::files::{Method, enc, fetch};
 use crate::house;
 use crate::theme;
+use starbase_design::browser_file::checked;
 
 /// Asks for Copy to: (sheet index, to an existing spreadsheet).
 pub const REQUEST: &str = "starsheets_copy_to";
@@ -45,17 +46,20 @@ pub struct CopyTo {
     error: Option<String>,
 }
 
+/// `needs`: what the server always says with its "yes" ([`checked`]).
+#[allow(clippy::too_many_arguments)]
 fn call(
     inbox: &Rc<RefCell<Vec<Reply>>>,
     ctx: &egui::Context,
     method: Method,
     url: String,
     body: Option<Vec<u8>>,
+    needs: &'static [&'static str],
     then: impl FnOnce(Json) -> Reply + 'static,
 ) {
     let (inbox, ctx) = (inbox.clone(), ctx.clone());
     wasm_bindgen_futures::spawn_local(async move {
-        let reply = match fetch(method, &url, body, None).await {
+        let reply = match checked(fetch(method, &url, body, None).await, needs) {
             Ok((s, _, bytes)) if s < 400 => then(serde_json::from_slice(&bytes).unwrap_or_default()),
             Ok((s, _, bytes)) => {
                 let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
@@ -131,7 +135,7 @@ impl CopyTo {
             self.chosen = None;
             self.error = None;
             self.loading = true;
-            call(&self.inbox, ctx, Method::Get, "api/files".into(), None, move |v| {
+            call(&self.inbox, ctx, Method::Get, "api/files".into(), None, &["files"], move |v| {
                 Reply::Files(
                     v["files"]
                         .as_array()
@@ -155,12 +159,20 @@ impl CopyTo {
             Ok((name, bytes)) => {
                 let folder = files.folder().unwrap_or_default();
                 let title = format!("Copy of {name}");
-                call(&self.inbox, ctx, Method::Post, format!("api/files?name={}&folder={}", enc(&title), enc(&folder)), Some(bytes), move |v| {
-                    Reply::Done(
-                        format!("\u{201c}{name}\u{201d} was copied to a new spreadsheet, \u{201c}{title}\u{201d}."),
-                        v["id"].as_str().map(str::to_string),
-                    )
-                });
+                call(
+                    &self.inbox,
+                    ctx,
+                    Method::Post,
+                    format!("api/files?name={}&folder={}", enc(&title), enc(&folder)),
+                    Some(bytes),
+                    &["id"],
+                    move |v| {
+                        Reply::Done(
+                            format!("\u{201c}{name}\u{201d} was copied to a new spreadsheet, \u{201c}{title}\u{201d}."),
+                            v["id"].as_str().map(str::to_string),
+                        )
+                    },
+                );
             }
             Err(e) => self.done = Some((format!("The sheet wasn't copied: {e}"), None)),
         }
@@ -255,13 +267,21 @@ impl CopyTo {
                     (Some(id), Ok((_, bytes))) => {
                         crate::busyrule::try_submit(&mut self.busy);
                         let target = self.files.iter().find(|f| f.id == id).map_or_else(String::new, |f| f.name.clone());
-                        call(&self.inbox, ctx, Method::Post, format!("api/files/{id}/add-sheets?name=copy.xlsx"), Some(bytes), move |v| {
-                            let as_name = v["sheets"].as_array().and_then(|a| a.first()).and_then(|s| s.as_str()).unwrap_or("").to_string();
-                            Reply::Done(
-                                format!("\u{201c}{name}\u{201d} was copied to \u{201c}{target}\u{201d} as the tab \u{201c}{as_name}\u{201d}."),
-                                Some(id),
-                            )
-                        });
+                        call(
+                            &self.inbox,
+                            ctx,
+                            Method::Post,
+                            format!("api/files/{id}/add-sheets?name=copy.xlsx"),
+                            Some(bytes),
+                            &["sheets"],
+                            move |v| {
+                                let as_name = v["sheets"].as_array().and_then(|a| a.first()).and_then(|s| s.as_str()).unwrap_or("").to_string();
+                                Reply::Done(
+                                    format!("\u{201c}{name}\u{201d} was copied to \u{201c}{target}\u{201d} as the tab \u{201c}{as_name}\u{201d}."),
+                                    Some(id),
+                                )
+                            },
+                        );
                     }
                 }
             }

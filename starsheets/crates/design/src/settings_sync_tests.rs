@@ -272,6 +272,21 @@ fn the_focus_catch_up_with_nobody_signed_in_drops_the_copy() {
     assert!(l.dropped(), "nothing of Ann's is kept once nobody is signed in");
     let mut m = Local::new("ann");
     m.fetched(&json!({"scheme": {"v": "light", "t": 10}})).unwrap();
-    assert!(m.caught_up(&json!({"user": {"username": ""}, "settings": {}})).is_err());
+    assert!(m.caught_up(&json!({"signed_in": false, "user": {"username": ""}, "settings": {}})).is_err());
     assert!(m.dropped());
+}
+
+/// Card 349: a sign-in page or a gateway answers in place of Starbase. That says nothing about who is signed
+/// in: a choice not sent yet stays, and is sent later.
+#[test]
+fn s349h_the_focus_catch_up_with_a_page_that_is_not_the_servers_keeps_the_copy() {
+    for answer in [json!({}), json!({"ok": true}), json!({"user": null}), Value::Null, json!("hello"), json!([])] {
+        let mut l = Local::new("ann");
+        l.fetched(&json!({"scheme": {"v": "light", "t": 10}})).unwrap();
+        l.set("compact", json!(true), 1000).unwrap();
+        assert!(l.caught_up(&answer).is_err(), "{answer}");
+        assert!(!l.dropped(), "{answer}");
+        assert_eq!((l.get("scheme"), l.get("compact")), (Some(json!("light")), Some(json!(true))), "{answer}");
+        assert!(!l.pending().is_empty(), "{answer}: still to be sent");
+    }
 }

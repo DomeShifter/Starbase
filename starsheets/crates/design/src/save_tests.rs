@@ -196,3 +196,15 @@ fn base64_matches_the_standard() {
     assert_eq!(base64_decode("Zm8="), Some(b"fo".to_vec()));
     assert_eq!(base64_decode("@@"), None);
 }
+
+/// Card 349: the title row says that something other than Starbase answers, and sends the person to another tab.
+/// What this browser does not keep is lost with this one, so that is said beside it; the rest is not.
+#[test]
+fn s349h_what_is_only_in_this_tab_is_said_beside_the_reason() {
+    use crate::unsent::Keeping;
+    let said = |keeping| beside_reason(&offline_words(keeping, 0.0, 0));
+    assert_eq!(said(Keeping::All), None);
+    assert_eq!(said(Keeping::Nothing).as_deref(), Some("Your changes are only in this tab. Keep it open until they're sent."));
+    let part = said(Keeping::UpTo(0.0)).unwrap();
+    assert!(part.starts_with("Changes up to") && part.contains("newer ones only in this tab"), "{part}");
+}

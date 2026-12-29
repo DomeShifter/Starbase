@@ -1506,6 +1506,12 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> Info {
             }
             kind
         }
+        // Until this one is answered too: it may hang.
+        Saved::Saving if facts.foreign() => {
+            let (kind, said) = facts.failed("");
+            info.said = said;
+            kind
+        }
         Saved::Saving => Kind::Saving,
         _ if dirty => Kind::Unsaved,
         Saved::Done | Saved::Nothing => Kind::Saved,

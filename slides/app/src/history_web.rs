@@ -5,6 +5,7 @@
 
 use crate::newest::Newest;
 use crate::server::{api, fetch};
+use starbase_design::browser_file::{checked, no_answer};
 use starbase_design::ui::Look;
 use starbase_design::ui::version_client::{self as vc, CURRENT, Client, Listing, Method, Req};
 use starbase_design::ui::version_history::{self as vh};
@@ -116,7 +117,7 @@ impl Panel {
         let url = api(&url);
         wasm_bindgen_futures::spawn_local(async move {
             let post = method == Method::Post;
-            let r = match fetch(if post { "POST" } else { "GET" }, &url, None, None).await {
+            let r = match checked(fetch(if post { "POST" } else { "GET" }, &url, None, None).await, vc::needs(&req)) {
                 Ok((200, _, body)) => match req {
                     Req::Load | Req::Undo => Reply::List(file, Ok(Listing::parse_bytes(&body)), false),
                     Req::More(_) => Reply::List(file, Ok(Listing::parse_bytes(&body)), true),
@@ -135,8 +136,8 @@ impl Panel {
                     Req::Show(_) => Reply::Bytes(number, Err(format!("Couldn't open that version ({code})."))),
                     _ => Reply::Failed(format!("Couldn't {} ({code}).", what(&req)), restore),
                 },
-                Err(e) if shows => Reply::Bytes(number, Err(format!("Couldn't reach the server: {e}"))),
-                Err(e) => Reply::Failed(format!("Couldn't reach the server: {e}"), restore),
+                Err(e) if shows => Reply::Bytes(number, Err(no_answer("Couldn't open that version", &e))),
+                Err(e) => Reply::Failed(no_answer(&format!("Couldn't {}", what(&req)), &e), restore),
             };
             inbox.borrow_mut().push(r);
             ctx.request_repaint();

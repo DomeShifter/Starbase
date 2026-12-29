@@ -111,3 +111,14 @@ fn no_retry_where_it_cannot_help() {
         assert!(window(page).query_by_label("Retry").is_none());
     }
 }
+
+/// Card 349: a page of something else answered the last save. The next one may hang: until it is answered the
+/// title row goes on saying so, not only "Saving…".
+#[test]
+fn s349h_the_reason_stays_while_the_next_save_is_on_its_way() {
+    use starbase_design::saved::FOREIGN;
+    let app = blank();
+    let page = Page { saved: Saved::Saving, ..failed(Err(FOREIGN.into()), Next::TryAgain(String::new()), FOREIGN) };
+    let info = save_info(&app, &page);
+    assert_eq!((info.kind, info.said.as_str()), (Kind::Problem, FOREIGN));
+}

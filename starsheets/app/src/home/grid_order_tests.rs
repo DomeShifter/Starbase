@@ -856,7 +856,7 @@ fn kittest_card539_photos_undo_of_a_turn_waits_until_every_picture_is_turned() {
         let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
         t.d.home_mut().photos.rotate(&ctx, &store, vec!["p2".into(), "p3".into()], true);
     };
-    early("api/photos/rotate/*", json!({"ok": true}), turn, 2, |r| {
+    early("api/photos/rotate/*", json!({"etag": "e1"}), turn, 2, |r| {
         r.path().starts_with("api/photos/rotate/") && r.body.as_deref() == Some(b"{\"dir\":\"right\"}")
     });
 }
@@ -963,7 +963,7 @@ fn kittest_card539_photos_undo_in_the_note_about_a_turn_undoes_the_turn() {
     let mut t = grid(Tab::Favourites);
     let hold = Rc::new(RefCell::new(true));
     let h = hold.clone();
-    t.d.server.on_fn(Method::Post, "api/photos/rotate/*", move |_| if *h.borrow() { Reply::Hold } else { Reply::Json(200, json!({"ok": true})) });
+    t.d.server.on_fn(Method::Post, "api/photos/rotate/*", move |_| if *h.borrow() { Reply::Hold } else { Reply::Json(200, json!({"etag": "e1"})) });
     t.d.server.on(Method::Post, "api/files/*", json!({"ok": true}));
     let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
     t.d.home_mut().photos.rotate(&ctx, &store, vec!["p2".into(), "p3".into()], true);
@@ -971,7 +971,7 @@ fn kittest_card539_photos_undo_in_the_note_about_a_turn_undoes_the_turn() {
     t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p4".into()]));
     t.d.frames(4);
     *hold.borrow_mut() = false;
-    assert_eq!(t.d.server.answer_held("api/photos/rotate", |_| Reply::Json(200, json!({"ok": true}))), 2);
+    assert_eq!(t.d.server.answer_held("api/photos/rotate", |_| Reply::Json(200, json!({"etag": "e1"}))), 2);
     t.d.frames(4);
     assert_eq!(t.d.home().photos.pick.note.as_ref().map(|n| (n.text.clone(), n.undo.is_some())), Some(("Rotated left".to_string(), true)));
     let before = t.d.server.writes().len();

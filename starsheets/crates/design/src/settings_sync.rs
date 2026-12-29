@@ -11,6 +11,7 @@
 //!   is not what the server sends (or a cache from another account) is thrown away, never guessed
 //!   at. Signing out forgets the copy ([`forget`]).
 
+use crate::browser_file::{FOREIGN, tells_who};
 use crate::settings::{Entry, check, tidy};
 use serde_json::{Map, Value, json};
 
@@ -218,8 +219,11 @@ impl Local {
     /// The focus catch-up's answer (`GET api/info`): its `settings` are taken only once the reply
     /// says this copy's owner is still the one signed in. Another person drops the copy (nothing
     /// of theirs is stored under this owner); a reply with nobody in it drops the copy too (signed out
-    /// elsewhere); no readable settings changes nothing (`Err`).
+    /// elsewhere); no readable settings, or an answer that isn't the server's, changes nothing (`Err`).
     pub fn caught_up(&mut self, info: &Value) -> Result<(), String> {
+        if !tells_who(info) {
+            return Err(FOREIGN.into());
+        }
         let Some(who) = info["user"]["username"].as_str().filter(|u| !u.is_empty()) else {
             // Nobody is signed in any more (signed out in another tab): store nothing of this copy.
             self.drop_all();
@@ -592,9 +596,12 @@ mod web {
             // Who is signed in, and their settings for the first answer.
             let url = format!("{base}api/info");
             spawn(async move {
-                let answer = call("GET", url, None).await;
-                UNANSWERED.with(|u| u.set(!matches!(answer, Ok((200, Some(_))))));
-                let Ok((200, Some(info))) = answer else { return };
+                let answer = match call("GET", url, None).await {
+                    Ok((200, info)) => info.filter(tells_who),
+                    _ => None,
+                };
+                UNANSWERED.with(|u| u.set(answer.is_none()));
+                let Some(info) = answer else { return };
                 let Some(owner) = info["user"]["username"].as_str().filter(|u| !u.is_empty()) else { return };
                 let cached = storage().and_then(|s| s.get_item(CACHE_KEY).ok().flatten());
                 // Another person's (or a damaged) copy reads as empty and is written over now.

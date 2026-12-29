@@ -3,7 +3,7 @@
 
 use super::*;
 use starbase_clipboard::PasteRoute;
-use starbase_design::browser_file::ours;
+use starbase_design::browser_file::{FOREIGN, names, no_answer, ours};
 use starbase_design::ui::version_client as vc;
 
 /// What the Details tab shows: (title, the label/value rows, the who-has-access lines).
@@ -171,7 +171,10 @@ impl Home {
             && row(ui, "content_copy", "Make a copy", "", single)
         {
             self.undo.for_good("Delete the copy instead.");
-            call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/files/{id}/copy"), None, refresh_after);
+            call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/files/{id}/copy"), None, |b| match copy_made(&b) {
+                Ok(()) => refresh_after(b),
+                Err(why) => Reply::Error(why),
+            });
             ui.close();
         }
         if let Item::File(id) = item
@@ -836,7 +839,10 @@ impl Home {
             history::Act::Ask(req @ (vc::Req::Restore(_) | vc::Req::Name(..))) => {
                 let Some((_, url)) = vc::request("api/files", id, &req) else { return };
                 let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
-                call(&self.store, &self.inbox, ctx, Method::Post, url, None, move |_| {
+                call(&self.store, &self.inbox, ctx, Method::Post, url, None, move |b| {
+                    if !names(&b, vc::needs(&req)) {
+                        return Reply::Error(no_answer("Not restored", FOREIGN));
+                    }
                     reload_history(&store, &inbox, &ctx2, &id2, None);
                     refresh_after(Vec::new())
                 });
@@ -991,11 +997,16 @@ impl Home {
 /// The answer to a copy, or why not. A refusal by the server means that this page shows
 /// something that is not so any more: the list is read again (card 535).
 fn copied(r: Result<Vec<u8>, (u16, String)>, start: bigmove::BigStart, photos: bool) -> Reply {
-    match r {
+    match r.and_then(|b| copy_made(&b).map(|()| b).map_err(|why| (0, why))) {
         Ok(b) => Reply::Copied { start, answer: serde_json::from_slice(&b).unwrap_or_default(), photos },
         Err((s, e)) if s >= 400 && s != 401 => Reply::Refused(e),
         Err((_, e)) => Reply::Error(e),
     }
+}
+
+/// Whether the server says that it copied: it always names the copy (a file's `id`, else its `path`).
+fn copy_made(answer: &[u8]) -> Result<(), String> {
+    if names(answer, &["id"]) || names(answer, &["path"]) { Ok(()) } else { Err(no_answer("No copy made", FOREIGN)) }
 }
 
 /// The request that copies `item` into `folder`.
@@ -1068,7 +1079,8 @@ fn reload_history(store: &Backend, inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::
     .unwrap_or_default();
     call_any_if(store, inbox, ctx, Method::Get, url, None, None, move |r| {
         let mut j: Json = match r {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| serde_json::json!({ "error": "bad answer" })),
+            Ok(b) if names(&b, &["versions"]) => serde_json::from_slice(&b).unwrap_or_default(),
+            Ok(_) => serde_json::json!({ "error": FOREIGN }),
             Err((_, e)) => serde_json::json!({ "error": e }),
         };
         if more {

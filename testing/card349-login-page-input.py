@@ -244,7 +244,22 @@ class File:
 
     def anywhere(self, words):
         """In what the page tells of itself, wherever it shows it."""
-        return words in json.dumps(self.s.snapshot() or {}, ensure_ascii=False)
+        return words in json.dumps(self.now(), ensure_ascii=False)
+
+    def now(self):
+        """All that the page tells of itself; nothing while it is being loaded again (Sheets after a restore)."""
+        try:
+            return self.s.snapshot() or {}
+        except Exception as e:
+            if "is not defined" not in str(e) and "context was destroyed" not in str(e):
+                raise
+            return {}
+
+    def restored(self):
+        """It says "Restored ... Undo"."""
+        st = self.now()
+        panel = st.get("history") or (st.get("shell") or {}).get("history") or {}
+        return (json.loads(panel) if isinstance(panel, str) else panel).get("toast") is not None
 
     def typing(self, word):
         s = self.s
@@ -345,7 +360,7 @@ def copyto(s, res, _):
 def restore(s, res, case):
     f = File(s, case[7:])
     p = f.page
-    done = lambda: f.anywhere("was restored") or f.anywhere("Restored")  # noqa: E731
+    done = f.restored
 
     def older():
         s.click_text("save-icon")
@@ -376,7 +391,7 @@ def restore(s, res, case):
     s.shot(f"{case}-told")
     s.need(f.there() == newest, "nothing on the server")
     p.at = None
-    if "history:close" in (s.snapshot("targets") or {}):
+    if "history:close" in (f.now().get("targets") or {}):
         s.click_text("history:close")
         s.pg.wait_for_timeout(1500)
     f.typing("ADATHREE")

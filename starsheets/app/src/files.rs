@@ -18,7 +18,7 @@ use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
-use starbase_design::browser_file::{FOREIGN, ours};
+use starbase_design::browser_file::{FOREIGN, checked, is_a_file, new_file, no_answer, ours, read_answer};
 use starbase_design::saved::{By, LastSave};
 use starbase_design::to_bin::{LIVE_LIMIT_S, Page};
 use starbase_design::ui::not_open::{Act, Why};
@@ -985,17 +985,7 @@ impl Files {
                 // Its own request, so only ITS failure shows in the popup (not a stray save error).
                 let (inbox, repaint, url) = (self.inbox.clone(), ctx.clone(), ask.query());
                 wasm_bindgen_futures::spawn_local(async move {
-                    let made = match fetch(Method::Post, &url, None, None).await {
-                        Ok((status, _, bytes)) if status < 300 => {
-                            let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
-                            Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string()))
-                        }
-                        Ok((status, _, bytes)) => {
-                            let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
-                            Err(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))
-                        }
-                        Err(_) => Err(starbase_design::ui::new_dialog::OFFLINE.to_string()),
-                    };
+                    let made = new_file(fetch(Method::Post, &url, None, None).await, starbase_design::ui::new_dialog::OFFLINE);
                     inbox.borrow_mut().push(Reply::NewMade(made));
                     repaint.request_repaint();
                 });
@@ -1136,52 +1126,38 @@ impl Files {
             vc::Method::Get => Method::Get,
             vc::Method::Post => Method::Post,
         };
-        let failed = vc::failure_word(&ask);
+        let (failed, needs) = (vc::failure_word(&ask), vc::needs(&ask));
         match ask {
-            Req::Load => get_then(url, inbox, ctx2, |r| Reply::History(r.map(|b| Listing::parse_bytes(&b)), false)),
-            Req::More(_) => get_then(url, inbox, ctx2, |r| Reply::History(r.map(|b| Listing::parse_bytes(&b)), true)),
+            Req::Load => get_then(url, needs, inbox, ctx2, |r| Reply::History(r.map(|b| Listing::parse_bytes(&b)), false)),
+            Req::More(_) => get_then(url, needs, inbox, ctx2, |r| Reply::History(r.map(|b| Listing::parse_bytes(&b)), true)),
             // Undo a restore: the newest "Before restore" version the server kept goes back.
             Req::Undo => wasm_bindgen_futures::spawn_local(async move {
-                let reply = match fetch(method, &url, None, None).await {
-                    Ok((s, _, b)) if s < 400 => match Listing::parse_bytes(&b).undo_target() {
-                        Some(v) => match vc::request(API, &l.id, &Req::Restore(v.id.clone())) {
-                            Some((_, url)) => match fetch(Method::Post, &url, None, None).await {
-                                Ok((s, ..)) if s < 400 => Reply::Navigate(l.id),
-                                Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, failed)),
-                                Err(e) => Reply::HistoryError(e),
-                            },
-                            None => Reply::HistoryError("Nothing to undo.".into()),
-                        },
-                        None => Reply::HistoryError("Nothing to undo.".into()),
-                    },
-                    Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, failed)),
-                    Err(e) => Reply::HistoryError(e),
+                let undone = async {
+                    let list = asked(method, &url, None, needs, failed).await?;
+                    let back = Listing::parse_bytes(&list).undo_target().map(|v| Req::Restore(v.id.clone())).ok_or("Nothing to undo.")?;
+                    let (_, url) = vc::request(API, &l.id, &back).ok_or("Nothing to undo.")?;
+                    asked(Method::Post, &url, None, vc::needs(&back), failed).await
                 };
-                inbox.borrow_mut().push(reply);
+                inbox.borrow_mut().push(undone.await.map_or_else(Reply::HistoryError, |_| Reply::Navigate(l.id)));
                 ctx2.request_repaint();
             }),
-            Req::Show(id) => get_then(url, inbox, ctx2, move |r| Reply::VersionBytes(id, r)),
+            Req::Show(id) => get_then(url, needs, inbox, ctx2, move |r| Reply::VersionBytes(id, r)),
             // The server keeps the current content as a version first, so a restore loses nothing;
             // the page then opens the file again.
             Req::Restore(v) => wasm_bindgen_futures::spawn_local(async move {
-                let reply = match fetch(method, &url, None, None).await {
-                    Ok((s, ..)) if s < 400 => {
+                let reply = match asked(method, &url, None, needs, failed).await {
+                    Ok(_) => {
                         inbox.borrow_mut().push(Reply::Restored(v));
                         Reply::Navigate(l.id)
                     }
-                    Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, failed)),
                     Err(e) => Reply::HistoryError(e),
                 };
                 inbox.borrow_mut().push(reply);
                 ctx2.request_repaint();
             }),
             Req::Name(..) => wasm_bindgen_futures::spawn_local(async move {
-                let reply = match fetch(method, &url, None, None).await {
-                    Ok((s, ..)) if s < 400 => Reply::HistoryReload,
-                    Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, failed)),
-                    Err(e) => Reply::HistoryError(e),
-                };
-                inbox.borrow_mut().push(reply);
+                let named = asked(method, &url, None, needs, failed).await;
+                inbox.borrow_mut().push(named.map_or_else(Reply::HistoryError, |_| Reply::HistoryReload));
                 ctx2.request_repaint();
             }),
             // A copy of that version as a new file beside this one, opened in a new tab.
@@ -1191,25 +1167,22 @@ impl Files {
                 let current = if v == CURRENT { app.session.active().and_then(|d| xlsx(&d.wb, "copy.xlsx").ok()) } else { None };
                 let post = format!("{API}?name={}&folder={}", enc(&format!("{name}.xlsx")), enc(&l.folder));
                 wasm_bindgen_futures::spawn_local(async move {
-                    let bytes = match current {
-                        Some(b) => Ok(b),
-                        None => match fetch(method, &url, None, None).await {
-                            Ok((s, _, b)) if s < 400 => Ok(b),
-                            Ok((s, _, b)) => Err(server_error(s, &b, failed)),
-                            Err(e) => Err(e),
-                        },
+                    let made = async {
+                        let bytes = match current {
+                            Some(b) => b,
+                            None => match checked(fetch(method, &url, None, None).await, needs) {
+                                Ok((200..=299, h, b)) if !is_a_file(h.get("X-File-Name").ok().flatten().is_some(), &b) => {
+                                    return Err(no_answer(failed, FOREIGN));
+                                }
+                                got => answered(got, failed)?,
+                            },
+                        };
+                        asked(Method::Post, &post, Some(bytes), &["id"], failed).await
                     };
-                    let reply = match bytes {
-                        Ok(b) => match fetch(Method::Post, &post, Some(b), None).await {
-                            Ok((s, _, body)) if s < 400 => {
-                                let v: Json = serde_json::from_slice(&body).unwrap_or_default();
-                                Reply::OpenTab(v["id"].as_str().unwrap_or("").to_string())
-                            }
-                            Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, failed)),
-                            Err(e) => Reply::HistoryError(e),
-                        },
-                        Err(e) => Reply::HistoryError(e),
-                    };
+                    let reply = made.await.map_or_else(Reply::HistoryError, |body| {
+                        let v: Json = serde_json::from_slice(&body).unwrap_or_default();
+                        Reply::OpenTab(v["id"].as_str().unwrap_or("").to_string())
+                    });
                     inbox.borrow_mut().push(reply);
                     ctx2.request_repaint();
                 });
@@ -1714,7 +1687,8 @@ fn last_save(last: Option<LastSave>) -> (i64, By) {
 /// Reads the file of the address. Only its own answer says anything about it (card 647).
 fn get_file(id: String, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context) {
     wasm_bindgen_futures::spawn_local(async move {
-        let reply = match fetch(Method::Get, &format!("{API}/{id}"), None, None).await {
+        let answer = read_answer(fetch(Method::Get, &format!("{API}/{id}"), None, None).await, |h| h.get("X-File-Name").ok().flatten().is_some());
+        let reply = match answer {
             Ok((200, headers, bytes)) => {
                 let words = |key: &str| headers.get(key).ok().flatten().and_then(|n| serde_json::from_str::<String>(&n).ok());
                 let name = words("X-File-Name").unwrap_or_else(|| "file.xlsx".into());
@@ -1777,16 +1751,32 @@ fn list_bin(inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context) {
 
 /// A GET whose answer (the body, or why there is none) becomes a Reply. Unlike [`send`], a
 /// failure doesn't become the file's save error: version history shows its own.
-fn get_then(url: String, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context, then: impl FnOnce(Result<Vec<u8>, String>) -> Reply + 'static) {
+fn get_then(
+    url: String,
+    needs: &'static [&'static str],
+    inbox: Rc<RefCell<Vec<Reply>>>,
+    ctx: egui::Context,
+    then: impl FnOnce(Result<Vec<u8>, String>) -> Reply + 'static,
+) {
     wasm_bindgen_futures::spawn_local(async move {
-        let got = match fetch(Method::Get, &url, None, None).await {
-            Ok((s, _, b)) if s < 400 => Ok(b),
-            Ok((s, _, b)) => Err(server_error(s, &b, "the server couldn't send it")),
-            Err(e) => Err(e),
-        };
+        let got = asked(Method::Get, &url, None, needs, "the server couldn't send it").await;
         inbox.borrow_mut().push(then(got));
         ctx.request_repaint();
     });
+}
+
+/// One request: the body of the server's own "yes" ([`checked`]), or why there is none.
+async fn asked(method: Method, url: &str, body: Option<Vec<u8>>, needs: &[&str], failed: &str) -> Result<Vec<u8>, String> {
+    answered(checked(fetch(method, url, body, None).await, needs), failed)
+}
+
+fn answered<H>(got: Result<(u16, H, Vec<u8>), String>, failed: &str) -> Result<Vec<u8>, String> {
+    match got {
+        Ok((s, _, b)) if s < 400 => Ok(b),
+        Ok((s, _, b)) => Err(server_error(s, &b, failed)),
+        Err(why) if why == FOREIGN => Err(no_answer(failed, &why)),
+        Err(why) => Err(why),
+    }
 }
 
 /// The server's `error` text, or `what` and the status.

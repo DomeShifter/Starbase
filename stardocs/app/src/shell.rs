@@ -1590,6 +1590,8 @@ fn save_kind(saved: &Saved, facts: &Facts, page: PageIs) -> (Kind, String) {
         _ if facts.gone => Kind::Gone,
         _ if page.view_only => Kind::ViewOnly,
         Saved::Failed(why) => return facts.failed(why),
+        // Until this one is answered too: it may hang.
+        Saved::Saving if facts.foreign() => return facts.failed(""),
         Saved::Saving => Kind::Saving,
         Saved::Offline => Kind::Offline,
         _ if page.dirty => Kind::Unsaved,
