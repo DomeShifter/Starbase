@@ -1,0 +1,295 @@
+//! Card 518: signing in while the server's storage is away for a moment. "Nobody can tell now" is an
+//! answer of its own (503): never "wrong", never counted as a try, and nobody is signed out for it.
+
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+use crate::tests::{Got, address, app, cookie_of, fresh_user, owned_as, post, send};
+use crate::{Shared, auth, store, twostep};
+
+const PASSWORD: &str = "s518s-a-password";
+
+/// How often a request is asked with a read that fails: more than the wrong tries a name may have.
+const MORE_THAN_THE_TRIES: usize = 13;
+
+fn users_file(app: &Shared) -> PathBuf {
+    app.store.meta().join("users.json")
+}
+
+fn sessions_file(app: &Shared) -> PathBuf {
+    app.store.meta().join("sessions.json")
+}
+
+/// Every look at `path` reads the disk, as when the storage goes away between two looks.
+fn unkept(path: PathBuf) -> PathBuf {
+    store::UNKEPT.lock().unwrap().insert(path.clone());
+    path
+}
+
+struct Person {
+    app: Shared,
+    name: String,
+    cookie: String,
+    secret: String,
+    /// The 30-second step the test began in; every code is made from it.
+    base: u64,
+    backup: Vec<String>,
+}
+
+impl Person {
+    fn code(&self, ahead: u64) -> String {
+        format!("{:06}", twostep::code_at(&twostep::unbase32(&self.secret), self.base + ahead))
+    }
+
+    /// Signs in from an address of its own, so only the tries of the name count.
+    async fn sign_in(&self, code: &str) -> Got {
+        login(&self.app, &self.name, PASSWORD, code).await
+    }
+
+    fn users(&self) -> Value {
+        Value::Object(self.app.store.load_json(&users_file(&self.app)))
+    }
+}
+
+async fn login(app: &Shared, name: &str, password: &str, code: &str) -> Got {
+    post(app, &address(), "/api/login", "", json!({"username": name, "password": password, "code": code})).await
+}
+
+/// An owner with a name of their own, without two-step sign-in.
+async fn plain() -> Person {
+    let name = fresh_user("s518s");
+    let (app, _, cookie) = owned_as(&name).await;
+    auth::update_hashed(&app.store, &name, None, None, Some(auth::hash_new(PASSWORD).unwrap())).unwrap();
+    Person { app, name, cookie, secret: String::new(), base: (store::now() / 30.0) as u64, backup: vec![] }
+}
+
+/// The same with two-step sign-in on.
+async fn two_step() -> Person {
+    let mut p = plain().await;
+    let start = post(&p.app, &address(), "/api/me/2fa/start", &p.cookie, json!({})).await;
+    p.secret = start.json["secret"].as_str().expect("a secret").to_string();
+    let on = post(&p.app, &address(), "/api/me/2fa/on", &p.cookie, json!({"code": p.code(0)})).await;
+    assert_eq!(on.status, 200, "{:?}", on.json);
+    p.backup = on.json["backup_codes"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect();
+    p
+}
+
+/// An answer that says nobody can tell, and signs nobody in or out.
+fn assert_unsure(g: &Got, what: &str) {
+    assert_eq!(g.status, 503, "{what}: {:?}", g.json);
+    assert!(g.headers.get("set-cookie").is_none(), "{what}: no session given or ended");
+    assert!(!g.json["error"].as_str().unwrap_or_default().contains("isn't right"), "{what}: {:?}", g.json);
+}
+
+/// The answers of `ask` with each read of `path` failing in turn; the last had no failed read.
+async fn answers<F: Future<Output = Got>>(path: &std::path::Path, ask: impl Fn() -> F) -> Vec<Got> {
+    let mut got = Vec::new();
+    for n in 0..40 {
+        store::fail_read_anywhere(path, n);
+        got.push(ask().await);
+        if !store::end_fail_anywhere(path) {
+            return got;
+        }
+    }
+    panic!("the reads never ended");
+}
+
+#[tokio::test]
+async fn each_failed_read_of_a_sign_in_is_unsure() {
+    let p = two_step().await;
+    let users = unkept(users_file(&p.app));
+    // The password only: the code is asked for, or nobody can tell.
+    let got = answers(&users, || p.sign_in("")).await;
+    let (last, failed) = got.split_last().unwrap();
+    assert!(!failed.is_empty());
+    for (n, g) in failed.iter().enumerate() {
+        assert_unsure(g, &format!("no code, read {n}"));
+    }
+    assert_eq!((last.status, last.json["two_step"].as_bool()), (401, Some(true)), "{:?}", last.json);
+    // With a right code: signed in or nobody can tell, and then the same code still works.
+    for code in [p.code(1), p.backup[0].clone()] {
+        let before = p.users();
+        for n in 0.. {
+            p.app.store.save_json(&users, &before).unwrap();
+            store::fail_read_anywhere(&users, n);
+            let g = p.sign_in(&code).await;
+            if !store::end_fail_anywhere(&users) {
+                assert!(n >= 3, "{n} reads");
+                assert_eq!(g.status, 200, "no failed read: {:?}", g.json);
+                break;
+            }
+            assert_unsure(&g, &format!("a right code, read {n}"));
+            assert_eq!(p.sign_in(&code).await.status, 200, "read {n}: the code was not used up");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_lasting_fault_answers_every_name_the_same_and_counts_no_try() {
+    let p = two_step().await;
+    let users = unkept(users_file(&p.app));
+    let nobody = fresh_user("s518snobody");
+    let used = p.backup[0].clone();
+    assert_eq!(p.sign_in(&used).await.status, 200);
+    store::fail_read_anywhere(&users, usize::MAX);
+    let right = p.sign_in(&p.code(1)).await;
+    assert_unsure(&right, "a right password and code");
+    assert!(right.json["error"].as_str().unwrap().contains("Try again"), "{:?}", right.json);
+    for _ in 0..MORE_THAN_THE_TRIES {
+        for g in [
+            p.sign_in("").await,
+            p.sign_in(&used).await,
+            login(&p.app, &p.name, "not the password", "").await,
+            login(&p.app, &nobody, PASSWORD, "").await,
+        ] {
+            assert_eq!((g.status, &g.bytes, &g.headers), (503, &right.bytes, &right.headers), "the same answer for all");
+        }
+    }
+    store::end_fail_anywhere(&users);
+    // No try was counted: wrong is wrong again, and right is right.
+    assert_eq!(p.sign_in(&used).await.status, 401, "a used backup code");
+    assert_eq!(login(&p.app, &nobody, PASSWORD, "").await.status, 401);
+    assert_eq!(p.sign_in(&p.code(1)).await.status, 200);
+    let mine = send(&p.app, &address(), "GET", "/api/info", &p.cookie, &[], vec![]).await;
+    assert_eq!(mine.json["signed_in"], true, "nobody was signed out");
+}
+
+/// The code can be checked, but the sign-in could not be kept: the code stays good.
+#[tokio::test]
+async fn a_code_is_not_used_up_when_no_sign_in_can_follow() {
+    let p = two_step().await;
+    let sessions = unkept(sessions_file(&p.app));
+    for _ in 0..MORE_THAN_THE_TRIES {
+        store::fail_read_anywhere(&sessions, usize::MAX);
+        assert_unsure(&p.sign_in(&p.code(1)).await, "a code");
+        assert_unsure(&p.sign_in(&p.backup[0]).await, "a backup code");
+        store::end_fail_anywhere(&sessions);
+    }
+    assert_eq!(p.sign_in(&p.code(1)).await.status, 200);
+    assert_eq!(p.sign_in(&p.backup[0]).await.status, 200);
+}
+
+/// The last look of a sign-in is at the account as it is then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_look_is_at_the_account_as_it_is_then() {
+    let p = plain().await;
+    let start = post(&p.app, &address(), "/api/me/2fa/start", &p.cookie, json!({})).await;
+    let secret = start.json["secret"].as_str().unwrap().to_string();
+    let turns = crate::ARGON_AT_ONCE.acquire_many(4).await.unwrap();
+    let (a, name) = (p.app.clone(), p.name.clone());
+    let request = tokio::spawn(async move { login(&a, &name, PASSWORD, "").await });
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let code = format!("{:06}", twostep::code_at(&twostep::unbase32(&secret), p.base));
+    assert_eq!(post(&p.app, &address(), "/api/me/2fa/on", &p.cookie, json!({"code": code})).await.status, 200);
+    drop(turns);
+    let g = request.await.unwrap();
+    assert_eq!((g.status, g.json["two_step"].as_bool()), (401, Some(true)), "{:?}", g.json);
+    assert!(g.headers.get("set-cookie").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_sign_ins_at_once_with_one_code_give_one_session() {
+    let p = two_step().await;
+    for code in [p.code(1), p.backup[0].clone()] {
+        let ask = || {
+            let (a, name, code) = (p.app.clone(), p.name.clone(), code.clone());
+            tokio::spawn(async move { login(&a, &name, PASSWORD, &code).await.status })
+        };
+        let (one, two) = (ask(), ask());
+        let mut got = [one.await.unwrap(), two.await.unwrap()];
+        got.sort();
+        assert_eq!(got, [200, 401]);
+    }
+}
+
+/// The first page and the setup, while the accounts can.t be read.
+#[tokio::test]
+async fn an_unread_account_list_is_unsure() {
+    let p = plain().await;
+    let users = unkept(users_file(&p.app));
+    let info = answers(&users, || send(&p.app, "10.1.2.3", "GET", "/api/info", "", &[], vec![])).await;
+    let (last, failed) = info.split_last().unwrap();
+    assert_eq!((last.status, &last.json["setup"]), (200, &json!(false)));
+    assert!(!failed.is_empty());
+    failed.iter().for_each(|g| assert_unsure(g, "info"));
+    let code = auth::setup_code(&p.app.store);
+    let set_up = || async {
+        post(&p.app, &address(), "/api/setup", "", json!({"code": code, "username": "s518sother", "name": "O", "password": PASSWORD})).await
+    };
+    let got = answers(&users, set_up).await;
+    let (last, failed) = got.split_last().unwrap();
+    assert_eq!(last.status, 400, "it has an owner");
+    assert!(!failed.is_empty());
+    failed.iter().for_each(|g| assert_unsure(g, "setup"));
+    assert_eq!(auth::users(&p.app.store).len(), 1);
+    // A server without accounts is still set up.
+    let new = app(true);
+    assert_eq!(send(&new, "10.1.2.3", "GET", "/api/info", "", &[], vec![]).await.json["setup"], true);
+}
+
+/// The answers of a signed-in person's request with each read of the accounts failing in turn. The
+/// first read is the one for who is asking; every other failed one must be unsure.
+async fn signed_in_answers(p: &Person, uri: &str, body: Value) -> Got {
+    let users = unkept(users_file(&p.app));
+    let mut got = answers(&users, || post(&p.app, "10.1.2.4", uri, &p.cookie, body.clone())).await;
+    let last = got.pop().unwrap();
+    assert!(got.len() >= 2, "{uri}: a read after the one for who is asking");
+    for (n, g) in got.iter().enumerate().skip(1) {
+        assert_unsure(g, &format!("{uri}, read {n}"));
+    }
+    last
+}
+
+#[tokio::test]
+async fn changing_two_step_sign_in_is_unsure_when_the_accounts_are_unread() {
+    let p = plain().await;
+    let start = signed_in_answers(&p, "/api/me/2fa/start", json!({})).await;
+    let secret = start.json["secret"].as_str().unwrap().to_string();
+    let p = Person { secret, ..p };
+    // A wrong code more often than there are tries, unread each time: none is counted.
+    let users = users_file(&p.app);
+    for _ in 0..MORE_THAN_THE_TRIES {
+        store::fail_read_anywhere(&users, 1);
+        assert_unsure(&post(&p.app, &address(), "/api/me/2fa/on", &p.cookie, json!({"code": "000000"})).await, "on");
+        store::end_fail_anywhere(&users);
+    }
+    let on = signed_in_answers(&p, "/api/me/2fa/on", json!({"code": p.code(0)})).await;
+    assert_eq!(on.status, 200, "{:?}", on.json);
+    let backup = on.json["backup_codes"][0].as_str().unwrap().to_string();
+    let off = signed_in_answers(&p, "/api/me/2fa/off", json!({"code": backup})).await;
+    assert_eq!(off.status, 200, "the code was not used up by a try that failed: {:?}", off.json);
+    assert_eq!(p.sign_in("").await.status, 200, "off");
+}
+
+#[tokio::test]
+async fn a_password_change_and_the_people_list_are_unsure_when_unread() {
+    let p = plain().await;
+    let changed = signed_in_answers(&p, "/api/me", json!({"current_password": PASSWORD, "password": "s518s-another-one"})).await;
+    assert_eq!(changed.status, 200, "{:?}", changed.json);
+    let p = Person { cookie: cookie_of(&login(&p.app, &p.name, "s518s-another-one", "").await), ..p };
+    let users = users_file(&p.app);
+    let got = answers(&users, || send(&p.app, "10.1.2.5", "GET", "/api/users", &p.cookie, &[], vec![])).await;
+    assert!(got.len() >= 3);
+    assert_eq!(got.last().unwrap().json[0]["password"], true);
+    got[1..got.len() - 1].iter().for_each(|g| assert_unsure(g, "people"));
+}
+
+#[tokio::test]
+async fn the_locked_folder_stays_closed_and_counts_no_try_when_unread() {
+    let p = plain().await;
+    let users = unkept(users_file(&p.app));
+    let unlock = |password: &'static str| post_owned(&p, "/api/photos/locked/unlock", json!({"password": password}));
+    for _ in 0..MORE_THAN_THE_TRIES {
+        store::fail_read_anywhere(&users, 1);
+        assert_unsure(&unlock(PASSWORD).await, "Locked");
+        assert!(store::end_fail_anywhere(&users), "the read came");
+    }
+    assert_eq!(send(&p.app, &address(), "GET", "/api/photos/locked", &p.cookie, &[], vec![]).await.json["unlocked"], false);
+    assert_eq!(unlock("not the password").await.status, 401);
+    assert_eq!(unlock(PASSWORD).await.status, 200);
+}
+
+async fn post_owned(p: &Person, uri: &str, body: Value) -> Got {
+    post(&p.app, &address(), uri, &p.cookie, body).await
+}

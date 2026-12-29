@@ -697,6 +697,27 @@ async fn single_sign_on_sessions_are_short_and_renewed_at_the_provider() {
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
+/// Card 518: a renewal ends a session that is over, never one nobody can look up just now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renewal_keeps_a_session_that_cannot_be_looked_up() {
+    let f = provider().await;
+    let app = server(config(&f.issuer));
+    auth::add(&app.store, "boss", "Boss", "bosspassword").unwrap();
+    let s = session(&sign_in(&app, &f, &person("sub-ann", "ann", &[])).await);
+    for name in ["users.json", "sessions.json"] {
+        let file = app.store.meta().join(name);
+        crate::store::UNKEPT.lock().unwrap().insert(file.clone());
+        let g = send(&app, "GET", "/api/oidc/login?silent=1&next=/x", &s, Value::Null).await;
+        let q: HashMap<String, String> = Url::parse(&g.location).unwrap().query_pairs().into_owned().collect();
+        let back = format!("/api/oidc/callback?error=login_required&state={}", q["state"]);
+        crate::store::fail_read_anywhere(&file, 0);
+        send(&app, "GET", &back, &g.cookie(HOST_COOKIE).unwrap(), Value::Null).await;
+        assert!(crate::store::end_fail_anywhere(&file), "{name} was read");
+        assert_eq!(me(&app, &s).await["signed_in"], true, "{name}: still signed in");
+    }
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
 /// Card 702: a disk with files in it stands in the way of the first owner's folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_owner_waits_for_files_in_the_way() {
