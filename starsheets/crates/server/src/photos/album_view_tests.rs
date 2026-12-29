@@ -8,6 +8,8 @@ use crate::{Shared, auth, mounts};
 
 #[path = "album_handover_tests.rs"]
 mod album_handover_tests;
+#[path = "album_owner_tests.rs"]
+mod album_owner_tests;
 #[path = "info_words_tests.rs"]
 mod info_words_tests;
 
@@ -635,13 +637,14 @@ async fn a_change_counts_the_pictures_the_person_sees() {
         let g = post(&w.app, &format!("/api/photos/albums/{al}/{act}"), "dan", b.clone()).await;
         assert_eq!(g.json["count"], 2, "{act}, own and link: {}", g.json);
     }
-    // One deb put in that bob can't open himself: each answer counts what the page at its address shows him.
+    // One deb put in that bob can't open himself: each answer counts what the album's page and card show him.
+    // (The old address leaves that one out of its page; no page of the app reads there.)
     w.share("ann/Work", &[("deb", Role::Edit)], Role::None);
     let g = post(&w.app, &format!("/api/photos/albums/{al}/add"), "deb", json!({"files": w.files(&["work"])})).await;
     assert_eq!((&g.json["added"], &g.json["count"]), (&json!(1), &json!(4)), "all of them: {}", g.json);
     for (url, n) in [(&id, 3), (&al, 4)] {
         let g = post(&w.app, &format!("/api/photos/albums/{url}/rename"), "bob", json!({"name": "Trip"})).await;
-        assert_eq!(g.json["count"], n, "{url}: {}", g.json);
+        assert_eq!(g.json["count"], 4, "{url}: {}", g.json);
         assert_eq!(w.seen("bob", url).await.split(' ').count(), n, "{url}: the page");
     }
 }

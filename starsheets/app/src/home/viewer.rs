@@ -493,6 +493,21 @@ impl More {
         }
     }
 
+    /// What the row does to the picture; none: Slideshow. The menu of Open with is a download and the editor.
+    fn act(self) -> Option<super::photos::Act> {
+        use super::photos::Act;
+        Some(match self {
+            More::Slideshow => return None,
+            More::RotateLeft => Act::RotateLeft,
+            More::RotateRight => Act::RotateRight,
+            More::AddTo => Act::AddTo,
+            More::CopyToMine => Act::CopyToMine,
+            More::Remove => Act::Remove,
+            More::OpenWith => Act::Download,
+            More::ShowInFolder => Act::ShowInFolder,
+        })
+    }
+
     /// The row's test-hook name: `viewer:more:<key>`.
     pub(super) fn key(self) -> &'static str {
         match self {
@@ -556,10 +571,11 @@ pub(super) fn typing(ctx: &egui::Context, busy: bool, editing: bool) -> bool {
 }
 
 /// The open picture is an animated GIF or WebP: it plays in the browser over the picture; Edit would flatten it.
+/// One I see only through an album stays still: its file isn't mine to open.
 fn is_moving(pm: &PhotoMode, v: &Viewer, ctx: &egui::Context) -> bool {
-    pm.pics
-        .get(v.index())
-        .is_some_and(|p| !p.is_video() && super::animated::may_move(&p.name, &p.media) && super::animated::moves(&p.id, ctx) == Some(true))
+    pm.pics.get(v.index()).is_some_and(|p| {
+        p.album.is_none() && !p.is_video() && super::animated::may_move(&p.name, &p.media) && super::animated::moves(&p.id, ctx) == Some(true)
+    })
 }
 
 pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bool {
@@ -687,7 +703,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 v.pan = Vec2::ZERO;
             }
             Some(Does::Info) => v.info = !v.info,
-            Some(Does::Edit) => edit = pm.guest().is_none() && !pm.drive_view_only() && !is_moving(pm, &v, ctx),
+            Some(Does::Edit) => {
+                let may = v.here.as_deref().is_none_or(|id| pm.may_edit(id));
+                edit = may && pm.guest().is_none() && !pm.drive_view_only() && !is_moving(pm, &v, ctx);
+            }
             Some(k @ (Does::First | Does::Last)) => {
                 v.pos = if matches!(k, Does::First) { 0 } else { v.order.len() - 1 };
                 (v.unseen, v.later_unseen) = (false, false);
@@ -815,6 +834,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         }
         let photo_bottom = area.max.y.max(area.min.y);
         let is_video = p.is_video();
+        let only_album = p.album.is_some();
         // Bigger on screen than the 1024 copy: the 2560 screen copy (never the original).
         let want_screen = pm.in_library() && !is_video && !v.raw && {
             let fit = fit_scale(area.size(), vec2(pw, ph));
@@ -832,7 +852,11 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         if is_video {
             // The browser's own player over the picture area; a slideshow would step away from it.
             v.playing = false;
-            if v.cant_play.as_deref() == Some(id.as_str()) {
+            let may_download = pm.may_download(&id);
+            if only_album {
+                super::video::hide();
+                super::video::no_play_card(ui, area, super::video::ONLY_ALBUM);
+            } else if v.cant_play.as_deref() == Some(id.as_str()) {
                 // The browser can't play it as it is: ask the server for a copy it can play.
                 if v.prep.as_ref().is_none_or(|p| p.id != id) {
                     v.prep = Some(super::video::Preparer::new(&id));
@@ -853,13 +877,15 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     }
                     super::video::Prep::TooBig => {
                         super::video::hide();
-                        if super::video::too_big_card(ui, area) {
+                        if super::video::too_big_card(ui, area, may_download) {
                             download(&id);
                         }
                     }
                     super::video::Prep::Failed => {
                         super::video::hide();
-                        if super::video::cant_play_card(ui, area, false) {
+                        if !may_download {
+                            super::video::no_play_card(ui, area, super::video::FROM_ALBUM);
+                        } else if super::video::cant_play_card(ui, area, false) {
                             download(&id);
                         }
                     }
@@ -942,6 +968,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         let mut rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
         let look_only = pm.drive_view_only();
         rows.retain(|r| !look_only || !matches!(r.0, More::RotateLeft | More::RotateRight));
+        // In my own album: what the open picture allows.
+        let open_pic = pm.pics.iter().find(|p| p.id == id);
+        let allows = |act| open_pic.is_none_or(|p| pm.pic_may(p, act));
+        rows.retain(|r| r.0.act().is_none_or(allows));
         if pm.may(super::photos::Act::CopyToMine) && !pm.shared.look_only.contains(&id) {
             // First of the last group, after a slideshow and the turns.
             let at = rows.iter().position(|r| r.0.group() == More::CopyToMine.group()).unwrap_or(rows.len());
@@ -961,6 +991,14 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             }
         }
         keys.retain(|k| !look_only || !matches!(*k, "edit" | "share" | "bin"));
+        keys.retain(|k| match *k {
+            "edit" => pm.may_edit(&id),
+            "share" => allows(super::photos::Act::Share),
+            "download" => allows(super::photos::Act::Download),
+            "star" => allows(super::photos::Act::Favourite),
+            "bin" => allows(super::photos::Act::Delete),
+            _ => true,
+        });
         let slots = bar_slots(bar, &keys, words);
         let back = bar_back(bar);
         for (k, r) in &slots {
@@ -1177,7 +1215,13 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         } else if let Some(p) = pm.pics.get(v.index()) {
             let in_locked = pm.locked_tab();
             let p = p.clone();
-            let people = if !pm.in_library() { InfoPeople::OutsideLibrary } else { info_people(pm, ctx, store, &p.id) };
+            let people = if !pm.in_library() {
+                InfoPeople::OutsideLibrary
+            } else if p.ask.is_some() {
+                InfoPeople::NotInMyPhotos
+            } else {
+                info_people(pm, ctx, store, &p.id)
+            };
             pm.ask_info(ctx, store, &p.id);
             let d = pm.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone());
             let names: Vec<String> = match &people {
@@ -1291,6 +1335,12 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
 }
 
 fn v_edit(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) {
+    // "Open with" is there for the download as well.
+    let open = pm.viewer.as_ref().and_then(|v| pm.pics.get(v.index())).map(|p| p.id.clone());
+    if open.is_some_and(|id| !pm.may_edit(&id)) {
+        pm.say(ctx, super::photo_bin::ONLY_LOOK.into(), None);
+        return;
+    }
     if let Some(v) = pm.viewer.as_mut() {
         v.playing = false;
         v.went_on();
@@ -1664,6 +1714,8 @@ fn human(b: u64) -> String {
 /// The Info panel's "People" section, asked of the server once per picture shown.
 enum InfoPeople {
     OutsideLibrary,
+    /// Outside the folders my Photos show: the server names nobody there.
+    NotInMyPhotos,
     Asking,
     Off,
     /// Named people (card for their page, their face picture if here yet) and how many unnamed.
@@ -1704,6 +1756,7 @@ fn info_people(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend, id: &st
 fn people_note(p: &InfoPeople) -> Option<&'static str> {
     match p {
         InfoPeople::OutsideLibrary => None,
+        InfoPeople::NotInMyPhotos => Some("Faces are shown only for the folders in your Photos."),
         InfoPeople::Asking => Some("Looking for faces…"),
         InfoPeople::Off => Some("Face recognition is off."),
         InfoPeople::Found(v, 0) if v.is_empty() => Some("No faces found"),

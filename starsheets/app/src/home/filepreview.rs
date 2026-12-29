@@ -403,7 +403,7 @@ impl FilePreview {
                 prep.tick(ctx);
                 match prep.state {
                     super::video::Prep::Working(p) => super::video::preparing_card(ui, area, p),
-                    super::video::Prep::TooBig => self.want_download = super::video::too_big_card(ui, area),
+                    super::video::Prep::TooBig => self.want_download = super::video::too_big_card(ui, area, true),
                     super::video::Prep::Failed => self.want_download = super::video::cant_play_card(ui, area, false),
                     super::video::Prep::Ready => {
                         self.cant_play = false;

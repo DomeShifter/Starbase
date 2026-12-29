@@ -270,6 +270,7 @@ impl PhotoMode {
         }
         let Some(v) = v else { return };
         let mut pics = Self::parse_pics(&v);
+        self.note_pass(&pics, None);
         pics.retain(|p| !self.months.gone.contains(&p.id));
         if !self.months.list.iter().any(|(k, _)| *k == m) {
             return;
