@@ -8,7 +8,7 @@
 //! a path or another drive's name.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
@@ -127,7 +127,15 @@ fn write(store: &Store, id: &str, at_ms: i64, fields: Value) -> io::Result<()> {
     all.push(Line::new(Value::Object(line)));
     // Only a line that says it is too old goes; a damaged one stays until the cap.
     all.retain(|l| at_of(l).is_none_or(|t| t >= reference - MAX_AGE_MS));
-    store.write_file(&p, &bytes_of(&all, KEEP))
+    // Synced, then renamed, like `Store::write_file`; but the name of the new copy says whose it is, so that one
+    // left by a stop goes with its drive. Only one is ever written at a time: the caller holds the store lock.
+    let tmp = p.with_extension("jsonl.tmp");
+    let mut out = fs::File::create(&tmp)?;
+    let written = out.write_all(&bytes_of(&all, KEEP)).and_then(|()| out.sync_all());
+    drop(out);
+    #[cfg(test)]
+    crate::nothing_lost_tests::about_to_replace(&p);
+    written.and_then(|()| fs::rename(&tmp, &p)).inspect_err(|_| _ = fs::remove_file(&tmp))
 }
 
 fn at_of(l: &Line) -> Option<i64> {
@@ -154,7 +162,12 @@ pub(crate) fn note_items_once(store: &Store, by: &str, kind: &str, paths: &[Stri
     let Some(id) = paths.first().and_then(|p| drive_of(p)) else { return };
     let items: Vec<&str> = paths.iter().filter(|p| drive_of(p) == Some(id)).map(String::as_str).collect();
     let mut line = item_fields(by, kind, &items);
-    if !read(store, id).iter().any(|l| l["job"] == job && l["kind"] == kind && l["item"] == line["item"]) {
+    // A feed that can't be read may say it already: nothing is written then, so that nothing is there twice.
+    let Some(all) = path(store, id).and_then(|p| lines(&p).inspect_err(|e| eprintln!("shared drive: couldn't read the Activity of {id}: {e}")).ok())
+    else {
+        return;
+    };
+    if !all.iter().filter_map(|l| l.says.as_ref()).any(|l| l["job"] == job && l["kind"] == kind && l["item"] == line["item"]) {
         line["job"] = json!(job);
         note_at(store, id, crate::drives::now_ms(), line);
     }

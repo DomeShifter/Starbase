@@ -118,3 +118,44 @@ fn two_at_once_are_both_noted() {
     assert_eq!(kinds(&store, "f1").len(), 40);
     let _ = fs::remove_dir_all(dir);
 }
+
+/// A log whose writing hangs holds up that file's next note, and no other file's.
+#[test]
+fn a_write_that_hangs_holds_up_its_own_file_only() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let (dir, store) = store();
+    let lock = |f: &str| activity::lock_of(&activity::path(&store, f));
+    let other = (2..100).map(|i| format!("f{i}")).find(|f| lock(f) != lock("f1")).unwrap_or("f2".into());
+    let ((inside, is_inside), (go, may_go)) = (channel(), channel::<()>());
+    let ((said_other, other_done), (said_again, again_done)) = (channel(), channel());
+    let (other_went_on, again_waited) = std::thread::scope(|s| {
+        let store = &store;
+        s.spawn(move || {
+            let slow = |st: &Store, p: &std::path::Path, b: &[u8]| {
+                inside.send(()).unwrap();
+                may_go.recv().unwrap();
+                st.write_file(p, b)
+            };
+            activity::note_with(store, "f1", "ann", "created", "", &slow);
+        });
+        is_inside.recv().unwrap();
+        let other = &other;
+        s.spawn(move || {
+            activity::note(store, other, "bob", "created", "");
+            said_other.send(()).unwrap();
+        });
+        s.spawn(move || {
+            activity::note(store, "f1", "bob", "renamed", "");
+            said_again.send(()).unwrap();
+        });
+        let went_on = other_done.recv_timeout(Duration::from_secs(20)).is_ok();
+        let waited = again_done.recv_timeout(Duration::from_millis(200)).is_err();
+        go.send(()).unwrap();
+        (went_on, waited)
+    });
+    assert!(other_went_on, "another file's note waited for it");
+    assert!(again_waited, "the same file's note didn't wait");
+    assert_eq!((kinds(&store, "f1"), kinds(&store, &other)), (vec!["created".into(), "renamed".into()], vec!["created".to_string()]));
+    let _ = fs::remove_dir_all(dir);
+}

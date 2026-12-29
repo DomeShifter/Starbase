@@ -477,3 +477,52 @@ fn a_damaged_line_in_a_drives_feed_stops_nothing() {
     assert_eq!(names.len(), 1, "nothing is left beside it: {names:?}");
     let _ = std::fs::remove_dir_all(&store.root);
 }
+
+/// While a feed is written, the new copy beside it has the drive's name: one left by a stop goes with the drive.
+#[test]
+fn a_new_copy_of_a_feed_has_its_drives_name() {
+    let root = crate::testapp::temp_folder("drive-activity");
+    std::fs::create_dir_all(&root).unwrap();
+    let store = Store { root, keep: 3, spaces: true };
+    let (id, now) = ("abc127", drives::now_ms());
+    drive_activity::note_at(&store, id, now, json!({"by": "ann", "kind": "left"}));
+    let dir = store.meta().join("drive-activity");
+    let log = dir.join(format!("{id}.jsonl"));
+    // What a stop just then would leave.
+    let left = store.root.join("left");
+    std::fs::create_dir_all(&left).unwrap();
+    let (from, to) = (dir.clone(), left.clone());
+    crate::nothing_lost_tests::in_the_gap(&log, move || {
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    });
+    drive_activity::note_at(&store, id, now, json!({"by": "bob", "kind": "left"}));
+    assert_eq!(drive_activity::read(&store, id).len(), 2);
+    for e in std::fs::read_dir(&left).unwrap().flatten() {
+        std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "the feed and the copy");
+    drive_activity::remove(&store, id);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "both went with the drive");
+    let _ = std::fs::remove_dir_all(&store.root);
+}
+
+/// A job that goes on after a stop asks again for its line. While the feed can't be read nobody knows whether it
+/// is there, so none is added.
+#[test]
+fn a_jobs_line_is_never_there_twice() {
+    let root = crate::testapp::temp_folder("drive-activity");
+    std::fs::create_dir_all(&root).unwrap();
+    let store = Store { root, keep: 3, spaces: true };
+    let paths = ["+abc128/Plan.csv".to_string()];
+    let again = || drive_activity::note_items_once(&store, "ann", "restored", &paths, "job1");
+    again();
+    let log = store.meta().join("drive-activity").join("abc128.jsonl");
+    crate::store::fail_read_anywhere(&log, 0);
+    again();
+    assert!(crate::store::end_fail_anywhere(&log), "the read came and failed");
+    again();
+    assert_eq!(drive_activity::read(&store, "abc128").len(), 1);
+    let _ = std::fs::remove_dir_all(&store.root);
+}
