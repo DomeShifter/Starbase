@@ -254,7 +254,14 @@ async fn without_a_readable_file_no_copy_is_taken() {
         let ph = start_at(&data, None);
         assert_eq!(state(&ph), state(&l.ph), "{bad:?}: a healthy list goes on");
         let now = std::fs::read_to_string(meta(&data).join(FILE)).unwrap_or_default();
-        assert_eq!(now.contains("99"), bad.is_some_and(|b| b.contains("99")), "a newer version's file is never written over: {now}");
+        // The whole text: the ids in the file are random and may hold any two digits.
+        match bad {
+            Some(newer) if newer.contains("99") => assert_eq!(now, newer, "a newer version's file is never written over"),
+            _ => assert!(
+                serde_json::from_str::<serde_json::Value>(&now).is_ok_and(|v| v["version"] == 1),
+                "{bad:?}: written again from the list: {now}"
+            ),
+        }
         ph.stop();
     }
 }
