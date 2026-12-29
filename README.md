@@ -349,6 +349,7 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   takes when several paragraphs are pasted into it. A total (`=SUM`) updated after a suggestion keeps
   that sum. The other way round, a table, row or footnote that was empty before, without an automatic number either,
   and only holds suggested words is left out. A new paragraph before a table can leave an empty line.
+  Rejecting a pasted table takes out its words, but leaves the empty table in the document: delete it yourself.
 - **Docs, contents lists and suggestions:** a PDF or print leaves the contents list, lists of figures and tables,
   the index and page references as they stand in the document. A list that was updated while suggestions were open
   can still name a suggested heading, and its page numbers count the suggested text. Update it once the suggestions
