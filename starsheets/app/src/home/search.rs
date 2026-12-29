@@ -36,13 +36,10 @@ pub(super) struct SearchState {
 pub(super) struct Part {
     pub(super) words: String,
     pub(super) after: String,
-    /// The look it belongs to: the same words typed again are another one.
-    pub(super) run: u64,
 }
 
 #[derive(Default)]
 struct Look {
-    run: u64,
     /// A question is out. There is one at a time: words typed meanwhile wait, and only the newest are sent.
     out: bool,
     /// Where to go on; None = the last part has come.
@@ -64,6 +61,7 @@ pub(super) enum Inside<'a> {
     Failed(&'a str),
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 impl Inside<'_> {
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -101,8 +99,8 @@ impl Home {
             self.finder.found.clear();
             self.finder.found_for.clear();
             self.listing_gen += 1;
-            let Look { run, out, .. } = self.finder.inside;
-            self.finder.inside = Look { run: run + 1, out, next: look.then(String::new), ..Default::default() };
+            let out = self.finder.inside.out;
+            self.finder.inside = Look { out, next: look.then(String::new), ..Default::default() };
         }
         let look = &mut self.finder.inside;
         if look.out || look.failed.is_some() {
@@ -113,7 +111,7 @@ impl Home {
             return;
         }
         look.out = true;
-        let part = Part { words: self.asked.clone(), after, run: look.run };
+        let part = Part { words: self.asked.clone(), after };
         let url = format!("api/content-search?q={}&part=1&after={}", super::enc(&part.words), super::enc(&part.after));
         call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| {
             let answer = r.map_err(|(_, why)| why).and_then(|b| serde_json::from_slice::<Json>(&b).map_err(|_| String::new()));
@@ -127,7 +125,7 @@ impl Home {
         f.inside.out = false;
         // The next question goes out in the next frame.
         ctx.request_repaint();
-        if part.run != f.inside.run || part.words != f.search.trim() {
+        if part.words != f.search.trim() {
             return;
         }
         let answer = answer.and_then(|v| if v["hits"].is_array() { Ok(v) } else { Err(String::new()) });
@@ -218,7 +216,9 @@ impl Home {
             house::target(ui.ctx(), "home:search_inside", r);
             return;
         }
-        ui.horizontal(|ui| {
+        // As high as the button from the start, so that the words stand in its middle.
+        let size = egui::vec2(ui.available_width(), house::BUTTON_HEIGHT);
+        ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let r = ui.label(RichText::new(format!("{words}.")).size(house::NOTE).color(theme::text_dim())).rect;
             house::target(ui.ctx(), "home:search_inside", r);
             let again = ui.add(house::link("Try again"));

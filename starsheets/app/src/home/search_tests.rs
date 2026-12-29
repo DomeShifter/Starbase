@@ -224,6 +224,9 @@ mod inside_files {
         answer(&mut d, 500, json!({"error": "server error"}));
         assert!(listed(&d, "kangaroo.txt"));
         d.expect_text(FAILED);
+        let at = house::targets(&d.h.ctx);
+        let y = |t: &str| at[t][1].as_f64().unwrap();
+        assert!((y("home:search_inside") - y("home:search_again")).abs() < 1.5, "the words and the button stand in one line: {at}");
         d.click("Try again");
         d.frames(2);
         answer(&mut d, 200, json!({"hits": hit("f0")}));
