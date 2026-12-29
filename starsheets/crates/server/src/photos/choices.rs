@@ -18,7 +18,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::index::Index;
+use super::index::{Index, SCHEMA, file_version};
 use super::{decisions, faces, forget, index_start};
 
 pub(super) const FILE: &str = "photos-choices.json";
@@ -155,20 +155,27 @@ pub(super) fn change<T>(ix: &Index, meta: &Path, deleted: Option<Option<&str>>, 
 }
 
 /// Whether a list may come from one of `copies`: only when it can be told what was deleted since.
-/// Copies from before the file need none.
-pub(super) fn may_take(meta: &Path, copies: &[PathBuf]) -> Result<(), String> {
-    let marked = |p: &PathBuf| index_start::open(p).and_then(|c| known(&c)).is_ok_and(|k| k.is_some());
+/// Where no list ever had the file, copies need none. The message names every file that is in the
+/// way of starting with an empty list.
+pub(super) fn may_take(index: &Path, meta: &Path, copies: &[PathBuf]) -> Result<(), String> {
+    let mut lists = index_start::places(index, meta);
+    lists.insert(0, index.to_path_buf());
+    // One from a newer version isn't opened, and counts as marked.
+    let newer = |p: &PathBuf| file_version(p).is_some_and(|v| v > SCHEMA);
+    let marked = |p: &PathBuf| newer(p) || index_start::open(p).and_then(|c| known(&c)).is_ok_and(|k| k.is_some());
     let why = match read(meta) {
         Kept::Here(_) => return Ok(()),
         _ if !copies.iter().any(|p| p.is_file()) => return Ok(()),
-        Kept::Missing if !copies.iter().any(marked) => return Ok(()),
+        Kept::Missing if !lists.iter().any(marked) => return Ok(()),
         Kept::Missing => "it is missing".to_string(),
         Kept::Damaged(e) | Kept::Closed(e) => e,
     };
+    lists.insert(0, meta.join(FILE));
+    let all: Vec<String> = lists.iter().filter(|p| p.symlink_metadata().is_ok()).map(|p| p.display().to_string()).collect();
     Err(format!(
-        "Photos doesn't start: its list of pictures must come from a copy, and the file that says what was deleted since that copy can't be used: {} ({why}). Nothing was changed. Let the server read this file, or bring it back from a backup, and start Starbase again. To start with an empty list instead, move this file and the copies of the list to another folder first: {}.",
+        "Photos doesn't start: its list of pictures must come from a copy, and the file that says what was deleted since that copy can't be used: {} ({why}). Nothing was changed. Let the server read this file, or bring it back from a backup, and start Starbase again. To start with an empty list instead, move all of these files to another folder first: {}. Move all of them, also the list itself: a list that is left behind is used as it is. The folders Photos is on for and its settings are then chosen again.",
         meta.join(FILE).display(),
-        copies.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+        all.join(", ")
     ))
 }
 

@@ -861,7 +861,7 @@ impl Photos {
         let mut fresh = index_start::nothing_at(&index);
         let copies = index_copy::copies(&index, Some(&meta));
         // A damaged list is repaired from a copy, unless what was deleted since can't be known.
-        let may = choices::may_take(&meta, &copies);
+        let may = choices::may_take(&index, &meta, &copies);
         let opened = match &may {
             Ok(()) => Index::open_or_rebuild(&index, &copies),
             Err(_) => Index::open(&index).map(|ix| (ix, index::Opened::default())),

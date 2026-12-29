@@ -16,8 +16,8 @@
 //!   of that backup on purpose: a file copy of a live database may not open).
 //! - **When**: just before Starbase's nightly backup, and from the scan thread when the newest copy
 //!   is over 26 hours old and Photos is idle.
-//! - **Repair** ([`Index::open_or_rebuild`]): newest copy first, then the older one, then the one in
-//!   the settings folder; the first that opens and passes the check wins. The scan then re-reads
+//! - **Repair** ([`Index::open_or_rebuild`]): from the newest good copy, by the mark in each
+//!   (index_start.rs). The scan then re-reads
 //!   only what changed since (it compares size and modified time). None usable: a new index, as
 //!   before.
 

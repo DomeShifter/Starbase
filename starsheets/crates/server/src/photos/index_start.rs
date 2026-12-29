@@ -251,14 +251,16 @@ pub(super) fn ready(index: &Path, meta: &Path) -> Result<Option<(PathBuf, Durati
             p.unread.push((from, why, !damaged));
             continue;
         }
+        // First: its message names every file in the way, also those that can't be read.
+        choices::may_take(index, meta, std::slice::from_ref(&from))?;
         // One that can't be read now may be the newer one, and the next copy would go over it.
         // Not a second copy whose first one was used no later than this list.
         let older = |u: &Path| p.second.iter().any(|(two, one)| two == u && *one <= l);
         if p.unread.iter().any(|u| u.2 && !older(&u.0)) {
-            return Err(unusable(index, &p.unread, p.stale));
+            return Err(unusable(index, &p.unread));
         }
-        choices::may_take(meta, std::slice::from_ref(&from))?;
-        match place(&from, index, p.stale) {
+        let aside = p.stale.then(|| side(index, ".moved"));
+        match copy_beside(&from, index).and_then(|_| swap(index, aside.as_deref())) {
             Ok(()) => {
                 let age = l.at.elapsed().unwrap_or_default();
                 eprintln!(
@@ -270,11 +272,11 @@ pub(super) fn ready(index: &Path, meta: &Path) -> Result<Option<(PathBuf, Durati
                 break;
             }
             // Not the copy's fault: an older one, or the list that stayed behind, would only hide that.
-            Err(e) => return Err(unusable(index, &[(from, e, true)], p.stale)),
+            Err(e) => return Err(no_place(index, &from, &e)),
         }
     }
     if taken.is_none() && !p.stale {
-        return Err(unusable(index, &p.unread, p.stale));
+        return Err(unusable(index, &p.unread));
     }
     // Photos goes on without these. The next copy must not be written over them.
     let written = index_copy::copies(index, Some(meta));
@@ -287,15 +289,74 @@ pub(super) fn ready(index: &Path, meta: &Path) -> Result<Option<(PathBuf, Durati
     Ok(taken)
 }
 
-fn unusable(index: &Path, why: &[(PathBuf, String, bool)], stale: bool) -> String {
-    let list: Vec<String> = why.iter().map(|(p, e, _)| format!("{} ({e})", p.display())).collect();
-    let last = if stale {
-        "goes on with the older list that is in place"
-    } else {
-        "starts with an empty list, and the folders Photos is on for and its settings are chosen again"
-    };
+/// The newest good one of `copies` ([`index_copy::copies`]), for the repair of a damaged list. An
+/// error when one that can't be read now may be the newest: nothing was touched yet. With the first
+/// copy good it isn't missed: [`index_copy::keep`] makes the others before it or from it.
+pub(super) fn good_copy(copies: &[PathBuf]) -> rusqlite::Result<Option<PathBuf>> {
+    let (mut good, mut unread) = (Vec::new(), Vec::new());
+    for c in copies {
+        match look(c) {
+            Found::Nothing => {}
+            Found::Newer => unread.push((c, index::NEWER_INDEX.to_string())),
+            Found::Unread { why, damaged: false } => unread.push((c, why)),
+            Found::Unread { .. } => {}
+            Found::List(l) => match index_copy::checked(c) {
+                Ok(()) => good.push((c, l)),
+                Err((why, false)) => unread.push((c, why)),
+                Err(_) => {}
+            },
+        }
+    }
+    let first = good.iter().any(|(c, l)| copies.first() == Some(*c) && l.filled);
+    for (c, why) in unread {
+        if first {
+            eprintln!("Photos: passed over {} ({why}).", c.display());
+        } else if why == index::NEWER_INDEX {
+            return Err(index::newer_error());
+        } else {
+            return Err(index::place_error(format!(
+                "{} can't be read and may be the newest copy: {why}. Let the server read it and start Starbase again. Or move it to another folder first: Photos then takes another good copy, or starts with an empty list if there is none",
+                c.display()
+            )));
+        }
+    }
+    good.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(good.first().map(|(c, _)| c.to_path_buf()))
+}
+
+/// Repairs the damaged list at `index` from a good copy; the damaged one is kept as `aside`. An
+/// error: the copy couldn't be written beside it, and nothing was touched.
+pub(super) fn repair(from: &Path, index: &Path, aside: &Path) -> rusqlite::Result<()> {
+    let copied = copy_beside(from, index).and_then(|tmp| {
+        index_copy::checked(&tmp).map_err(|(why, _)| {
+            let _ = fs::remove_file(&tmp);
+            why
+        })
+    });
+    copied.and_then(|()| swap(index, Some(aside))).map_err(|e| index::place_error(no_room(index, from, &e)))
+}
+
+/// The newest copy is good: only what keeps it from its place has to change.
+fn no_place(index: &Path, from: &Path, why: &str) -> String {
     format!(
-        "Photos doesn't start: its list of pictures {} is missing or isn't the one used last, and the copy to use can't be used: {}. Nothing was changed. Let the server read these files, or make room on the disk, and start Starbase again. To go on without these files, move them to another folder first: Photos then takes another good copy if there is one, else it {last}.",
+        "Photos doesn't start: its list of pictures {} is missing or isn't the one used last, and {}. Nothing was changed.",
+        index.display(),
+        no_room(index, from, why)
+    )
+}
+
+fn no_room(index: &Path, from: &Path, why: &str) -> String {
+    format!(
+        "the newest good copy {} can't be put in its place: {why}. Make room on the disk, or let the server write to {}, and start Starbase again",
+        from.display(),
+        index.parent().unwrap_or(Path::new(".")).display()
+    )
+}
+
+fn unusable(index: &Path, why: &[(PathBuf, String, bool)]) -> String {
+    let list: Vec<String> = why.iter().map(|(p, e, _)| format!("{} ({e})", p.display())).collect();
+    format!(
+        "Photos doesn't start: its list of pictures {} is missing or isn't the one used last, and the copy to use can't be used: {}. Nothing was changed. Let the server read these files, and start Starbase again. To go on without these files, move them to another folder first: Photos then takes another good copy if there is one, else it starts with an empty list, and the folders Photos is on for and its settings are chosen again.",
         index.display(),
         list.join(", ")
     )
@@ -315,10 +376,13 @@ fn step(_s: Step) {
     tests::stop_here(_s);
 }
 
-/// Puts a checked copy at `index`: under another name, synced, then renamed. The list there now
-/// (`stale`) is kept as `index.sqlite.moved`.
-fn place(from: &Path, index: &Path, stale: bool) -> Result<(), String> {
-    let said = |e: std::io::Error| format!("it can't be copied to {}: {e}", index.display());
+fn not_copied(index: &Path, e: impl std::fmt::Display) -> String {
+    format!("it can't be copied to {}: {e}", index.display())
+}
+
+/// Writes a checked copy beside `index` under another name, synced; [`swap`] puts it in place.
+fn copy_beside(from: &Path, index: &Path) -> Result<PathBuf, String> {
+    let said = |e: std::io::Error| not_copied(index, e);
     let dir = index.parent().unwrap_or(Path::new("."));
     let tmp = index_copy::tmp_of(index);
     let _ = fs::remove_file(&tmp);
@@ -351,34 +415,40 @@ fn place(from: &Path, index: &Path, stale: bool) -> Result<(), String> {
     })?;
     note_copied(&tmp).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("it can't be copied to {}: {e}", index.display())
+        not_copied(index, e)
     })?;
     step(Step::Copied);
-    let old = side(index, ".moved");
-    if stale {
-        fs::rename(index, &old).map_err(said)?;
+    Ok(tmp)
+}
+
+/// Renames what [`copy_beside`] wrote to `index`. The list there now is kept as `aside`.
+fn swap(index: &Path, aside: Option<&Path>) -> Result<(), String> {
+    if let Some(old) = aside {
+        fs::rename(index, old).map_err(|e| not_copied(index, e))?;
     }
-    // A journal beside a list that is gone belongs to that one.
+    let placed = drop_journals(index).and_then(|()| {
+        step(Step::Aside);
+        fs::rename(index_copy::tmp_of(index), index)
+    });
+    placed.map_err(|e| {
+        if let Some(old) = aside {
+            let _ = fs::rename(old, index);
+        }
+        not_copied(index, e)
+    })?;
+    index_copy::sync_dir(index.parent().unwrap_or(Path::new(".")));
+    step(Step::Placed);
+    Ok(())
+}
+
+/// A journal beside a list that is gone belongs to that one.
+pub(super) fn drop_journals(index: &Path) -> std::io::Result<()> {
     for ext in ["-wal", "-shm", "-journal"] {
         match fs::remove_file(side(index, ext)) {
-            Err(e) if e.kind() != ErrorKind::NotFound => {
-                if stale {
-                    let _ = fs::rename(&old, index);
-                }
-                return Err(said(e));
-            }
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
             _ => {}
         }
     }
-    step(Step::Aside);
-    fs::rename(&tmp, index).map_err(|e| {
-        if stale {
-            let _ = fs::rename(&old, index);
-        }
-        said(e)
-    })?;
-    index_copy::sync_dir(dir);
-    step(Step::Placed);
     Ok(())
 }
 
