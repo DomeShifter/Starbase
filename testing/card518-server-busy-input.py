@@ -104,6 +104,11 @@ def wait(fn, secs, every=0.3):
     return None
 
 
+def tries(path):
+    """The questions with a pause before them: a browser repeats a cut connection at once by itself."""
+    t = R.times(path); return [x for i, x in enumerate(t) if i == 0 or x - t[i - 1] > 0.35]
+
+
 def state(p): return json.loads(p.evaluate("async () => await starsheets.wait(starsheets.state())")).get("ok") or {}
 def run(p, name, **params): return json.loads(p.evaluate(f"async () => await starsheets.wait(starsheets.run({json.dumps(name)},{json.dumps(params)}))"))
 def shot(p, name): f = os.path.join(S.shots, f"card518-{BR}-{name}.png"); p.screenshot(path=f); print("shot", f, flush=True)
@@ -142,7 +147,7 @@ with session(browser=BR, verify_theme=False) as S:
         for say in (503, 0):
             P = ada.new_page(); R.log.clear(); R.busy = say
             P.goto(R.base + "/?test", wait_until="commit"); ready(P)
-            again = wait(lambda: len(R.times("/api/info")) >= 3, 25)
+            again = wait(lambda: len(tries("/api/info")) >= 3, 25)
             check(again, f"drive ({say}): the page asks again while the server is busy", R.times("/api/info"))
             P.wait_for_timeout(1000); shot(P, f"drive-busy-{say}"); R.busy = None
             got = wait(lambda: (state(P).get("home") or {}).get("files"), 40)
@@ -158,9 +163,9 @@ with session(browser=BR, verify_theme=False) as S:
             anon = S.browser.new_context(viewport={"width": 1280, "height": 800}); P = anon.new_page(); R.log.clear(); R.busy = 503
             P.goto(f"{R.base}/api/public/{token}", wait_until="commit")
             setup(wait(lambda: R.times("/meta"), 120), f"public {kind}: the page started", R.log[-3:])
-            wait(lambda: len(R.times("/meta")) >= 3, 20); P.wait_for_timeout(700)
+            wait(lambda: len(tries("/meta")) >= 3, 20); P.wait_for_timeout(700)
             n = len(R.times("/meta"))
-            check(3 <= n <= 8, f"public {kind}: asked again, with pauses", R.times("/meta")); shot(P, f"public-{kind}-busy")
+            check(len(tries("/meta")) >= 3 and n <= 8, f"public {kind}: asked again, with pauses", R.times("/meta")); shot(P, f"public-{kind}-busy")
             R.busy = None
             got = wait(lambda: R.times("/content", 200), 40)
             P.wait_for_timeout(4000); shot(P, f"public-{kind}-back")
