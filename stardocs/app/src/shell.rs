@@ -204,7 +204,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Cmd("Word, without names", "stardocs.withoutNames", NO, ""),
                     Cmd("OpenDocument format (.odt)", "stardocs.downloadAs", r#"{"ext":"odt"}"#, ""),
                     Cmd("Rich Text Format (.rtf)", "stardocs.downloadAs", r#"{"ext":"rtf"}"#, ""),
-                    Cmd("PDF document (.pdf)", "file.exportPdf", NO, ""),
+                    Cmd("PDF document (.pdf)", "file.exportPdf", r#"{"markup":false}"#, ""),
                     Cmd("PDF, without names", "stardocs.withoutNames", r#"{"ext":"pdf"}"#, ""),
                     Cmd("Plain text (.txt)", "stardocs.downloadAs", r#"{"ext":"txt"}"#, ""),
                     Cmd("Web page (.html)", "stardocs.downloadAs", r#"{"ext":"html"}"#, ""),
