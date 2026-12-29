@@ -51,11 +51,9 @@ def photos(s, res, case):
         s.need(s.wait_for(lambda: rows() and all(p["state"] != "pending" for p in rows()), 60, 1), "the picture is read")
         p = Page(s)
         s.open("drive")
-        s.hook("home:folder", path=folder)
-        s.pg.wait_for_timeout(2000)
         s.hook("home:photos", on=True)
         s.pg.wait_for_timeout(2000)
-        s.hook("home:photos:tab", tab="photos")
+        s.hook("home:photos:folder", path=folder)  # the tab Photos would list every picture ada has
         state = lambda: s.snapshot("home.photos") or {}  # noqa: E731
         s.need(s.wait_for(lambda: state().get("count") == 1, 30), "the picture is listed", state().get("count"))
         s.hook("home:photos:open", index=0)
@@ -90,9 +88,9 @@ def photos(s, res, case):
         return
     with s.setup():
         s.key("e", settle=2)
-        s.need(s.wait_for(lambda: ed().get("open") is True, 15), "the editor is open")
+        s.need(s.wait_for(lambda: ed().get("open") is True and ed().get("loaded") and ed().get("writable") and ed().get("source"), 30), "the editor has the picture and its stored edits", ed())
         s.hook("home:photos:edit:slider", key="contrast", value=30)
-        s.pg.wait_for_timeout(1000)
+        s.need(s.wait_for(lambda: ed().get("dirty") and (ed().get("edits") or {}).get("contrast") == 30, 10), "the change is there", ed())
     before = of("edits")
 
     def save():
