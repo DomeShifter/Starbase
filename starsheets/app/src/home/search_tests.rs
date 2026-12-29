@@ -46,6 +46,7 @@ mod inside_files {
 
     use super::*;
     use crate::home::driver::Reply;
+    use crate::house;
     use crate::store::Method;
 
     const URL: &str = "api/content-search";
@@ -78,7 +79,13 @@ mod inside_files {
 
     /// (words, after) of every question so far.
     fn asked(d: &Driver) -> Vec<(String, String)> {
-        d.server.sent(Method::Get, URL).iter().map(|r| (r.query("q").unwrap(), r.query("after").unwrap())).collect()
+        d.server.sent(Method::Get, URL).iter().map(|r| (r.query("q").unwrap(), r.query("after").unwrap_or_default())).collect()
+    }
+
+    /// Whether the file is among the results (names are painted: the target of its tile says it).
+    fn listed(d: &Driver, name: &str) -> bool {
+        let stem = name.rsplit_once('.').unwrap().0;
+        [name, stem].iter().any(|n| house::targets(&d.h.ctx).get(format!("item:{n}")).is_some())
     }
 
     fn answer(d: &mut Driver, status: u16, body: Value) {
@@ -120,11 +127,11 @@ mod inside_files {
         let mut d = drive(&["a.txt", "b.txt"]);
         look_for(&mut d, "kangaroo");
         answer(&mut d, 200, json!({"hits": hit("f0"), "next": "f0"}));
-        d.expect_text("a.txt");
+        assert!(listed(&d, "a.txt"));
         d.expect_text(STILL);
         answer(&mut d, 200, json!({"hits": hit("f1")}));
-        d.expect_text("a.txt");
-        d.expect_text("b.txt");
+        assert!(listed(&d, "a.txt"));
+        assert!(listed(&d, "b.txt"));
         d.expect_no_text(STILL);
     }
 
@@ -134,7 +141,7 @@ mod inside_files {
         let mut d = drive(&["a.txt"]);
         look_for(&mut d, "kangaroo");
         answer(&mut d, 200, json!({"hits": hit("f0")}));
-        d.expect_text("a.txt");
+        assert!(listed(&d, "a.txt"));
         d.expect_no_text(STILL);
         assert_eq!(asked(&d).len(), 1);
     }
@@ -147,12 +154,12 @@ mod inside_files {
         }
         assert_eq!(asked(&d), [pair("kang", "")]);
         answer(&mut d, 200, json!({"hits": hit("f0"), "next": "f0"}));
-        d.expect_no_text("a.txt");
+        assert!(!listed(&d, "a.txt"));
         d.expect_no_text(NOTHING);
         assert_eq!(asked(&d), [pair("kang", ""), pair("kangaroo", "")], "the words between are never sent");
         answer(&mut d, 200, json!({"hits": hit("f1")}));
-        d.expect_text("b.txt");
-        d.expect_no_text("a.txt");
+        assert!(listed(&d, "b.txt"));
+        assert!(!listed(&d, "a.txt"));
     }
 
     /// The answer came while other words stood there for a moment: it is asked for again, not waited for.
@@ -165,7 +172,7 @@ mod inside_files {
         answer(&mut d, 200, json!({"hits": hit("f0")}));
         look_for(&mut d, "kangaroo");
         answer(&mut d, 200, json!({"hits": hit("f0")}));
-        d.expect_text("a.txt");
+        assert!(listed(&d, "a.txt"));
         d.expect_no_text(STILL);
     }
 
@@ -184,7 +191,7 @@ mod inside_files {
         d.expect_no_text(NOTHING);
         assert_eq!(asked(&d).last(), Some(&pair("kangaroo", "")));
         answer(&mut d, 200, json!({"hits": hit("f0")}));
-        d.expect_text("a.txt");
+        assert!(listed(&d, "a.txt"));
     }
 
     #[test]
@@ -203,7 +210,7 @@ mod inside_files {
             assert_eq!(asked(&d)[2], pair("kangaroo", "f0"));
             d.expect_text(LOOKING);
             answer(&mut d, 200, json!({"hits": hit("f1")}));
-            d.expect_text("b.txt");
+            assert!(listed(&d, "b.txt"));
             d.expect_no_text(FAILED);
         }
     }
@@ -212,15 +219,15 @@ mod inside_files {
     fn a_failure_under_results_says_so_too() {
         let mut d = drive(&["a.txt", "kangaroo.txt"]);
         look_for(&mut d, "kangaroo");
-        d.expect_text("kangaroo.txt");
+        assert!(listed(&d, "kangaroo.txt"));
         d.expect_text(STILL);
         answer(&mut d, 500, json!({"error": "server error"}));
-        d.expect_text("kangaroo.txt");
+        assert!(listed(&d, "kangaroo.txt"));
         d.expect_text(FAILED);
         d.click("Try again");
         d.frames(2);
         answer(&mut d, 200, json!({"hits": hit("f0")}));
-        d.expect_text("a.txt");
+        assert!(listed(&d, "a.txt"));
         d.expect_no_text(FAILED);
     }
 
@@ -256,7 +263,7 @@ mod inside_files {
         d.expect_no_text(NOTHING);
         assert_eq!(asked(&d).len(), 2, "the page has room now");
         answer(&mut d, 200, json!({"hits": hit(&last)}));
-        d.expect_text("plan.docx");
+        assert!(listed(&d, "plan.docx"));
     }
 
     /// Words changed, answers late or failed, parts of any size, in any order (seeded): never two questions at
