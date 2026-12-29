@@ -331,7 +331,8 @@ pub(super) fn what_moves(store: &Store, owner: &str) -> io::Result<(Vec<OsString
     let in_the_way =
         |m: &&String| (**m == owner && (binned || !out.is_empty())) || (binned && (crate::mounts::within(m, ".bin") || **m == join(owner, ".bin")));
     if let Some(at) = mounts.iter().find(in_the_way) {
-        let easy = if at == owner && !crate::auth::any_users(store) { "The easy way: choose another username. Or take" } else { "Take" };
+        let easy =
+            if at == owner && !crate::auth::any_users(store).unwrap_or(true) { "The easy way: choose another username. Or take" } else { "Take" };
         return Err(io::Error::other(format!(
             "A disk or folder from outside is connected at {at}. The files that are here already go into the owner's own folder, and Starbase can't move them across that. Nothing was changed. {easy} the line for {at} {TAKE_OUT}",
             at = store.full(at).display()

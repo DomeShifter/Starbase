@@ -9,9 +9,10 @@ use axum::http::{HeaderMap, Response, header};
 use serde_json::{Value, json};
 
 use crate::guard::{self, LIMITS, ip_key};
+use crate::twostep::{self, No};
 use crate::{
-    Ask, LINK_FRESH_SECS, Shared, auth, blocking, cookie_reply, cookie_token, error, field, log, opt_field, please_sign_in, same, send_json,
-    session_reply, slow, spaces, store, too_many, twostep, way_in, wrong,
+    App, Ask, LINK_FRESH_SECS, NO_RECORDS, NO_SIGN_INS, Shared, auth, blocking, cookie_reply, cookie_token, error, field, log, opt_field,
+    please_sign_in, refused, same, send_json, session_reply, slow, spaces, store, too_many, unread, way_in, wrong,
 };
 
 /// `info`, `setup`, `way-in`, `signup`, `login`, `logout` and `me` (POST). `me` is the request's person.
@@ -30,11 +31,19 @@ pub(crate) async fn route(
     let secure = ask.secure;
     Some(match (path.as_slice(), m) {
         (["info"], "GET") => {
-            let setup = on && !auth::any_users(&app.store);
-            let s = auth::signup(&app.store);
+            // Card 518: all from one read, and unread is said.
+            let all = match auth::records(&app.store) {
+                Ok(all) => all,
+                Err(_) if on => return Some(unread(NO_RECORDS)),
+                Err(_) => Default::default(),
+            };
+            let users = auth::accounts(&all);
+            let mine = me.as_ref().and_then(|u| auth::entry(&users, &u.username));
+            let setup = on && users.is_empty();
+            let s = auth::signup_in(&all);
             let sso = app.oidc.as_ref().filter(|_| on).map(|o| {
-                let linked = me.as_ref().is_some_and(|u| auth::is_linked(&app.store, &u.username));
-                let password = me.as_ref().is_some_and(|u| auth::has_password(&app.store, &u.username));
+                let linked = mine.is_some_and(|u| auth::link_in(u).is_some());
+                let password = mine.is_some_and(|u| auth::password_in(u).is_some());
                 // A session made through single sign-on that has ended: the app renews it at the
                 // provider without asking.
                 let renew = me.is_none() && cookie_token(headers).is_some_and(|t| auth::session_renewable(&app.store, &t));
@@ -51,7 +60,7 @@ pub(crate) async fn route(
             let only = app.oidc.as_ref().is_some_and(|o| o.cfg.only);
             let signup = on && !setup && s.on && !only;
             send_json(
-                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "had_accounts": setup && auth::had_accounts(&app.store), "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": me.as_ref().is_some_and(|u| twostep::is_on(&app.store, &u.username)), "appearance": me.as_ref().and_then(|u| spaces::appearance(&app.store, u)), "settings": me.as_ref().and_then(|u| spaces::settings(&app.store, u).ok()), "sso": sso }),
+                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "had_accounts": setup && auth::had_accounts(&app.store), "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": mine.is_some_and(twostep::is_on), "appearance": me.as_ref().and_then(|u| spaces::appearance(&app.store, u)), "settings": me.as_ref().and_then(|u| spaces::settings(&app.store, u).ok()), "sso": sso }),
                 200,
             )
         }
@@ -65,7 +74,7 @@ pub(crate) async fn route(
             let (username, name, password, code) = (field(&json, "username"), field(&json, "name"), field(&json, "password"), field(&json, "code"));
             let (u2, n2) = (username.clone(), name.clone());
             let r = blocking(app, move |app| {
-                if auth::any_users(&app.store) {
+                if auth::any_users(&app.store).map_err(|e| (503, e.to_string()))? {
                     return Err((400, "This server already has an owner. Sign in instead.".to_string()));
                 }
                 if !same(code.trim().as_bytes(), auth::setup_code(&app.store).as_bytes()) {
@@ -77,7 +86,7 @@ pub(crate) async fn route(
             match r {
                 Some(Ok(())) => {}
                 Some(Err((401, why))) => return Some(wrong(401, &why).await),
-                Some(Err((code, why))) => return Some(error(code, &why)),
+                Some(Err((code, why))) => return Some(refused(code, &why)),
                 None => return Some(error(500, "server error")),
             }
             let hash = match slow(move || auth::hash_new(&password)).await {
@@ -86,7 +95,7 @@ pub(crate) async fn route(
                 None => return Some(error(500, "server error")),
             };
             let r = blocking(app, move |app| {
-                if auth::any_users(&app.store) {
+                if auth::any_users(&app.store).map_err(|e| (503, e.to_string()))? {
                     return Err((400, "This server already has an owner. Sign in instead.".to_string()));
                 }
                 // Files already in the folder become the new owner's, or there is no account (card 702).
@@ -161,7 +170,7 @@ pub(crate) async fn route(
             match r {
                 Some(Ok(())) => {}
                 Some(Err((401, why))) => return Some(wrong(401, &why).await),
-                Some(Err((code, why))) => return Some(error(code, &why)),
+                Some(Err((code, why))) => return Some(refused(code, &why)),
                 None => return Some(error(500, "server error")),
             }
             let hash = match slow(move || auth::hash_new(&password)).await {
@@ -171,7 +180,8 @@ pub(crate) async fn route(
             };
             let r = blocking(app, move |app| {
                 // Sign-up could have been turned off meanwhile.
-                auth::signup(&app.store).on.then_some(()).ok_or((403, "This server doesn't let people make their own account.".to_string()))?;
+                let all = auth::records(&app.store).map_err(|e| (503, e.to_string()))?;
+                auth::signup_in(&all).on.then_some(()).ok_or((403, "This server doesn't let people make their own account.".to_string()))?;
                 let user = auth::add_hashed(&app.store, &username, &name, hash).map_err(|e| (400, e))?;
                 let _ = spaces::ensure_space(&app.store, &user.username);
                 Ok(session_reply(app, &user, secure))
@@ -193,10 +203,14 @@ pub(crate) async fn route(
             if !LIMITS.can(&user_key, guard::LOGIN_USER) || !LIMITS.take(&ip_key("login", ask.ip), guard::LOGIN_IP) {
                 return Some(too_many());
             }
-            let found = blocking(app, move |app| auth::login_hash(&app.store, &username)).await.flatten();
+            // Card 518: "nobody can tell" is not "wrong": the same 503 for every name, before the
+            // (slow) check, and no try is counted for the username.
+            let Some(Ok(found)) = blocking(app, move |app| auth::login_hash(&app.store, &username)).await else {
+                return Some(unread(NO_SIGN_INS));
+            };
             let (hash, user) = found.map_or((None, None), |(u, h)| (Some(h), Some(u)));
             let checked = hash.clone();
-            let right = slow(move || auth::verify(&password, hash.as_deref())).await.unwrap_or(false);
+            let Some(right) = slow(move || auth::verify(&password, hash.as_deref())).await else { return Some(unread(NO_SIGN_INS)) };
             // STARBASE_OIDC_ONLY: passwords only for owners (a way in when the provider is down).
             // A right password for anyone else gets exactly the answer a wrong one gets, so the
             // sign-in box can't be used to check passwords.
@@ -204,30 +218,22 @@ pub(crate) async fn route(
             let code = field(&json, "code");
             match user.filter(|u| right && (u.owner || !only)) {
                 Some(user) => {
-                    // Two-step sign-in: a right password is not enough. No code yet is not a wrong
-                    // try (the sign-in box then asks for it); a wrong code counts like a wrong password.
-                    let who = user.username.clone();
-                    if blocking(app, move |app| twostep::is_on(&app.store, &who)).await.unwrap_or(false) {
-                        if code.trim().is_empty() {
-                            return Some(send_json(
-                                &json!({ "error": "Enter the 6-digit code from your authenticator app (or a backup code).", "two_step": true }),
-                                401,
-                            ));
-                        }
-                        let who = user.username.clone();
-                        if !blocking(app, move |app| twostep::check(&app.store, &who, &code)).await.unwrap_or(false) {
+                    // Under the store lock, on the account as it is now (the check ran outside it).
+                    let done = blocking(app, move |app| finish(app, &user, checked, &code, secure)).await;
+                    match done {
+                        Some(Ok(answer)) => answer,
+                        Some(Err(NotIn::Changed)) => wrong(401, "That username or password isn't right.").await,
+                        // No code yet is not a wrong try (the sign-in box then asks for it).
+                        Some(Err(NotIn::NeedsCode)) => send_json(
+                            &json!({ "error": "Enter the 6-digit code from your authenticator app (or a backup code).", "two_step": true }),
+                            401,
+                        ),
+                        // A wrong code counts like a wrong password.
+                        Some(Err(NotIn::WrongCode)) => {
                             LIMITS.take(&user_key, guard::LOGIN_USER);
-                            return Some(wrong(401, "That code isn't right.").await);
+                            wrong(401, "That code isn't right.").await
                         }
-                    }
-                    // The check ran outside the store lock: a password changed meanwhile is a wrong one.
-                    let made = blocking(app, move |app| {
-                        (auth::password_now(&app.store, &user.username) == checked).then(|| session_reply(app, &user, secure))
-                    });
-                    match made.await {
-                        Some(Some(answer)) => answer,
-                        Some(None) => wrong(401, "That username or password isn't right.").await,
-                        None => error(500, "server error"),
+                        Some(Err(NotIn::Unsure)) | None => unread(NO_SIGN_INS),
                     }
                 }
                 None => {
@@ -282,7 +288,7 @@ pub(crate) async fn route(
                     (stored, fresh)
                 })
                 .await;
-                let Some((stored, fresh)) = found else { return Some(error(500, "server error")) };
+                let Some((Ok(stored), fresh)) = found else { return Some(unread(NO_RECORDS)) };
                 checked = stored.clone();
                 if stored.is_none() {
                     // An account made through single sign-on has no password: setting its first
@@ -294,9 +300,12 @@ pub(crate) async fn route(
                             "To set a password, first confirm who you are at the sign-in service (Your profile › Confirm who you are), then set it within 10 minutes.",
                         ));
                     }
-                } else if !slow(move || auth::verify(&current, stored.as_deref())).await.unwrap_or(false) {
-                    LIMITS.take(&user_key, guard::LOGIN_USER);
-                    return Some(wrong(400, "Your current password isn't right.").await);
+                } else {
+                    let Some(right) = slow(move || auth::verify(&current, stored.as_deref())).await else { return Some(unread(NO_RECORDS)) };
+                    if !right {
+                        LIMITS.take(&user_key, guard::LOGIN_USER);
+                        return Some(wrong(400, "Your current password isn't right.").await);
+                    }
                 }
                 new_hash = match slow(move || auth::hash_new(&new_password)).await {
                     Some(Ok(h)) => Some(h),
@@ -308,7 +317,7 @@ pub(crate) async fn route(
             let r = blocking(app, move |app| {
                 let changed_password = new_hash.is_some();
                 // The check ran outside the store lock.
-                if changed_password && auth::password_now(&app.store, &me.username) != checked {
+                if changed_password && auth::password_now(&app.store, &me.username).map_err(|e| e.to_string())? != checked {
                     return Err("Your password was changed somewhere else just now. Sign in again first.".to_string());
                 }
                 // A password changed in a session made through single sign-on keeps the link
@@ -340,10 +349,40 @@ pub(crate) async fn route(
                     r
                 }
                 Some(Ok((u, None))) => send_json(&json!({ "ok": true, "user": u.json() }), 200),
-                Some(Err(why)) => error(400, &why),
+                Some(Err(why)) => refused(400, &why),
                 None => error(500, "server error"),
             }
         }
         _ => return None,
     })
+}
+
+/// Why a right password does not sign in (yet).
+enum NotIn {
+    /// The password was changed since it was checked.
+    Changed,
+    NeedsCode,
+    WrongCode,
+    /// Nobody can tell now (card 518).
+    Unsure,
+}
+
+/// The end of a sign-in with a right password (`checked`: its hash), under the store lock.
+fn finish(app: &App, user: &auth::User, checked: Option<String>, code: &str, secure: bool) -> Result<Response<Body>, NotIn> {
+    let users = auth::load_to_change(&app.store).map_err(|_| NotIn::Unsure)?;
+    let now = auth::entry(&users, &user.username).filter(|u| auth::password_in(u) == checked).ok_or(NotIn::Changed)?;
+    // Two-step sign-in: a right password is not enough.
+    if twostep::is_on(now) {
+        if code.trim().is_empty() {
+            return Err(NotIn::NeedsCode);
+        }
+        if !auth::sessions_readable(&app.store) {
+            return Err(NotIn::Unsure);
+        }
+        twostep::check(&app.store, &user.username, code).map_err(|no| match no {
+            No::Refused(_) => NotIn::WrongCode,
+            No::Unsure(_) => NotIn::Unsure,
+        })?;
+    }
+    Ok(session_reply(app, user, secure))
 }

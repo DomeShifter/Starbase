@@ -333,7 +333,7 @@ pub(crate) async fn serve() {
     println!("Starbase server {}: {} on :{port}, keeping {} versions", env!("CARGO_PKG_VERSION"), app.store.root.display(), app.store.keep);
     if !auth {
         println!("Sign-in is OFF (STARBASE_AUTH=off): anyone who can reach this port can read and change every file.");
-    } else if !auth::any_users(&app.store) {
+    } else if !auth::any_users(&app.store).unwrap_or(false) {
         if auth::given_setup_code().is_some() {
             println!("No accounts yet. Open Starbase and create the owner account with the setup code set in STARBASE_PASSWORD.");
         } else {

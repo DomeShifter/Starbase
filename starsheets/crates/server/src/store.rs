@@ -1916,6 +1916,20 @@ impl Store {
         })
     }
 
+    /// [`Self::load_json_kept`] for an answer that must not be a guess: a read that fails is an
+    /// error, never an empty map. The caller is told, so nothing is remembered ([`failed_reads`]).
+    pub(crate) fn try_load_json_kept(&self, path: &Path) -> io::Result<std::sync::Arc<Map<String, Value>>> {
+        #[cfg(test)]
+        drop_if_unkept(path);
+        let mut failed = false;
+        let got = snap::DOCS.get_if(path, || {
+            let loaded = self.load_full(path);
+            failed = loaded.refused;
+            (loaded.map, !loaded.refused)
+        });
+        if failed { Err(failed_reads::not_saved()) } else { Ok(got) }
+    }
+
     /// [`Self::load_json`] for a read-change-write: a read that fails (anything but "missing") or a
     /// file refused as damaged with journals beside it is an error, never an empty map, so the
     /// caller writes nothing over it (card 142 slice 0 review). The caller is told, so nothing is
