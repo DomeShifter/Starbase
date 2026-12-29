@@ -288,6 +288,77 @@ async fn without_a_readable_file_no_copy_is_taken() {
     }
 }
 
+/// What the message says happens after the files it names are moved away is what happens, at once.
+#[tokio::test]
+async fn moving_every_file_the_message_names_starts_with_an_empty_list() {
+    let l = two_people("pch-named").await;
+    delete(&l, "ada", false).await;
+    l.ph.copy_index().unwrap();
+    l.ph.copy_index().unwrap();
+    for (file, behind) in [(true, false), (false, false), (true, true)] {
+        // The old cache folder, with its list and two copies, is still in the settings folder.
+        let (data, cache) = (tmp("pch-named-data"), tmp("pch-named-cache"));
+        copy_tree(&l.app.store.root, &data);
+        let (index, inside) = (cache.join("index.sqlite"), meta(&data).join("photos-cache/index.sqlite"));
+        if behind {
+            let ix = Index::open(&index).unwrap();
+            ix.enable("ada/Old", "ada").unwrap();
+            ix.conn().execute("INSERT OR REPLACE INTO settings(k, v) VALUES('list_used', '5')", []).unwrap();
+        }
+        if file {
+            std::fs::write(meta(&data).join(FILE), "{\"version\": 1, \"dele").unwrap();
+        } else {
+            std::fs::remove_file(meta(&data).join(FILE)).unwrap();
+        }
+        let e = super::Photos::start(&store(&data), config(Some(cache.clone()))).err().expect("no copy is taken");
+        let [one, two] = local_copies(&inside);
+        let mut there = vec![inside, one, two, meta(&data).join(META_COPY)];
+        there.extend(file.then(|| meta(&data).join(FILE)));
+        there.extend(behind.then_some(index));
+        let (_, named) = e.split_once("move all of these files").expect("it says what to do");
+        let away = tmp("pch-named-away");
+        for (n, p) in there.iter().enumerate() {
+            assert!(p.is_file(), "control: {}", p.display());
+            assert!(named.contains(&p.display().to_string()), "file {file}, behind {behind}: {} isn't named: {e}", p.display());
+            std::fs::rename(p, away.join(n.to_string())).unwrap();
+        }
+        assert_eq!(named.contains(FILE), file, "only what is there: {named}");
+        assert!(named.contains("also the list itself"), "{named}");
+        let ph = start_at(&data, Some(&cache));
+        assert!(enabled(&ph).is_empty(), "file {file}, behind {behind}: empty");
+        ph.stop();
+    }
+}
+
+/// The file is gone and the copy to take is from before it, but another list has had it (or is from a
+/// newer version, so that can't be told): the file is asked for.
+#[tokio::test]
+async fn a_copy_from_before_the_file_is_not_taken_when_another_list_has_had_it() {
+    let l = two_people("pch-gone").await;
+    for newer in [false, true] {
+        let (data, cache) = (as_restored(&l.app.store.root, "pch-gone-data"), tmp("pch-gone-cache"));
+        let inside = meta(&data).join("photos-cache/index.sqlite");
+        older(&data, &meta(&data).join(META_COPY));
+        std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        // The list in place stayed behind and never had the file.
+        for (at, used) in [(&cache.join("index.sqlite"), "5"), (&inside, "1")] {
+            let ix = Index::open(at).unwrap();
+            ix.conn().execute("INSERT OR REPLACE INTO settings(k, v) VALUES('list_used', ?1)", [used]).unwrap();
+        }
+        let c = rusqlite::Connection::open(&inside).unwrap();
+        if newer {
+            c.pragma_update(None, "user_version", index::SCHEMA + 1).unwrap();
+        } else {
+            c.execute("INSERT INTO settings(k, v) VALUES('choices', '{\"rev\": \"x\", \"applied\": []}')", []).unwrap();
+        }
+        drop(c);
+        let was = lists(&data);
+        let e = super::Photos::start(&store(&data), config(Some(cache))).err().unwrap_or_else(|| panic!("newer {newer}: the copy was taken"));
+        assert!(e.contains(FILE) && e.contains("Nothing was changed") && e.contains(META_COPY), "newer {newer}: {e}");
+        assert!(lists(&data) == was, "newer {newer}: the copy is as it was");
+    }
+}
+
 /// Makes `list` one from before the file.
 fn older(root: &Path, list: &Path) {
     let _ = std::fs::remove_file(meta(root).join(FILE));
