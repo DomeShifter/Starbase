@@ -44,6 +44,14 @@ impl Undid {
     }
 }
 
+/// What the server knows of the cells since a tab was last connected (`ToClient::Welcome`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Since {
+    /// Every cell still has its address. Notes and comments may have been cut from an empty one.
+    NothingMoved,
+}
+
 /// The edit that takes `edit` back.
 fn back(edit: &Edit) -> Option<Edit> {
     Some(match edit.clone() {
@@ -129,7 +137,8 @@ pub fn cell_still_there(was: &Sheet, now: &Sheet, at: CellRef, change: Option<&C
         return false; // the second: hidden under a merge
     }
     if heard.stays {
-        return true;
+        // After an undo the server's word is all of it; after a lost connection a comment may have been cut away.
+        return change.is_some() || !comments_moved(was, now, at);
     }
     if !heard.edits.is_empty() {
         return follow(at, &was.name, &heard.edits) == Some(at);

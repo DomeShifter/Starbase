@@ -379,6 +379,7 @@ async fn access_sweep_websockets() {
             protocol: starsheets_sync::PROTOCOL,
             have: None,
             page: None,
+            last: None,
         })
         .unwrap()
     };
