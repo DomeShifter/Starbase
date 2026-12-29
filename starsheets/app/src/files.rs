@@ -1138,7 +1138,8 @@ impl Files {
                     let (_, url) = vc::request(API, &l.id, &back).ok_or("Nothing to undo.")?;
                     asked(Method::Post, &url, None, vc::needs(&back), failed).await
                 };
-                inbox.borrow_mut().push(undone.await.map_or_else(Reply::HistoryError, |_| Reply::Navigate(l.id)));
+                let reply = undone.await.map_or_else(Reply::HistoryError, |_| Reply::Navigate(l.id));
+                inbox.borrow_mut().push(reply);
                 ctx2.request_repaint();
             }),
             Req::Show(id) => get_then(url, needs, inbox, ctx2, move |r| Reply::VersionBytes(id, r)),
