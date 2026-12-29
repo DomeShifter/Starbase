@@ -6,7 +6,8 @@
 //! folder that stopped being shared simply doesn't show up for them).
 //!
 //! - `GET /api/photos/albums`: `{"albums": [{"id", "name", "count", "cover", "files", "shared", "people"}]}` (people = how many others it is shared with) (count = what I
-//!   can see; shared = I gave it members).
+//!   can see; shared = I gave it members). Signed in also `"at": "ME/ID"`, the address that shows me all of
+//!   it, and `"cover_album"`: the same, when the cover's preview is asked by the album.
 //! - `POST /api/photos/albums` `{"name", "files"?: [ids]}`: a new album, `{"id", "name", "count"}`.
 //! - `GET /api/photos/albums/ID`: `{"id", "name", "photos", "waiting"}`, newest first.
 //! - `POST /api/photos/albums/ID/rename` `{"name"}`, `/add` `{"files": [ids]}`, `/remove`
@@ -26,16 +27,18 @@ use std::sync::LazyLock;
 use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Map, Value, json};
+use starbase_design::album_adding;
 
 use super::index::Row;
 use super::library::{Unreadable, unreadable};
 use super::routes::{mark_stars, photo_json, stars_of};
+use super::shared_albums::Sight;
 use super::visible::Visible;
 use super::{media_of, service};
 use crate::{App, Shared, auth, blocking, error, send_json, sharing};
 
 const MAX_ALBUMS: usize = 200;
-const MAX_FILES: usize = 20_000;
+const MAX_FILES: usize = album_adding::MOST;
 const MAX_NAME: usize = 80;
 
 /// GeoNames cities of 25,000 people or more: name, latitude, longitude, country (tab separated).
@@ -130,6 +133,14 @@ pub(super) fn files_of(album: &Value) -> Vec<String> {
     album["files"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
 }
 
+/// The pictures a request names, each of them once. More than an album holds are refused, not cut short.
+pub(super) fn ids_of(b: &Value) -> Result<Vec<String>, Response<Body>> {
+    let mut have = HashSet::new();
+    let ids = b["files"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let ids: Vec<String> = ids.filter(|f| have.insert(*f)).take(MAX_FILES + 1).map(str::to_string).collect();
+    if ids.len() > MAX_FILES { Err(error(400, album_adding::TOO_MANY)) } else { Ok(ids) }
+}
+
 fn body_json(body: &[u8]) -> Value {
     serde_json::from_slice(body).unwrap_or(Value::Null)
 }
@@ -159,6 +170,41 @@ pub(super) fn seen_if(acc: &sharing::Access, id: &str, safe: impl FnOnce(&str) -
     Some((id.to_string(), path.clone(), may_know_place(acc, id)))
 }
 
+/// What I see in my own albums: what their page at `albums/ME/ID` shows. With sign-in off there is no such
+/// page, and it is what I may see.
+struct Own<'a> {
+    a: &'a App,
+    acc: &'a sharing::Access,
+    sight: Option<Sight<'a>>,
+}
+
+impl<'a> Own<'a> {
+    fn new(a: &'a App, acc: &'a sharing::Access, me: Option<&auth::User>) -> Own<'a> {
+        Own { a, acc, sight: me.filter(|_| a.auth).map(|u| Sight::new(a, &u.username, Some(u))) }
+    }
+
+    fn of(&mut self, al: &Value, file: &str) -> Option<Seen> {
+        match &mut self.sight {
+            Some(s) => s.of(al, file),
+            None => seen(self.a, self.acc, file),
+        }
+    }
+
+    /// The path of `file` when I see it in `al`: [`Own::of`] for a count and a cover, without its place.
+    fn shown(&mut self, al: &Value, file: &str) -> Option<String> {
+        match &mut self.sight {
+            Some(s) => s.shown(al, file).map(|(path, _)| path),
+            None => seen(self.a, self.acc, file).map(|s| s.1),
+        }
+    }
+
+    /// Whether the preview of `id` at `path` is asked by the album: I have it by the album only, or outside the folders my
+    /// Photos show.
+    fn asked_by_album(&mut self, id: &str, path: &str) -> bool {
+        self.sight.as_mut().is_some_and(|x| x.by_album_only(id) || x.outside_my_photos(id, path))
+    }
+}
+
 fn opens(acc: &sharing::Access, id: &str, path: &str, safe: impl FnOnce(&str) -> bool) -> bool {
     media_of(path).is_some() && acc.file_role(id) >= sharing::Role::View && safe(path)
 }
@@ -169,15 +215,97 @@ pub(super) fn openable(store: &crate::store::Store, acc: &sharing::Access, id: &
     acc.file_paths.get(id).filter(|p| opens(acc, id, p, |p| store.safe_file(p).is_some())).cloned()
 }
 
+/// [`openable`] for many pictures of one request ([`crate::store::Store::safe_file_in`]).
+pub(super) fn openable_in(store: &crate::store::Store, acc: &sharing::Access, id: &str, dirs: &mut crate::store::FolderLooks) -> Option<String> {
+    acc.file_paths.get(id).filter(|p| opens(acc, id, p, |p| store.safe_file_in(p, dirs))).cloned()
+}
+
 /// Whether `acc`'s person may know where picture `id` was taken.
 pub(super) fn may_know_place(acc: &sharing::Access, id: &str) -> bool {
     acc.file_role(id) >= sharing::Role::Edit && acc.file_paths.get(id).is_some_and(|p| acc.folder_listed(&crate::store::parent_of(p)))
 }
 
-/// Whether picture `id` may be put in an album (personal or shared): one I may see, never one in
-/// a shared drive (review 7, M1: drive files are never shared one by one, T5).
-pub(super) fn addable(a: &App, acc: &sharing::Access, id: &str) -> bool {
-    seen(a, acc, id).is_some_and(|s| !acc.in_drive(&s.1))
+/// Why a picture can't be put in an album. The first that fits, in this order.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Left {
+    /// In Locked or the Bin, gone, or never there: one answer for all, so an unknown id tells nothing.
+    Away,
+    Drive,
+    /// Only to view, for somebody else's album.
+    ViewOnly,
+    NotInPhotos,
+    Full,
+}
+
+impl Left {
+    /// Its name in the answer (`left_by`) and in [`album_adding::left_words`].
+    fn name(self) -> &'static str {
+        match self {
+            Left::Away => "away",
+            Left::Drive => "drive",
+            Left::ViewOnly => "view_only",
+            Left::NotInPhotos => "not_in_photos",
+            Left::Full => "full",
+        }
+    }
+}
+
+/// What became of the pictures that were asked for and not added.
+#[derive(Default)]
+pub(super) struct Rest {
+    /// How many of them I see in the album already.
+    pub there: usize,
+    /// How many of the others for each cause, by its name.
+    pub left: std::collections::BTreeMap<&'static str, u64>,
+}
+
+impl Rest {
+    /// The words for the ones left out, or None.
+    pub fn words(&self) -> Option<String> {
+        album_adding::left_words(|cause| self.left.get(cause).copied().unwrap_or(0))
+    }
+}
+
+/// Why picture `id` may not be put in an album, or None when it may: one I may see, never one in a shared
+/// drive (review 7, M1: drive files are never shared one by one, T5). `others`: in somebody else's album,
+/// so only one I may change.
+pub(super) fn why_not(a: &App, acc: &sharing::Access, id: &str, others: bool) -> Option<Left> {
+    let Some(path) = openable(&a.store, acc, id) else { return Some(Left::Away) };
+    if acc.in_drive(&path) {
+        Some(Left::Drive)
+    } else if others && acc.file_role(id) < sharing::Role::Edit {
+        Some(Left::ViewOnly)
+    } else if !acc.photo_allowed(&a.store, &path) {
+        Some(Left::NotInPhotos)
+    } else {
+        None
+    }
+}
+
+/// What became of the pictures `ids` that weren't `added` to an album that holds `files` now: the ones I
+/// see there (`shows`), and why the others stayed out. Each picture counts once.
+pub(super) fn rest_of(
+    ids: &[String],
+    added: &[String],
+    files: &[String],
+    mut shows: impl FnMut(&str) -> bool,
+    why: impl Fn(&str) -> Option<Left>,
+) -> Rest {
+    let mut done: HashSet<&String> = added.iter().collect();
+    let have: HashSet<&String> = files.iter().collect();
+    let mut rest = Rest::default();
+    for f in ids.iter().filter(|f| done.insert(f)) {
+        let cause = if !have.contains(f) {
+            why(f).unwrap_or(Left::Full)
+        } else if shows(f) {
+            rest.there += 1;
+            continue;
+        } else {
+            why(f).unwrap_or(Left::Away)
+        };
+        *rest.left.entry(cause.name()).or_default() += 1;
+    }
+    rest
 }
 
 /// [`seen`] over a whole library: `dirs` keeps each folder's link check, so 19k pictures do not
@@ -278,6 +406,29 @@ pub(super) fn rows_from(by_path: &HashMap<String, Row>, seen: Vec<Seen>) -> Vec<
     out
 }
 
+/// When each picture on the Albums page was taken, by its path: only of those the index has and may show.
+type Taken = HashMap<String, Option<String>>;
+
+/// The count and cover of a card with the pictures `vis`: what [`rows_from`] and [`cover`] say, with the whole row read
+/// of the newest few only.
+fn count_and_cover(svc: Option<&super::Photos>, taken: &Taken, vis: &[Seen]) -> Result<(usize, Value), Unreadable> {
+    let by_path: HashMap<&str, &str> = vis.iter().rev().filter(|s| taken.contains_key(&s.1)).map(|s| (s.1.as_str(), s.0.as_str())).collect();
+    let day = |p: &str| taken[p].as_deref().map_or("", |t| t.char_indices().nth(19).map_or(t, |(end, _)| &t[..end]));
+    let mut newest: std::collections::BinaryHeap<(&str, &str)> = by_path.keys().map(|p| (day(p), *p)).collect();
+    let mut ask = 8;
+    while let Some(svc) = svc.filter(|_| !newest.is_empty()) {
+        let next: Vec<&str> = std::iter::from_fn(|| newest.pop()).take(ask).map(|(_, p)| p).collect();
+        let rows: HashMap<String, Row> = svc.rows_of_paths(&next)?.into_iter().map(|r| (r.path.clone(), r)).collect();
+        let next: Vec<(String, Row, bool)> = next.iter().filter_map(|p| Some((by_path[p].to_string(), rows.get(*p)?.clone(), false))).collect();
+        let cover = cover(&next);
+        if !cover.is_null() {
+            return Ok((by_path.len(), cover));
+        }
+        ask = (ask * 4).min(2000);
+    }
+    Ok((by_path.len(), Value::Null))
+}
+
 /// Appends the `ids` not yet in `files` (each once, in order) while `files` holds fewer than
 /// `cap`, those `ok` accepts; returns the ones appended. Card 341: one set instead of a scan of
 /// the album per id (20k ids were ~2e8 compares under the lock).
@@ -352,10 +503,12 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         let shared = super::shared_albums::shared_with_me(a, &me);
         // A hidden album (made to share a few pictures, card 127 step 10) stays off "My albums":
         // it is listed apart, under "Shared by me".
+        let mut own = Own::new(a, &acc, me.as_ref());
+        let at_mine = own.sight.is_some().then(|| who(&me).to_string());
         let mine = load(a, &me)
             .into_iter()
             .map(|al| {
-                let vis: Vec<Seen> = files_of(&al).iter().filter_map(|f| seen(a, &acc, f)).collect();
+                let vis: Vec<Seen> = files_of(&al).iter().filter_map(|f| own.shown(&al, f).map(|p| (f.clone(), p, false))).collect();
                 // The ids of the pictures I may see in it: the viewer's Info panel lists a picture's albums from these.
                 let files: Vec<String> = vis.iter().map(|s| s.0.clone()).collect();
                 // Shared with anyone: the Albums page says "· shared" under the card.
@@ -365,7 +518,8 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
                 (al["id"].clone(), al["name"].clone(), vis, files, people, hidden)
             })
             .collect::<Vec<_>>();
-        (mine, shared)
+        drop(own);
+        (mine, shared, at_mine, acc, me)
     })
     .await
     else {
@@ -373,36 +527,53 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     };
     let app = app.clone();
     let got = crate::lockstat::spawn_blocking(move || -> Result<_, Unreadable> {
-        let (mine, shared) = got;
+        let (mine, shared, at_mine, acc, me) = got;
+        let mut own = Own::new(&app, &acc, me.as_ref());
         // Card 341: the index is read ONCE for every album on the page (it was read per album:
         // 30 albums at 100k photos meant 30 whole-index reads per page open). Card 364 slice 4a:
         // and only the rows of the pictures in these albums, never the whole library.
         // Card 364 slice 4c-1: a failed read is 503, never albums of 0 pictures. Photos off: no rows.
-        let by_path = match service(&app.store) {
+        // Of each picture only when it was taken; its whole row only for a cover.
+        let svc = service(&app.store);
+        let taken: Taken = match &svc {
             Some(svc) => {
-                let mut rows = index_for(&svc, mine.iter().flat_map(|m| &m.2).map(|s| s.1.as_str()))?;
-                rows.extend(index_in_album(&svc, shared.iter().flat_map(|s| &s.1).map(|s| s.1.as_str()))?);
+                let read =
+                    |vis: Vec<&Seen>| svc.taken_of_paths(&vis.iter().map(|s| s.1.as_str()).collect::<HashSet<_>>().into_iter().collect::<Vec<_>>());
+                let (shows, in_album) = (svc.shows(), at_mine.is_some());
+                let mut rows: Taken = read(mine.iter().flat_map(|m| &m.2).collect())?
+                    .into_iter()
+                    .filter(|(p, _)| if in_album { svc.covers(p) } else { shows(p) })
+                    .collect();
+                rows.extend(read(shared.iter().flat_map(|s| &s.1).collect())?.into_iter().filter(|(p, _)| svc.covers(p)));
                 rows
             }
             None => HashMap::new(),
         };
         let (mut out, mut by_me) = (Vec::new(), Vec::new());
         for (id, name, vis, files, people, hidden) in mine {
-            let rows = rows_from(&by_path, vis);
-            let card =
-                json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files, "shared": people > 0, "people": people});
+            let (count, cover) = count_and_cover(svc.as_deref(), &taken, &vis)?;
+            let mut card = json!({"id": id, "name": name, "count": count, "cover": cover, "files": files, "shared": people > 0, "people": people});
+            if let Some(me) = &at_mine {
+                let at = format!("{me}/{}", card["id"].as_str().unwrap_or_default());
+                // Asked of the cover alone: a card shows no other picture.
+                let c = card["cover"]["id"].as_str().and_then(|c| vis.iter().find(|s| s.0 == c));
+                if c.is_some_and(|(id, path, _)| own.asked_by_album(id, path)) {
+                    card["cover_album"] = json!(at);
+                }
+                card["at"] = json!(at);
+            }
             if hidden { by_me.push(card) } else { out.push(card) }
         }
         // Albums other people shared with me: no file ids (the Info panel lists only my own albums).
         let shared = shared
             .into_iter()
             .map(|(mut card, vis)| {
-                let rows = rows_from(&by_path, vis);
-                card["count"] = json!(rows.len());
-                card["cover"] = cover(&rows);
-                card
+                let (count, cover) = count_and_cover(svc.as_deref(), &taken, &vis)?;
+                card["count"] = json!(count);
+                card["cover"] = cover;
+                Ok(card)
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, Unreadable>>()?;
         Ok((out, by_me, shared))
     })
     .await;
@@ -419,8 +590,9 @@ async fn create(app: &Shared, me: Option<auth::User>, b: Value) -> Response<Body
         let name = clean_name(&b)?;
         // Optionally with pictures to start with (the ones I may see).
         let mut files: Vec<String> = Vec::new();
-        let ids = b["files"].as_array().into_iter().flatten().filter_map(Value::as_str);
-        add_new(&mut files, ids, MAX_FILES, |f| addable(a, &acc, f));
+        let ids = ids_of(&b)?;
+        add_new(&mut files, ids.iter().map(String::as_str), MAX_FILES, |f| why_not(a, &acc, f, false).is_none());
+        let rest = rest_of(&ids, &files, &files, |_| true, |f| why_not(a, &acc, f, false));
         let mut all = load(a, &me);
         if all.len() >= MAX_ALBUMS {
             return Err(error(400, "That's the most albums one person can have."));
@@ -434,7 +606,7 @@ async fn create(app: &Shared, me: Option<auth::User>, b: Value) -> Response<Body
         }
         all.push(al);
         save(a, &me, all)?;
-        Ok(json!({"id": id, "name": name, "count": files_n}))
+        Ok(json!({"id": id, "name": name, "count": files_n, "there": rest.there, "left": rest.words(), "left_by": rest.left}))
     })
     .await;
     match r {
@@ -482,8 +654,10 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let mut all = load(a, &me);
         let at = all.iter().position(|al| al["id"] == id.as_str()).ok_or_else(|| error(404, "no such album"))?;
-        let ids: Vec<String> = b["files"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        let ids = ids_of(&b)?;
+        let mut own = Own::new(a, &acc, me.as_ref());
         let mut added = 0;
+        let mut rest = Rest::default();
         let mut note = None;
         // The ids this call really changed (an undo must undo only those).
         let mut changed: Vec<String> = Vec::new();
@@ -499,13 +673,16 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
             "add" => {
                 let mut files = files_of(&all[at]);
                 // Only pictures I may see (no hint about files I may not).
-                changed = add_new(&mut files, ids.iter().map(String::as_str), MAX_FILES, |f| addable(a, &acc, f));
+                changed = add_new(&mut files, ids.iter().map(String::as_str), MAX_FILES, |f| why_not(a, &acc, f, false).is_none());
                 added = changed.len();
                 all[at]["files"] = json!(files);
                 super::shared_albums::forget_removed(&mut all[at], &changed);
                 if super::shared_albums::is_shared(&all[at]) {
                     note = super::shared_albums::view_only_words(changed.iter().filter(|f| !acc.may_pass_on(f)).count(), true);
                 }
+                // There already: as the album's page at its own address shows it to me.
+                let shows = |f: &str| own.of(&all[at], f).is_some();
+                rest = rest_of(&ids, &changed, &files_of(&all[at]), shows, |f| why_not(a, &acc, f, false));
             }
             _ => changed = super::shared_albums::take_out(&mut all[at], &ids, who(&me)),
         }
@@ -514,9 +691,12 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
         } else {
             // `added`: how many were new (pictures already in the album aren't added twice).
             // `note`: what the people it is shared with won't all see, or null.
-            // `count`: the pictures I see in it, as on its page.
-            let count = files_of(&all[at]).iter().filter(|f| seen(a, &acc, f).is_some()).count();
-            json!({"id": all[at]["id"], "name": all[at]["name"], "count": count, "added": added, "ids": changed, "note": note})
+            // `there`: how many of the ones asked for were in it already; `left`: what to tell about the rest, or null;
+            // `left_by`: how many for each cause, for an app that adds up several answers.
+            // `count`: the pictures I see in it, as on its page and its card.
+            let count = files_of(&all[at]).iter().filter(|f| own.shown(&all[at], f).is_some()).count();
+            json!({"id": all[at]["id"], "name": all[at]["name"], "count": count, "added": added,
+                "there": rest.there, "left": rest.words(), "left_by": rest.left, "ids": changed, "note": note})
         };
         save(a, &me, all)?;
         Ok(out)

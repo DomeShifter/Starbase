@@ -1657,6 +1657,22 @@ fn is_mounts_dir(here: &str, name: &str) -> bool {
     name == crate::mounts::DIRECTORY && !here.is_empty() && !here.contains('/')
 }
 
+/// How many files of one folder [`Store::safe_file_in`] looks at one by one before it reads the folder.
+const LOOKS: u32 = 32;
+
+/// What one request saw of the folders it asked about ([`Store::safe_file_in`]). Never kept for another.
+#[derive(Default)]
+pub struct FolderLooks(HashMap<String, FolderLook>);
+
+#[derive(Default)]
+struct FolderLook {
+    /// No link on the way down to it, and nobody's private folder.
+    plain: bool,
+    looks: u32,
+    /// The plain files in it, once it was read.
+    files: std::collections::HashSet<String>,
+}
+
 impl Store {
     pub fn meta(&self) -> PathBuf {
         self.root.join(".starsheets")
@@ -3488,6 +3504,27 @@ impl Store {
         let c = self.no_links(&parent) && !(!self.spaces && crate::mounts::private_path(relpath));
         dirs.insert(parent, c);
         c
+    }
+
+    /// Whether [`Self::safe_file`] allows `relpath`, for many files of one request: the way down to a folder is
+    /// checked once, and once [`LOOKS`] files of it were looked at one by one, the folder is read, now and for this
+    /// request only (`seen`). What that reading didn't name as a plain file is still looked at itself.
+    pub fn safe_file_in(&self, relpath: &str, seen: &mut FolderLooks) -> bool {
+        if relpath.split('/').any(|p| p.is_empty() || p.starts_with('.')) {
+            return false;
+        }
+        let (parent, name) = relpath.rsplit_once('/').unwrap_or(("", relpath));
+        if !seen.0.contains_key(parent) {
+            let plain = self.safe_listed_in(relpath, &mut HashMap::new());
+            seen.0.insert(parent.to_string(), FolderLook { plain, ..Default::default() });
+        }
+        let Some(dir) = seen.0.get_mut(parent).filter(|d| d.plain) else { return false };
+        if dir.looks == LOOKS {
+            let entries = fs::read_dir(self.full(parent)).into_iter().flatten().flatten();
+            dir.files = entries.filter(|e| e.file_type().is_ok_and(|t| t.is_file())).filter_map(|e| e.file_name().into_string().ok()).collect();
+        }
+        dir.looks = dir.looks.saturating_add(1);
+        dir.files.contains(name) || fs::symlink_metadata(self.full(relpath)).is_ok_and(|m| m.is_file())
     }
 
     /// [`Self::safe_file`] for many snapshot paths at once (card 345 S2, the per-FILE check of the

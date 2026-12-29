@@ -16,9 +16,13 @@
 //! for that album (James 2026-11-29).
 //!
 //! - `GET albums/OWNER/ID`: `{"id", "owner", "name", "role", "members": [{"username", "name",
-//!   "role"}], "show_places", "show_names", "photos", "waiting", "note"}`.
+//!   "role"}], "show_places", "show_names", "photos", "waiting", "note"}`. For the album's owner a picture
+//!   they have by the album only is marked `"album": "OWNER/ID"` and has an empty `folder`, and one they may open
+//!   but not change says so with their own `"role"` in it. One of those outside the folders their Photos show says
+//!   `"ask": "OWNER/ID"`: only its preview is asked by the album.
 //! - `POST albums/OWNER/ID/ACT`: `star` `{"files", "on"}` (anyone in it: my own star);
-//!   `add` `{"files"}` (Editor: only pictures I may see myself, never locked ones; with `"undo"`: what I
+//!   `add` `{"files"}` (Editor: only pictures I may change myself, never locked ones; the answer says how many
+//!   of the rest are `there` already, and in `left` why the others weren't added, or null, with the numbers in `left_by`; with `"undo"`: what I
 //!   took out within the last day, as it was, [`put_back`]), `remove` `{"files"}` (Editor: the files stay); `rename` `{"name"}`, `delete`, `members`
 //!   `{"people": {username: role | "remove"}, "link"}` (only who is named changes, accounts on this
 //!   server only; `link`, the owner's, is saved with them or not at all; or the older whole list
@@ -33,13 +37,13 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use super::albums::{self, Seen, files_of};
+use super::albums::{self, Seen, files_of, ids_of};
 use super::routes::{mark_stars, photo_json, stars_of};
 use crate::store::failed_reads;
 use crate::{App, Shared, auth, blocking, error, send_json, sharing};
 
 const MAX_MEMBERS: usize = 200;
-const MAX_FILES: usize = 20_000;
+const MAX_FILES: usize = starbase_design::album_adding::MOST;
 
 /// A member's role in an album: the same three words as Shared Drives (one enum, members.rs).
 pub use crate::members::Role;
@@ -90,10 +94,6 @@ pub(super) fn shows(al: &Value, key: &str) -> bool {
     al[key].as_bool().unwrap_or(true)
 }
 
-fn ids_of(b: &Value) -> Vec<String> {
-    b["files"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).take(MAX_FILES).collect()
-}
-
 /// `owner`'s albums, where album `id` is in them, and my role in it; the same 404 otherwise.
 fn find(a: &App, me: &Option<auth::User>, owner: &str, id: &str) -> Result<(Vec<Value>, usize, Role), Response<Body>> {
     let me = me.as_ref().ok_or_else(not_found)?;
@@ -106,8 +106,12 @@ fn find(a: &App, me: &Option<auth::User>, owner: &str, id: &str) -> Result<(Vec<
     Ok((all, at, role))
 }
 
+fn opens(acc: &sharing::Access, file: &str) -> bool {
+    acc.file_paths.contains_key(file) && acc.file_role(file) >= sharing::Role::View
+}
+
 /// Which pictures of an album show to `viewer`. One `Access` per person, built when first needed.
-struct Sight<'a> {
+pub(super) struct Sight<'a> {
     a: &'a App,
     owner: String,
     /// Who is looking (review 7, M1): an album row for a drive picture (saved before drive pictures
@@ -116,24 +120,29 @@ struct Sight<'a> {
     /// What the viewer may do with their own account.
     own: Option<std::sync::Arc<sharing::Access>>,
     accs: HashMap<String, Option<sharing::Access>>,
+    /// The folders asked about, for this request.
+    dirs: crate::store::FolderLooks,
 }
 
 impl<'a> Sight<'a> {
-    fn new(a: &'a App, owner: &str, viewer: Option<&auth::User>) -> Sight<'a> {
-        Sight { a, owner: owner.to_string(), viewer: viewer.cloned(), own: None, accs: HashMap::new() }
+    pub(super) fn new(a: &'a App, owner: &str, viewer: Option<&auth::User>) -> Sight<'a> {
+        Sight { a, owner: owner.to_string(), viewer: viewer.cloned(), own: None, accs: HashMap::new(), dirs: Default::default() }
     }
 
     /// The picture's path while the album's owner, or whoever added it, may still open it, and whether
     /// one of them may pass it on to everyone in the album.
     fn kept(&mut self, al: &Value, file: &str) -> Option<(String, bool)> {
         let mut path = None;
-        let adder = al["added"][file].as_str().map(str::to_string);
-        for who in std::iter::once(self.owner.clone()).chain(adder) {
+        for who in std::iter::once(self.owner.as_str()).chain(al["added"][file].as_str()) {
             let a = self.a;
-            // A removed account sees nothing (never the "no sign-in" everything).
-            let acc = self.accs.entry(who.clone()).or_insert_with(|| user_named(a, &who).map(|u| sharing::Access::new(&a.store, a.auth, Some(&u))));
-            let Some(acc) = acc else { continue };
-            if let Some(p) = albums::openable(&a.store, acc, file) {
+            // A removed account sees nothing (never the "no sign-in" everything). `new`, not `cached`: these are
+            // other people's rights, on which this picture is passed on, and `cached` may answer by a settings
+            // file that was changed outside the program up to a second ago.
+            if !self.accs.contains_key(who) {
+                self.accs.insert(who.to_string(), user_named(a, who).map(|u| sharing::Access::new(&a.store, a.auth, Some(&u))));
+            }
+            let Some(Some(acc)) = self.accs.get(who) else { continue };
+            if let Some(p) = albums::openable_in(&a.store, acc, file, &mut self.dirs) {
                 if acc.may_pass_on(file) {
                     return Some((p, true));
                 }
@@ -146,25 +155,52 @@ impl<'a> Sight<'a> {
     /// The picture as the viewer sees it in album `al`, if it shows to them. Whether they may know
     /// where it was taken: the album's switch, or what they may know anyway for the album's owner
     /// and for a picture they see by their own account.
-    fn of(&mut self, al: &Value, file: &str) -> Option<Seen> {
+    pub(super) fn of(&mut self, al: &Value, file: &str) -> Option<Seen> {
         self.look(al, file).map(|(s, _)| s)
     }
 
-    /// [`Sight::of`], and whether the picture is passed on to everyone in the album.
-    fn look(&mut self, al: &Value, file: &str) -> Option<(Seen, bool)> {
+    /// The picture's path if it shows to the viewer in album `al`, and whether it is passed on to everyone in it.
+    pub(super) fn shown(&mut self, al: &Value, file: &str) -> Option<(String, bool)> {
         let (path, passed_on) = self.kept(al, file)?;
         let (a, viewer) = (self.a, self.viewer.as_ref()?);
         if sharing::may_be_in_a_drive(&a.store, &path) && sharing::Access::path_for(&a.store, a.auth, Some(viewer), file).is_none() {
             return None;
         }
-        if passed_on && viewer.username != self.owner {
-            return Some(((file.to_string(), path, shows(al, "show_places")), true));
-        }
-        let own = self.own.get_or_insert_with(|| sharing::Access::cached(&a.store, a.auth, Some(viewer), false));
-        if !passed_on && !(own.file_paths.contains_key(file) && own.file_role(file) >= sharing::Role::View) {
+        if !passed_on && !opens(self.own.get_or_insert_with(|| sharing::Access::cached(&a.store, a.auth, Some(viewer), false)), file) {
             return None;
         }
-        Some(((file.to_string(), path, albums::may_know_place(own, file)), passed_on))
+        Some((path, passed_on))
+    }
+
+    /// [`Sight::of`], and whether the picture is passed on to everyone in the album.
+    fn look(&mut self, al: &Value, file: &str) -> Option<(Seen, bool)> {
+        let (path, passed_on) = self.shown(al, file)?;
+        let (a, viewer) = (self.a, self.viewer.as_ref()?);
+        let place = if passed_on && viewer.username != self.owner {
+            shows(al, "show_places")
+        } else {
+            albums::may_know_place(self.own.get_or_insert_with(|| sharing::Access::cached(&a.store, a.auth, Some(viewer), false)), file)
+        };
+        Some(((file.to_string(), path, place), passed_on))
+    }
+
+    /// Whether the viewer has `file` by the album only: it isn't theirs to open with their own account
+    /// ([`details`] and the thumbnails answer by the album then).
+    pub(super) fn by_album_only(&mut self, file: &str) -> bool {
+        self.own_role(file) == sharing::Role::None
+    }
+
+    /// Whether the viewer may open `file` at `path` themselves, but outside the folders they chose for their own
+    /// Photos: the thumbnail's own route shows those only by the album.
+    pub(super) fn outside_my_photos(&mut self, file: &str, path: &str) -> bool {
+        self.own_role(file) != sharing::Role::None && self.own.as_ref().is_some_and(|own| !own.photo_allowed(&self.a.store, path))
+    }
+
+    /// What the viewer may do with `file` by their own account.
+    fn own_role(&mut self, file: &str) -> sharing::Role {
+        let (a, viewer) = (self.a, self.viewer.as_ref());
+        let own = self.own.get_or_insert_with(|| sharing::Access::cached(&a.store, a.auth, viewer, false));
+        if opens(own, file) { own.file_role(file) } else { sharing::Role::None }
     }
 }
 
@@ -198,7 +234,7 @@ fn counts(a: &App, owner: &str, me: &auth::User, al: &Value) -> (usize, usize) {
     let mut sight = Sight::new(a, owner, Some(me));
     let (mut shown, mut view_only) = (0, 0);
     for f in files_of(al) {
-        let Some((_, passed_on)) = sight.look(al, &f) else { continue };
+        let Some((_, passed_on)) = sight.shown(al, &f) else { continue };
         shown += 1;
         view_only += usize::from(!passed_on && put_in_by(al, owner, &f) == me.username);
     }
@@ -272,30 +308,39 @@ pub(super) fn people(a: &App, owner: &str, al: &Value) -> Value {
     json!(std::iter::once(person(owner, Role::Manager)).chain(members_of(al).iter().map(|(u, r)| person(u, *r))).collect::<Vec<_>>())
 }
 
-/// An album opened: itself, my role, its people, the pictures I see and which of them my note is about.
-type Opened = (Value, Role, Value, Vec<Seen>, HashSet<String>);
+/// An album opened: itself, my role, its people, the pictures I see, which of them my note is about, and
+/// what its owner may do with each one that isn't theirs to change: [`sharing::Role::None`] for one they have by
+/// the album only (a member asks by the album for all of them). Last the ones outside the folders their Photos show.
+type Opened = (Value, Role, Value, Vec<Seen>, HashSet<String>, HashMap<String, sharing::Role>, HashSet<String>);
 
 pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id: String) -> Response<Body> {
     let stars = stars_of(app, me.as_ref()).await;
     let mine = me.as_ref().is_some_and(|u| u.username == owner);
+    let key = format!("{owner}/{id}");
     let got = blocking(app, move |a| -> Result<Opened, Response<Body>> {
         let (mut all, at, role) = find(a, &me, &owner, &id)?;
         let al = all.swap_remove(at);
         let mut sight = Sight::new(a, &owner, me.as_ref());
         let who = me.as_ref().map_or("", |u| u.username.as_str());
-        let (mut vis, mut view_only) = (Vec::new(), HashSet::new());
+        let (mut vis, mut view_only, mut less, mut outside) = (Vec::new(), HashSet::new(), HashMap::new(), HashSet::new());
         for f in files_of(&al) {
             let Some((s, passed_on)) = sight.look(&al, &f) else { continue };
+            if mine && sight.outside_my_photos(&f, &s.1) {
+                outside.insert(f.clone());
+            }
             vis.push(s);
+            if let Some(r) = mine.then(|| sight.own_role(&f)).filter(|r| *r < sharing::Role::Edit) {
+                less.insert(f.clone(), r);
+            }
             if !passed_on && is_shared(&al) && put_in_by(&al, &owner, &f) == who {
                 view_only.insert(f);
             }
         }
         let members = people(a, &owner, &al);
-        Ok((al, role, members, vis, view_only))
+        Ok((al, role, members, vis, view_only, less, outside))
     })
     .await;
-    let (al, role, members, vis, view_only) = match got {
+    let (al, role, members, vis, view_only, less, outside) = match got {
         Some(Ok(g)) => g,
         Some(Err(e)) => return e,
         None => return error(500, "server error"),
@@ -310,7 +355,17 @@ pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id
         .iter()
         .map(|(id, r, g)| {
             let mut p = photo_json(r, id, *g);
-            if !mine {
+            let less = less.get(id).copied();
+            let only_here = less == Some(sharing::Role::None);
+            if only_here {
+                p["album"] = json!(key);
+            } else if let Some(r) = less {
+                p["role"] = json!(r.name());
+            }
+            if outside.contains(id) {
+                p["ask"] = json!(key);
+            }
+            if !mine || only_here {
                 // The owner's folders mean nothing to guests and would show how their files are laid out.
                 p["folder"] = json!("");
             }
@@ -484,11 +539,12 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         if matches!(act.as_str(), "delete" | "settings") && me.username != owner {
             return Err(error(403, "Only the album's owner can do that."));
         }
-        let ids = ids_of(&b);
+        let ids = ids_of(&b)?;
         let mut changed: Vec<String> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
         let mut told: Vec<(String, Role)> = Vec::new();
         let mut note: Option<String> = None;
+        let mut rest = albums::Rest::default();
         let (had, had_link) = (members_of(&all[at]), all[at]["link"].as_bool() == Some(true));
         match act.as_str() {
             "star" => {
@@ -515,7 +571,7 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                 let mut sight = Sight::new(a, &owner, Some(&me));
                 let asked: HashSet<&String> = ids.iter().filter(|f| have.contains(*f)).collect();
                 let mut taken_over = 0;
-                for f in asked.into_iter().filter(|f| me.username != owner && acc.may_pass_on(f) && albums::addable(a, &acc, f)) {
+                for f in asked.into_iter().filter(|f| me.username != owner && acc.may_pass_on(f) && albums::why_not(a, &acc, f, true).is_none()) {
                     if !sight.kept(&all[at], f).is_some_and(|(_, passed_on)| passed_on) {
                         set_added(&mut all[at], f, Some(&me.username));
                         taken_over += 1;
@@ -526,18 +582,14 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                     1 => Some("1 picture that was already in this album now shows to everyone in it.".to_string()),
                     n => Some(format!("{n} pictures that were already in this album now show to everyone in it.")),
                 };
-                for f in &ids {
-                    if !files.contains(f) && files.len() < MAX_FILES && acc.file_role(f) >= sharing::Role::Edit && albums::addable(a, &acc, f) {
-                        files.push(f.clone());
-                        changed.push(f.clone());
-                        if me.username != owner {
-                            set_added(&mut all[at], f, Some(&me.username));
-                        }
-                    }
+                changed = albums::add_new(&mut files, ids.iter().map(String::as_str), MAX_FILES, |f| albums::why_not(a, &acc, f, true).is_none());
+                for f in changed.iter().filter(|_| me.username != owner) {
+                    set_added(&mut all[at], f, Some(&me.username));
                 }
                 all[at]["files"] = json!(files);
                 forget_removed(&mut all[at], &changed);
                 let al = &all[at];
+                rest = albums::rest_of(&ids, &changed, &files, |f| sight.of(al, f).is_some(), |f| albums::why_not(a, &acc, f, true));
                 let limited = |f: &&String| is_shared(al) && !sight.kept(al, f).is_some_and(|(_, passed_on)| passed_on);
                 let view_only = view_only_words(changed.iter().filter(limited).count(), true);
                 let words: Vec<String> = taken_over.into_iter().chain(view_only).collect();
@@ -594,7 +646,8 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         if link_on || members_of(al).iter().any(|(u, _)| !had.iter().any(|(x, _)| x == u)) {
             note = view_only_words(view_only, me.username != owner);
         }
-        let out = json!({"id": al["id"], "name": al["name"], "count": shown, "added": if act == "add" { changed.len() } else { 0 }, "ids": changed,
+        let out = json!({"id": al["id"], "name": al["name"], "count": shown, "added": if act == "add" { changed.len() } else { 0 },
+            "there": rest.there, "left": rest.words(), "left_by": rest.left, "ids": changed,
             "members": al["members"], "show_places": shows(al, "show_places"), "show_names": shows(al, "show_names"), "link": al["link"].as_bool() == Some(true), "skipped": skipped, "note": note});
         albums::save_for(a, &owner, all)?;
         // After the save succeeded; a notice that can't be written is logged, never fails the share.
