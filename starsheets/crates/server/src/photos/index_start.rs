@@ -268,7 +268,7 @@ fn place(from: &Path, index: &Path, stale: bool) -> Result<(), String> {
     if let Some(free) = index_copy::free_bytes(dir).filter(|f| *f < size) {
         return Err(format!("{} has {} MB free, the copy needs {}", dir.display(), free >> 20, (size >> 20) + 1));
     }
-    let copy = || -> std::io::Result<()> {
+    let mut copy = || -> std::io::Result<()> {
         // Not `fs::copy`: that brings the rights of the old file along.
         let mut w = File::create(&tmp)?;
         let mut done = 0;
