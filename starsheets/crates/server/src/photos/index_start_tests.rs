@@ -276,19 +276,30 @@ async fn an_older_good_copy_is_taken_when_the_newest_is_damaged() {
     let l = in_use("ixs-second").await;
     let before = chosen(&l.ph);
     l.ph.copy_index().unwrap();
-    let data = as_restored(&l.app.store.root, "ixs-second-data");
-    let cache = tmp("ixs-second-cache");
     let old = local_copies(&l.ph.cache_dir().join("index.sqlite"))[1].clone();
-    std::fs::copy(old, local_copies(&cache.join("index.sqlite"))[1].clone()).unwrap();
-    let copy = data.join(".starsheets").join(META_COPY);
-    let damaged = vec![9u8; 4000];
-    std::fs::write(&copy, &damaged).unwrap();
-    let ph = start_at(&data, Some(&cache));
-    all_kept("newest copy damaged", &before, &ph);
-    ph.copy_index().unwrap();
-    let kept = std::fs::read_dir(data.join(".starsheets")).unwrap().any(|e| std::fs::read(e.unwrap().path()).is_ok_and(|b| b == damaged));
-    assert!(kept, "the damaged copy is still there");
-    ph.stop();
+    // Nothing of it can be read, or one page is bad that only the check meets.
+    for whole in [true, false] {
+        let data = as_restored(&l.app.store.root, &format!("ixs-second-data-{whole}"));
+        let cache = tmp(&format!("ixs-second-cache-{whole}"));
+        std::fs::copy(&old, local_copies(&cache.join("index.sqlite"))[1].clone()).unwrap();
+        let copy = data.join(".starsheets").join(META_COPY);
+        let mut damaged = std::fs::read(&copy).unwrap();
+        if whole {
+            damaged = vec![9u8; 4000];
+        } else {
+            let c = rusqlite::Connection::open(&copy).unwrap();
+            let n = |q: &str| c.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap() as usize;
+            let (size, page) = (n("PRAGMA page_size"), n("SELECT rootpage FROM sqlite_master WHERE name = 'photos_hash'"));
+            damaged[(page - 1) * size..page * size].fill(9);
+        }
+        std::fs::write(&copy, &damaged).unwrap();
+        let ph = start_at(&data, Some(&cache));
+        all_kept("newest copy damaged", &before, &ph);
+        ph.copy_index().unwrap();
+        let kept = std::fs::read_dir(data.join(".starsheets")).unwrap().any(|e| std::fs::read(e.unwrap().path()).is_ok_and(|b| b == damaged));
+        assert!(kept, "the damaged copy is still there");
+        ph.stop();
+    }
 }
 
 /// Photos runs with a list nothing was ever switched on in, and the owner puts the good copy back
