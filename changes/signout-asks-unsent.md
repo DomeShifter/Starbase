@@ -1,5 +1,5 @@
 ### Changed
-- Docs: when you sign out, in any app, while a document has changes in this browser that weren't sent, Starbase asks: "Stay and send it" or "Sign out and delete it here". It names the documents. Nothing is deleted until the server has signed you out. If that takes too long, what is kept in this browser stays here. After that, a tab that is still open keeps nothing here any more until it has saved again.
+- Docs: when you sign out, in any app, while a document has changes in this browser that weren't sent, Starbase asks: "Stay and send it" or "Sign out and delete it here". Where nothing can be sent, the first button says only "Stay". It names the documents. Nothing is deleted until the server has signed you out. If that takes too long, what is kept in this browser stays here. After that, a tab that is still open keeps nothing here any more until it has saved again.
 
 ### Fixed
 - A Wi-Fi's own sign-in page no longer counts as the server's answer when you sign out.

@@ -653,6 +653,13 @@ def twenty_five(p, s):
     check("25 the earlier ones are in a copy beside it", any("earlier words" in words_of(s, f["id"]) for f in beside), beside)
 
 
+def asked(p):
+    """Sign out, and once more when the page still takes somebody else for the one who is signed in."""
+    p.sign_out()
+    if "signout:Sign out" not in p.targets():
+        p.sign_out()
+
+
 def twenty_six(p, s):
     p.make("Letter")
     p.doc("Letter")
@@ -668,10 +675,16 @@ def twenty_six(p, s):
     check("26 bob stays signed in, ada's copy is there", "bob" in who and p.copies() == ["Letter"], (who[:200], p.copies()))
     check("26 it says whose page it is", "this page belongs to ada" in p.says().lower(), p.says())
     s.shot(f"{br}-26-somebody-else-signed-in")
+    asked(p); p.press("Sign out", 6)
+    who = json.dumps(s.ctx.request.get(base + "/api/info").json())
+    check("26 trying again doesn't sign bob out either", "bob" in who and p.copies() == ["Letter"], (who[:200], p.copies()))
     s.ctx.request.post(base + "/api/logout", data="{}", headers={"content-type": "application/json"})
-    pg.evaluate("fetch('/api/users')"); p.watch(3)
-    p.sign_out()
-    check("26 bob has left: it asks again", "signout:Sign out" in p.targets(), p.says())
+    # The page hears nothing of that: no answer reaches it but the one to its own sign-out.
+    pg.route("**/api/**", lambda r: r.fallback() if r.request.url.endswith("/api/logout") else r.abort())
+    asked(p)
+    check("26 bob has left: it asks again, at the second try at the latest", "signout:Sign out" in p.targets(), p.says())
+    p.press("Sign out", 6)
+    check("26 and ada's copy goes", p.copies() == [], (p.copies(), p.says()))
 
 
 def closed_copy(p, s, words):

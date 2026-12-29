@@ -731,7 +731,7 @@ impl Link {
     /// Off the browser nobody signs out: only the tests ask.
     #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
     pub fn for_sign_out(&self, unsent: bool) -> starbase_design::half_written::ThisDocument {
-        let sends = starbase_design::unsent::Sends { words: unsent, earlier: None };
+        let sends = starbase_design::unsent::Sends { words: unsent, ..Default::default() };
         starbase_design::half_written::ThisDocument { unsent, sends, ..Default::default() }
     }
 
