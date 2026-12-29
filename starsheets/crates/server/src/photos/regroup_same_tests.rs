@@ -14,6 +14,11 @@ use super::regroup_reference as before;
 
 const MODEL: &str = "auraface";
 
+thread_local! {
+    /// How many groups [`faces::plan`] left out of a turn because they didn't grow.
+    pub static SKIPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -165,6 +170,7 @@ fn plans_agree(l: &Library, what: &str) {
 #[test]
 fn random_libraries_are_grouped_exactly_as_before() {
     before::MET.set(before::Met::default());
+    SKIPPED.set(0);
     let (mut on_line, mut joined, mut offered, mut grouped) = (0, 0, 0, 0);
     for seed in 0..4000 {
         let l = library(seed);
@@ -179,9 +185,10 @@ fn random_libraries_are_grouped_exactly_as_before() {
         }
     }
     // The libraries really held what this is about.
-    let met = before::MET.get();
-    println!("{met:?}; joined a person {joined}, exactly on the line {on_line}, offered {offered}, in a group {grouped}");
+    let (met, skipped) = (before::MET.get(), SKIPPED.get());
+    println!("{met:?}; groups left out {skipped}; joined a person {joined}, exactly on the line {on_line}, offered {offered}, in a group {grouped}");
     assert!(met.joined > 1000 && met.at_cut > 100 && met.same_picture > 100 && met.tie > 100 && met.not_a_number > 100, "{met:?}");
+    assert!(skipped > 1000, "only {skipped} groups were left out of a turn");
     assert!(joined > 1000 && on_line > 100 && offered > 1000 && grouped > 1000, "{joined} {on_line} {offered} {grouped}");
 }
 
@@ -194,8 +201,9 @@ fn a_group_with_an_infinite_number_still_keeps_faces_out() {
     let embs: Vec<Vec<f32>> = vec![
         vec![1.0, 0.0, inf],
         vec![1.0, 0.0],
-        vec![0.0, 1.0, 0.0],
-        vec![0.0, 1.0, 0.0],
+        // Two numbers: with a third one, 0 times infinity against the first is "not a number" too.
+        vec![0.0, 1.0],
+        vec![0.0, 1.0],
         // The second turn: the group of the two above grows; the next four are clustered.
         vec![0.0, 1.0],
         vec![-1.0, 0.0, 0.0],

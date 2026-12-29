@@ -1860,6 +1860,9 @@ fn group_labels(s: &Snapshot, cut: f32, most: usize) -> (Vec<Option<usize>>, Has
             let grew = |l: &usize, m: &[usize]| !finite || compared.get(l) != Some(&m.len());
             let groups: HashMap<usize, Vec<usize>> =
                 members.iter().filter(|(l, m)| m.len() >= 2 && grew(l, m)).map(|(l, m)| (*l, m.clone())).collect();
+            #[cfg(test)]
+            super::regroup_same_tests::SKIPPED
+                .set(super::regroup_same_tests::SKIPPED.get() + members.values().filter(|m| m.len() >= 2).count() - groups.len());
             compared.extend(groups.iter().map(|(l, m)| (*l, m.len())));
             for (i, l) in attach(s, &lens, &pending, &groups, cut) {
                 label_of[i] = Some(l);
