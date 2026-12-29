@@ -2504,6 +2504,10 @@ impl Store {
         let data = Value::Object(since.clone());
         // A whole write (not "unrelated"): which ids are held decides what shares reach.
         self.save_json(&self.missing_bak_path(), &data)?;
+        #[cfg(test)]
+        if let Some(hook) = tests::BETWEEN_MISSING_WRITES.with(|f| f.borrow_mut().take()) {
+            hook();
+        }
         self.save_json(&self.missing_path(), &data)?;
         remember_missing(&self.missing_path(), since);
         Ok(())
@@ -2628,6 +2632,10 @@ impl Store {
             path.display(),
             keys.len()
         );
+        #[cfg(test)]
+        if let Some(hook) = tests::BEFORE_MISSING_REPAIR_SAVE.with(|f| f.borrow_mut().take()) {
+            hook();
+        }
         match self.save_missing(&keys) {
             Ok(()) => (keys, true),
             Err(e) => {
