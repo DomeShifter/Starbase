@@ -33,6 +33,8 @@ ada types in a real browser; bob saves through the API; failed, slow and cut req
       (403), and does not ask once everything is saved.
   cutsave : (card 349) a save is stored but its answer never comes. WANTED (until card 402): one copy, not two, and
       no word lost.
+  loginpage : (card 349) something before the server answers a save with its own page (200). WANTED: it is not called
+      saved, it says why, and the words are saved in the file as soon as the server answers again.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, urllib.parse, zipfile
@@ -41,7 +43,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["open", "back", "restore", "own", "signout", "refused", "inflight", "viewer", "missing", "cut", "slow", "moving", "moved", "movedsaved", "restoremoved", "undone", "lostanswer", "undotyped", "undofails", "waits", "leaving", "cutsave", "fast"]
+CASES = ["open", "back", "restore", "own", "signout", "refused", "inflight", "viewer", "missing", "cut", "slow", "moving", "moved", "movedsaved", "restoremoved", "undone", "lostanswer", "undotyped", "undofails", "waits", "leaving", "cutsave", "loginpage", "fast"]
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
 MOVING = "\u201cTeam\u201d is being moved. Try again when it has finished."  # the server's words (place.rs, moving_text)
@@ -95,6 +97,7 @@ class Deck:
         self.refuse = False          # the server answers 403 to saves
         self.holds_saves = True      # `hold` keeps saves too, not only the Restore's answer
         self.cut_answer = False      # the next save is stored, but its answer is cut off
+        self.login = False           # a sign-in page answers saves with 200
         self.times = {"save": [], "copy": []}  # when each save, and each try to make a copy, reached the network
         self.codes = []              # what the server really answered to saves
         self.hold = None             # [] : saves and the Restore's answer are kept here until let go
@@ -136,6 +139,8 @@ class Deck:
                 self.cut_answer = False
                 self.codes.append(route.fetch().status)
                 return route.abort()
+            if self.login:
+                return route.fulfill(status=200, body="<html>Sign in</html>", headers={"content-type": "text/html"})
             if self.save_error:
                 return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
             if self.refuse:
@@ -458,6 +463,27 @@ def cutsave(d):
     print(f"  answers={d.codes} said={d.said()!r}", flush=True)
 
 
+def loginpage(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.login, d.times["save"] = True, []
+        d.type("ADATWO")
+        s.need(s.wait_for(lambda: d.times["save"], 20, 0.1), "the save was answered with a page")
+    d.res["said that it isn't saved, and why"] = d.notice_has("Not saved: something other than Starbase answered. Sign in on the home screen in another tab", secs=10)
+    print("  told:", d.said(), flush=True)
+    s.shot("loginpage")
+    never = True
+    for _ in range(80):
+        never &= not d.saved()
+        s.pg.wait_for_timeout(200)
+    d.res["never called saved, tried again"] = never and len(d.times["save"]) >= 2
+    d.res["not on the server"] = "ADATWO" not in d.server()
+    d.login = False
+    d.res["then saved by itself in the file"] = bool(s.wait_for(lambda: "ADATWO" in d.server() and d.saved(), 40))
+    d.res["no copy"] = d.copies() == []
+
+
 def inflight(d):
     s = d.s
     with s.setup():
@@ -694,7 +720,7 @@ def main():
                     s.sign_in("bob", PASSWORDS["bob"]) if case in ("own", "viewer") else s.sign_in("ada")
                     d = Deck(s, case)
                 res = d.res
-                {"cut": slow_way_back, "slow": slow_way_back, "refused": refused, "inflight": inflight, "undone": undone, "lostanswer": undone, "undotyped": undo, "undofails": undo, "viewer": viewer, "missing": missing, "moving": moving, "moved": moved, "movedsaved": moved, "waits": waits, "leaving": leaving, "cutsave": cutsave, "fast": fast}.get(case, failed_save)(d)
+                {"cut": slow_way_back, "slow": slow_way_back, "refused": refused, "inflight": inflight, "undone": undone, "lostanswer": undone, "undotyped": undo, "undofails": undo, "viewer": viewer, "missing": missing, "moving": moving, "moved": moved, "movedsaved": moved, "waits": waits, "leaving": leaving, "cutsave": cutsave, "loginpage": loginpage, "fast": fast}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False

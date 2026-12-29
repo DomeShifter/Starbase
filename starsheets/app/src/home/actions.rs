@@ -3,6 +3,7 @@
 
 use super::*;
 use starbase_clipboard::PasteRoute;
+use starbase_design::browser_file::ours;
 use starbase_design::ui::version_client as vc;
 
 /// What the Details tab shows: (title, the label/value rows, the who-has-access lines).
@@ -1042,10 +1043,13 @@ fn send_version(store: &Backend, inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::Co
         let (s, i, c, d) = (store.clone(), inbox.clone(), ctx.clone(), id.clone());
         // Uploading a new version is a deliberate replace: `*` says so to the server.
         call_any_if(&store, &inbox, &ctx, Method::Put, format!("api/files/{id}"), Some(bytes), Some("*".into()), move |r| match r {
-            Ok(_) => {
-                reload_history(&s, &i, &c, &d, None);
-                refresh_after(Vec::new())
-            }
+            Ok(body) => match ours(Ok((200, body)), &["version"]) {
+                Ok(_) => {
+                    reload_history(&s, &i, &c, &d, None);
+                    refresh_after(Vec::new())
+                }
+                Err(why) => Reply::Error(format!("Not saved: {why}.")),
+            },
             Err((_, e)) => Reply::Error(e),
         });
     }));
