@@ -424,20 +424,20 @@ fn texts(s: &egui::Shape, out: &mut Vec<String>) {
 /// The empty box says that others see what is typed there, where others can open the notebook, and only there.
 #[test]
 fn notes_box_says_that_others_see_it() {
-    let row = |id: &str, role: &str, with: u64| {
+    let row = |id: &str, role: &str, with: Option<u64>| {
         let mut r = serde_json::json!({ "id": id, "name": id, "role": role, "owner": "", "state": "ok", "notes": 2 });
         // As the server says it: a number for one's own, nothing for somebody else's.
-        if role == "owner" {
+        if let Some(with) = with {
             r["shared_with"] = with.into();
         }
         r
     };
-    let other = || row("f2", "owner", 3);
+    let other = || row("f2", "owner", Some(3));
     for (rows, others) in [
         (vec![], false),
-        (vec![row("f1", "owner", 0), other()], false),
-        (vec![row("f1", "owner", 1), other()], true),
-        (vec![row("f1", "edit", 0), other()], true),
+        (vec![row("f1", "owner", Some(0)), other()], false),
+        (vec![row("f1", "owner", Some(1)), other()], true),
+        (vec![row("f1", "edit", None), other()], true),
     ] {
         for list in [false, true] {
             let mut n = page().0;
