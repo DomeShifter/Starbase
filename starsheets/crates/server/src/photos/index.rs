@@ -130,14 +130,15 @@ pub struct Index {
 pub(super) const COLUMNS: &str = "id, path, folder, name, size, mtime_ns, media, hash, state, error, width, height, orientation, taken, make, model, lat, lon, alt, edits, side, thumb, labels, duration, created, video_read, th";
 
 /// The lookups by content or by thumbnail key that also ask for read pictures only
-/// (`content_lookup_tests.rs` reads the query plan of each).
-pub(super) const THUMBHASH_MISSING: &str = "SELECT EXISTS(SELECT 1 FROM photos WHERE thumb = ?1 AND state = 1 AND th IS NULL)";
-pub(super) const PUT_THUMBHASH: &str = "UPDATE photos SET th = ?2 WHERE thumb = ?1 AND state = 1 AND th IS NOT ?2";
+/// (state = 1). The plus sign keeps SQLite off the `photos_state` index, which it otherwise takes
+/// here, reading every finished picture for each lookup (`content_lookup_tests.rs` reads the query plan of each).
+pub(super) const THUMBHASH_MISSING: &str = "SELECT EXISTS(SELECT 1 FROM photos WHERE thumb = ?1 AND +state = 1 AND th IS NULL)";
+pub(super) const PUT_THUMBHASH: &str = "UPDATE photos SET th = ?2 WHERE thumb = ?1 AND +state = 1 AND th IS NOT ?2";
 pub(super) fn by_hash_sql() -> String {
-    format!("SELECT {COLUMNS} FROM photos WHERE hash = ?1 AND state = 1")
+    format!("SELECT {COLUMNS} FROM photos WHERE hash = ?1 AND +state = 1")
 }
 pub(super) fn meta_of_hash_sql() -> String {
-    format!("SELECT {COLUMNS}, own FROM photos WHERE hash = ?1 AND state = 1 LIMIT 1")
+    format!("SELECT {COLUMNS}, own FROM photos WHERE hash = ?1 AND +state = 1 LIMIT 1")
 }
 
 pub(super) fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
