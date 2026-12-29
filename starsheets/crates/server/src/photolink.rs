@@ -181,6 +181,11 @@ pub(crate) fn extract_cover(file: File) -> Result<Vec<u8>, String> {
     photos::video::extract_cover(file)
 }
 
+/// The tile of an open PDF file, drawn in a child process as a photo is.
+pub(crate) fn pdf_tile(store: &Store, file: File) -> Result<Vec<u8>, String> {
+    photos::pdf_tile(store, file)
+}
+
 /// The folder Photos keeps its index and thumbnails in (a local disk).
 pub(crate) fn cache_root(store: &Store) -> PathBuf {
     photos::cache_root(store)
