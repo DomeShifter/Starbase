@@ -1,7 +1,8 @@
 //! The words and addresses Docs and Slides share, as each app had them before the move (card 349).
 
 use crate::browser_file::{
-    FOREIGN, MadeCopy, api, home_address, is_a_file, kept, names, ours, reason, restored_words, said, sign_in_address, tells_role, title,
+    FOREIGN, MadeCopy, api, home_address, is_a_file, is_ours, kept, names, new_file, no_answer, ours, read_answer, reason, restored_words, said,
+    sign_in_address, tells_role, tells_who, title,
 };
 use std::future::Future as _;
 use std::task::{Context, Poll, Waker};
