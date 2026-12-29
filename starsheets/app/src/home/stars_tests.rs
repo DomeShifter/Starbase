@@ -179,7 +179,8 @@ fn card364_an_older_list_does_not_take_the_star_back() {
 #[test]
 fn card364_an_older_read_of_one_folder_does_not_take_the_star_back() {
     let top = "ada/starbase-mounts/Films";
-    let rows = json!({"lazy": top, "folders": [], "files": [{"id": "m1", "name": "a.mp4", "folder": top, "size": 1, "modified": 1, "version": "1-1"}]});
+    let rows =
+        json!({"lazy": top, "folders": [], "files": [{"id": "m1", "name": "a.mp4", "folder": top, "size": 1, "modified": 1, "version": "1-1"}]});
     let s = FakeServer::new();
     let mut all = list(&[]);
     all["extra_folders"] = json!([top]);
