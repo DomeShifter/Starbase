@@ -69,6 +69,10 @@ pub(super) fn local_day(unix: i64) -> Option<i64> {
     if unix <= 0 {
         return None;
     }
+    #[cfg(test)]
+    if let Some(ahead) = TEST_ZONE.get() {
+        return Some(days::UNIX_EPOCH_DAY + (unix + ahead(unix)).div_euclid(86_400));
+    }
     #[cfg(target_arch = "wasm32")]
     {
         let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(unix as f64 * 1000.0));
@@ -86,17 +90,15 @@ pub(super) fn local_day(unix: i64) -> Option<i64> {
 thread_local! {
     /// The moment the tests' clock stands at.
     pub(super) static TEST_NOW: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    /// Seconds the tests' time zone is ahead of UTC at a moment (negative = behind); None = the machine's own zone.
+    pub(super) static TEST_ZONE: std::cell::Cell<Option<fn(i64) -> i64>> = const { std::cell::Cell::new(None) };
 }
 
-fn today() -> i64 {
-    #[cfg(test)]
-    if let Some(now) = TEST_NOW.get() {
-        return local_day(now).unwrap_or(0);
-    }
+pub(super) fn today() -> i64 {
     local_day(filters::now_unix()).unwrap_or(0)
 }
 
-fn type_of(name: &str) -> TypeGroup {
+pub(super) fn type_of(name: &str) -> TypeGroup {
     // Presentations and boards first: `file_kind` doesn't know them.
     match filters::kind_of(name) {
         "slides" => TypeGroup::Presentations,

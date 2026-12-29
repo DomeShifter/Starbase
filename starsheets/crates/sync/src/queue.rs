@@ -14,7 +14,7 @@ use gridcraft_engine::{KeptComments, Session, SyncStep};
 use serde_json::Value as Json;
 
 use crate::taken::Done;
-use crate::{Change, ToServer, Undid};
+use crate::{Change, Since, ToServer, Undid};
 
 #[cfg(test)]
 #[path = "queue_tests.rs"]
@@ -101,7 +101,7 @@ pub struct Heard {
     pub server: Option<(Arc<Workbook>, Arc<Workbook>)>,
     /// The answer to this tab's own undo or redo: nobody else did anything.
     pub own_undo: bool,
-    /// An undo or redo after which every cell is where it was, as the server says.
+    /// Every cell is where it was, as the server says: after an undo or redo, or (`since`) a lost connection.
     pub stays: bool,
     /// Deletes of ours that are in the file now, but left notes or comments that others changed.
     pub kept: Vec<KeptComments>,
@@ -123,6 +123,12 @@ impl Heard {
     pub fn undid(self, undo: Option<&Undid>, you: &str) -> Heard {
         let Some(undo) = undo else { return self };
         Heard { own_undo: undo.by == you, stays: !undo.moves, edits: undo.edits(), ..self }
+    }
+
+    /// After `Queue::welcome`, with what the server says of the cells since the `Queue::last` it was told.
+    /// It counts the server's rows, so it says nothing when a row change of this tab's own waited (`server`).
+    pub fn since(self, since: Option<Since>) -> Heard {
+        Heard { stays: since == Some(Since::NothingMoved) && self.server.is_some(), ..self }
     }
 
     /// The box after `welcome` (title, text), None when nothing is said. `closed`: the cell being
@@ -180,6 +186,9 @@ impl Refusal {
 pub struct Queue {
     /// The server's newest revision this tab has heard of.
     seq: u64,
+    /// `confirmed` is the server's copy at `seq` for certain: only from a whole file until a message that
+    /// can't be read or doesn't apply (`doubt`), whatever comes after that.
+    sure: bool,
     /// The number of this tab's last change.
     cseq: u64,
     confirmed: Option<Arc<Workbook>>,
@@ -213,6 +222,16 @@ impl Queue {
     /// Whether every change was confirmed (one still being dragged is not a change yet).
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
+    }
+
+    /// For Hello: the revision of the server's copy this tab has, None when that isn't sure.
+    pub fn last(&self) -> Option<u64> {
+        (self.sure && self.confirmed.is_some()).then_some(self.seq)
+    }
+
+    /// Something from the server could not be read: this tab's copy may miss it.
+    pub fn doubt(&mut self) {
+        self.sure = false;
     }
 
     /// Whether something done here is not with the server, a drag still going included.
@@ -535,7 +554,7 @@ impl Queue {
         let server = self.server_copy(s).filter(|_| !own_moves).map(|was| (was, wb.clone()));
         self.confirmed = Some(wb);
         self.acked.clear();
-        self.seq = seq;
+        (self.seq, self.sure) = (seq, true);
         let typing = |p: &Pending| crate::is_typing(&p.change);
         // A typed value the server can't tell about may well be in: what followed it stays.
         let from = lost.iter().find(|(p, why)| !typing(p) || why.is_some()).map(|(p, _)| p.cseq);
@@ -572,7 +591,7 @@ impl Queue {
     pub fn reset(&mut self, s: &mut Session, seq: u64, wb: Arc<Workbook>) -> Heard {
         self.confirmed = Some(wb);
         self.acked.clear();
-        self.seq = seq;
+        (self.seq, self.sure) = (seq, true);
         self.rebuild(s, None)
     }
 
@@ -604,6 +623,7 @@ impl Queue {
         } else if self.pending.is_empty() && self.acked.is_empty() {
             let mut heard = Heard { changed: true, ..Heard::default() };
             if let Err(e) = heard.apply(s, change) {
+                self.doubt();
                 heard.problem = Some(e);
                 heard.send.push(ToServer::Resync);
             }
@@ -644,8 +664,11 @@ impl Queue {
 
     /// Whether this tab's copy differs from the server's at `seq` (`hash`: its fingerprint). Only
     /// asked when both are at the same point: nothing of ours waits.
-    pub fn differs(&self, s: &Session, seq: u64, hash: &str) -> bool {
-        seq == self.seq && self.pending.is_empty() && self.acked.is_empty() && s.active().is_some_and(|d| crate::fingerprint(&d.wb) != hash)
+    pub fn differs(&mut self, s: &Session, seq: u64, hash: &str) -> bool {
+        let differs =
+            seq == self.seq && self.pending.is_empty() && self.acked.is_empty() && s.active().is_some_and(|d| crate::fingerprint(&d.wb) != hash);
+        self.sure &= !differs;
+        differs
     }
 
     /// The server's copy as this tab knows it, without what waits here. The screen is put together
@@ -680,11 +703,12 @@ impl Queue {
         let view = View::of(s);
         crate::restore_workbook(s, &confirmed);
         for c in std::mem::take(&mut self.acked) {
-            let _ = crate::apply(s, &c);
+            self.sure &= crate::apply(s, &c).is_ok();
         }
         if let Some(r) = remote
             && let Err(e) = heard.apply(s, r)
         {
+            self.doubt();
             heard.problem = Some(e);
             heard.send.push(ToServer::Resync);
         }

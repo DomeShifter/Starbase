@@ -13,6 +13,7 @@ use starbase_design::menus;
 
 use crate::help_menu_tests::Deck;
 use crate::shell_tests::{State, harness_on_server};
+use crate::spelling::WordsHeld;
 
 /// As `help_menu_tests::steps`, with the Ctrl+H of a box, as web.rs.
 fn steps(h: &mut Deck, n: usize) {
@@ -489,18 +490,18 @@ fn a_word_that_grew_is_not_replaced_before_the_next_count() {
 
 /// The bar is open on the notes "qzwrld house cat", its box has the keyboard. The unknown word stands first:
 /// `menu_with` presses Escape after a word without the row, and that takes the keyboard from the notes.
-fn beside_the_dictionary() -> Deck {
+fn beside_the_dictionary() -> (WordsHeld, Deck) {
     use crate::word_menu_tests::english;
-    english();
+    let words = english();
     let mut h = cats();
-    crate::spelling::add_for_tests("Qzslide");
+    crate::spelling::add_for_tests(&words, "Qzslide");
     run(&mut h, "slide.notes", json!({"text": "qzwrld house cat"}));
     press(&mut h, &["Ctrl+F", "\"cat"]);
     if !h.state().0.app.ui.notes {
         h.state_mut().0.app.ui.notes = true;
         steps(&mut h, 4);
     }
-    h
+    (words, h)
 }
 
 fn find_words(h: &Deck) -> String {
@@ -529,7 +530,7 @@ fn click_notes(h: &mut Deck) {
 fn the_word_menu_and_the_dictionary_beside_the_open_bar() {
     use crate::word_menu_tests::{OPEN, click, esc, has, menu_with};
     for bar in [false, true] {
-        let mut h = beside_the_dictionary();
+        let (_words, mut h) = beside_the_dictionary();
         if !bar {
             press(&mut h, &["Escape"]);
             h.state_mut().0.app.ui.notes = true;
@@ -566,7 +567,7 @@ fn the_word_menu_and_the_dictionary_beside_the_open_bar() {
 #[test]
 fn a_click_on_the_message_leaves_the_keyboard_in_the_bar() {
     use crate::word_menu_tests::{click, menu_with};
-    let mut h = beside_the_dictionary();
+    let (_words, mut h) = beside_the_dictionary();
     assert!(menu_with(&mut h, "Add to dictionary"));
     click(&mut h, "Add to dictionary");
     press(&mut h, &["Ctrl+F", "\"ca"]);

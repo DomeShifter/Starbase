@@ -308,6 +308,13 @@ pub fn app_icon(name: &str) -> &'static str {
     starbase_templates::kinds::program_for(name)
 }
 
+/// Whether the File > Open window lists a file: spreadsheets, documents and presentations (the server
+/// lists every file; boards, photos and the like open from Drive).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the web's File > Open window"))]
+pub fn in_open_list(name: &str) -> bool {
+    starbase_templates::kinds::kind_of(name).is_some_and(|kind| kind != starbase_templates::kinds::FileKind::Board)
+}
+
 /// Percent-encodes `s` for a URL query or path part, as JavaScript's `encodeURIComponent`.
 pub(crate) fn enc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

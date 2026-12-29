@@ -438,6 +438,22 @@ mod tests {
         assert_eq!(m.board.columns[0].cards.len(), 1);
     }
 
+    /// Card 700: both tick an item, and one of them adds an equal one: it is still there on the card.
+    #[test]
+    fn kanban_an_equal_checklist_item_added_beside_a_ticked_one_stays() {
+        let card = |ticks: &[bool]| Card {
+            uid: 1,
+            title: "Shop".into(),
+            checklist: ticks.iter().map(|on| (*on, "milk".into())).collect(),
+            ..Card::default()
+        };
+        let (open, added, ticked) = (card(&[false]), card(&[true, false]), card(&[true]));
+        for (mine, theirs) in [(&added, &ticked), (&ticked, &added)] {
+            let m = merge(&board(&[&[open.clone()]]), &board(&[&[mine.clone()]]), &board(&[&[theirs.clone()]]));
+            assert_eq!(m.board.columns[0].cards[0].checklist, added.checklist);
+        }
+    }
+
     /// Card 172: both edit different description lines: both kept, no note.
     #[test]
     fn different_description_lines_combine() {

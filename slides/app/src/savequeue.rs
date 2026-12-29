@@ -3,7 +3,7 @@
 //! queue both use in `starbase_design::save_queue` (card 349).
 
 pub use starbase_design::save_queue::{Answer, Saves};
-pub use starbase_design::save_rules::{Copied, Next, Page, Save, Step, copied, copy_in_own_files, next_step, typed_too_early};
+pub use starbase_design::save_rules::{Copied, Next, Page, Save, Step, copied, next_step, typed_too_early};
 
 use starbase_design::save_rules::{self, Who};
 
