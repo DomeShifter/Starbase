@@ -24,7 +24,7 @@ def check(ok, what, d=""):
 
 
 def setup(ok, what, d=""):
-    if not ok: print("INVALID setup:", what, str(d)[:300], flush=True); sys.exit(3)
+    if not ok: print("INVALID: setup:", what, str(d)[:300], flush=True); sys.exit(3)
 
 
 def wait(fn, secs=30, every=0.3):
@@ -79,7 +79,7 @@ with session(browser=B, verify_theme=False) as S:
         except Exception as e: return str(e)
     t = time.time()
     with ThreadPoolExecutor(6) as ex: got = list(ex.map(make, range(MANY)))
-    bad = [g for g in got if g != 200]
+    bad = [g for g in got if g not in (200, 201)]
     setup(len(bad) < 10, "files made", bad[:3])
     print(f"{MANY - len(bad)} files made in {time.time() - t:.0f} s", flush=True)
 
