@@ -360,7 +360,7 @@ impl Store {
             // renames, so it is this job's work, and its Activity entry was not written yet (that comes after
             // the chunk's record). In a Bin without it: somebody else's work, or the same person's in another
             // tab, which this job neither counts nor undoes. Otherwise it is gone.
-            let bins = in_bin.get_or_insert_with(|| self.bin_records_by_file());
+            let bins = in_bin.get_or_insert_with(|| self.bin_records_by_file(id));
             let Some(BinnedAs { key, original, job }) = bins.get(fid.as_str()) else {
                 failed.insert(fid.clone(), json!(NO_LONGER));
                 continue;
@@ -371,13 +371,19 @@ impl Store {
                 let name = key.strip_prefix(&format!("{space}/")).filter(|_| !space.is_empty()).unwrap_or(key).to_string();
                 results.insert(fid.clone(), self.binned_for(original, name, who_, &view));
                 trashed.push(fid.clone());
-            } else if starter.may_bring_back(fid, original).unwrap_or(false) {
-                failed.insert(fid.clone(), json!(ALREADY));
-                marks.insert(fid.clone(), json!(MARK_ALREADY));
-            } else {
-                // Who can't reach it there isn't told that it is there.
-                failed.insert(fid.clone(), json!(NO_LONGER));
+                continue;
             }
+            let why = match starter.may_bring_back(fid, original) {
+                Ok(true) => {
+                    marks.insert(fid.clone(), json!(MARK_ALREADY));
+                    ALREADY.to_string()
+                }
+                // Who can't reach it there isn't told that it is there.
+                Ok(false) => NO_LONGER.to_string(),
+                // Not known just now, which is neither.
+                Err(no) => no.why,
+            };
+            failed.insert(fid.clone(), json!(why));
         }
         if dropped {
             self.save_index(&index)?;
@@ -422,14 +428,17 @@ impl Store {
         Ok(out)
     }
 
-    /// File id -> its own Bin record.
-    fn bin_records_by_file(&self) -> HashMap<String, BinnedAs> {
-        let bins = self.load_json(&self.bin_index_path());
-        let row = |(key, v): (String, Value)| {
-            let id = v["files"][""].as_str()?.to_string();
-            Some((id, BinnedAs { key, original: s(&v, "original").to_string(), job: s(&v, "job").to_string() }))
-        };
-        bins.into_iter().filter_map(row).collect()
+    /// File id -> its own Bin record; of several, the one of job `id`.
+    fn bin_records_by_file(&self, id: &str) -> HashMap<String, BinnedAs> {
+        let mut out: HashMap<String, BinnedAs> = HashMap::new();
+        for (key, v) in self.load_json(&self.bin_index_path()) {
+            let Some(file) = v["files"][""].as_str() else { continue };
+            let row = BinnedAs { key, original: s(&v, "original").to_string(), job: s(&v, "job").to_string() };
+            if row.job == id || out.get(file).is_none_or(|other| other.job != id) {
+                out.insert(file.to_string(), row);
+            }
+        }
+        out
     }
 
     /// Job `id` can't go on (`why`): closed as failed. A move that still has transfers going begins
@@ -450,6 +459,10 @@ impl Store {
         rec["chunk"] = json!(false);
         rec["message"] = json!(message);
         rec["ended"] = json!(now() as i64);
+        // Things had moved and that couldn't be saved here: the counts are too low, and nobody knows by how much.
+        if state == "failed" && rec["pending"].as_object().is_some_and(|p| !p.is_empty()) {
+            rec["unsure"] = json!(true);
+        }
         self.save_batch(id, &rec)
     }
 
@@ -675,12 +688,19 @@ impl Store {
         if rec["mark"].is_string() {
             v["mark"] = rec["mark"].clone();
         }
+        if rec["unsure"] == json!(true) {
+            v["unsure"] = json!(true);
+        }
         if rec["total"].is_u64() {
             // Slimmed: the refused items have lost their marks, so none there doesn't mean that there was none.
             v["summary"] = json!(true);
         }
         if s(rec, "op") == "copy" {
             copies::status(rec, &mut v);
+            // Its record doesn't know this: big moves and copies between disks may hold the places for hours.
+            if open(rec) && super::transfer::queued(id) {
+                v["waiting"] = json!(true);
+            }
             v["folder"] = json!(self.copy_folder_now(rec));
             if dead {
                 v["state"] = json!("failed");

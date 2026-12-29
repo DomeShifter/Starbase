@@ -342,6 +342,64 @@ fn stay_sends_only_the_offered_copy_of_this_account() {
     assert_eq!(said(&h), "Unsent changes to \"Plan.docx\" are still in this browser.");
 }
 
+/// Send was pressed for an earlier copy: until its save is confirmed it is still in the store, but nobody has to do
+/// anything for it.
+#[test]
+fn a_copy_that_is_being_sent_is_not_said_to_be_still_here() {
+    for on_page in [false, true] {
+        let s = store();
+        for at in [1.0, 2.0] {
+            Tab::new(&s, "ann", "Plan").types(&s, "earlier", at);
+        }
+        let mut mine = Tab::new(&s, "ann", "Plan");
+        mine.0.look(&s, &mine.1);
+        assert!(mine.0.take(&s).is_some());
+        if on_page {
+            mine.0.on_page();
+        }
+        assert_eq!(mine.0.stay_sends(Some(&mine.1), true, false), Sends::default(), "it may not save");
+        let mut h = page(&s, mine.this(on_page), 800.0);
+        press(&mut h, STAY);
+        assert_eq!((said(&h).as_str(), texts(&s).len()), ("", 2), "on the page: {on_page}");
+        // The older one is not among them.
+        choose(&mut h);
+        mine.0.discard(&s);
+        h.state_mut().this = mine.this(on_page);
+        Tab::new(&s, "ann", "Plan").types(&s, "of another tab", 3.0);
+        press(&mut h, STAY);
+        assert_eq!(said(&h), "Other unsent changes to \"Plan.docx\" are still in this browser.", "on the page: {on_page}");
+    }
+}
+
+/// The copies have changed at the press and the window is shown again: its button is about what Stay sends now.
+#[test]
+fn shown_again_the_button_says_what_stay_sends_now() {
+    let s = store();
+    Tab::new(&s, "ann", "Plan").types(&s, "earlier", 1.0);
+    let mut mine = Tab::new(&s, "ann", "Plan");
+    mine.0.look(&s, &mine.1);
+    let mut h = page(&s, mine.this(false), 800.0);
+    assert!(h.query_by_label(STAY).is_some());
+    mine.0.discard(&s);
+    Tab::new(&s, "ann", "Trip").types(&s, "two", 2.0);
+    h.state_mut().this = mine.this(false);
+    press(&mut h, DELETE);
+    assert!(h.state().yes == 0 && window(&h).contains("\"Trip.docx\""), "{}", window(&h));
+    assert!(h.query_by_label(STAY).is_none() && h.query_by_label(ONLY_STAY).is_some());
+    // The same after the small window, when a copy came while it asked.
+    let s = store();
+    let mut mine = Tab::new(&s, "ann", "Plan");
+    let mut h = page(&s, mine.this(false), 800.0);
+    h.state_mut().unsaved = true;
+    choose(&mut h);
+    Tab::new(&s, "ann", "Plan").types(&s, "earlier", 1.0);
+    mine.0.look(&s, &mine.1);
+    h.state_mut().this = mine.this(false);
+    let yes = h.state().yes;
+    press(&mut h, "Sign out");
+    assert!(h.state().yes == yes && h.query_by_label(TITLE).is_some() && h.query_by_label(STAY).is_some(), "{}", window(&h));
+}
+
 /// Signed out after all, though they had taken it back: words that are only on the page are spoken of when there are any.
 #[test]
 fn only_what_was_typed_is_said_to_be_only_here() {
@@ -383,6 +441,34 @@ fn copies_under_a_username_are_counted_and_never_deleted() {
     assert!(h.query_by_label(DELETE).is_none() && h.query_by_label(STAY).is_none());
     press(&mut h, "Sign out");
     assert!(!deletes() && signed_out(&s, &me("ann"), false, "m").is_ok() && texts(&s).len() == 3);
+}
+
+/// The open document's own copy under a username is offered already: nobody is told to open it.
+#[test]
+fn a_copy_under_a_username_of_the_open_document_needs_no_opening() {
+    let old = copy("Plan.docx", "old", 1.0).to_text();
+    for (key, open) in [
+        ("starbase.unsent.docs/ann/Plan/v1".to_string(), true),
+        (unsent_key("docs", "ann", "Plan"), true),
+        ("starbase.unsent.docs/ann/f8/v1".to_string(), false),
+        (unsent_key("docs", "ann", "f8"), false),
+    ] {
+        let s = store();
+        s.set(&key, &old);
+        let h = page(&s, Tab::new(&s, "ann", "Plan").this(false), 800.0);
+        let stays = if open { "It stays here when you sign out." } else { "It stays here until you open the document." };
+        assert!(window(&h).contains(stays), "{key}: {}", window(&h));
+    }
+}
+
+/// A username may hold a dot: Ann's count has nothing of "ann.b", and his has it all.
+#[test]
+fn a_username_with_a_dot_is_another_person() {
+    let s = store();
+    let old = copy("Plan.docx", "old", 1.0).to_text();
+    s.set(&unsent_key("docs", "ann.b", "f7"), &old);
+    s.set("starbase.unsent.docs/ann.b/f8/v1", &old);
+    assert_eq!(["ann", "ann.b", "ann.b.f7", "b"].map(|n| left(&s, &me(n), &[]).others), [0, 2, 0, 0]);
 }
 
 /// MUST 7: a copy that can't be read is said, and goes with the yes.

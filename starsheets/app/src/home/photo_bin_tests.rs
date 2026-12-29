@@ -28,7 +28,15 @@ struct World {
     away: Cell<usize>,
     /// That job is read long after its end: its counts and what failed, without marks.
     late: Cell<bool>,
+    /// That many times the list of my jobs answers with an error of the server's own.
+    list_fails: Cell<usize>,
+    /// The job with this number breaks off with the server's sentence: after its first item, or before any.
+    broke: Cell<Option<(usize, bool)>>,
+    /// It broke off because its own record couldn't be saved: what it counts may be too little.
+    unsure: Cell<bool>,
 }
+
+const UNREAD: &str = "Starbase couldn't read who shares what a moment ago, so this was left as it was. Try again.";
 
 impl World {
     fn status(&self, n: usize) -> Json {
@@ -57,6 +65,14 @@ impl World {
             .collect();
         let mut v = json!({"job": id, "op": op, "state": "done", "total": total, "done": total, "moved": results.len(), "results": results,
             "failed": failed, "mark": b["mark"]});
+        if let Some((_, some)) = self.broke.get().filter(|b| b.0 == n) {
+            let first: Vec<Json> = v["results"].as_array().unwrap().iter().take(usize::from(some)).cloned().collect();
+            (v["state"], v["message"], v["moved"], v["done"]) = (json!("failed"), json!(UNREAD), json!(first.len()), json!(first.len()));
+            v["results"] = json!(first);
+            if self.unsure.get() {
+                (v["unsure"], v["message"]) = (json!(true), json!("The files are at their new place."));
+            }
+        }
         if self.late.get() && self.away.get() == n {
             (v["results"], v["summary"]) = (json!([]), json!(true));
             v["failed"].as_array_mut().unwrap().iter_mut().for_each(|f| drop(f.as_object_mut().unwrap().remove("again")));
@@ -66,6 +82,10 @@ impl World {
     fn answer(&self, r: &Req) -> Reply {
         if r.method == Method::Get {
             let Some(n) = r.path().rsplit("/j").next().and_then(|n| n.parse().ok()) else {
+                if self.list_fails.get() > 0 {
+                    self.list_fails.set(self.list_fails.get() - 1);
+                    return Reply::Json(500, json!({"error": "not now"}));
+                }
                 return Reply::Json(200, (1..=self.jobs.borrow().len()).map(|n| self.status(n)).collect());
             };
             return Reply::Json(200, self.status(n));
@@ -180,6 +200,34 @@ impl T {
         self.d.idle("the job ends");
         self.d.frames(8);
     }
+    /// So many seconds go by on the page.
+    fn secs(&mut self, secs: f64) {
+        let time = |t: &T| t.d.h.ctx.input(|i| i.time);
+        let end = time(self) + secs;
+        while time(self) < end {
+            self.d.frames(1);
+        }
+    }
+    /// Until a bar is there, `most` seconds at most (an ended one goes away by itself).
+    fn bar_comes(&mut self, most: f64) {
+        let time = |t: &T| t.d.h.ctx.input(|i| i.time);
+        let end = time(self) + most;
+        while self.d.home().batch.job.is_none() && time(self) < end {
+            self.d.frames(1);
+        }
+        self.d.frames(4);
+    }
+    /// How often the page asked for the list of its jobs.
+    fn lists(&self) -> usize {
+        self.s.sent(Method::Get, "api/files/batch").len()
+    }
+    /// All go, and the start gets no answer although it ran.
+    fn loses_its_start(&mut self) {
+        *self.w.lose.borrow_mut() = Some(("bin".into(), true));
+        self.bin_all();
+        self.w.ended.set(true);
+        self.hit(YES);
+    }
     fn bar(&self) -> (String, String) {
         let b = self.d.home().batch.job.as_ref().expect("a bar").bar();
         (b.title, b.detail.unwrap_or_default())
@@ -206,7 +254,10 @@ fn kittest_card586_the_question_then_one_job_then_undo() {
     t.d.frames(4);
     let back = t.jobs().pop().unwrap();
     assert_eq!((t.jobs().len(), &back["op"], back["items"].as_array().unwrap().len()), (2, &json!("restore"), 4), "one Undo for all");
-    assert!(back["items"].as_array().unwrap().contains(&json!({"bin": "a.jpg", "original": "sam/Trip/a.jpg", "space": "sam", "id": "a"})), "{back}");
+    assert!(
+        back["items"].as_array().unwrap().contains(&json!({"bin": "a.jpg", "original": "sam/Trip/a.jpg", "space": "sam", "id": "a", "job": "j1"})),
+        "{back}"
+    );
     t.ends();
     assert_eq!(t.bar(), ("3 pictures are back".into(), "\u{201c}b.jpg\u{201d} is now called \u{201c}b (2).jpg\u{201d}.".into()));
     assert_eq!(t.listed().len(), 5, "and the page lists them again");
@@ -318,6 +369,131 @@ fn kittest_card586_a_lost_start_is_not_taken_for_another_tabs() {
     assert!(t.d.home().error.as_deref().is_some_and(|e| e.starts_with("The connection was lost")));
 }
 
+/// The server can't say at first which jobs it has: the page asks again until it does, and the bar has the Undo.
+#[test]
+fn kittest_card586_a_lost_start_is_asked_for_until_the_server_answers() {
+    let mut t = page(&["a", "b"], &["a", "b"]);
+    t.w.list_fails.set(3);
+    t.loses_its_start();
+    assert!(!t.has("job-bar:undo") && t.w.list_fails.get() == 2, "control: the first one failed");
+    t.bar_comes(30.0);
+    assert_eq!((t.bar().0.as_str(), t.has("job-bar:undo")), ("2 pictures moved to Sam\u{2019}s Bin", true));
+    assert!(t.d.home().error.is_none() && t.jobs().len() == 1, "{:?}", t.d.home().error);
+    let asked = t.lists();
+    t.hit("job-bar:undo");
+    assert_eq!((t.jobs().len(), &t.jobs()[1]["items"][0]["job"]), (2, &json!("j1")));
+    t.secs(20.0);
+    assert_eq!(t.lists(), asked, "answered: no longer asked");
+}
+
+/// It never says: the page stops asking after a while, and Ctrl+Z says where to look.
+#[test]
+fn kittest_card586_a_lost_start_isnt_asked_for_without_end() {
+    let mut t = page(&["a", "b"], &["a", "b"]);
+    t.w.list_fails.set(usize::MAX);
+    t.loses_its_start();
+    t.secs(60.0);
+    let asked = t.lists();
+    assert!((5..40).contains(&asked), "{asked}");
+    t.secs(120.0);
+    let asked = t.lists();
+    t.secs(60.0);
+    assert_eq!(t.lists(), asked, "it has stopped");
+    t.d.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    t.d.frames(4);
+    t.d.expect_text("look at the pictures");
+    assert_eq!(t.jobs().len(), 1);
+}
+
+/// While the page says that it has no connection it doesn't ask by itself, and that time isn't counted.
+#[test]
+fn kittest_card586_a_lost_start_waits_for_the_connection() {
+    let mut t = page(&["a", "b"], &["a", "b"]);
+    t.w.list_fails.set(1);
+    t.loses_its_start();
+    t.s.set_down();
+    let ctx = t.d.h.ctx.clone();
+    t.d.home_mut().refresh(&ctx);
+    t.d.frames(4);
+    assert!(t.d.home().store.reconnecting(), "control");
+    let asked = t.lists();
+    t.secs(400.0);
+    assert_eq!((t.lists(), t.has("job-bar:undo")), (asked, false));
+    t.s.set_up();
+    let now = t.d.now();
+    t.d.clock_to(now + 60.0);
+    t.bar_comes(10.0);
+    assert!(t.has("job-bar:undo") && t.lists() == asked + 1, "{} {asked}", t.lists());
+}
+
+/// Another job is on the bar when the server says that the lost one ran: it gets the bar after that one.
+#[test]
+fn kittest_card586_a_lost_start_waits_for_the_bar() {
+    let mut t = page(&["a", "b"], &["a", "b"]);
+    t.w.list_fails.set(1);
+    t.loses_its_start();
+    t.d.home_mut().batch.job = Some(batch::Job { op: "bin".into(), state: "running".into(), total: 1, ..Default::default() });
+    t.secs(30.0);
+    assert_eq!(t.bar().0, "Moving 0 of 1 to the Bin");
+    t.d.home_mut().batch.job = None;
+    t.bar_comes(10.0);
+    assert_eq!(t.bar().0, "2 pictures moved to Sam\u{2019}s Bin");
+}
+
+/// An Undo that broke off says why, in the server's words, and can be tried again: all of it, or what is left.
+fn broke_off(some: bool) {
+    let mut t = page(&["a", "b", "c"], &["a", "b", "c"]);
+    t.bin_all();
+    t.hit(YES);
+    t.ends();
+    t.w.broke.set(Some((2, some)));
+    t.hit("job-bar:undo");
+    t.ends();
+    assert_eq!(t.bar(), (if some { "1 picture is back" } else { "Nothing was put back" }.into(), UNREAD.into()));
+    assert_eq!(t.d.count_text("Try again"), 1, "the button");
+    t.hit("job-bar:undo");
+    let jobs = t.jobs();
+    assert_eq!((jobs.len(), jobs[2]["items"].as_array().unwrap().len()), (3, if some { 2 } else { 3 }));
+    t.ends();
+    assert_eq!((t.bar().0.as_str(), t.has("job-bar:undo")), (if some { "2 pictures are back" } else { "3 pictures are back" }, false));
+}
+
+#[test]
+fn kittest_card586_an_undo_that_broke_off_says_why() {
+    broke_off(false);
+}
+
+#[test]
+fn kittest_card586_an_undo_that_broke_off_half_way_says_why() {
+    broke_off(true);
+}
+
+/// The server couldn't save how far the Undo was: the bar gives no number, and says where to look.
+fn lost_its_count(some: bool) {
+    let mut t = page(&["a", "b", "c"], &["a", "b", "c"]);
+    t.bin_all();
+    t.hit(YES);
+    t.ends();
+    t.w.broke.set(Some((2, some)));
+    t.w.unsure.set(true);
+    t.hit("job-bar:undo");
+    t.ends();
+    assert_eq!(t.bar(), ("The Undo broke off".into(), "Look in the folder and the Bin to see what is back.".into()));
+    assert_eq!(t.d.count_text("Try again"), 1, "the button");
+    t.hit("job-bar:undo");
+    assert_eq!(t.jobs()[2]["items"].as_array().unwrap().len(), if some { 2 } else { 3 });
+}
+
+#[test]
+fn kittest_card586_an_undo_that_lost_its_count_says_where_to_look() {
+    lost_its_count(false);
+}
+
+#[test]
+fn kittest_card586_an_undo_that_lost_its_count_half_way_says_where_to_look() {
+    lost_its_count(true);
+}
+
 /// Sam's Bin couldn't be looked into for one of them: the Undo has ended, and that one can still be asked for again,
 /// with the keys or on the bar, until it is back.
 fn undone_again(keys: bool, late: bool) {
@@ -342,7 +518,7 @@ fn undone_again(keys: bool, late: bool) {
     let jobs = t.jobs();
     assert_eq!(
         (jobs.len(), &jobs[jobs.len() - 1]["items"]),
-        (3, &json!([{"bin": "b.jpg", "original": "sam/Trip/b.jpg", "space": "sam", "id": "b"}]))
+        (3, &json!([{"bin": "b.jpg", "original": "sam/Trip/b.jpg", "space": "sam", "id": "b", "job": "j1"}]))
     );
     t.ends();
     assert_eq!(t.bar().0, "1 picture is back");

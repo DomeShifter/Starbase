@@ -140,8 +140,12 @@ impl<'a> Starter<'a> {
 
     /// A no about `paths`, unless one of them is in a shared drive and not every drive could be read.
     fn no(&self, acc: &Access, paths: &[&str], why: impl Into<String>) -> No {
+        if self.drive_unread(acc, paths) { No::unread() } else { No::sure(why) }
+    }
+
+    fn drive_unread(&self, acc: &Access, paths: &[&str]) -> bool {
         let drive = paths.iter().any(|p| acc.in_drive(p) || acc.unseen_drive(p).is_some());
-        if drive && !*self.drives.get_or_init(|| acc.knows_my_drives(self.store)) { No::unread() } else { No::sure(why) }
+        drive && !*self.drives.get_or_init(|| acc.knows_my_drives(self.store))
     }
 
     /// What they may do with the file `id`. A file their view doesn't have is none of theirs, also
@@ -171,7 +175,8 @@ impl<'a> Starter<'a> {
         if acc.cannot_tell(id) {
             return Err(No::unread());
         }
-        Ok(acc.role_if_back(self.store, id, path) >= Role::Edit)
+        let may = acc.role_if_back(self.store, id, path) >= Role::Edit;
+        if !may && self.drive_unread(acc, &[path]) { Err(No::unread()) } else { Ok(may) }
     }
 
     /// The file `id`, which lies at `path`, may move into `folder`.
