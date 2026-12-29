@@ -266,6 +266,39 @@ fn card364_a_lost_answer_asks_for_the_list_once() {
     assert_eq!(since(&s, before), (1, 0));
 }
 
+/// Neither the star nor the list gets through: the row is as before, and the message says both.
+#[test]
+fn card364_a_lost_answer_and_no_list_leave_the_row_as_it_was() {
+    for refused in [true, false] {
+        let (s, mut d) = drive(&["f2"]);
+        s.on_fn(Method::Post, "api/files/*", |_| Reply::Fail("no connection".into()));
+        s.on_fn(Method::Get, "api/files", move |_| {
+            if refused { Reply::Json(500, json!({"error": "The list can't be read."})) } else { Reply::Fail("no connection".into()) }
+        });
+        star(&mut d, &[file("f1")], true);
+        assert_eq!(shown(&d), ["f1", "f2"], "at once, as always");
+        d.frames(6);
+        assert_eq!(shown(&d), ["f2"], "nothing says the server has it; the list refused: {refused}");
+        let said = d.home().error.clone().unwrap_or_default();
+        assert!(said.starts_with("It isn't known whether the star of \u{201c}File 1.xlsx\u{201d} was saved."), "{said}");
+        assert_eq!(said.contains("The list can't be read."), refused, "{said}");
+    }
+}
+
+/// The answer was lost, but the server had saved the star: the row waits as before, the list puts it on.
+#[test]
+fn card364_a_lost_answer_of_a_saved_star_comes_back_with_the_list() {
+    let (s, mut d) = drive(&[]);
+    s.on_fn(Method::Post, "api/files/*", |_| Reply::Json(504, json!({})));
+    s.on_fn(Method::Get, "api/files", |_| Reply::Hold);
+    star(&mut d, &[file("f1")], true);
+    d.frames(3);
+    assert_eq!(shown(&d), Vec::<String>::new(), "not known yet");
+    s.answer_held("api/files", |_| Reply::Json(200, list(&["f1"])));
+    d.frames(3);
+    assert_eq!(shown(&d), ["f1"], "the list decides");
+}
+
 /// Trip is renamed while its star is on the way: the star is Trip's under its new name too.
 #[test]
 fn card364_a_folder_renamed_meanwhile_keeps_its_star() {
