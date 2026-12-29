@@ -283,6 +283,25 @@ fn stay_never_says_to_open_the_document_that_is_open() {
     }
 }
 
+/// Stay sends one earlier copy, the one the bar offers, and never one that is kept only under a username: that may be
+/// somebody else's.
+#[test]
+fn stay_sends_only_the_offered_copy_of_this_account() {
+    let s = store();
+    s.set("starbase.unsent.docs/ann/Plan/v1", &copy("Plan.docx", "whose?", 9.0).to_text());
+    let mut mine = Tab::new(&s, "ann", "Plan");
+    mine.0.look(&s, &mine.1);
+    assert!(mine.0.question(10.0, 0).is_some(), "the bar offers it");
+    assert_eq!(mine.0.to_send(), Vec::<String>::new(), "kept under a username");
+    let s = store();
+    for at in [1.0, 2.0] {
+        Tab::new(&s, "ann", "Plan").types(&s, "earlier", at);
+    }
+    let mut mine = Tab::new(&s, "ann", "Plan");
+    mine.0.look(&s, &mine.1);
+    assert_eq!(mine.0.to_send().len(), 1, "two earlier copies");
+}
+
 /// Signed out after all, though they had taken it back: words that are only on the page are spoken of when there are any.
 #[test]
 fn only_what_was_typed_is_said_to_be_only_here() {
