@@ -186,7 +186,9 @@ pub(super) fn catch_up(ix: &Index, cache: &Path, meta: &Path, spaces: bool, mode
             return Ok(());
         }
         (kept, k) => {
-            if k.is_none() && matches!(kept, Kept::Missing) {
+            // Only a copy: a list that was in use all the time lost nothing, and what it holds may
+            // have been found since the deletion.
+            if k.is_none() && matches!(kept, Kept::Missing) && ix.just_copied().map_err(words)? {
                 index_start::forget_since(ix, meta)?;
             }
             let k = known(ix.conn()).map_err(words)?.unwrap_or_default();

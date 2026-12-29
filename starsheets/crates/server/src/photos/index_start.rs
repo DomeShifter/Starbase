@@ -26,6 +26,8 @@ use super::{choices, decisions, faces, forget, index_copy};
 const USED: &str = "list_used";
 /// The setting that says something was switched on in this list at some time.
 pub(super) const FILLED: &str = "list_filled";
+/// The setting that says this list was a copy a moment ago, and nothing was brought up to date yet.
+const COPIED: &str = "list_copied";
 /// A list over this size is got ready beside the server's start ([`super::service`]).
 const LARGE: u64 = 512 << 20;
 
@@ -122,7 +124,12 @@ pub(super) fn setting(c: &Connection, k: &str) -> rusqlite::Result<Option<String
 
 /// Whether anybody ever chose something in this list.
 fn filled(c: &Connection) -> rusqlite::Result<bool> {
-    for t in ["folders", "people", "person_names", "ai_tags_removed", "lookalike_dismissed", "merges"] {
+    // A folder that is on only because it was shared (card 292) was nobody's choice.
+    let on = "SELECT EXISTS(SELECT 1 FROM folders WHERE enabled_by <> ?1)";
+    if has(c, "folders")? && c.query_row(on, [index::SHARE_ON], |r| r.get(0))? {
+        return Ok(true);
+    }
+    for t in ["people", "person_names", "ai_tags_removed", "lookalike_dismissed", "merges"] {
         if has(c, t)? && c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {t})"), [], |r| r.get(0))? {
             return Ok(true);
         }
@@ -137,13 +144,33 @@ impl Index {
         let was: i64 = setting(self.conn(), USED)?.and_then(|v| v.parse().ok()).unwrap_or(0);
         faces::set_setting(self, USED, &now.max(was.saturating_add(1)).to_string())?;
         // One from before the mark that is empty now may have been emptied by its people.
-        if !fresh && was == 0 { faces::set_setting(self, FILLED, "1") } else { Ok(()) }
+        if !fresh && was == 0 {
+            faces::set_setting(self, FILLED, "1")?;
+        }
+        // Last: a stop before this does the catching up again.
+        self.conn().execute("DELETE FROM settings WHERE k = ?1", [COPIED]).map(|_| ())
+    }
+
+    /// Whether this list came from a copy and wasn't in use since.
+    pub(super) fn just_copied(&self) -> rusqlite::Result<bool> {
+        Ok(setting(self.conn(), COPIED)?.is_some())
     }
 
     /// Whether a copy of this list may take the place of an older copy.
     pub(super) fn may_replace_copies(&self) -> rusqlite::Result<bool> {
         filled(self.conn())
     }
+}
+
+/// Writes into a copy that isn't at its place yet that it is one ([`Index::just_copied`]): so the
+/// next start still knows it when the server stops before the list was brought up to date.
+pub(super) fn note_copied(p: &Path) -> rusqlite::Result<()> {
+    let c = open(p)?;
+    // A list without settings is from before faces: nothing to bring up to date.
+    if has(&c, "settings")? {
+        c.execute("INSERT OR REPLACE INTO settings(k, v) VALUES(?1, '1')", [COPIED])?;
+    }
+    Ok(())
 }
 
 /// Whether there is no list at `index`, or a file a start left before it wrote anything.
@@ -157,6 +184,11 @@ struct Plan {
     take: Vec<(PathBuf, List)>,
     /// Those that can't be used, and why; `true`: only not readable now, so it may be a good one.
     unread: Vec<(PathBuf, String, bool)>,
+    /// Second copies (`index.good-2.sqlite`), each with the list in the first one beside it. The
+    /// second is always the older: [`index_copy::keep`], the only writer of both, makes it by
+    /// renaming the first. Not where nothing was ever chosen in the first: versions before
+    /// [`FILLED`] wrote such a list over a good one.
+    second: Vec<(PathBuf, List)>,
     /// A list is at `index`, but it isn't the one used last.
     stale: bool,
 }
@@ -168,7 +200,7 @@ fn plan(index: &Path, meta: &Path) -> Result<Option<Plan>, String> {
         // Damaged or from a newer version: `Index::open_or_rebuild` sees to it.
         Found::Newer | Found::Unread { .. } => return Ok(None),
     };
-    let mut p = Plan { take: Vec::new(), unread: Vec::new(), stale: live.is_some() };
+    let mut p = Plan { take: Vec::new(), unread: Vec::new(), second: Vec::new(), stale: live.is_some() };
     for from in places(index, meta) {
         match look(&from) {
             Found::Nothing => {}
@@ -176,6 +208,10 @@ fn plan(index: &Path, meta: &Path) -> Result<Option<Plan>, String> {
             Found::Newer => p.unread.push((from, "made by a newer Starbase".into(), false)),
             Found::Unread { why, damaged } => p.unread.push((from, why, !damaged)),
             Found::List(l) => {
+                let [one, two] = index_copy::local_copies(&from);
+                if l.filled && from == one {
+                    p.second.push((two, l));
+                }
                 if live.is_none_or(|now| l.filled && (l.mark > now.mark || now.mark > 0 && !now.filled)) {
                     p.take.push((from, l));
                 }
@@ -216,8 +252,10 @@ pub(super) fn ready(index: &Path, meta: &Path) -> Result<Option<(PathBuf, Durati
             continue;
         }
         // One that can't be read now may be the newer one, and the next copy would go over it.
-        if p.unread.iter().any(|u| u.2) {
-            return Err(unusable(index, &p.unread));
+        // Not a second copy whose first one was used no later than this list.
+        let older = |u: &Path| p.second.iter().any(|(two, one)| two == u && *one <= l);
+        if p.unread.iter().any(|u| u.2 && !older(&u.0)) {
+            return Err(unusable(index, &p.unread, p.stale));
         }
         choices::may_take(meta, std::slice::from_ref(&from))?;
         match place(&from, index, p.stale) {
@@ -232,11 +270,11 @@ pub(super) fn ready(index: &Path, meta: &Path) -> Result<Option<(PathBuf, Durati
                 break;
             }
             // Not the copy's fault: an older one, or the list that stayed behind, would only hide that.
-            Err(e) => return Err(unusable(index, &[(from, e, true)])),
+            Err(e) => return Err(unusable(index, &[(from, e, true)], p.stale)),
         }
     }
     if taken.is_none() && !p.stale {
-        return Err(unusable(index, &p.unread));
+        return Err(unusable(index, &p.unread, p.stale));
     }
     // Photos goes on without these. The next copy must not be written over them.
     let written = index_copy::copies(index, Some(meta));
@@ -249,10 +287,15 @@ pub(super) fn ready(index: &Path, meta: &Path) -> Result<Option<(PathBuf, Durati
     Ok(taken)
 }
 
-fn unusable(index: &Path, why: &[(PathBuf, String, bool)]) -> String {
+fn unusable(index: &Path, why: &[(PathBuf, String, bool)], stale: bool) -> String {
     let list: Vec<String> = why.iter().map(|(p, e, _)| format!("{} ({e})", p.display())).collect();
+    let last = if stale {
+        "goes on with the older list that is in place"
+    } else {
+        "starts with an empty list, and the folders Photos is on for and its settings are chosen again"
+    };
     format!(
-        "Photos doesn't start: its list of pictures {} is missing or isn't the one used last, and the copy to use can't be used: {}. Nothing was changed. Let the server read these files, or make room on the disk, and start Starbase again. To start with an empty list instead, move these files to another folder first; the folders Photos is on for and its settings are then chosen again.",
+        "Photos doesn't start: its list of pictures {} is missing or isn't the one used last, and the copy to use can't be used: {}. Nothing was changed. Let the server read these files, or make room on the disk, and start Starbase again. To go on without these files, move them to another folder first: Photos then takes another good copy if there is one, else it {last}.",
         index.display(),
         list.join(", ")
     )
@@ -306,6 +349,10 @@ fn place(from: &Path, index: &Path, stale: bool) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         said(e)
     })?;
+    note_copied(&tmp).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("it can't be copied to {}: {e}", index.display())
+    })?;
     step(Step::Copied);
     let old = side(index, ".moved");
     if stale {
@@ -343,7 +390,7 @@ pub(super) fn drop_aside(index: &Path, meta: &Path) {
     }
 }
 
-/// For a list from before choices.rs: "Delete all face data… Everyone" after the copy was made: the copy's faces and names go too, and
+/// For a copy from before choices.rs: "Delete all face data… Everyone" after it was made: its faces and names go too, and
 /// People is off. (Names given since are in the decisions file and come from there.)
 pub(super) fn forget_since(ix: &Index, meta: &Path) -> Result<(), String> {
     let lines = match decisions::read(&meta.join(super::decisions_move::FILE)) {
