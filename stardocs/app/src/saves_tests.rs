@@ -1,6 +1,6 @@
 //! Card 418: which version each save goes over, and what may take the page.
 use super::{
-    Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, may_send_unsent, next_step, no_download, not_opened, send_step,
+    Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, half_typed, may_send_unsent, next_step, no_download, not_opened, send_step,
     typed_too_early,
 };
 use starbase_design::save::Reply;
@@ -153,23 +153,42 @@ fn unsent_changes_take_the_page_only_when_nothing_else_is_unsaved() {
     }
 }
 
+/// Card 683: Send puts another document on the page, and a reply that is half typed would go with this one.
+#[test]
+fn send_never_replaces_the_page_under_a_half_typed_reply() {
+    let none = Saves::default();
+    let mut refused = Saves::default();
+    let a = refused.queue(save("a", "v1")).expect("sent at once");
+    refused.answered(a, Answer::Refused, 1.0);
+    for saves in [&none, &refused] {
+        for typing in [false, true] {
+            assert_eq!(send_step(Page::Live, typing, true, saves), SendStep::HalfTyped, "typing {typing}");
+        }
+    }
+    assert_eq!(send_step(RETURNING, false, true, &none), SendStep::Wait);
+    assert_eq!(
+        half_typed("a reply to a comment"),
+        "Not sent: you are still writing a reply to a comment. Finish or cancel it, then choose Send again."
+    );
+}
+
 /// After a refused save nothing is tried again, so Send would wait for ever: the bar comes back.
 #[test]
 fn send_is_offered_again_when_waiting_cannot_help() {
     let mut s = Saves::default();
-    assert_eq!(send_step(Page::Live, false, &s), SendStep::Now);
+    assert_eq!(send_step(Page::Live, false, false, &s), SendStep::Now);
     let a = s.queue(save("a", "v1")).expect("sent at once");
-    assert_eq!(send_step(Page::Live, false, &s), SendStep::Wait, "its answer is on the way");
+    assert_eq!(send_step(Page::Live, false, false, &s), SendStep::Wait, "its answer is on the way");
     s.answered(a, Answer::Refused, 1.0);
-    assert_eq!(send_step(Page::Live, false, &s), SendStep::OfferAgain);
-    assert_eq!(send_step(Page::Live, true, &s), SendStep::Wait, "the typing is saved first");
-    assert_eq!(send_step(RETURNING, false, &s), SendStep::Wait);
-    assert_eq!(send_step(Page::NotOpened, false, &Saves::default()), SendStep::OfferAgain);
+    assert_eq!(send_step(Page::Live, false, false, &s), SendStep::OfferAgain);
+    assert_eq!(send_step(Page::Live, true, false, &s), SendStep::Wait, "the typing is saved first");
+    assert_eq!(send_step(RETURNING, false, false, &s), SendStep::Wait);
+    assert_eq!(send_step(Page::NotOpened, false, false, &Saves::default()), SendStep::OfferAgain);
 
     let mut s = Saves::default();
     let a = s.queue(save("a", "v1")).expect("sent at once");
     s.answered(a, failed(), 1.0);
-    assert_eq!(send_step(Page::Live, false, &s), SendStep::Wait, "it is tried again by itself");
+    assert_eq!(send_step(Page::Live, false, false, &s), SendStep::Wait, "it is tried again by itself");
 }
 
 /// Typing a password, or in any other box, is not typing into the page.

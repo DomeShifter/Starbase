@@ -164,7 +164,7 @@ fn save_rules_next_for_every_status_and_everyone() {
                     403 if !who.first_save => got == Next::NotAllowed,
                     409 if why == CHANGED && !who.first_save => {
                         got == if who.commenter {
-                            Next::OpenAgain
+                            Next::KeepHere
                         } else if who.restoring {
                             Next::AwaitRestore
                         } else {
@@ -191,7 +191,7 @@ fn save_rules_place_is_taken_from_every_conflict_that_can_become_a_copy() {
         (Next::AwaitRestore, true),
         // `took` reads a stored save's place, with its id; the others name none.
         (Next::Saved, false),
-        (Next::OpenAgain, false),
+        (Next::KeepHere, false),
         (Next::SignedOut, false),
         (Next::NotAllowed, false),
         (Next::TryAgain("x".into()), false),

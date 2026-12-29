@@ -123,7 +123,7 @@ fn a_failed_save_becomes_one_state() {
     let offline: Result<u16, String> = Err("no network".into());
     for (answer, step, kind) in [
         (Ok(200), Next::Saved, None),
-        (Ok(409), Next::OpenAgain, None),
+        (Ok(409), Next::KeepHere, Some(Kind::Problem)),
         (Ok(401), Next::SignedOut, Some(Kind::SignedOut)),
         (Ok(403), Next::NotAllowed, Some(Kind::Refused)),
         (offline.clone(), Next::Offline(String::new()), Some(Kind::Offline)),

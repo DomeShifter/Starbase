@@ -20,6 +20,8 @@ pub(super) struct MyShare {
     /// When the public link was made (None = not recorded), and the day it ends ("" = no end).
     pub public_since: Option<f64>,
     pub public_ends: String,
+    /// The server said who has it: until then nothing is said about nobody.
+    pub known: bool,
 }
 
 fn since_of(v: &Json) -> std::collections::BTreeMap<String, f64> {
@@ -54,6 +56,7 @@ impl MyShare {
             link_since: v["link_since"].as_f64(),
             public_since: v["public_since"].as_f64(),
             public_ends: text_of(&v["public_ends"]),
+            known: true,
         };
         (!s.people.is_empty() || s.link != "none" || s.public).then_some(s)
     }
@@ -75,6 +78,7 @@ impl MyShare {
             link_since: v["link_since"].as_f64(),
             public_since: v["public"]["since"].as_f64(),
             public_ends: text_of(&v["public"]["expires"]),
+            known: v.is_object(),
         }
     }
 

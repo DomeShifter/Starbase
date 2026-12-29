@@ -1,11 +1,11 @@
-use super::{Mode, Next, Told, Who, first_save_path, refused, renamed_meanwhile, restoring, told};
+use super::{Mode, Next, Told, Who, first_save_path, not_taken, refused, renamed_meanwhile, restoring, told};
 use starbase_design::save_rules::CHANGED;
 
 const MOVING: &str = "\u{201c}Work\u{201d} is being moved. Try again when it has finished.";
 
 /// Whether the text is still held by the page after this answer (or safely on the server).
 fn kept(n: &Next) -> bool {
-    matches!(n, Next::Saved | Next::KeepCopy | Next::TryAgain(_) | Next::SignedOut | Next::Offline(_))
+    matches!(n, Next::Saved | Next::KeepCopy | Next::KeepHere | Next::TryAgain(_) | Next::SignedOut | Next::Offline(_))
 }
 
 /// Card 340 S2d: a `.doc`/`.rtf`'s first save makes a new file, so no answer is an edit conflict
@@ -43,7 +43,7 @@ fn a_later_save_keeps_todays_rules() {
     let own = |code, why, commenter| next(Ok(code), why, false, commenter);
     assert_eq!(own(200, "", false), Next::Saved);
     assert_eq!(own(409, CHANGED, false), Next::KeepCopy);
-    assert_eq!(own(409, CHANGED, true), Next::OpenAgain);
+    assert_eq!(own(409, CHANGED, true), Next::KeepHere);
     assert_eq!(own(401, "", false), Next::SignedOut);
     assert_eq!(own(403, "no", false), Next::NotAllowed);
     assert_eq!(own(502, "gone", false), Next::Offline("gone".into()));
@@ -107,7 +107,7 @@ fn next_step_after_every_answer_for_everyone_who_saves() {
         let (first, commenter, _) = who;
         let changed = match who {
             (true, ..) => again("Not saved: changed elsewhere"),
-            (_, true, _) => Next::OpenAgain,
+            (_, true, _) => Next::KeepHere,
             // Its own Restore may be what changed the file: no copy until that is known.
             (_, _, true) => Next::AwaitRestore,
             _ => Next::KeepCopy,
@@ -230,4 +230,48 @@ fn what_a_commenters_answer_says_is_told() {
     ] {
         assert_eq!(told(&v), Told { not_saved, note: note.map(str::to_string) }, "{v}");
     }
+}
+
+/// Card 683: what a commenter wrote while somebody else saved stays on the page and unsaved, with what was
+/// written since; every try goes over the version it was written on, so it never replaces the newer file.
+#[test]
+fn a_commenter_s_words_stay_when_the_file_is_newer() {
+    use crate::saves::{Save, Saves};
+    let save = |text: &str| Save { bytes: text.into(), base: "v1".into(), made: Default::default() };
+    for kept in [false, true] {
+        let mut s = Saves::default();
+        let first = s.queue(save("one")).expect("sent at once");
+        assert_eq!(s.queue(save("one, two")), None, "it waits");
+        let next = s.answered(first, not_taken(kept).1, 1.0);
+        assert_eq!(next, Some(save("one, two")), "over its own version, never the newer one");
+        assert_eq!(s.answered(save("one, two"), not_taken(kept).1, 2.0), None);
+        assert_eq!(s.kept(), Some(&save("one, two")), "both comments are still there");
+        assert!(s.unsaved() && s.refused(), "unsaved, so leaving the page asks");
+        assert_eq!(s.due(f64::INFINITY, false), None, "asking again can't help");
+        assert_eq!(s.queue(save("one, two, three")), Some(save("one, two, three")), "a third comment is tried");
+    }
+}
+
+/// One sentence for every case, as the page can't tell them apart: the newer file may be their own save whose
+/// answer was lost, so it never says for certain that the words aren't saved, nor to add all of them again.
+#[test]
+fn a_commenter_is_told_what_to_do_with_the_words() {
+    let what = "This document has changed, so what you wrote may not be saved. Copy it, load the page again and add only what is missing there.";
+    assert_eq!(not_taken(true).0, format!("{what} Your posted comments are also kept in this browser."));
+    assert_eq!(not_taken(false).0, format!("{what} Not all of it could be kept in this browser, so copy it before you close this tab."));
+}
+
+/// A copy as the version before kept it: Send tries it over its own version and it stays a commenter's.
+#[test]
+fn a_copy_kept_by_the_version_before_is_not_lost_by_send() {
+    use crate::saves::{Save, Saves};
+    use starbase_design::save::Unsent;
+    let text = "v1 comments\n1764500000\n\"v7\"\nPlan.docx\nQSBjb21tZW50";
+    let u = Unsent::parse(text).expect("still read");
+    assert_eq!((u.bytes.as_slice(), u.version.as_str(), u.comments_only), (&b"A comment"[..], "\"v7\"", true));
+    let mut s = Saves::default();
+    let save = s.queue(Save { bytes: u.bytes.clone(), base: u.version.clone(), made: Default::default() }).expect("sent");
+    assert_eq!(s.answered(save, not_taken(true).1, 1.0), None);
+    let left = s.kept().expect("still here");
+    assert_eq!(Unsent { bytes: left.bytes.clone(), version: left.base.clone(), ..u }.to_text(), text);
 }
