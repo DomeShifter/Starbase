@@ -81,6 +81,8 @@ pub fn handles(doc: u64) -> bool {
 enum Event {
     Open,
     Msg(ToClient),
+    /// A message that can't be read.
+    Unreadable,
     /// With the code the connection was closed with.
     Closed(u16),
 }
@@ -346,6 +348,7 @@ impl Live {
                         protocol: sync::PROTOCOL,
                         have: self.have.clone(),
                         page: starbase_design::page_person::current(),
+                        last: self.queue.last(),
                     });
                 }
                 // Card 419: only Hello goes out before the Welcome is in. A change sent earlier
@@ -375,6 +378,10 @@ impl Live {
                 false
             }
             Event::Msg(m) => self.message(app, notes, m),
+            Event::Unreadable => {
+                self.queue.doubt();
+                false
+            }
         }
     }
 
@@ -385,7 +392,8 @@ impl Live {
 
     fn message(&mut self, app: &mut SheetApp, notes: &mut crate::notes::Notes, m: ToClient) -> bool {
         match m {
-            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done, dirty, save_problem, saved_at, binned } => {
+            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done, dirty, save_problem, saved_at, binned, since } => {
+                self.queue.doubt(); // until it is taken
                 self.place.joined(binned);
                 self.have = None;
                 self.said_other = None;
@@ -433,7 +441,7 @@ impl Live {
                         }
                         let (typing_on, shown) = (typing_sheet(app), on_screen(app));
                         // Everything the server did not get goes (again) on top of what it has.
-                        let heard = self.queue.welcome(&mut app.session, seq, wb, &done);
+                        let heard = self.queue.welcome(&mut app.session, seq, wb, &done).since(since);
                         self.act(app, typing_on, &heard);
                         crate::opencell::arrived(app, shown.as_deref(), None, &heard);
                         notes.arrived(app, shown.as_deref(), None, &heard);
@@ -487,6 +495,7 @@ impl Live {
                 self.act(app, None, &heard)
             }
             ToClient::Reset { seq, workbook, spills } => {
+                self.queue.doubt(); // until it is taken
                 let current = app.session.active().map(|d| d.wb.clone());
                 if let Ok(wb) = sync::workbook_from_parts(&workbook, &spills, current.as_deref()) {
                     self.server_dirty = true;
@@ -781,7 +790,7 @@ impl Live {
                     Ok(t) => t,
                     Err(err) => {
                         log::warn!("live editing: {err}");
-                        return None;
+                        return Some(Event::Unreadable);
                     }
                 },
             };
@@ -789,7 +798,7 @@ impl Live {
                 Ok(m) => Some(Event::Msg(m)),
                 Err(err) => {
                     log::warn!("live editing: unreadable message: {err}");
-                    None
+                    Some(Event::Unreadable)
                 }
             }
         });

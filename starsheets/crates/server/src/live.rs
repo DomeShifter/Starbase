@@ -86,6 +86,8 @@ enum RoomMsg {
         can_edit: bool,
         out: UnboundedSender<String>,
         have: Option<String>,
+        /// Its Hello's.
+        last: Option<u64>,
         /// Its sign-in (None: a desktop app, or sign-in off).
         line: Option<Arc<Line>>,
     },
@@ -500,10 +502,10 @@ async fn serve(
     joined: &mut Option<(String, String)>,
 ) {
     // The first message says which file.
-    let (file, tab, have) = loop {
+    let (file, tab, have, last) = loop {
         match socket.recv().await {
             Some(Ok(Message::Text(t))) => match serde_json::from_str::<ToServer>(&t) {
-                Ok(ToServer::Hello { file, build, client, protocol, have, page }) => {
+                Ok(ToServer::Hello { file, build, client, protocol, have, page, last }) => {
                     // Only a different protocol needs the tab to reload (not every new build).
                     if needs_reload(protocol) {
                         crate::log::note(&app.store, &format!("tab of {} on an older Starbase (build {build:?}) asked to reload", who(&user)));
@@ -520,7 +522,7 @@ async fn serve(
                     }
                     // Only for undo after reconnecting (with the username); kept short.
                     let tab: String = client.chars().take(64).collect();
-                    break (file, tab, have);
+                    break (file, tab, have, last);
                 }
                 // A tab older than protocol 3 sends `{"t": "hello", …}` without "c": it reads our
                 // Reload (`{"t": "reload"}`) the same as before, and gets the new app.
@@ -594,7 +596,7 @@ async fn serve(
     let _open = app.rooms.ending.socket();
     let name = who(&user);
     *joined = Some((file.clone(), client.clone()));
-    app.rooms.send(app, &file, RoomMsg::Join { client: client.clone(), tab, user, can_edit, out, have, line });
+    app.rooms.send(app, &file, RoomMsg::Join { client: client.clone(), tab, user, can_edit, out, have, last, line });
     // A ping now and then keeps proxies from closing a quiet connection.
     let mut ping = tokio::time::interval(Duration::from_secs(30));
     ping.tick().await;
@@ -1170,7 +1172,15 @@ impl Room {
 
     /// Welcome for a tab: without the workbook when the tab already opened exactly this version
     /// and nothing has changed here since (it checks the fingerprint, and asks again if it differs).
-    fn welcome(&mut self, have: Option<String>, can_edit: bool, you: &str, mark: Option<&str>, user: Option<&crate::auth::User>) -> ToClient {
+    /// `last`: the revision of the copy it has, when it was here before.
+    fn welcome(
+        &mut self,
+        (have, last): (Option<String>, Option<u64>),
+        can_edit: bool,
+        you: &str,
+        mark: Option<&str>,
+        user: Option<&crate::auth::User>,
+    ) -> ToClient {
         let you = you.to_string();
         let last_edit = self.last_edit_now(user);
         let done = self.marks.done(mark.unwrap_or_default());
@@ -1193,6 +1203,7 @@ impl Room {
                 save_problem: None,
                 saved_at: Some(self.saved_at),
                 binned: self.path.is_none(),
+                since: None,
             };
         }
         let (workbook, spills) = self.snapshot();
@@ -1214,6 +1225,7 @@ impl Room {
             save_problem,
             saved_at: Some(self.saved_at),
             binned: self.path.is_none(),
+            since: last.and_then(|last| self.nothing_moved(last)),
         }
     }
 
@@ -1244,7 +1256,7 @@ impl Room {
     fn handle(&mut self, msg: RoomMsg) {
         let Some(msg) = self.hold(msg) else { return };
         match msg {
-            RoomMsg::Join { client, tab, user, can_edit, out, have, line } => {
+            RoomMsg::Join { client, tab, user, can_edit, out, have, last, line } => {
                 let can_edit = can_edit && !self.is_cut();
                 let out = Out { to: out, line, waits: RefCell::default() };
                 // Names are the server's and never reused, so this doesn't happen; if it did, the
@@ -1260,7 +1272,7 @@ impl Room {
                 if mark.is_some() {
                     self.clients.retain(|_, c| c.mark != mark);
                 }
-                let welcome = self.welcome(have, can_edit, &client, mark.as_deref(), user.as_ref());
+                let welcome = self.welcome((have, last), can_edit, &client, mark.as_deref(), user.as_ref());
                 // Without the workbook: the tab has this very copy, also under what it did meanwhile.
                 let has_it = matches!(welcome, ToClient::Welcome { workbook: None, .. }).then_some(self.seq);
                 out.send(text(&welcome));
@@ -1459,16 +1471,28 @@ impl Room {
         Some((if others { sync::LATE_OTHERS } else { sync::LATE }, last))
     }
 
+    /// Revision `made` as this room counts it, when all that moved cells since is known: not one of another
+    /// room that showed other contents, nor one that is forgotten or not there yet.
+    fn placed(&self, made: u64) -> Option<u64> {
+        let (same, opened) = &self.same;
+        let made = if same.contains(&made) { *opened } else { made };
+        (made >= *opened && made >= self.movers_forgot && made <= self.seq).then_some(made)
+    }
+
+    /// Card 706: said to a tab that was away, whose copy is revision `last`, when it is certain. A row of
+    /// its own counts as well: it may not have heard that it went in.
+    fn nothing_moved(&self, last: u64) -> Option<sync::Since> {
+        let last = self.placed(last)?;
+        let moved = self.movers.iter().rev().take_while(|m| m.seq > last).any(|m| m.moves == Moves::Cells);
+        (!moved).then_some(sync::Since::NothingMoved)
+    }
+
     /// Card 529: why a change made on revision `made` may not go in: somebody else may have moved the
     /// cells it names since, or this tab's own undo did, which it had not heard of. With the
     /// connection that did it last. Its own other changes it had on screen. A revision that can't be
     /// placed (another room's that showed other contents, or none) is refused too.
     fn strayed(&self, client: &str, made: u64, change: &Change) -> Option<(&'static str, String)> {
-        let (same, opened) = &self.same;
-        let made = if same.contains(&made) { *opened } else { made };
-        if made < *opened || made < self.movers_forgot || made > self.seq {
-            return Some((sync::MOVED, String::new()));
-        }
+        let Some(made) = self.placed(made) else { return Some((sync::MOVED, String::new())) };
         let me = self.tab_key(client);
         let one_cell = sync::is_typing(change);
         let counts = |m: &&Mover| (m.undo || m.tab != me) && (m.moves == Moves::Cells || !one_cell);
@@ -2061,7 +2085,7 @@ impl Room {
             let can_edit = role >= crate::sharing::Role::Edit && !self.is_cut();
             if self.clients.get(&k).is_some_and(|c| c.can_edit != can_edit) {
                 let (mark, user) = self.clients.get(&k).map(|c| (c.mark.clone(), c.user.clone())).unwrap_or_default();
-                let welcome = self.welcome(None, can_edit, &k, mark.as_deref(), user.as_ref());
+                let welcome = self.welcome((None, None), can_edit, &k, mark.as_deref(), user.as_ref());
                 if let Some(c) = self.clients.get_mut(&k) {
                     c.can_edit = can_edit;
                     c.person.can = can_word(can_edit);

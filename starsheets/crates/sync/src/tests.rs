@@ -346,6 +346,7 @@ fn whole_workbooks_and_patches_round_trip_as_raw_text() {
         save_problem: None,
         saved_at: None,
         binned: false,
+        since: None,
     };
     let t = serde_json::to_string(&m).unwrap();
     let ToClient::Welcome { workbook, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
@@ -426,11 +427,27 @@ fn welcome_carries_the_last_edit_and_old_welcomes_still_read() {
         save_problem: Some("disk full".into()),
         saved_at: Some(5),
         binned: false,
+        since: None,
     })
     .unwrap();
     let ToClient::Welcome { last_edit, dirty, save_problem, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
     assert_eq!(last_edit, Some(edit));
     assert_eq!((dirty, save_problem.as_deref()), (true, Some("disk full")));
+}
+
+/// Card 706: `last` and `since` are optional, so older tabs and servers go on with newer ones.
+#[test]
+fn what_moved_since_is_asked_and_said_only_by_who_knows_it() {
+    let old = r#"{"t":"hello","c":{"file":"f","build":"b","client":"t","protocol":13}}"#;
+    let ToServer::Hello { last: None, .. } = serde_json::from_str::<ToServer>(old).unwrap() else { panic!("an older tab says nothing") };
+    let hello = |last| ToServer::Hello { file: "f".into(), build: "b".into(), client: "t".into(), protocol: 13, have: None, page: None, last };
+    assert_eq!(serde_json::to_string(&hello(None)).unwrap(), old, "nor does a new one that isn't sure");
+    let text = serde_json::to_string(&hello(Some(7))).unwrap();
+    assert!(matches!(serde_json::from_str(&text).unwrap(), ToServer::Hello { last: Some(7), .. }), "{text}");
+    let welcome = r#"{"t":"welcome","c":{"seq":1,"workbook":null}}"#;
+    assert!(matches!(serde_json::from_str(welcome).unwrap(), ToClient::Welcome { since: None, .. }), "an older server");
+    let welcome = r#"{"t":"welcome","c":{"seq":1,"workbook":null,"since":"nothing_moved"}}"#;
+    assert!(matches!(serde_json::from_str(welcome).unwrap(), ToClient::Welcome { since: Some(Since::NothingMoved), .. }));
 }
 
 #[test]
