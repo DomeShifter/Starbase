@@ -70,7 +70,12 @@ class Page:
             return {}
 
     def shell(self): return self.state().get("shell") or {}
-    def says(self): return str((self.state().get("bar") or {}).get("text"))
+    def says(self):
+        """The message bar's words; Drive has it under a name of its own."""
+        state = self.state()
+        bar = state.get("bar") or state.get("message_bar") or {}
+        return str(bar.get("text") if isinstance(bar, dict) else bar)
+
     def targets(self): return self.state().get("targets") or {}
     def comment(self): return self.shell().get("comment") or {}
 
