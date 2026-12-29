@@ -135,6 +135,7 @@ fn text_of(wb: &Workbook) -> String {
 }
 
 /// The next message, and whether the file was handed out again before it.
+#[track_caller]
 fn told(tab: &mut Tab) -> (bool, String) {
     let mut reset = false;
     loop {

@@ -67,6 +67,8 @@ pub struct Parts<'a> {
     pub message: Value,
     /// The print screen, `null` when closed.
     pub print: Value,
+    /// Card 349: what Copy to… says, `null` when it says nothing.
+    pub copy_to: Value,
 }
 
 impl TestHook {
@@ -507,6 +509,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "formulaBar": gridcraft_ui_egui::formula_bar::BarLayout::get(ctx).field.is_positive().then(|| { let r = gridcraft_ui_egui::formula_bar::BarLayout::get(ctx).field; json!([r.left(), r.top(), r.right(), r.bottom()]) }),
         "typing": p.app.editor.as_ref().map(|e| json!({ "text": e.text, "caret": e.caret, "enterMode": e.enter_mode, "bar": e.from_formula_bar })),
         "history": p.files.history_state(),
+        "copyTo": p.copy_to,
         "cell": cell,
         "format": format,
         "saved": saving.state == crate::shell::SaveState::Saved,

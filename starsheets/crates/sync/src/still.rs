@@ -53,7 +53,7 @@ pub enum Since {
 }
 
 /// The edit that takes `edit` back.
-fn back(edit: &Edit) -> Option<Edit> {
+pub fn back(edit: &Edit) -> Option<Edit> {
     Some(match edit.clone() {
         Edit::Insert { axis, at, count } => Edit::Delete { axis, at, count },
         Edit::Delete { axis, at, count } => Edit::Insert { axis, at, count },

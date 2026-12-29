@@ -82,6 +82,7 @@ can't be read the answer is 503, never a short list. Each picture also carries:
 | `owner`, `owner_name` | Who shared it (`with_me`). |
 | `drive`, `drive_name` | The shared drive it is in (`drives`). |
 | `album` | `OWNER/ID` when I reach it only through a shared album: to look at only, with `?album=OWNER/ID`. Its `folder` is empty. |
+| `ask` | `ME/ID` in my own album, for a picture I may open that is outside the folders my Photos show: ask for its thumbnail and details with `?album=ME/ID`; everything else is as for my other pictures. |
 
 A single shared file in a folder Photos doesn't read is listed as `unsupported`, with `pid` `null`.
 
@@ -277,8 +278,8 @@ Albums are virtual (one small JSON file per person next to the server's other se
 
 | Call | Answer |
 |---|---|
-| `GET /api/photos/albums` | `{"albums": [{"id", "name", "count", "cover": {"id", "v"}}]}` (`count` = pictures I can see) |
-| `POST /api/photos/albums` `{"name", "files"?}` | `{"id", "name", "count"}` |
+| `GET /api/photos/albums` | `{"albums": [{"id", "name", "count", "cover": {"id", "v"}, "files", "at", "cover_album"}]}` (`count` = pictures I can see; `at` = `ME/ID`, the address that shows me all of them, only when signed in; `cover_album` = the album to ask for the cover's thumbnail by, when the thumbnail is only given with `?album=`) |
+| `POST /api/photos/albums` `{"name", "files"?}` | `{"id", "name", "count", "there", "left"}` (the last two as for `/add`) |
 | `GET /api/photos/albums/ID` | `{"id", "name", "photos": [as the folder listing], "waiting"}`, newest first |
 | `POST /api/photos/albums/ID/rename` `{"name"}`, `/add` `{"files"}`, `/remove` `{"files"}`, `/delete` | `{"id", "name", "count"}` or `{"deleted": true}`; the pictures stay where they are |
 | `GET /api/photos/places` | `{"places": [{"name", "count", "cover"}]}`: pictures with a GPS position I may know (same rule as `gps` above), grouped by the nearest town of 25,000+ people within 80 km (bundled GeoNames list, CC BY 4.0, no network), else by position rounded to 0.1 degree (`52.1°N, 0.2°E`) |
@@ -289,6 +290,12 @@ Albums are virtual (one small JSON file per person next to the server's other se
 | `GET /api/photos/events` | `{"events": [{"id", "name", "count", "cover"}], "waiting"}`: pictures I may see, with a capture time, grouped into runs: a new event after a gap of 6 h or more, or a jump of more than 50 km between pictures whose position I may know; fewer than 5 pictures is no event. Named `Whitby · 3–5 Aug 2026` (nearest town) or `Sunday 3 Aug 2026`. Computed on every request, nothing stored; newest first |
 | `GET /api/photos/events?event=ID` | `{"event", "id", "name", "photos", "waiting"}` (ID = the first picture's capture time). "Save as album" = `POST /api/photos/albums` with these picture ids |
 
+`/add` also answers `added` and `ids` (what went in), `there` (how many of the others were in the album already,
+as I see it) and `left`: a sentence for each reason why the rest weren't added, or null. `left_by` has the same as numbers: `{cause: how many}`, the causes `away`, `drive`, `view_only`,
+`not_in_photos` and `full`. Each picture counts once. An album holds at most 20,000 pictures: when it is full the
+rest stays out, as `full`. One request may name at most 20,000 pictures (`files`); one with more is refused whole
+(400) and changes nothing, so send a bigger choice in pieces.
+
 ## Shared albums
 
 An album's owner can let named people on this server in, as **Manager**, **Editor** or **Viewer**
@@ -298,7 +305,9 @@ always a Manager and can't be removed or changed.
 - `GET /api/photos/albums` also returns `"shared"`: albums other people shared with me
   (`id`, `name`, `owner`, `owner_name`, `role`, `count`, `cover`).
 - `GET /api/photos/albums/OWNER/ID`: the album with `role`, `members`, `show_places`,
-  `show_names` and its `photos` (the `folder` of each is blank for guests).
+  `show_names` and its `photos` (the `folder` of each is blank for guests). For the album's owner a picture they have by the album only
+  has `"album": "OWNER/ID"` and a blank `folder`; ask for its thumbnail and details with `?album=OWNER/ID`. One they may open
+  but not change has their own `role` in it, and one outside the folders their Photos show has `"ask": "OWNER/ID"`.
 - `POST /api/photos/albums/OWNER/ID/ACT`: `star` (anyone in it, my own star), `add` and
   `remove` (Editor; only my own pictures or ones I can edit, never view-only ones from a third person or locked ones;
   removing keeps the file; `add` with `"undo": true` puts back what you took out yourself within the last day, as put in by whoever had put it in, all of it or nothing: 409 when the album has changed since), `rename` and `members` `{"people": {username: role or "remove"}, "link": bool}` (Manager; both saved together or neither, `link` only by the owner; the older whole list `{"members": [[username, role]]}` still works), `delete` and

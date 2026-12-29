@@ -61,6 +61,19 @@ pub fn refused(said: &str) -> String {
     if said.contains("load the page again") { format!("Not saved. {said}.") } else { format!("Not saved. {said}. {COPY_THEM}") }
 }
 
+/// A commenter's save was refused because the file is newer ([`Next::KeepHere`]): what they read, and what
+/// becomes of the save. `kept`: this browser has it. Never "not saved" for certain: the newer file may be their own
+/// save whose answer was lost, now or on an earlier visit, and then adding it all again would double it.
+pub fn not_taken(kept: bool) -> (String, crate::saves::Answer) {
+    let kept = if kept {
+        "Your posted comments are also kept in this browser."
+    } else {
+        "Not all of it could be kept in this browser, so copy it before you close this tab."
+    };
+    let what = "This document has changed, so what you wrote may not be saved. Copy it, load the page again and add only what is missing there.";
+    (format!("{what} {kept}"), crate::saves::Answer::Refused)
+}
+
 /// What a commenter reads after a save that was taken ([`told`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Told {

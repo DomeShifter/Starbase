@@ -1,7 +1,8 @@
 //! The words and addresses Docs and Slides share, as each app had them before the move (card 349).
 
 use crate::browser_file::{
-    FOREIGN, MadeCopy, api, home_address, is_a_file, kept, names, ours, reason, restored_words, said, sign_in_address, tells_role, title,
+    FOREIGN, MadeCopy, api, home_address, is_a_file, is_ours, kept, names, new_file, no_answer, ours, read_answer, reason, restored_words, said,
+    sign_in_address, tells_role, tells_who, title,
 };
 use std::future::Future as _;
 use std::task::{Context, Poll, Waker};
@@ -198,5 +199,73 @@ fn s349h_a_page_that_says_yes_tells_no_role() {
     }
     for code in [403, 404] {
         assert!(tells_role(code, br#"{"error":"You can't open that."}"#), "taken away: {code}");
+    }
+}
+
+/// Card 349: "not allowed" and "not there" are the server's only with its reason. Without one, nothing was
+/// refused for good: the page keeps what it has and asks again.
+#[test]
+fn s349h_a_no_counts_only_with_the_servers_reason() {
+    for code in [403, 404] {
+        for body in ["<html>Forbidden</html>", "", "{}", r#"{"message":"Forbidden"}"#, r#"{"error":""}"#, r#"{"error":null}"#] {
+            assert_eq!(ours(Ok((code, body.into())), &["version"]), Err(FOREIGN.to_string()), "{code} {body}");
+            assert!(!tells_role(code, body.as_bytes()), "{code} {body}");
+        }
+        let real = Ok((code, br#"{"error":"File not found"}"#.to_vec()));
+        assert_eq!(ours(real.clone(), &["version"]), real, "{code}");
+    }
+}
+
+#[test]
+fn s349h_every_answer_about_versions_names_what_it_did() {
+    use crate::ui::version_client::{Req, needs};
+    let list = br#"{"can_restore":true,"versions":[]}"#;
+    assert!(names(list, needs(&Req::Load)), "a file without older versions still has a list");
+    assert!(names(br#"{"version":"18c5-1f","name":"A.docx","folder":""}"#, needs(&Req::Restore("v1".into()))));
+    assert!(names(br#"{"ok":true,"sheets":["Sales"]}"#, &["sheets"]));
+    for req in [Req::Load, Req::More("v1".into()), Req::Undo, Req::Restore("v1".into())] {
+        assert!(!is_ours(200, b"<html>Sign in</html>", needs(&req)), "a page is no answer");
+    }
+}
+
+#[test]
+fn s349h_a_new_file_is_made_when_the_server_names_it() {
+    let answer = |code: u16, body: &str| Ok((code, (), body.as_bytes().to_vec()));
+    assert_eq!(new_file(answer(201, r#"{"id":"a1","name":"New.docx"}"#), "off"), Ok(("a1".into(), "New.docx".into())));
+    assert_eq!(new_file(answer(409, r#"{"error":"No free name"}"#), "off"), Err("No free name".into()));
+    assert_eq!(new_file(answer(502, "<html>"), "off"), Err("server said 502".into()));
+    assert_eq!(new_file::<()>(Err("cut".into()), "off"), Err("off".into()));
+    for code in [200, 201, 403, 404] {
+        assert_eq!(new_file(answer(code, "<html>Sign in</html>"), "off"), Err(format!("No file made: {FOREIGN}.")), "{code}");
+    }
+}
+
+#[test]
+fn s349h_a_file_is_read_only_from_the_server() {
+    let answer = |code: u16, body: &[u8]| Ok((code, true, body.to_vec()));
+    let named = |h: &bool| *h;
+    for (code, body) in [(200, &b"a,b"[..]), (200, b""), (404, br#"{"error":"File not found"}"#), (401, b""), (500, b"<html>")] {
+        assert_eq!(read_answer(answer(code, body), named), answer(code, body), "{code}");
+    }
+    for (code, body) in [(200, "<html>Sign in</html>"), (200, ""), (403, "<html>"), (404, "")] {
+        assert_eq!(read_answer(Ok((code, false, body.into())), named), Err(FOREIGN.to_string()), "{code} {body}");
+    }
+    assert_eq!(read_answer(Err::<(u16, bool, _), _>("cut".into()), named), Err("cut".into()));
+}
+
+#[test]
+fn s349h_why_nothing_came_is_said_in_words_that_help() {
+    assert_eq!(no_answer("Not restored", FOREIGN), format!("Not restored: {FOREIGN}."));
+    assert_eq!(no_answer("Not restored", "cut"), "Couldn't reach the server: cut");
+    assert!(tells_who(&serde_json::json!({"signed_in": false})) && !tells_who(&serde_json::json!({"user": null})));
+}
+
+/// Who is signed in is told by Starbase's own answer only: a Wi-Fi's sign-in page answers 200 too.
+#[test]
+fn only_starbase_tells_who_is_signed_in() {
+    use crate::browser_file::answer_tells_who;
+    assert!(answer_tells_who(200, br#"{"auth":true,"signed_in":false,"user":null}"#) && answer_tells_who(200, br#"{"signed_in":true}"#));
+    for (status, body) in [(200, "<html>Sign in to the Wi-Fi</html>"), (200, "{}"), (200, ""), (502, r#"{"signed_in":true}"#), (401, "")] {
+        assert!(!answer_tells_who(status, body.as_bytes()), "{status} {body}");
     }
 }

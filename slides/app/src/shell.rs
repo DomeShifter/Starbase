@@ -1030,7 +1030,7 @@ impl Shell {
         // (Settings, People…) open in Drive for now.
         let action = out.account.action;
         if action == Some(starbase_design::account::Action::SignOut) {
-            self.sign_out.chosen(ui.ctx());
+            self.sign_out.chosen(ui.ctx(), "../");
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(action) = action.filter(|a| *a != starbase_design::account::Action::SignOut)
@@ -1504,6 +1504,12 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> Info {
                 // Slides keeps no copy in the browser.
                 info.keeping = Some(starbase_design::unsent::Keeping::Nothing);
             }
+            kind
+        }
+        // Until this one is answered too: it may hang.
+        Saved::Saving if facts.foreign() => {
+            let (kind, said) = facts.failed("");
+            info.said = said;
             kind
         }
         Saved::Saving => Kind::Saving,

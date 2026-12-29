@@ -279,3 +279,9 @@ async fn a_file_that_stays_unreadable_is_told_once_in_its_own_words_and_comes_ba
     assert_eq!(told(&mut boss), (true, format!("{UPLOADED}, so it was opened again.")));
     assert_eq!((d.shown().as_str(), d.copies().len()), ("third", 0));
 }
+
+#[path = "live_not_text_tests.rs"]
+mod not_text;
+
+#[path = "live_owed_tests.rs"]
+mod owed;

@@ -16,7 +16,10 @@
 //! - A commenter's new comments get the server's ids: the save reply's `ids` are kept and sent
 //!   with every later save (`X-Comment-Ids`, comment_ids.rs), so the editor's ids never change
 //!   and a save already waiting goes out right. The document is opened again only when the ids
-//!   can't be kept or it changed elsewhere ([`Link::reopen`]: waiting saves are dropped first).
+//!   can't be kept, and then not before all they wrote is saved ([`Link::reopen_when_free`]).
+//! - Changed elsewhere while a commenter wrote: their words stay on the page, unsaved, and are kept in
+//!   this browser; they are told to copy them and add only what the file
+//!   doesn't have, as it may be their own save whose answer was lost (`save_answer::not_taken`, card 683).
 //! - A save goes over the version its content was made on, whatever was read since, and only the file
 //!   itself is ever saved, never an older version or the blank page of a file that did not open
 //!   (card 418: the rules are in `saves.rs`).
@@ -54,13 +57,16 @@ const QUIET_MS: f64 = 2000.0;
 use crate::joining::{Hands, Joins, Newer, Refused, Turn as Join, joined, may_wait, page_bytes, version_of, words};
 use crate::opening::{self, Got};
 use crate::own_format;
-use crate::save_answer::{Mode, Told, refused, told};
-use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
+use crate::save_answer::{Mode, Told, not_taken, refused, told};
+use crate::saves::{
+    Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, half_typed, may_send_unsent, next_step, no_download, send_step,
+    typed_too_early,
+};
 use crate::template::Want;
 use crate::versions::Req;
 use starbase_design::browser_file::{
-    FOREIGN, MadeCopy, enc, go_home, header, home_address, is_a_file, keep_copy, names, now, ours, put_kept, query_param, reason, restored_words,
-    said, set_title, sign_in_and_return, tells_role,
+    FOREIGN, MadeCopy, checked, enc, go_home, header, home_address, is_a_file, keep_copy, names, new_file, no_answer, now, ours, put_kept,
+    query_param, read_answer, reason, restored_words, said, set_title, sign_in_and_return, tells_role, tells_who,
 };
 pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with};
 use starbase_design::half_written::ThisDocument;
@@ -239,6 +245,8 @@ struct State {
     /// A commenter's comment ids the server gave other ids (ours → the server's, comment_ids.rs),
     /// sent with every save; emptied when the document is read again.
     alias: std::collections::BTreeMap<u32, u32>,
+    /// They can't be kept: [`Link::reopen_when_free`].
+    reopen: bool,
     /// Counts the times the document was (or is being) read again: a save reply whose comment ids
     /// are for an earlier one is not taken.
     generation: u64,
@@ -279,6 +287,8 @@ struct State {
     left_here: Option<Vec<Unsent>>,
     /// The server's version history reply, for the panel ([`Link::take_history`]).
     history: Option<(Result<crate::versions::Listing, String>, bool)>,
+    /// A Restore was not done: "Restored … Undo" goes from the page ([`Link::take_not_restored`]).
+    not_restored: bool,
 }
 
 #[derive(Clone)]
@@ -334,8 +344,11 @@ impl Link {
     fn ask_who(&self) {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let ask = || async { fetch("GET", &api("api/info"), None, None).await.ok().filter(|r| r.0 == 200).map(|r| r.2) };
-            let v: serde_json::Value = serde_json::from_slice(&starbase_design::reconnect::until_answered(ask).await).unwrap_or_default();
+            let ask = || async {
+                let (_, _, body) = fetch("GET", &api("api/info"), None, None).await.ok().filter(|r| r.0 == 200)?;
+                serde_json::from_slice(&body).ok().filter(tells_who)
+            };
+            let v: serde_json::Value = starbase_design::reconnect::until_answered(ask).await;
             link.state.borrow_mut().no_accounts = v["auth"] == false;
             if let Some(me) = crate::who::from_info(&v) {
                 let mut s = link.state.borrow_mut();
@@ -650,7 +663,7 @@ impl Link {
         };
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            match fetch("GET", &api(&format!("api/files/{id}")), None, None).await {
+            match read_answer(fetch("GET", &api(&format!("api/files/{id}")), None, None).await, |h| header(h, "X-File-Name").is_some()) {
                 Ok((200, headers, bytes)) => {
                     let name = header(&headers, "X-File-Name")
                         .map(|n| serde_json::from_str::<String>(&n).unwrap_or(n))
@@ -682,7 +695,7 @@ impl Link {
                 }
                 Err(e) => {
                     link.absent(cycle, Why::Away);
-                    link.not_read(cycle, &format!("Couldn't reach the server: {e}"));
+                    link.not_read(cycle, no_answer("Couldn't open the document", &e).trim_end_matches('.'));
                 }
             }
             link.ctx.request_repaint();
@@ -840,6 +853,7 @@ impl Link {
                     s.name = copy.unwrap_or(a.name);
                     // The document as the server has it: its ids are the server's.
                     s.alias.clear();
+                    s.reopen = false;
                     s.mode = Mode::Unknown;
                     s.generation += 1;
                     if matches!(s.saved, Saved::Failed(_)) && !s.saves.unsaved() {
@@ -952,6 +966,7 @@ impl Link {
 
     /// The unsent changes take the page once nothing else is unsaved.
     fn send_when_free(&self, app: &mut WordApp) {
+        let half = crate::shell::half_written(app);
         let (u, cycle) = {
             let mut s = self.state.borrow_mut();
             if !s.unsent_send {
@@ -964,8 +979,13 @@ impl Link {
             if s.moving || s.placing.is_some() {
                 return;
             }
-            match send_step(s.page, app.session.dirty, &s.saves) {
+            match send_step(s.page, app.session.dirty, half.is_some(), &s.saves) {
                 SendStep::Wait => return,
+                SendStep::HalfTyped => {
+                    s.unsent_send = false;
+                    s.news.push(half_typed(half.unwrap_or_default()));
+                    return;
+                }
                 SendStep::OfferAgain => {
                     s.unsent_send = false;
                     s.news.push("Not sent: your newest changes aren't saved yet".into());
@@ -995,15 +1015,16 @@ impl Link {
         self.state.borrow().page
     }
 
-    /// A commenter's document read again (changed elsewhere, or comment ids that can't be kept):
-    /// the saves waiting or failed are of the document on screen, which is replaced, so they are
-    /// dropped (sent, they would name comments by ids the new copy doesn't use), and nothing more
-    /// is saved until it is read.
-    fn reopen(&self) {
+    /// A commenter's document is read again when their comment ids can't be kept: once all they wrote is
+    /// saved and no reply is half typed. Until then saves go on with the ids there are.
+    fn reopen_when_free(&self, app: &WordApp) {
         {
             let mut s = self.state.borrow_mut();
-            s.saves.drop_pending();
-            s.kept.let_go();
+            let typing = app.session.dirty || crate::shell::half_written(app).is_some();
+            if !s.reopen || !may_send_unsent(s.page, typing, s.saves.unsaved()) {
+                return;
+            }
+            s.reopen = false;
             s.generation += 1;
         }
         self.set_page(Page::Returning { restored: false });
@@ -1082,18 +1103,8 @@ impl Link {
     fn send_new(&self, ask: NewAsk, tab: Option<web_sys::Window>) {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let made = match fetch("POST", &api(&ask.query()), None, None).await {
-                Ok((status, _, body)) if status < 300 => {
-                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                    Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string()))
-                }
-                Ok((status, _, body)) => {
-                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                    Err(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))
-                }
-                Err(_) if ask.as_template => Err(starbase_design::ui::new_dialog::OFFLINE_SAVE.to_string()),
-                Err(_) => Err(starbase_design::ui::new_dialog::OFFLINE.to_string()),
-            };
+            use starbase_design::ui::new_dialog::{OFFLINE, OFFLINE_SAVE};
+            let made = new_file(fetch("POST", &api(&ask.query()), None, None).await, if ask.as_template { OFFLINE_SAVE } else { OFFLINE });
             let made = match (made, tab) {
                 (Ok((id, name)), Some(t)) => {
                     let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
@@ -1230,13 +1241,11 @@ impl Link {
     pub fn offline_words(&self, typing: bool) -> Option<String> {
         let mut s = self.state.borrow_mut();
         // The title row says that something else answers: "Offline" beside it would be a second reason.
-        if s.facts.foreign() {
-            return None;
-        }
+        let reason_shown = s.facts.foreign() && !s.facts.gone && !s.view_only && matches!(s.saved, Saved::Failed(_) | Saved::Saving);
         let aside = s.saves.aside_made().is_some();
         let words = s.kept.bar(now(), typing, aside, offset_min(now()))?;
         self.ctx.request_repaint_after(std::time::Duration::from_secs(1));
-        Some(words)
+        if reason_shown { starbase_design::save::beside_reason(&words) } else { Some(words) }
     }
 
     pub fn saved(&self) -> Saved {
@@ -1329,6 +1338,7 @@ impl Link {
         let t = now();
         app.session.random_comment_ids = true;
         self.join(app, ctx, t / 1000.0);
+        self.reopen_when_free(app);
         self.come_back(app);
         let (again, aside) = {
             let mut s = self.state.borrow_mut();
@@ -1800,15 +1810,20 @@ impl Link {
         let Some((_, url)) = vc::request(API, &id, &req) else { return };
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let r = match fetch("GET", &api(&url), None, None).await {
+            let r = match checked(fetch("GET", &api(&url), None, None).await, vc::needs(&req)) {
                 Ok((200, _, body)) => Ok(crate::versions::Listing::parse_bytes(&body)),
                 Ok((403, ..)) => Err("Only people who can edit this document can see its version history.".to_string()),
                 Ok((code, _, body)) => Err(format!("Couldn't load the version history ({}).", reason(code, &body))),
-                Err(e) => Err(format!("Couldn't reach the server: {e}")),
+                Err(e) => Err(no_answer("Couldn't load the version history", &e)),
             };
             link.state.borrow_mut().history = Some((r, more));
             link.ctx.request_repaint();
         });
+    }
+
+    /// Whether a Restore failed since this was last asked. The panel said it was done at the click.
+    pub fn take_not_restored(&self) -> bool {
+        std::mem::take(&mut self.state.borrow_mut().not_restored)
     }
 
     pub fn take_history(&self) -> Option<(Result<crate::versions::Listing, String>, bool)> {
@@ -1855,12 +1870,17 @@ impl Link {
     /// restore makes a new version and deletes nothing.
     pub fn restore_version(&self, v: &str) {
         let Some(id) = self.id() else { return };
-        let Some((_, url)) = vc::request(API, &id, &Req::Restore(v.to_string())) else { return };
+        let req = Req::Restore(v.to_string());
+        let Some((_, url)) = vc::request(API, &id, &req) else { return };
         self.state.borrow_mut().restoring = true;
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let answer = fetch("POST", &api(&url), None, None).await;
-            link.state.borrow_mut().restoring = false;
+            let answer = checked(fetch("POST", &api(&url), None, None).await, vc::needs(&req));
+            {
+                let mut s = link.state.borrow_mut();
+                s.restoring = false;
+                s.not_restored = !matches!(answer, Ok((200, ..)));
+            }
             match answer {
                 Ok((200, _, body)) => {
                     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -1880,7 +1900,7 @@ impl Link {
                 }
                 Err(e) => {
                     link.end_preview();
-                    link.news(format!("Couldn't reach the server: {e}"));
+                    link.news(no_answer("Couldn't restore that version", &e));
                 }
             }
             link.ctx.request_repaint();
@@ -1956,7 +1976,7 @@ impl Link {
             self.news("You can view this document but not change it, so nothing is saved.".to_string());
             return;
         }
-        let first = {
+        let (first, unkept) = {
             let mut s = self.state.borrow_mut();
             if s.page != Page::Live {
                 return;
@@ -1969,11 +1989,14 @@ impl Link {
             // A newer save replaces one that failed; one on its way makes it wait.
             let save = Save { bytes, base: s.version.clone(), made: s.kept.made(at_ms) };
             // The next try may hang, and behind a newer file it waits: kept before it is sent.
-            if s.kept.offline() || s.joins.waiting() {
-                s.keep(&save);
-            }
-            s.saves.queue(save)
+            // After a refusal the page says what is kept: also when that stops being so.
+            let first = s.kept.keep_first();
+            let unkept = (first || s.joins.waiting()) && !s.keep(&save) && s.kept.was_refused();
+            (s.saves.queue(save), unkept)
         };
+        if unkept {
+            self.say_not_saved(&not_taken(false).0);
+        }
         if let Some(save) = first {
             self.run(save);
         }
@@ -2001,7 +2024,7 @@ impl Link {
             let mut s = self.state.borrow_mut();
             next = s.saves.answered(save, answer, now() / 1000.0);
             // It may hang as well: kept before it is sent.
-            if let Some(next) = next.as_ref().filter(|_| s.kept.offline()) {
+            if let Some(next) = next.as_ref().filter(|_| s.kept.keep_first()) {
                 s.keep(next);
             }
         }
@@ -2266,7 +2289,8 @@ impl Link {
                         }
                     }
                     if !kept {
-                        self.reopen();
+                        self.state.borrow_mut().reopen = true;
+                        self.ctx.request_repaint();
                     }
                 }
                 {
@@ -2277,14 +2301,16 @@ impl Link {
                 return Some(Answer::Stored(stored));
             }
             // A commenter can't keep a copy beside it (it isn't their folder), and their comments
-            // are matched to the version they were made on: the document is opened again.
-            Next::OpenAgain => {
-                self.news(
-                    "Someone changed this document while you were commenting, so it was opened again. Add any comment that is missing once more."
-                        .to_string(),
-                );
-                self.reopen();
-                return Some(Answer::Copied);
+            // are matched to the version they were made on: they stay here (card 683).
+            Next::KeepHere => {
+                let (words, answer) = {
+                    let mut s = self.state.borrow_mut();
+                    let newest = s.saves.waiting().cloned();
+                    s.kept.refused();
+                    not_taken(s.keep(newest.as_ref().unwrap_or(save)))
+                };
+                self.say_not_saved(&words);
+                return Some(answer);
             }
             // Kept until the Restore has its answer ([`Self::come_back`]): then it becomes a copy, or
             // is sent again.

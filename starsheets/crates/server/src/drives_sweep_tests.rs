@@ -385,7 +385,11 @@ fn every_body_id_read_is_counted() {
         ("photos/album_handover.rs", 3),
         // 9 (was 10): taking pictures out of an album is one function for both routes, in shared_albums.rs.
         // It and its Undo only touch ids the album holds, or held by its own record of what was taken out.
-        ("photos/albums.rs", 9),
+        // 8: the request's `files` are read in one place for both album routes (`ids_of`). What is added goes
+        // through `why_not` with the caller's own sharing::Access; the removal is as above.
+        // 10: `list_albums` reads the `id` of a card it has just built itself, and of that card's cover, to say
+        // at which address the album is read; neither is from a body.
+        ("photos/albums.rs", 10),
         ("photos/dups_keep.rs", 6),
         ("photos/export.rs", 2),
         // (was 5; see S8 below) card 319 S1b writes the stamp-checked subset back into `others`; it only narrows the
@@ -423,7 +427,8 @@ fn every_body_id_read_is_counted() {
         // is a listed member of that album (the same member list role_in uses), else None; an unreadable
         // file is None too. It reads no picture bytes and gives out no picture id.
         // 9: the removal both album routes share (see photos/albums.rs above) writes the album's `files`.
-        ("photos/shared_albums.rs", 9),
+        // 8: its own reader of a request's `files` went; it uses `ids_of` of photos/albums.rs.
+        ("photos/shared_albums.rs", 8),
         // 5: the link store's own "file" field, never a request body: lookup by file, the card 303 S6
         // lists, and `live_path` (card 355 S3a folded the two copies in serve_for/the unlock check into
         // it, 6 -> 5). It only finds the path after the token lookup; no byte is read before the expiry,

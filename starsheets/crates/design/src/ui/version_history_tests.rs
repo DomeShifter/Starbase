@@ -328,6 +328,25 @@ fn viewer_bar_strip_toast_and_retry() {
     assert!(st.snapshot().contains("\"error\":true") && st.snapshot().starts_with('{'));
 }
 
+/// Card 349: a restore that failed takes its message back; the same version restored a while later says so again.
+#[test]
+fn s349h_a_message_taken_back_does_not_shorten_the_next() {
+    let ctx = egui::Context::default();
+    let mut st = state();
+    let mut shown = |time: f64, toast: Option<&str>| {
+        st.toast = toast.map(str::to_string);
+        let mut there = false;
+        let input = egui::RawInput { screen_rect: Some(area()), time: Some(time), ..Default::default() };
+        ctx.run_ui(input, |ui| there = restore_toast(&ui.ctx().clone(), &Look::DARK, area(), &mut st).targets.iter().any(|t| t.0 == "history:undo"))
+            .textures_delta
+            .clear();
+        there
+    };
+    assert!(shown(1.0, Some("06:40")));
+    assert!(!shown(2.0, None));
+    assert!(shown(60.0, Some("06:40")), "the second restore says so");
+}
+
 #[test]
 fn slim_panel_at_640_keeps_rows_and_names() {
     let rows = sample();

@@ -416,6 +416,16 @@ fn named_already(folder: &Path, meta: &Map<String, Value>, path: &Path) -> bool 
 /// happens to straddle a second boundary must not keep an older one over a newer one.
 /// `meta` is from [`Store::version_meta`]: a version without its name would be cleared away here.
 fn thin(folder: &Path, meta: &mut Map<String, Value>, keep: usize, now: i64) -> io::Result<()> {
+    let (names, gone) = too_many(folder, meta, keep, now)?;
+    for n in &gone {
+        fs::remove_file(folder.join(n))?;
+    }
+    meta.retain(|k, _| ["current", COUNTER, WROTE].contains(&k.as_str()) || names.contains(k));
+    Ok(())
+}
+
+/// The versions [`thin`] keeps and those it clears away; nothing is changed here.
+fn too_many(folder: &Path, meta: &Map<String, Value>, keep: usize, now: i64) -> io::Result<(BTreeSet<String>, Vec<String>)> {
     let mut seen = BTreeSet::new();
     let mut kept: Vec<(String, i64, bool)> = Vec::new();
     let mut gone = Vec::new();
@@ -450,12 +460,7 @@ fn thin(folder: &Path, meta: &mut Map<String, Value>, keep: usize, now: i64) -> 
         let Some((_, i)) = best else { break };
         gone.push(kept.remove(i).0);
     }
-    for n in &gone {
-        fs::remove_file(folder.join(n))?;
-    }
-    let names: BTreeSet<String> = kept.into_iter().map(|k| k.0).collect();
-    meta.retain(|k, _| ["current", COUNTER, WROTE].contains(&k.as_str()) || names.contains(k));
-    Ok(())
+    Ok((kept.into_iter().map(|k| k.0).collect(), gone))
 }
 
 /// The key in a file's `versions.json` holding the next version number: a counter that only goes
@@ -798,6 +803,9 @@ mod bin_crash_tests;
 pub(crate) mod bin_handover;
 mod binroles;
 mod caller;
+pub(crate) mod change_line;
+#[cfg(test)]
+mod change_line_tests;
 pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
@@ -838,6 +846,9 @@ mod read_steady_tests;
 #[cfg(test)]
 mod rewalk_unlocked_tests;
 mod snap;
+#[cfg(test)]
+mod storage_tests;
+mod storage_use;
 mod transfer;
 #[cfg(test)]
 mod upload_cost_tests;
@@ -1647,6 +1658,22 @@ pub const LAZY_HITS: usize = 200;
 /// `<account>/starbase-mounts`: where an account's extra folders are mounted.
 fn is_mounts_dir(here: &str, name: &str) -> bool {
     name == crate::mounts::DIRECTORY && !here.is_empty() && !here.contains('/')
+}
+
+/// How many files of one folder [`Store::safe_file_in`] looks at one by one before it reads the folder.
+const LOOKS: u32 = 32;
+
+/// What one request saw of the folders it asked about ([`Store::safe_file_in`]). Never kept for another.
+#[derive(Default)]
+pub struct FolderLooks(HashMap<String, FolderLook>);
+
+#[derive(Default)]
+struct FolderLook {
+    /// No link on the way down to it, and nobody's private folder.
+    plain: bool,
+    looks: u32,
+    /// The plain files in it, once it was read.
+    files: std::collections::HashSet<String>,
 }
 
 impl Store {
@@ -3482,6 +3509,27 @@ impl Store {
         c
     }
 
+    /// Whether [`Self::safe_file`] allows `relpath`, for many files of one request: the way down to a folder is
+    /// checked once, and once [`LOOKS`] files of it were looked at one by one, the folder is read, now and for this
+    /// request only (`seen`). What that reading didn't name as a plain file is still looked at itself.
+    pub fn safe_file_in(&self, relpath: &str, seen: &mut FolderLooks) -> bool {
+        if relpath.split('/').any(|p| p.is_empty() || p.starts_with('.')) {
+            return false;
+        }
+        let (parent, name) = relpath.rsplit_once('/').unwrap_or(("", relpath));
+        if !seen.0.contains_key(parent) {
+            let plain = self.safe_listed_in(relpath, &mut HashMap::new());
+            seen.0.insert(parent.to_string(), FolderLook { plain, ..Default::default() });
+        }
+        let Some(dir) = seen.0.get_mut(parent).filter(|d| d.plain) else { return false };
+        if dir.looks == LOOKS {
+            let entries = fs::read_dir(self.full(parent)).into_iter().flatten().flatten();
+            dir.files = entries.filter(|e| e.file_type().is_ok_and(|t| t.is_file())).filter_map(|e| e.file_name().into_string().ok()).collect();
+        }
+        dir.looks = dir.looks.saturating_add(1);
+        dir.files.contains(name) || fs::symlink_metadata(self.full(relpath)).is_ok_and(|m| m.is_file())
+    }
+
     /// [`Self::safe_file`] for many snapshot paths at once (card 345 S2, the per-FILE check of the
     /// one Photos rule): the file must still be a plain file in its folder now, never a link and
     /// never gone since the snapshot. Each folder is read ONCE (`read_dir`, whose entries carry
@@ -3857,24 +3905,16 @@ impl Store {
         let mut meta = self.version_meta(&folder)?;
         // Numbered before the new copy exists, so older unnumbered versions come first.
         let number = take_number(&folder, &mut meta);
-        // What this save changed since the version before it ("Edited 14 cells"); none for other
-        // formats, a first version or anything too big (summary.rs).
-        let summary = existing.last().and_then(|prev| {
-            let small = |p: &Path| fs::metadata(p).is_ok_and(|m| m.len() <= SUMMARY_MAX_FILE);
-            let prev = folder.join(prev);
-            if version_ext(&prev) != ext || !small(&prev) || !small(path) {
-                return None;
-            }
-            crate::summary::summarize(&fs::read(&prev).ok()?, &fs::read(path).ok()?, &ext)
-        });
+        // What this save changed since the version before it ("Edited 14 cells") is worked out afterwards
+        // (change_line.rs); not for other formats, a first version or anything too big.
+        let small = |p: &Path| fs::metadata(p).is_ok_and(|m| m.len() <= SUMMARY_MAX_FILE);
+        let compared = existing.last().filter(|_| matches!(ext.as_str(), ".xlsx" | ".docx" | ".pptx"));
+        let compared = compared.filter(|v| version_ext(Path::new(v)) == ext && small(&folder.join(v)) && small(path));
         // Taken out at the very end: a copy that fails leaves the name for the next save.
         let current = meta.get("current").and_then(Value::as_object).cloned().unwrap_or_default();
         let mut entry = Map::new();
         entry.insert("n".into(), json!(number));
         entry.insert("saved".into(), json!(saved));
-        if let Some(s) = summary {
-            entry.insert("summary".into(), json!(s));
-        }
         entry.insert("author".into(), json!(crate::spaces::last_change(self, fid).map(|c| c.0).unwrap_or_default()));
         for key in ["name", "restored_from", "auto"] {
             if let Some(v) = current.get(key).filter(|v| !v.is_null()) {
@@ -3906,10 +3946,21 @@ impl Store {
             let _ = fs::remove_file(&half);
         }
         kept?;
-        meta.insert(file, Value::Object(entry));
+        meta.insert(file.clone(), Value::Object(entry));
         meta.remove("current");
-        thin(&folder, &mut meta, self.keep, now() as i64)?;
-        self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta))
+        let now = now() as i64;
+        let before = match compared {
+            // This save may thin out the very version it is compared with: read while it is there.
+            Some(v) if too_many(&folder, &meta, self.keep, now)?.1.contains(v) => fs::read(folder.join(v)).ok().map(change_line::Before::Gone),
+            Some(v) => Some(change_line::Before::Kept(v.clone())),
+            None => None,
+        };
+        thin(&folder, &mut meta, self.keep, now)?;
+        self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta))?;
+        if let Some(before) = before {
+            change_line::later(&folder, before, &file, &ext);
+        }
+        Ok(())
     }
 
     /// The names and all else noted of a file's versions, for a change to them. No names read = nothing deleted
@@ -4357,22 +4408,6 @@ impl Store {
             Some("usage") if p.len() == 1 && method == "GET" => self.storage(by),
             _ => Err(Bad::new(404, "not found")),
         }
-    }
-
-    /// GET /api/usage: bytes used by the person's own files (their space, hidden folders and the
-    /// bin left out), what their bin holds, and the free space of the disk. There is no quota.
-    fn storage(&self, by: &Caller) -> R<Reply> {
-        let space = if self.spaces { rel(Some(&by.space))? } else { String::new() };
-        if self.spaces && (space.is_empty() || space.contains('/')) {
-            return Err(Bad::new(400, "whose storage?"));
-        }
-        let (mut files, mut folders) = (Vec::new(), Vec::new());
-        self.walk_dir(&space, &mut files, &mut folders, &mut Vec::new());
-        let used: u64 = files.iter().filter_map(|f| fs::symlink_metadata(self.full(f)).ok()).map(|m| m.len()).sum();
-        // Unfinished uploads (card 193 Q6, not decided): left out unless the flag says otherwise.
-        let used = used + if uploads::PARTS_COUNT_IN_STORAGE { self.open_upload_bytes(&space) } else { 0 };
-        let bin_bytes = dir_bytes(&self.bin(&space), 0);
-        ok(json!({"used": used, "files": files.len(), "bin": bin_bytes, "free": free_bytes(&self.root), "total": total_bytes(&self.root)}))
     }
 
     /// The full file list, step 1 (under the store lock): walk the tree and bring the ids in line

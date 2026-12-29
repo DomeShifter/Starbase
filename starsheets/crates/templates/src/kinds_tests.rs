@@ -1,8 +1,8 @@
 //! Card 340 slice 2: the one table of file kinds (see `kinds`).
 
 use crate::kinds::{
-    FileKind, TABLE, docx_copy_name, first_save_name, holds_one_sheet, is_board, is_doc, is_editable, is_legacy, is_slides, kind_of, opens_in_docs,
-    other_spreadsheet, program_for, saved_beside_note, saved_elsewhere_note,
+    FileKind, TABLE, docx_copy_name, first_save_name, holds_one_sheet, is_board, is_doc, is_editable, is_legacy, is_slides, kind_of, not_text,
+    opens_in_docs, other_spreadsheet, program_for, saved_beside_note, saved_elsewhere_note, whole_letters,
 };
 
 #[test]
@@ -130,4 +130,44 @@ fn text_and_web_pages_hold_one_sheet() {
     for name in ["a.xlsx", "a.xlsm", "a.ods", "a.xls", "a.csv.xlsx", "csv", "a", "", "a.json"] {
         assert!(!holds_one_sheet(name), "{name}");
     }
+}
+
+/// Card 682: bytes that can't be a text file's.
+#[test]
+fn what_is_clearly_no_text() {
+    let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain("a;b".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    let few = [b"name,place\r\n".repeat(20), b"\0\0\0".to_vec()].concat();
+    let no_mark: Vec<u8> = "a;b".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for (name, bytes, no) in [
+        ("a.csv", b"a,b\0\0\0".as_slice(), true),
+        ("Work/A.TSV", b"\0", true),
+        ("a.csv", &wide, false),
+        ("a.csv", b"Zo\xEB;caf\xE9", false),
+        ("a.csv", b"PK;1", false),
+        ("a.csv", b"", false),
+        ("a.xlsx", b"\0\0\0", true),
+        ("a.csv", b"PK\x03\x04\0\0", false),
+        ("a.csv", b"\xD0\xCF\x11\xE0\0", false),
+        ("a.xls", b"\x09\0\x04\0", false),
+        // One stray zero is no reason, however short the text; nor are a few in a long one.
+        ("a.csv", b"a,\0b", false),
+        ("a.csv", b"a,b\0", false),
+        ("a.csv", &few, false),
+        ("a.csv", &no_mark, true),
+        ("a.csv", b"\x89PNG\r\n\x1A\n\0\0\0\rIHDR\0\0\x02\x01", true),
+    ] {
+        assert_eq!(not_text(name, bytes).is_some(), no, "{name}: {bytes:?}");
+    }
+}
+
+/// Card 682: a text cut in the middle of its last letter.
+#[test]
+fn half_a_letter_at_the_end_is_left_out() {
+    let text = whole_letters;
+    assert_eq!(text("a.csv", b"Zo\xC3\xAB;caf\xC3"), b"Zo\xC3\xAB;caf");
+    // Whole ones, and Windows-1252, which may end in such a letter.
+    for whole in [b"Zo\xC3\xAB".as_slice(), b"abc", b"caf\xE9", b"Zo\xEB;caf\xE9", b""] {
+        assert_eq!(text("a.csv", whole), whole);
+    }
+    assert_eq!(text("a.xlsx", b"\xC3\xAB\xC3"), b"\xC3\xAB\xC3");
 }

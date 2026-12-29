@@ -567,8 +567,7 @@ impl Live {
                 } else if binned {
                     app.message = Some(("Moved to the bin".into(), "This spreadsheet was moved to the bin. What you change now isn't saved. To keep working on it, restore it from the Bin on your home screen (the Files button); saving then carries on by itself.".into()));
                 } else if back {
-                    let text = "This spreadsheet is back, so your changes are being saved again.";
-                    arrived::say(app, "Your file is back", text.into(), None);
+                    arrived::say(app, "Your file is back", crate::liveline::back_again(self.can_edit).into(), None);
                 }
                 false
             }

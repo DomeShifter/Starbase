@@ -535,6 +535,21 @@ fn where_a_copy_is_only_its_owner_hears() {
     }
 }
 
+/// How often the missing file `id` was looked for.
+fn looked(id: &str) -> usize {
+    LOOKED.lock().unwrap_or_else(|e| e.into_inner()).get(id).copied().unwrap_or_default()
+}
+
+/// Until look `n` was counted. A look counts itself before it looks for the file, so the one before it is over then.
+#[track_caller]
+fn wait_for_look(id: &str, n: usize) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while looked(id) < n {
+        assert!(Instant::now() < end, "{} looks, not {n}", looked(id));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Back while the look for it fails: that look doesn't count, so the next check looks again.
 #[test]
 fn a_look_that_failed_when_the_file_was_back_is_made_again_soon() {
@@ -546,17 +561,16 @@ fn a_look_that_failed_when_the_file_was_back_is_made_again_soon() {
     types(&app, &id, &mut a, TYPED);
     std::fs::rename(dir.join("Up/Old"), dir.with_extension("away")).unwrap();
     while !matches!(next(&mut a), ToClient::Moved { away: true, .. }) {}
-    let looked = || LOOKED.lock().unwrap().get(&id).copied().unwrap_or_default();
-    while looked() < 3 {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for_look(&id, 3);
     let missing = app.store.meta().join("missing.json");
-    crate::store::fail_read_anywhere(&missing, usize::MAX);
-    std::fs::rename(dir.with_extension("away"), dir.join("Up/Old")).unwrap();
-    while looked() < 4 {
-        std::thread::sleep(Duration::from_millis(20));
+    {
+        // Under the store lock: a check halfway has read the record already, and would find the file.
+        let _g = app.lock.lock().unwrap();
+        crate::store::fail_read_anywhere(&missing, usize::MAX);
+        std::fs::rename(dir.with_extension("away"), dir.join("Up/Old")).unwrap();
     }
-    std::thread::sleep(Duration::from_millis(100));
+    // Two, so that the first of them is over.
+    wait_for_look(&id, looked(&id) + 2);
     crate::store::end_fail_anywhere(&missing);
     let readable = Instant::now();
     while !matches!(next(&mut a), ToClient::Saved { .. }) {}
@@ -591,18 +605,13 @@ fn a_room_whose_file_is_away_looks_when_somebody_types_or_it_is_back() {
     types(&app, &id, &mut a, "one");
     std::fs::rename(dir.join("Up/Old"), dir.with_extension("away")).unwrap();
     while !matches!(next(&mut a), ToClient::Moved { binned: true, away: true, .. }) {}
-    let looked = || LOOKED.lock().unwrap().get(&id).copied().unwrap_or_default();
     // Looks at 0, 1 and 4 s; the next would come at 10 s.
-    let until = Instant::now() + Duration::from_secs(20);
-    while looked() < 3 {
-        assert!(Instant::now() < until, "{} looks", looked());
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for_look(&id, 3);
     std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(looked(), 3, "it waits longer now");
+    assert_eq!(looked(&id), 3, "it waits longer now");
     let typed = Instant::now();
     types(&app, &id, &mut a, TYPED);
-    while looked() < 4 {
+    while looked(&id) < 4 {
         assert!(typed.elapsed() < Duration::from_secs(3), "typing makes it look");
         std::thread::sleep(Duration::from_millis(20));
     }

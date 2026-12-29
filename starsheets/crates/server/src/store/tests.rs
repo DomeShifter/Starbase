@@ -310,6 +310,7 @@ fn keep_version_notes_what_changed() {
     store.keep_version(&id, &f).unwrap();
     fs::write(&f, doc("<p><t>One</t></p><p><t>Two</t></p>")).unwrap();
     store.keep_version(&id, &f).unwrap();
+    change_line::work_off(&store);
     let list = store.version_list(&id).unwrap();
     assert_eq!((list[0]["summary"].as_str(), list[1]["summary"].as_str()), (Some("Changed 1 paragraph"), Some("")), "{list:?}");
     let _ = fs::remove_dir_all(&dir);
@@ -2100,6 +2101,23 @@ fn listing_refuses_symlinks_without_per_file_calls() {
     assert!(!store.safe_listed_in("linkdir/o.jpg", &mut memo));
     assert!(!store.safe_listed_in("real/.hid.jpg", &mut memo));
     assert!(store.safe_file("real/linkfile.jpg").is_none(), "reads still refuse the linked file");
+    // Many files of one request: one by one, and from the folder read once.
+    for i in 0..40 {
+        fs::write(dir.join(format!("real/n{i}.jpg")), "x").unwrap();
+    }
+    let mut memo = FolderLooks::default();
+    for i in 0..40 {
+        assert!(store.safe_file_in(&format!("real/n{i}.jpg"), &mut memo));
+    }
+    fs::write(dir.join("real/later.jpg"), "x").unwrap();
+    let mut few = FolderLooks::default();
+    for p in ["real/later.jpg", "real/linkfile.jpg", "linkdir/o.jpg", "real/.hid.jpg", "real/none.jpg", "real", "real/p.jpg"] {
+        assert_eq!(store.safe_file_in(p, &mut memo), store.safe_file(p).is_some(), "{p}");
+        assert_eq!(store.safe_file_in(p, &mut few), store.safe_file(p).is_some(), "{p}");
+    }
+    fs::remove_file(dir.join("real/p.jpg")).unwrap();
+    assert!(!store.safe_file_in("real/p.jpg", &mut few), "gone since the folder was asked about");
+    assert!(!store.safe_file_in("real/p.jpg", &mut FolderLooks::default()), "the next request sees it gone");
     let _ = fs::remove_dir_all(&outside);
     let _ = fs::remove_dir_all(&dir);
 }

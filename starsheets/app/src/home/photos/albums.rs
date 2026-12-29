@@ -79,6 +79,11 @@ pub(in crate::home) struct Card {
     pub shared: bool,
     /// How many other people the album is shared with (card 111): the cover's people badge.
     pub people: u64,
+    /// Where my own album is read (ME/ID, the server's `at`): everything in it, also what others added.
+    /// Empty: by its id.
+    pub at: String,
+    /// The album (OWNER/ID) the cover is asked with, when I see that picture only through it.
+    pub cover_album: Option<String>,
 }
 
 impl Card {
@@ -107,6 +112,15 @@ pub(super) fn favourites_card(pics: &[super::Pic]) -> Card {
 /// An album key (ID or OWNER/ID) as a path, each part encoded.
 pub(in crate::home) fn album_path(key: &str) -> String {
     key.split('/').map(enc).collect::<Vec<_>>().join("/")
+}
+
+/// The album a picture's preview is asked by.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Pass {
+    /// OWNER/ID.
+    pub album: String,
+    /// The picture is mine to open as well, only outside the folders my Photos show: its original is asked as ever.
+    pub mine: bool,
 }
 
 /// One person in an album's member list (the owner first).
@@ -191,9 +205,9 @@ pub(in crate::home) struct Albums {
     pub(super) link_album: Option<String>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     link_read: bool,
-    /// Pictures I see only through a shared album: picture id → the album (OWNER/ID), sent as
-    /// `?album=` with its thumbnail, info and faces (the server's album pass).
-    pub(super) pass: HashMap<String, String>,
+    /// Pictures the server shows me only by an album: picture id → that album, sent as `?album=` with its
+    /// thumbnail, info and faces (the server's album pass).
+    pub(super) pass: HashMap<String, Pass>,
     /// The opened album's member list (the owner first) and my role in it ("manager" for my own).
     pub(super) members: Vec<Member>,
     pub(super) role: String,
@@ -380,6 +394,8 @@ pub(super) fn cards(v: &Json, key: &str) -> Vec<Card> {
             role: c["role"].as_str().unwrap_or("").to_string(),
             shared: c["shared"].as_bool().unwrap_or(false),
             people: c["people"].as_u64().unwrap_or(0),
+            at: c["at"].as_str().unwrap_or("").to_string(),
+            cover_album: c["cover_album"].as_str().map(str::to_string),
         })
         .collect()
 }
@@ -566,7 +582,14 @@ impl Albums {
                 self.shared = cards(v, "shared").into_iter().filter(|c| !c.owner.is_empty()).collect();
                 for c in &self.shared {
                     if let Some((id, _)) = &c.cover {
-                        self.pass.insert(id.clone(), c.key());
+                        self.pass.insert(id.clone(), Pass { album: c.key(), mine: false });
+                    }
+                }
+                for c in self.albums.iter().chain(&self.by_me) {
+                    if let (Some((id, _)), Some(album)) = (&c.cover, &c.cover_album) {
+                        // The open album's page may have said already that it is mine to open.
+                        let mine = self.pass.get(id).is_some_and(|p| p.mine);
+                        self.pass.insert(id.clone(), Pass { album: album.clone(), mine });
                     }
                 }
             }
@@ -583,13 +606,21 @@ impl Albums {
         }
     }
 
+    /// The address album `c` is read at. My own one, known here without its place (a note's "Open album"), has it
+    /// from the list.
+    fn reading(&self, c: &Card) -> String {
+        let listed = || self.albums.iter().chain(&self.by_me).find(|x| x.id == c.id).map_or("", |x| x.at.as_str());
+        let at = if c.at.is_empty() && c.owner.is_empty() { listed() } else { c.at.as_str() };
+        if at.is_empty() { c.api() } else { format!("api/photos/albums/{}", album_path(at)) }
+    }
+
     /// An album changed on the server: its list (and the opened album) are asked for again.
     pub fn changed(&mut self, ctx: &egui::Context, store: &Backend, inbox: &Inbox) {
         get(ctx, store, inbox, "api/photos/albums", |v| Got::Cards(Tab::Albums, v));
         if let Some(c) = self.open.clone()
             && self.tab == Tab::Albums
         {
-            let (url, key) = (c.api(), c.key());
+            let (url, key) = (self.reading(&c), c.key());
             get(ctx, store, inbox, &url, move |v| Got::Opened(Tab::Albums, key, v));
         }
     }
@@ -656,7 +687,7 @@ impl PhotoMode {
         let Some((owner, id)) = k.split_once('/') else { return };
         let mine = super::share::my_username() == owner;
         let c = if mine {
-            Card { id: id.into(), name: "Album".into(), ..Default::default() }
+            Card { id: id.into(), name: "Album".into(), at: k.clone(), ..Default::default() }
         } else {
             Card { id: id.into(), name: "Album".into(), owner: owner.into(), owner_name: owner.into(), role: "viewer".into(), ..Default::default() }
         };
@@ -708,11 +739,7 @@ impl PhotoMode {
             }
         }
         let pics = Self::parse_pics(v);
-        if t == Tab::Albums && key.contains('/') {
-            for p in &pics {
-                self.alb.pass.insert(p.id.clone(), key.to_string());
-            }
-        }
+        self.note_pass(&pics, Some(key).filter(|k| t == Tab::Albums && k.contains('/')));
         self.alb.selected.retain(|id| pics.iter().any(|p| &p.id == id));
         self.set_pics(pics);
     }
@@ -728,7 +755,7 @@ impl PhotoMode {
         self.alb.note = None;
         self.alb.role = if c.owner.is_empty() { "manager".into() } else { c.role.clone() };
         let url = match t {
-            Tab::Albums => c.api(),
+            Tab::Albums => self.alb.reading(&c),
             Tab::Events => format!("api/photos/events?event={}", enc(&c.id)),
             _ => format!("api/photos/places?place={}", enc(&c.id)),
         };
@@ -1089,14 +1116,23 @@ impl PhotoMode {
     }
 
     /// Download all (the album's ⋮): every picture in it, stacked RAW twins too, as one .zip.
-    fn download_album(&mut self, ctx: &egui::Context, store: &Backend) {
-        let ids: Vec<String> = self.pics.iter().flat_map(|p| p.with_stack()).collect();
+    pub(super) fn download_album(&mut self, ctx: &egui::Context, store: &Backend) {
+        if self.pics.is_empty() {
+            return;
+        }
+        let mine: Vec<&super::Pic> = self.pics.iter().filter(|p| self.pic_may(p, super::pick::Act::Download)).collect();
+        let (n, left) = (mine.len(), self.pics.len() - mine.len());
+        let ids: Vec<String> = mine.iter().flat_map(|p| p.with_stack()).collect();
         if ids.is_empty() {
+            self.say(ctx, super::sharedpage::LOOK_ONLY.into(), None);
             return;
         }
         super::pick::download_all(ctx, store, &self.library_inbox, &ids);
-        let n = self.pics.len();
-        self.say(ctx, if n == 1 { "Downloading 1 picture".into() } else { format!("Downloading {n} pictures") }, None);
+        let mut said = if n == 1 { "Downloading 1 picture".to_string() } else { format!("Downloading {n} pictures") };
+        if left > 0 {
+            said.push_str(&format!(". {}", super::pick::left_words(left, true)));
+        }
+        self.say(ctx, said, None);
     }
 
     /// Under the bar: the name box, the delete question, and what to do with the selection.
@@ -1154,8 +1190,12 @@ impl PhotoMode {
 
     fn create(&mut self, ctx: &egui::Context, store: &Backend, name: &str, all: bool) {
         let files = if all { self.pics.iter().map(|p| p.id.clone()).collect() } else { self.selection() };
-        post(ctx, store, &self.library_inbox, "api/photos/albums", json!({"name": name, "files": files}));
-        self.clear_selection();
+        if files.is_empty() {
+            post(ctx, store, &self.library_inbox, "api/photos/albums", json!({"name": name}));
+            self.clear_selection();
+        } else {
+            self.new_album(ctx, store, name, files);
+        }
     }
 
     fn rename(&mut self, ctx: &egui::Context, store: &Backend, id: &str, name: &str) {

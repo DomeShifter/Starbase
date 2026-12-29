@@ -1483,7 +1483,7 @@ impl Account {
                     call(&self.inbox, ctx, Method::Get, "api/users", None, people_from);
                     self.load_waiting(ctx);
                 }
-                "signout" => self.sign_out.chosen(ctx),
+                "signout" => self.sign_out.chosen(ctx, ""),
                 "sso-unlink" => call(&self.inbox, ctx, Method::Post, "api/oidc/unlink", None, |_| Reply::Reload),
                 _ => {}
             }
@@ -1524,6 +1524,9 @@ impl Account {
             wasm_bindgen_futures::spawn_local(async move {
                 if let Ok((200, _, bytes)) = fetch(Method::Get, "api/info", None, None).await {
                     let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
+                    if !starbase_design::browser_file::tells_who(&v) {
+                        return;
+                    }
                     let left = sso_from(&v["sso"]).and_then(|s| s.expires_in);
                     *out.borrow_mut() = Some(me_from(&v["user"]).filter(|_| v["signed_in"] == true).map(|m| (m, left)));
                     ctx.request_repaint();

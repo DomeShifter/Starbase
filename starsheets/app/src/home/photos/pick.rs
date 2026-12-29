@@ -131,6 +131,11 @@ pub(super) fn guest_may(act: Act, edit: bool) -> bool {
     matches!(act, Act::Open | Act::Info | Act::SelectAll) || (edit && act == Act::Remove)
 }
 
+/// What may be done with a file I may view but not change.
+fn viewer_may(act: Act) -> bool {
+    !matches!(act, Act::Delete | Act::RotateLeft | Act::RotateRight)
+}
+
 /// The selection bar: (command, icon, label, shown on the bar). The first four stay on the bar;
 /// the rest sit in its More menu. "Remove from album" only in an album.
 pub(super) fn sel_rows(in_album: bool) -> Vec<(Act, &'static str, &'static str, bool)> {
@@ -151,9 +156,11 @@ pub(super) fn sel_rows(in_album: bool) -> Vec<(Act, &'static str, &'static str, 
 /// What the Drive around Photos does for it (it knows stars, the bin and Details).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::home) enum Out {
-    Star(Vec<String>),
-    /// Move to the Bin: the files (a stack is both) and how many pictures that is, for the note.
-    Delete(Vec<String>, usize),
+    /// A star on or off; the words for the ones this leaves out, if any.
+    Star(Vec<String>, String),
+    /// Move to the Bin: the files (a stack is both), and for the note how many pictures that is and how many it
+    /// leaves out.
+    Delete(Vec<String>, usize, usize),
     Info(String),
     /// Onto Starbase's clipboard (the same one Drive's Copy fills).
     Copy(Vec<String>),
@@ -216,10 +223,15 @@ pub(super) fn picker_rows(albums: &[Card], recent: &[String], search: &str) -> V
     out
 }
 
+/// "2 left out: …": pictures an action passed over. `album`: all of them are seen through an album alone.
+pub(in crate::home) fn left_words(n: usize, album: bool) -> String {
+    format!("{n} left out: {}only to look at", if album { "from a shared album, " } else { "" })
+}
+
 /// The note after adding: "Added 3 to Trip", or "1 added to Trip, 2 were already there".
-pub(super) fn added_text(name: &str, added: u64, asked: u64) -> String {
-    let there = asked.saturating_sub(added);
+pub(super) fn added_text(name: &str, added: u64, there: u64) -> String {
     match (added, there) {
+        (0, 0) => format!("Nothing was added to {name}"),
         (_, 0) => format!("Added {added} to {name}"),
         (0, 1) => format!("That picture was already in {name}"),
         (0, n) => format!("All {n} were already in {name}"),
@@ -413,12 +425,61 @@ impl PhotoMode {
         }) && !(self.drive_view_only() && matches!(act, Act::Delete | Act::Share | Act::RotateLeft | Act::RotateRight))
     }
 
+    /// An album of my own is open.
+    fn in_my_album(&self) -> bool {
+        self.alb.tab == Tab::Albums && self.alb.open.as_ref().is_some_and(|c| c.owner.is_empty())
+    }
+
+    /// Whether `act` is for picture `p` of my own album. What others added and I see only through the album is there
+    /// to look at, and to take out of it; a file I may only view is not turned or binned. True everywhere else.
+    pub(in crate::home) fn pic_may(&self, p: &Pic, act: Act) -> bool {
+        !self.in_my_album() || (p.album.is_none() || guest_may(act, true)) && (!p.view_only || viewer_may(act))
+    }
+
+    /// Whether the open picture `id` may be downloaded from here.
+    pub(in crate::home) fn may_download(&self, id: &str) -> bool {
+        let p = self.pics.iter().find(|p| p.id == id);
+        self.may(Act::Download) && !self.shared.look_only.contains(id) && p.is_none_or(|p| self.pic_may(p, Act::Download))
+    }
+
+    /// Whether the open picture may go to the editor: one I may not change may not be turned either.
+    pub(in crate::home) fn may_edit(&self, id: &str) -> bool {
+        self.pics.iter().find(|p| p.id == id).is_none_or(|p| self.pic_may(p, Act::RotateRight))
+    }
+
+    /// The ones of `ids` that `act` is not for, in my own album; and whether I see them all through the album alone.
+    fn passed_over(&self, act: Act, ids: &[String]) -> (HashSet<String>, bool) {
+        if !self.in_my_album() {
+            return (HashSet::new(), false);
+        }
+        let asked: HashSet<&String> = ids.iter().collect();
+        let over: Vec<&Pic> = self.pics.iter().filter(|p| asked.contains(&p.id) && !self.pic_may(p, act)).collect();
+        (over.iter().map(|p| p.id.clone()).collect(), over.iter().all(|p| p.album.is_some()))
+    }
+
     /// Whether `act` can do something with the ticked pictures: nothing of a shared album is downloaded or copied (card 586).
     pub(in crate::home) fn offers(&self, act: Act) -> bool {
+        self.offers_to(self.ticked_marks(), act)
+    }
+
+    /// [`Self::offers`] for ticked pictures already counted ([`Self::ticked_marks`]).
+    fn offers_to(&self, (through_album, view): (usize, usize), act: Act) -> bool {
         let ids = &self.alb.selected;
         self.may(act)
             && !(matches!(act, Act::Download | Act::CopyToMine) && !ids.is_empty() && ids.iter().all(|id| self.shared.look_only.contains(id)))
             && !(act == Act::Delete && self.bin_asks && !ids.is_empty() && ids.iter().all(|id| self.only_look(id)))
+            && (ids.is_empty() || ids.len() > through_album + view || (through_album > 0 && guest_may(act, true)) || (view > 0 && viewer_may(act)))
+    }
+
+    /// In my own album: how many of the ticked pictures I see only through it, and how many others I may view but
+    /// not change. The bar counts them once each time it is drawn.
+    fn ticked_marks(&self) -> (usize, usize) {
+        let ids = &self.alb.selected;
+        if ids.is_empty() || !self.in_my_album() {
+            return (0, 0);
+        }
+        let marked = self.pics.iter().filter(|p| (p.album.is_some() || p.view_only) && ids.contains(&p.id));
+        marked.fold((0, 0), |(a, v), p| if p.album.is_some() { (a + 1, v) } else { (a, v + 1) })
     }
 
     /// Whether I may only look at this picture of somebody else, as far as the page knows.
@@ -433,6 +494,17 @@ impl PhotoMode {
         }
         if ids.is_empty() && act != Act::SelectAll {
             return;
+        }
+        let (over, through_album) = self.passed_over(act, &ids);
+        let ids: Vec<String> = ids.into_iter().filter(|id| !over.contains(id)).collect();
+        if !over.is_empty() && ids.is_empty() {
+            self.say(ctx, if through_album { super::sharedpage::LOOK_ONLY } else { crate::home::photo_bin::ONLY_LOOK }.into(), None);
+            return;
+        }
+        let passed = if over.is_empty() { String::new() } else { left_words(over.len(), through_album) };
+        // The others say it with their own words, below; a star and the Bin have Home's.
+        if !passed.is_empty() && !matches!(act, Act::Download | Act::Copy | Act::Favourite | Act::Delete) {
+            self.say(ctx, passed.clone(), None);
         }
         match act {
             Act::Open => {
@@ -453,7 +525,7 @@ impl PhotoMode {
                 self.alb.boot_cards(ctx, store, &self.library_inbox);
                 self.pick.dialog = Some(Dialog { ids, ..Default::default() });
             }
-            Act::Favourite => self.out.push(Out::Star(ids)),
+            Act::Favourite => self.out.push(Out::Star(ids, passed)),
             Act::Download => {
                 // What I see only through a shared album stays there (card 586).
                 let all = ids.len();
@@ -470,7 +542,10 @@ impl PhotoMode {
                 let n = ids.len();
                 let mut said = if n == 1 { "Downloading 1 picture".to_string() } else { format!("Downloading {n} pictures") };
                 if left > 0 {
-                    said.push_str(&format!(". {left} left out: from a shared album, only to look at"));
+                    said.push_str(&format!(". {}", left_words(left, true)));
+                }
+                if !passed.is_empty() {
+                    said.push_str(&format!(". {passed}"));
                 }
                 self.say(ctx, said, None);
             }
@@ -498,7 +573,11 @@ impl PhotoMode {
             Act::Copy => {
                 let n = ids.len();
                 self.out.push(Out::Copy(ids));
-                self.say(ctx, if n == 1 { "Copied 1 picture".into() } else { format!("Copied {n} pictures") }, None);
+                let mut said = if n == 1 { "Copied 1 picture".to_string() } else { format!("Copied {n} pictures") };
+                if !passed.is_empty() {
+                    said.push_str(&format!(". {passed}"));
+                }
+                self.say(ctx, said, None);
             }
             Act::Info => match self.pics.iter().position(|p| p.id == ids[0]) {
                 Some(i) => {
@@ -534,7 +613,7 @@ impl PhotoMode {
                 let ids: Vec<String> =
                     ids.iter().flat_map(|id| self.pics.iter().find(|p| &p.id == id).map_or_else(|| vec![id.clone()], |p| p.with_stack())).collect();
                 let n = self.take_out(&ids);
-                self.out.push(Out::Delete(ids, n));
+                self.out.push(Out::Delete(ids, n, over.len()));
             }
             Act::SelectAll => self.select_all(),
             Act::Share => self.share_photos(ctx, store, ids),
@@ -602,13 +681,9 @@ impl PhotoMode {
         self.used(store, &c.id);
         let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());
         let act = self.begins();
-        store.call(
-            ctx,
-            Method::Post,
-            &format!("{}/add", c.api()),
-            Some(json!({ "files": ids }).to_string().into_bytes()),
-            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, lost(&a), Box::new(answer(a, album, asked))))),
-        );
+        super::adding::send(ctx, store, &format!("{}/add", c.api()), json!({}), ids, move |a| {
+            PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, lost(&a), Box::new(answer(a, album, asked))));
+        });
         self.clear_selection();
     }
 
@@ -628,14 +703,14 @@ impl PhotoMode {
             }
         } else {
             let name = share_album_name(ids.len());
-            super::albums::post_get(
-                ctx,
-                store,
-                &self.library_inbox,
-                "api/photos/albums",
-                json!({ "name": name, "files": ids, "hidden": true }),
-                Got::ShareNew,
-            );
+            let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());
+            super::adding::send(ctx, store, "api/photos/albums", json!({ "name": name, "hidden": true }), ids, move |a| {
+                let got = match a {
+                    Ok((200, b)) => Got::ShareNew(serde_json::from_slice(&b).unwrap_or_default()),
+                    a => answer(a, Card::default(), 0),
+                };
+                PhotoMode::push(&inbox, &ctx2, got);
+            });
         }
         self.clear_selection();
     }
@@ -645,6 +720,9 @@ impl PhotoMode {
         let Some(id) = v["id"].as_str() else { return };
         let c = Card { id: id.to_string(), name: v["name"].as_str().unwrap_or("").to_string(), ..Card::default() };
         self.alb.share.open(ctx, store, &self.library_inbox, &c);
+        if let Some(left) = v["left"].as_str() {
+            self.say_long(ctx, left.to_string(), None);
+        }
         self.alb.changed(ctx, store, &self.library_inbox);
     }
 
@@ -652,13 +730,9 @@ impl PhotoMode {
     pub(super) fn new_album(&mut self, ctx: &egui::Context, store: &Backend, name: &str, ids: Vec<String>) {
         let (inbox, ctx2, asked) = (self.library_inbox.clone(), ctx.clone(), ids.len() as u64);
         let act = self.begins();
-        store.call(
-            ctx,
-            Method::Post,
-            "api/photos/albums",
-            Some(json!({ "name": name, "files": ids }).to_string().into_bytes()),
-            Box::new(move |a| PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, lost(&a), Box::new(answer(a, Card::default(), asked))))),
-        );
+        super::adding::send(ctx, store, "api/photos/albums", json!({ "name": name }), ids, move |a| {
+            PhotoMode::push(&inbox, &ctx2, Got::AddEnded(act, lost(&a), Box::new(answer(a, Card::default(), asked))));
+        });
         self.clear_selection();
     }
 
@@ -684,11 +758,11 @@ impl PhotoMode {
         act: u64,
         c: Card,
         n: u64,
-        asked: u64,
+        there: u64,
         ids: Vec<String>,
         more: Option<String>,
     ) {
-        let text = added_text(&c.name, n, asked);
+        let text = added_text(&c.name, n, there);
         self.used(store, &c.id);
         let undo = !ids.is_empty();
         let steps = if undo { vec![crate::home::undo::Step::AlbumAdd { album: c.key(), ids }] } else { Vec::new() };
@@ -729,7 +803,14 @@ impl PhotoMode {
                 chosen = Some(None);
             }
             let n = self.alb.selected.len();
-            ui.label(RichText::new(format!("{n} selected")).size(house::BODY).strong().color(theme::text()));
+            // What nearly every action leaves out. The Bin leaves out the ones I may only view too, and says so.
+            let marks = self.ticked_marks();
+            let look = match marks.0 {
+                0 => String::new(),
+                look if look == n => " \u{b7} only to look at".to_string(),
+                look => format!(" \u{b7} {look} only to look at"),
+            };
+            ui.label(RichText::new(format!("{n} selected{look}")).size(house::BODY).strong().color(theme::text()));
             ui.add_space(house::L);
             let all = ui.add(house::quiet("Select all"));
             house::target(&ctx, "photos:sel:select-all", all.rect);
@@ -742,7 +823,7 @@ impl PhotoMode {
                 if !self.in_library() {
                     rows.retain(|(act, _, _, _)| *act != Act::AddTo);
                 }
-                rows.retain(|(act, _, _, _)| self.may(*act));
+                rows.retain(|(act, _, _, _)| self.offers_to(marks, *act));
                 let more = house::icon_button(ui, "more_vert", "More", false);
                 house::target(&ctx, "photos:sel:more", more.rect);
                 // Card 607: on a person's page also "Sam isn't in these…".
@@ -1250,8 +1331,11 @@ fn answer(a: Result<(u16, Vec<u8>), String>, c: Card, asked: u64) -> Got {
             let id = v["id"].as_str().map_or(c.id, str::to_string);
             let name = v["name"].as_str().map_or(c.name, str::to_string);
             let ids = v["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
-            let note = v["note"].as_str().map(str::to_string);
-            Got::Added(Card { id, name, ..c }, n, asked, ids, note)
+            let there = v["there"].as_u64().unwrap_or(asked.saturating_sub(n));
+            // What was left out and why, then what the album's people see of the rest.
+            let note = [&v["left"], &v["note"]].into_iter().filter_map(Json::as_str).map(str::to_string);
+            let note = note.reduce(|a, b| super::share::with_note(&a, &b));
+            Got::Added(Card { id, name, ..c }, n, there, ids, note)
         }
         Ok((s, b)) => {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -1507,7 +1591,12 @@ mod tests {
         let ok = |b: Json| answer(Ok((200, b.to_string().into_bytes())), Card { id: "a1".into(), name: "Trip".into(), ..Card::default() }, 4);
         // An add: "added" counts only the new ones.
         match ok(json!({"id": "a1", "name": "Trip", "count": 5, "added": 2})) {
-            Got::Added(c, n, asked, _, None) => assert_eq!((c.id.as_str(), c.name.as_str(), n, asked), ("a1", "Trip", 2, 4)),
+            Got::Added(c, n, there, _, None) => assert_eq!((c.id.as_str(), c.name.as_str(), n, there), ("a1", "Trip", 2, 2)),
+            _ => panic!("not added"),
+        }
+        // What the server left out was not "already there"; its sentences come in one note.
+        match ok(json!({"id": "a1", "name": "Trip", "added": 2, "there": 1, "left": "One stays out.", "note": "Sam sees less."})) {
+            Got::Added(_, 2, 1, _, Some(note)) => assert_eq!(note, "One stays out. Sam sees less."),
             _ => panic!("not added"),
         }
         // A new album: its count is how many went in.
@@ -1559,15 +1648,16 @@ mod tests {
 
     #[test]
     fn the_note_says_what_was_already_there() {
-        for (added, asked, want) in [
-            (3, 3, "Added 3 to Trip"),
-            (1, 1, "Added 1 to Trip"),
+        for (added, there, want) in [
+            (3, 0, "Added 3 to Trip"),
+            (1, 0, "Added 1 to Trip"),
             (0, 1, "That picture was already in Trip"),
             (0, 4, "All 4 were already in Trip"),
-            (2, 3, "2 added to Trip, 1 was already there"),
-            (3, 5, "3 added to Trip, 2 were already there"),
+            (2, 1, "2 added to Trip, 1 was already there"),
+            (3, 2, "3 added to Trip, 2 were already there"),
+            (0, 0, "Nothing was added to Trip"),
         ] {
-            assert_eq!(added_text("Trip", added, asked), want);
+            assert_eq!(added_text("Trip", added, there), want);
         }
     }
 }

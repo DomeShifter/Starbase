@@ -404,6 +404,23 @@ fn s546_a_sent_copy_goes_once_it_is_on_the_server() {
     assert_eq!(offered(&p).as_deref(), Some("first"));
 }
 
+/// Card 683: after a refusal the page says that what was posted is kept. So every later save is kept before it
+/// is sent, whatever the server answers it, until one is taken.
+#[test]
+fn after_a_refused_save_every_later_one_is_kept_first() {
+    let store = Fake::new();
+    let mut p = opens(&store, T);
+    assert!(!p.keep_first());
+    p.refused();
+    p.answered(false);
+    assert!(p.keep_first(), "signed out is an answer too");
+    let made = p.made(T);
+    p.confirmed(&store, made.turn);
+    assert!(!p.keep_first() && !p.was_refused(), "taken");
+    p.answered(true);
+    assert!(p.keep_first(), "offline, as before");
+}
+
 /// Another tab, still open, kept newer words in its copy after it was shown or sent here: they stay.
 #[test]
 fn s546_newer_words_in_another_tabs_copy_are_never_deleted() {
@@ -510,25 +527,6 @@ fn s546_a_copy_discarded_elsewhere_is_not_called_kept() {
     opens(&store, T).discard(&store);
     a.changed(&store);
     assert_eq!(a.keeping(false, false), Keeping::Nothing);
-}
-
-/// A commenter's document is opened again without the words that could not be saved: they stay kept.
-#[test]
-fn s546_words_dropped_from_the_page_stay_kept() {
-    let store = Fake::new();
-    let mut p = opens(&store, T);
-    fails(&mut p, &store, "a comment", T);
-    p.let_go();
-    let made = fails(&mut p, &store, "another", T + MINUTE);
-    p.confirmed(&store, made.turn);
-    assert_eq!(store.words(), ["a comment"]);
-    let mut p = opens(&store, T);
-    p.take(&store);
-    p.on_page();
-    p.let_go();
-    let made = p.made(T + MINUTE);
-    p.confirmed(&store, made.turn);
-    assert_eq!(store.words(), ["a comment"], "nor one that was sent");
 }
 
 /// The page goes on with another file (a copy, a new `.docx`): one copy still, under that file, and

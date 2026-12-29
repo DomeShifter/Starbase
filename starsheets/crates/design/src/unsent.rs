@@ -289,14 +289,21 @@ pub enum Keeping {
 }
 
 /// See [`Kept::stay_sends`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sends {
     /// What was typed on this visit.
     pub words: bool,
     /// The key of an earlier visit's copy.
     pub earlier: Option<String>,
-    /// The keys of those that Send was pressed for: they go without being asked for again.
-    pub on_the_way: Vec<String>,
+    /// Those that Send was pressed for, as they were then: they go without being asked for again.
+    pub on_the_way: Vec<(String, Unsent)>,
+}
+
+impl Sends {
+    /// `copy` is on its way: not when its own tab has kept newer words there since.
+    pub(crate) fn has_on_the_way(&self, copy: &Copy) -> bool {
+        self.on_the_way.iter().any(|(key, u)| *key == copy.key && Unsent::parse(&copy.text).as_ref() == Some(u))
+    }
 }
 
 /// One page's copies.
@@ -307,6 +314,8 @@ pub struct Kept {
     own: Option<(String, Made)>,
     /// The last answer to a save was that the server can't be reached.
     offline: bool,
+    /// [`Kept::refused`], until a save is taken.
+    refused: bool,
     /// When the bar last could not say that all is kept (ms).
     unkept_at: Option<f64>,
     looked: bool,
@@ -342,6 +351,7 @@ impl Kept {
             turns: 0,
             own: None,
             offline: false,
+            refused: false,
             unkept_at: None,
             looked: false,
             earlier: Vec::new(),
@@ -372,7 +382,7 @@ impl Kept {
         let own = whose.and_then(Whose::own).filter(|_| may && !self.offline);
         let offered = self.offered.as_ref().map(|o| &o.0);
         let earlier = offered.filter(|key| own.is_some_and(|own| key.starts_with(&own))).cloned();
-        let on_the_way = self.going.iter().chain(&self.sent).filter(|_| may).map(|c| c.0.clone()).collect();
+        let on_the_way = self.going.iter().chain(&self.sent).filter(|_| may).cloned().collect();
         Sends { words: unsent && may, earlier, on_the_way }
     }
 
@@ -412,6 +422,20 @@ impl Kept {
         self.offline
     }
 
+    /// The server refused a save of this page for good (a commenter's, over a newer file).
+    pub fn refused(&mut self) {
+        self.refused = true;
+    }
+
+    pub fn was_refused(&self) -> bool {
+        self.refused
+    }
+
+    /// A save is kept before it is sent: the next try may hang, or be refused as the one before.
+    pub fn keep_first(&self) -> bool {
+        self.offline || self.refused
+    }
+
     /// Keeps `u`, the save `made`, as this visit's copy. Refused: the copy before it stays. True: the words
     /// of that save are in this browser.
     pub fn keep(&mut self, store: &dyn Store, whose: Option<&Whose>, u: &Unsent, made: Made) -> bool {
@@ -443,6 +467,7 @@ impl Kept {
     /// ones, goes. Not of those still to become such a copy ([`Kept::put_aside`]).
     pub fn confirmed(&mut self, store: &dyn Store, turn: u64) {
         self.offline = false;
+        self.refused = false;
         self.look_for_sign_out(store);
         if let Some((now, _)) = self.found.take_if(|f| turn > f.1) {
             self.knew = Some(now);
@@ -463,14 +488,6 @@ impl Kept {
             && read(store, key).as_ref() == Some(u)
         {
             store.remove(key);
-        }
-    }
-
-    /// The page's own words were dropped without being saved: what is kept of them is offered next time.
-    pub fn let_go(&mut self) {
-        self.sent = None;
-        if self.own.take().is_some() {
-            self.visit = crate::browser::visit_id();
         }
     }
 

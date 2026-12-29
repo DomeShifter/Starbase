@@ -129,6 +129,18 @@ pub struct Index {
 
 pub(super) const COLUMNS: &str = "id, path, folder, name, size, mtime_ns, media, hash, state, error, width, height, orientation, taken, make, model, lat, lon, alt, edits, side, thumb, labels, duration, created, video_read, th";
 
+/// The lookups by content or by thumbnail key that also ask for read pictures only
+/// (state = 1). The plus sign keeps SQLite off the `photos_state` index, which it otherwise takes
+/// here, reading every finished picture for each lookup (`content_lookup_tests.rs` reads the query plan of each).
+pub(super) const THUMBHASH_MISSING: &str = "SELECT EXISTS(SELECT 1 FROM photos WHERE thumb = ?1 AND +state = 1 AND th IS NULL)";
+pub(super) const PUT_THUMBHASH: &str = "UPDATE photos SET th = ?2 WHERE thumb = ?1 AND +state = 1 AND th IS NOT ?2";
+pub(super) fn by_hash_sql() -> String {
+    format!("SELECT {COLUMNS} FROM photos WHERE hash = ?1 AND +state = 1")
+}
+pub(super) fn meta_of_hash_sql() -> String {
+    format!("SELECT {COLUMNS}, own FROM photos WHERE hash = ?1 AND +state = 1 LIMIT 1")
+}
+
 pub(super) fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok(Row {
         id: r.get(0)?,
@@ -435,6 +447,12 @@ impl Index {
         &self.conn
     }
 
+    /// The same, for a test that counts SQLite's steps.
+    #[cfg(test)]
+    pub(super) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     /// Opens (or makes) the index at `path`. Only this server uses it, so it holds the file
     /// for itself (`locking_mode=EXCLUSIVE`): then the write-ahead log needs no shared-memory
     /// file, which network file systems (a store on a NAS share) don't do reliably.
@@ -579,13 +597,13 @@ impl Index {
 
     /// Card 312 P3.2: whether a ready picture with thumbnail key `key` still lacks its ThumbHash.
     pub fn thumbhash_missing(&self, key: &str) -> rusqlite::Result<bool> {
-        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE thumb = ?1 AND state = 1 AND th IS NULL)", params![key], |r| r.get(0))
+        self.conn.query_row(THUMBHASH_MISSING, params![key], |r| r.get(0))
     }
 
     /// Card 312 P3.2: the ThumbHash of thumbnail key `key`, for every picture with that key (copies
     /// share it). Only rows that change are written (each is a change the open lists pick up).
     pub fn put_thumbhash(&self, key: &str, th: &[u8]) -> rusqlite::Result<usize> {
-        self.conn.execute("UPDATE photos SET th = ?2 WHERE thumb = ?1 AND state = 1 AND th IS NOT ?2", params![key, th])
+        self.conn.execute(PUT_THUMBHASH, params![key, th])
     }
 
     /// Whether any picture still has thumbnails under this key (they are still wanted).
@@ -611,7 +629,7 @@ impl Index {
 
     /// Every read picture with this content hash (the `photos_hash` index: no scan).
     pub fn by_hash(&self, hash: &str) -> rusqlite::Result<Vec<Row>> {
-        let mut s = self.conn.prepare_cached(&format!("SELECT {COLUMNS} FROM photos WHERE hash = ?1 AND state = 1"))?;
+        let mut s = self.conn.prepare_cached(&by_hash_sql())?;
         s.query_map(params![hash], row)?.collect()
     }
 
@@ -660,6 +678,19 @@ impl Index {
             let marks = vec!["?"; chunk.len()].join(",");
             let mut s = self.conn.prepare(&format!("SELECT {COLUMNS} FROM photos WHERE path IN ({marks})"))?;
             for r in s.query_map(rusqlite::params_from_iter(chunk.iter()), row)? {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The path of each of these pictures and when it was taken: [`Self::rows_of_paths`] for a count and an order.
+    pub fn taken_of_paths(&self, paths: &[&str]) -> rusqlite::Result<Vec<(String, Option<String>)>> {
+        let mut out = Vec::with_capacity(paths.len());
+        for chunk in paths.chunks(200) {
+            let marks = vec!["?"; chunk.len()].join(",");
+            let mut s = self.conn.prepare_cached(&format!("SELECT path, taken FROM photos WHERE path IN ({marks})"))?;
+            for r in s.query_map(rusqlite::params_from_iter(chunk.iter()), |r| Ok((r.get(0)?, r.get(1)?)))? {
                 out.push(r?);
             }
         }
@@ -780,7 +811,7 @@ impl Index {
     /// in a way that looked like a new one).
     pub fn meta_of_hash(&self, hash: &str) -> rusqlite::Result<Option<Meta>> {
         self.conn
-            .query_row(&format!("SELECT {COLUMNS}, own FROM photos WHERE hash = ?1 AND state = 1 LIMIT 1"), params![hash], |r| {
+            .query_row(&meta_of_hash_sql(), params![hash], |r| {
                 let own: Option<String> = r.get(27)?;
                 let effective = row(r)?.meta;
                 // The file's own values, not another copy's sidecar (rows read before card 260
