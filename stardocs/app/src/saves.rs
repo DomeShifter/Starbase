@@ -36,7 +36,7 @@ pub fn send_step(page: Page, typing: bool, _half: bool, saves: &Saves) -> SendSt
 
 /// What the person reads when Send waits for `what` ([`SendStep::HalfTyped`]).
 pub fn half_typed(what: &str) -> String {
-    format!("Not sent yet: {what} is half typed. Finish or cancel it, then choose Send.")
+    format!("Not sent: you are still writing {what}. Finish or cancel it, then choose Send again.")
 }
 
 /// Card 647: the document the address names, as long as it has never been on the page. A page says why in

@@ -166,7 +166,10 @@ fn send_never_replaces_the_page_under_a_half_typed_reply() {
         }
     }
     assert_eq!(send_step(RETURNING, false, true, &none), SendStep::Wait);
-    assert_eq!(half_typed("a reply to a comment"), "Not sent yet: a reply to a comment is half typed. Finish or cancel it, then choose Send.");
+    assert_eq!(
+        half_typed("a reply to a comment"),
+        "Not sent: you are still writing a reply to a comment. Finish or cancel it, then choose Send again."
+    );
 }
 
 /// After a refused save nothing is tried again, so Send would wait for ever: the bar comes back.

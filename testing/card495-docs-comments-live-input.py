@@ -868,7 +868,7 @@ def hissend(d):
     s.need(d.comes(lambda: d.bob.shell().get("unsent"), 15), "offered")
     starts_reply(d, "half a reply", 1)
     s.click_text("save:unsent-send")
-    res["told to finish it"] = d.comes(lambda: "Not sent yet: a reply to a comment is half typed." in json.dumps(d.bob.says()), 5)
+    res["told to finish it"] = d.comes(lambda: "Not sent: you are still writing a reply to a comment." in json.dumps(d.bob.says()), 5)
     print("  bob reads:", d.bob.says(), flush=True)
     s.shot("hissend-waits")
     res["still offered"] = bool(d.bob.shell().get("unsent"))
