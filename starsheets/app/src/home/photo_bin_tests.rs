@@ -469,22 +469,29 @@ fn kittest_card586_an_undo_that_broke_off_half_way_says_why() {
 }
 
 /// The server couldn't save how far the Undo was: the bar gives no number, and says where to look.
+fn lost_its_count(some: bool) {
+    let mut t = page(&["a", "b", "c"], &["a", "b", "c"]);
+    t.bin_all();
+    t.hit(YES);
+    t.ends();
+    t.w.broke.set(Some((2, some)));
+    t.w.unsure.set(true);
+    t.hit("job-bar:undo");
+    t.ends();
+    assert_eq!(t.bar(), ("The Undo broke off".into(), "Look in the folder and the Bin to see what is back.".into()));
+    assert_eq!(t.d.count_text("Try again"), 1, "the button");
+    t.hit("job-bar:undo");
+    assert_eq!(t.jobs()[2]["items"].as_array().unwrap().len(), if some { 2 } else { 3 });
+}
+
 #[test]
 fn kittest_card586_an_undo_that_lost_its_count_says_where_to_look() {
-    for some in [false, true] {
-        let mut t = page(&["a", "b", "c"], &["a", "b", "c"]);
-        t.bin_all();
-        t.hit(YES);
-        t.ends();
-        t.w.broke.set(Some((2, some)));
-        t.w.unsure.set(true);
-        t.hit("job-bar:undo");
-        t.ends();
-        assert_eq!(t.bar(), ("The Undo broke off".into(), "Look in the folder and the Bin to see what is back.".into()));
-        assert_eq!(t.d.count_text("Try again"), 1, "the button");
-        t.hit("job-bar:undo");
-        assert_eq!(t.jobs()[2]["items"].as_array().unwrap().len(), if some { 2 } else { 3 });
-    }
+    lost_its_count(false);
+}
+
+#[test]
+fn kittest_card586_an_undo_that_lost_its_count_half_way_says_where_to_look() {
+    lost_its_count(true);
 }
 
 /// Sam's Bin couldn't be looked into for one of them: the Undo has ended, and that one can still be asked for again,
