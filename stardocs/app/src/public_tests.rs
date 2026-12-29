@@ -196,7 +196,9 @@ fn the_tab_coming_back_asks_meta_at_once() {
     let mut h = open(true);
     assert!(h.state_mut().due(5.0, false).is_empty(), "too soon");
     assert_eq!(h.state_mut().due(5.0, true), [Req::Meta], "visible again");
-    assert_eq!(h.state_mut().due(61.0, false), [Req::Meta], "a minute later");
+    assert!(h.state_mut().due(66.0, true).is_empty(), "not asked twice while the answer is on its way");
+    h.state_mut().reply(Reply::Meta(200, meta(true)), 66.0);
+    assert_eq!(h.state_mut().due(127.0, false), [Req::Meta], "a minute later");
 }
 
 #[test]
