@@ -54,8 +54,8 @@ pub(crate) fn folder_moved(store: &Store, from: &str, to: &str) {
 }
 
 /// Whether `user` has Locked open right now; `touch` restarts the idle time.
-pub(crate) fn is_open(user: &str, touch: bool) -> bool {
-    photos::locked::is_open(user, touch)
+pub(crate) fn is_open(store: &Store, user: &str, touch: bool) -> bool {
+    photos::locked::is_open(store, user, touch)
 }
 
 /// The locked ids that stay out of `user`'s view. None: the list can't be read, so every file that
