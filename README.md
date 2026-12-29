@@ -351,6 +351,13 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   that sum. The other way round, a table, row or footnote that was empty before, without an automatic number either,
   and only holds suggested words is left out. A new paragraph before a table can leave an empty line.
   Rejecting a pasted table takes out its words, but leaves the empty table in the document: delete it yourself.
+- **Docs, table rows suggested in Word:** a Word file (.docx) keeps which rows were added or deleted as a suggestion,
+  and accepting or rejecting the words in such a row settles the row too. Docs does not show the mark on the row
+  itself, and a row with no suggestion inside its cells has no card: only Accept all and Reject all settle it. Rows
+  you add or delete here while suggesting get no such mark yet. Marks on single cells (added, deleted, merged) are
+  lost when Docs saves the file, and a row moved in Word stays behind empty when you accept the move. Saved as .odt,
+  .rtf or Word 2003 XML the marks on rows are lost: an added row stays, and a deleted one stays with its words struck
+  out.
 - **Docs, contents lists and suggestions:** a PDF or print leaves the contents list, lists of figures and tables,
   the index and page references as they stand in the document. A list that was updated while suggestions were open
   can still name a suggested heading, and its page numbers count the suggested text. Update it once the suggestions
