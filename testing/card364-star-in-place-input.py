@@ -148,10 +148,11 @@ with session(browser=B, verify_theme=False) as S:
     setup(wait(lambda: held, 20), "a list on its way")
     menu(d, "Star"); P.wait_for_timeout(2500)
     check(d in starred(), "the star shows while the list is on its way")
-    P.unroute("**/api/files")
     for r, res in held: r.fulfill(response=res)
-    P.wait_for_timeout(3000)
-    check(d in starred(), "and stays when that older list lands")
+    P.wait_for_timeout(400)
+    check(d in starred(), "it is still there just after that older list landed")
+    P.unroute("**/api/files"); P.wait_for_timeout(3000)
+    check(d in starred(), "and stays")
 
     # On, off, on without waiting.
     for row in ("Star", "Remove star", "Star"): menu(b, row)
