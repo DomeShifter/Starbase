@@ -339,7 +339,9 @@ impl Home {
                     }
                     ui.add_space(house::M);
                     if !shared {
-                        house::note(ui, "Only you can open this. Share… adds people or makes a link.");
+                        if share.known {
+                            house::note(ui, &format!("Nobody is added to this {kind} itself. Share… adds people or makes a link."));
+                        }
                         return;
                     }
                     if share.link != "none" || share.public {
@@ -661,6 +663,27 @@ mod tests {
         let h = draw(share());
         assert_eq!(h.query_all_by_label_contains("Shared ").count(), 0, "an old share shows no made-up date");
         assert_eq!(h.query_all_by_label_contains("Link ends").count(), 0);
+    }
+
+    /// Card 684: "Nobody is added" is said once the server has said so, not while it is asked nor when it failed.
+    #[test]
+    fn kittest_sharing_tab_says_nobody_only_when_it_is_known() {
+        use egui_kittest::kittest::Queryable;
+        let item = Item::File("f1".into());
+        let empty = json!({ "people": [], "link": "none", "public": { "on": false } });
+        for (access, says) in [(None, false), (Some(Json::Null), false), (Some(empty), true)] {
+            let share = Home::default().share_of(&item, access.as_ref());
+            let item = item.clone();
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(420.0, 600.0)).build_ui_state(
+                move |ui, home: &mut Home| {
+                    ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                    home.sharing_tab(ui, &item, "f1", &share, true, &mut None);
+                },
+                Home::default(),
+            );
+            h.run();
+            assert_eq!(h.query_by_label_contains("Nobody is added").is_some(), says, "{access:?}");
+        }
     }
 
     /// Card 575: picture, name and role menu on one centre line; the username only for two of one name.
