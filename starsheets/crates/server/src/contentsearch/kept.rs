@@ -49,10 +49,13 @@ fn squeeze(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     one.reset();
     let mut out = Vec::with_capacity(bytes.len() / 2 + 64);
-    while one.compress_vec(&bytes[one.total_in() as usize..], &mut out, FlushCompress::Finish).ok()? != Status::StreamEnd {
+    loop {
+        let from = one.total_in() as usize;
+        if one.compress_vec(&bytes[from..], &mut out, FlushCompress::Finish).ok()? == Status::StreamEnd {
+            return Some(out);
+        }
         out.reserve(out.capacity());
     }
-    Some(out)
 }
 
 fn size(id: &str, packed: &[u8]) -> usize {
