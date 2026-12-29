@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 type H = Harness<'static, Notes>;
 
 /// The notebook as the app draws it (app.rs is the browser's).
-fn draw(n: Notes) -> H {
+pub(super) fn draw(n: Notes) -> H {
     let mut h = Harness::builder().with_size(egui::vec2(900.0, 1400.0)).with_accessibility_check(false).build_ui_state(
         |ui, n: &mut Notes| {
             let books = n.shelf.mine();
@@ -26,11 +26,11 @@ fn draw(n: Notes) -> H {
     h
 }
 
-fn drawn(h: &H, target: &str) -> bool {
+pub(super) fn drawn(h: &H, target: &str) -> bool {
     house::target_drawn(&h.ctx, target).is_some()
 }
 
-fn press(h: &mut H, target: &str) {
+pub(super) fn press(h: &mut H, target: &str) {
     let pos = house::target_drawn(&h.ctx, target).unwrap_or_else(|| panic!("{target} is not on the page")).center();
     h.input_mut().events.push(egui::Event::PointerMoved(pos));
     h.run_steps(2);

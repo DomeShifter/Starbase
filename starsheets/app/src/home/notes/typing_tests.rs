@@ -6,13 +6,13 @@ use super::state::{Closing, Eyes, Notes, Response, TYPED_IS_NEW};
 use super::unsaved_tests::{Line, Server, answer, done, frame, look, open_note, page, settle};
 
 /// One frame of the page as it runs.
-fn tick(n: &mut Notes, s: &mut Server, line: Line, now: f64) -> &'static str {
+pub(super) fn tick(n: &mut Notes, s: &mut Server, line: Line, now: f64) -> &'static str {
     n.write_open(now, Eyes::Here);
     frame(n, s, line, now)
 }
 
 /// The page runs from `from` for `secs`.
-fn run(n: &mut Notes, s: &mut Server, from: f64, secs: usize) -> Vec<&'static str> {
+pub(super) fn run(n: &mut Notes, s: &mut Server, from: f64, secs: usize) -> Vec<&'static str> {
     (0..secs * 5).map(|i| tick(n, s, Line::Fine, from + i as f64 / 5.0)).filter(|w| !w.is_empty()).collect()
 }
 
@@ -42,7 +42,7 @@ fn opened_list(rows: &[&str]) -> (Notes, Server) {
 }
 
 /// (title, text or rows) of every note that isn't in the Bin.
-fn all(s: &Server) -> Vec<String> {
+pub(super) fn all(s: &Server) -> Vec<String> {
     let words = |v: &serde_json::Value| match v["items"].as_array().filter(|i| !i.is_empty()) {
         Some(rows) => rows.iter().map(|r| r[1].as_str().unwrap()).collect::<Vec<_>>().join("|"),
         None => v["text"].as_str().unwrap().to_string(),
