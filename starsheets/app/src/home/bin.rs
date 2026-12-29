@@ -433,9 +433,17 @@ impl Home {
 impl Home {
     /// The top of the Storage view: what my files and my bin take, and the link to the bin.
     pub(super) fn storage_header(&mut self, ui: &mut Ui) {
-        let (used, bin) = self.storage.map_or((0, 0), |(u, b, _, _)| (u, b));
+        let words = match self.storage {
+            None => "Your files, biggest first.".to_string(),
+            Some((used, bin, _, _)) => {
+                let used = used.map(|n| format!("{} used by your files, biggest first.", size_text(n)));
+                let bin = bin.map(|n| format!("The bin holds {} more.", size_text(n)));
+                let used = used.unwrap_or_else(|| "How much your files use is not known right now.".into());
+                format!("{used} {}", bin.unwrap_or_else(|| "How much the bin holds is not known right now.".into()))
+            }
+        };
         ui.horizontal(|ui| {
-            house::note(ui, &format!("{} used by your files, biggest first. The bin holds {} more.", size_text(used), size_text(bin)));
+            house::note(ui, &words);
             let link = ui.add(house::link("Empty bin"));
             house::target(ui.ctx(), "Empty bin", link.rect);
             if link.clicked() {

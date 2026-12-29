@@ -42,6 +42,14 @@ pub(super) fn clear_hooks() {
     MID_MERGE.with(|h| *h.borrow_mut() = None);
 }
 
+/// Runs `body` with `hook` before each [`Store::lstat`] of this test thread.
+pub(super) fn with_on_stat<T>(hook: impl Fn() + 'static, body: impl FnOnce() -> T) -> T {
+    ON_STAT.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    let out = body();
+    clear_hooks();
+    out
+}
+
 pub(super) fn id_of(ix: &Index, p: &str) -> Option<String> {
     ix.iter().find(|(_, v)| *v == p).map(|(k, _)| k.clone())
 }
