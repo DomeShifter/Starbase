@@ -208,7 +208,7 @@ impl<D> PublicView<D> {
     /// already showing keeps the document (a network blip must not blank a page).
     fn unclear(&mut self) {
         if self.state == State::Loading {
-            self.state = State::Gone(Gone::Broken);
+            self.go(Gone::Broken);
         }
     }
 

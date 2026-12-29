@@ -177,22 +177,27 @@ with session(browser=BR, verify_theme=False) as S:
     if "live" in CASES:
         def tab(ctx, base=R.base):
             p = ctx.new_page(); p.goto(f"{base}/?file={sheet}&test", wait_until="commit"); ready(p); return p
-        R.log.clear(); R.trip = 503; P = a = tab(ada)
-        setup(wait(lambda: len(R.times("/api/live", 503)) >= 1, 90), "the first tab tries to join", R.log[-5:])
-        setup(state(a).get("fileId") == sheet, "the file is open")
-        wait(lambda: len(R.times("/api/live")) >= 4, 25); P.wait_for_timeout(2500)
-        check(state(a).get("live"), "live: still wanted while the server is busy", R.times("/api/live"))
-        types(a, "A3", "typed while busy")
-        d = tab(ada, S.base); types(d, "C1", "somebody else"); wait(lambda: state(d).get("live"), 5); d.wait_for_timeout(1500); d.close(); P = a
-        R.busy = None
-        check(wait(lambda: R.times("/api/live", 101), 75), "live: the tab joins by itself", R.times("/api/live"))
-        b = tab(ada); wait(lambda: len(R.times("/api/live", 101)) >= 2, 60); P.wait_for_timeout(1500)
-        types(a, "A1", "from the first"); types(b, "B2", "from the second")
-        want = {"A1": "from the first", "B2": "from the second", "A3": "typed while busy", "C1": "somebody else"}
-        def both(): return all({k: cells(p).get(k) for k in want} == want for p in (a, b))
-        check(wait(both, 15), "live: each tab shows what the other typed", [cells(a), cells(b)])
-        check(wait(lambda: b"typed while busy" in in_file(sheet), 40, 1), "live: what was typed while busy is in the file"); shot(a, "live-first"); shot(b, "live-second")
-        a.close(); b.close()
+        for other in (False, True):
+            sheet = make("sheet"); n = "live, changed meanwhile" if other else "live"; R.log.clear(); R.trip = 503; P = a = tab(ada)
+            setup(wait(lambda: len(R.times("/api/live", 503)) >= 1, 90), "the first tab tries to join", R.log[-5:])
+            setup(state(a).get("fileId") == sheet, "the file is open")
+            wait(lambda: len(R.times("/api/live")) >= 4, 25); P.wait_for_timeout(2500)
+            check(state(a).get("live"), f"{n}: still wanted while the server is busy", R.times("/api/live"))
+            types(a, "A3", "typed while busy")
+            if other: d = tab(ada, S.base); types(d, "C1", "somebody else"); wait(lambda: state(d).get("live"), 5); d.wait_for_timeout(1500); d.close(); P = a
+            R.busy = None
+            check(wait(lambda: R.times("/api/live", 101), 75), f"{n}: the tab joins by itself", R.times("/api/live"))
+            b = tab(ada); wait(lambda: len(R.times("/api/live", 101)) >= 2, 60); P.wait_for_timeout(1500)
+            types(a, "A1", "from the first"); types(b, "B2", "from the second")
+            # Somebody else changed the file before this tab ever got in: the server can't tell whether cells moved, so what
+            # was typed is not put in, and the tab says what it was (as after other breaks).
+            if other: check("typed while busy" in ((state(a).get("arrived") or {}).get("text") or ""), f"{n}: what is not put in is told", state(a).get("arrived"))
+            want = {"A1": "from the first", "B2": "from the second", **({"C1": "somebody else"} if other else {"A3": "typed while busy"})}
+            def both(): return all({k: cells(p).get(k) for k in want} == want for p in (a, b))
+            check(wait(both, 15), f"{n}: each tab shows what the other typed", [cells(a), cells(b)])
+            if not other: check(wait(lambda: b"typed while busy" in in_file(sheet), 40, 1), f"{n}: what was typed while busy is in the file")
+            shot(a, f"live-first-{other}")
+            a.close(); b.close()
 
     # The server answers, but has no live editing. The second time it first keeps the question who is signed in waiting.
     if "none" in CASES:
