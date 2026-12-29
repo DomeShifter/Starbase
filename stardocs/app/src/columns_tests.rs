@@ -82,7 +82,7 @@ fn unequal_columns_are_not_two_and_more_options_opens_the_window() {
     assert_eq!(ticked(&h), [2]);
     assert!(h.state().app.dialog.is_none());
     menu(&mut h, &["Format", "Columns", "More options…"]);
-    assert!(h.state().app.dialog.is_some());
+    assert!(h.state_mut().state()["dialogs"]["columns"].is_object() && h.state().app.dialog.is_none(), "Docs' own window");
 }
 
 /// A selection that ends at the very start of the next section has nothing of that section in it: the

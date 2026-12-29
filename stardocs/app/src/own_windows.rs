@@ -6,7 +6,7 @@
 
 use egui::Context;
 use serde_json::Value;
-use wordcraft_ui_egui::WordApp;
+use wordcraft_ui_egui::{WordApp, dialogs::Dialog};
 
 use crate::server::Link;
 use crate::shell::Shell;
@@ -17,13 +17,19 @@ pub(crate) struct OwnWindow {
     pub grey: fn(&WordApp) -> bool,
     /// Grey by the file and the person's rights to it; the flag says that a share is being saved.
     pub file: fn(Option<&Link>, bool) -> bool,
-    /// With the parameters of the row.
+    pub is_open: fn(&Shell, &Context) -> bool,
+    /// It covers the document: keys and shortcuts for that wait.
+    pub covers: bool,
+    /// The window of WordCraft's in whose place this one opens, with the parameters for `open`.
+    pub takes: Option<fn(&Dialog) -> Option<Value>>,
+    /// With the parameters of the row, or of `takes`.
     pub open: fn(&mut Shell, &mut WordApp, &Context, Option<&Link>, &Value),
 }
 
 pub(crate) const WINDOWS: &[OwnWindow] = &[
     crate::shell::SHARE_WINDOW,
     crate::shell::RESTART_WINDOW,
+    crate::shell::ABOUT_WINDOW,
     crate::shortcuts::WINDOW,
     crate::settings_window::SETTINGS,
     crate::settings_window::PAGE_COLOUR,
@@ -31,6 +37,9 @@ pub(crate) const WINDOWS: &[OwnWindow] = &[
     crate::borders_window::TEXT,
     crate::borders_window::PAGE,
     crate::page_setup::WINDOW,
+    crate::columns_window::WINDOW,
+    crate::link_window::WINDOW,
+    crate::wordcount::WINDOW,
     crate::details::WINDOW,
     crate::without_names_window::WINDOW,
 ];
@@ -38,4 +47,12 @@ pub(crate) const WINDOWS: &[OwnWindow] = &[
 /// The window that the menu command `id` opens.
 pub(crate) fn of(id: &str) -> Option<&'static OwnWindow> {
     WINDOWS.iter().find(|w| w.command == id)
+}
+
+/// WordCraft's window that one of these stands in for, taken away: ours, and what it opens with.
+pub(crate) fn take(app: &mut WordApp) -> Option<(&'static OwnWindow, Value)> {
+    let asked = app.dialog.as_ref()?;
+    let found = WINDOWS.iter().find_map(|w| w.takes?(asked).map(|params| (w, params)))?;
+    app.dialog = None;
+    Some(found)
 }

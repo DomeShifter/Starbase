@@ -18,7 +18,10 @@ use starbase_design::half_written::WindowField;
 use starbase_design::status_bar::{self as bar, BarLook};
 use starbase_design::ui::{Look, MenuChoice, dialog_footer, line_field_at, segmented, tick_box};
 use starbase_spell::Language;
+use wordcraft_ui_egui::dialogs::Dialog;
 use wordcraft_ui_egui::{StatusCount, WordApp};
+
+use crate::own_windows::OwnWindow;
 
 /// The total keeps a short debounce while typing; a selection count is taken at once.
 const EVERY: f64 = 0.75;
@@ -503,19 +506,26 @@ pub fn rows(f: &Figures) -> Vec<(&'static str, u64)> {
     out
 }
 
+/// Tools › Word count (card 622), in the place of WordCraft's window: that one counts the selection alone when
+/// there is one.
+pub(crate) const WINDOW: OwnWindow = OwnWindow {
+    command: "ui.dialog:wordCount",
+    grey: |_| false,
+    file: |_, _| false,
+    is_open: |shell, _| shell.word_count.is_open(),
+    covers: false,
+    takes: Some(|d| matches!(d, Dialog::WordCount { .. }).then(|| serde_json::json!({}))),
+    open: |shell, app, _, _, _| shell.word_count.window = Some(figures(app)),
+};
+
 impl WordCount {
     pub fn is_open(&self) -> bool {
         self.window.is_some()
     }
 
-    /// Tools › Word count (card 622), in the place of WordCraft's window: that one counts the selection
-    /// alone when there is one. Every way to it opens WordCraft's, which is taken over here. `to_page`: the
-    /// keyboard goes to the page when it closes, not to a panel that has it.
+    /// Draws the window when it is open. `to_page`: the keyboard goes to the page when it closes, not to a
+    /// panel that has it.
     pub fn window(&mut self, app: &mut WordApp, ctx: &egui::Context, to_page: bool) {
-        if matches!(app.dialog, Some(wordcraft_ui_egui::dialogs::Dialog::WordCount { .. })) {
-            app.dialog = None;
-            self.window = Some(figures(app));
-        }
         let Some(mut f) = self.window else {
             if self.give_back > 0 {
                 self.give_back -= 1;

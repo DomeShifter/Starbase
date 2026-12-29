@@ -113,6 +113,9 @@ pub(crate) const WINDOW: OwnWindow = OwnWindow {
     grey: |_| false,
     // The page isn't the file.
     file: |link, _| link.is_some_and(Link::previewing),
+    is_open: |shell, _| shell.details.is_open(),
+    covers: true,
+    takes: None,
     open: |shell, app, _, link, _| shell.details.open(app, may_change(link)),
 };
 

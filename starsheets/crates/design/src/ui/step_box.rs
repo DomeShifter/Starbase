@@ -95,7 +95,7 @@ pub fn step_box(ui: &mut Ui, look: &Look, id: Id, b: &StepBox<'_>) -> StepBoxOut
         ui.spacing_mut().item_spacing.x = space::XS;
         let minus = sign_button(ui, look, b.steps[0], false, next(false).is_some());
         let mut typed = draft.as_ref().map_or_else(|| shown.clone(), |d| d.text.clone());
-        let r = number_field(ui, look, id, &mut typed, NumberField { name: b.name, width: 44.0, chars: 6, ink: look.text, right: 0.0 });
+        let r = number_field(ui, look, id, &mut typed, NumberField { name: b.name, width: 44.0, chars: 6, ink: look.text, right: 0.0, hint: "" });
         let plus = sign_button(ui, look, b.steps[1], true, next(true).is_some());
         if r.changed() {
             refused = false;
@@ -136,7 +136,7 @@ pub fn step_box(ui: &mut Ui, look: &Look, id: Id, b: &StepBox<'_>) -> StepBoxOut
 }
 
 /// Minus or plus: flat, like the toolbar's own.
-fn sign_button(ui: &mut Ui, look: &Look, name: &str, plus: bool, enabled: bool) -> Response {
+pub(super) fn sign_button(ui: &mut Ui, look: &Look, name: &str, plus: bool, enabled: bool) -> Response {
     ui.add_enabled_ui(enabled, |ui| {
         let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
         let on = ui.is_enabled();
