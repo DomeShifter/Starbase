@@ -1180,18 +1180,21 @@ fn kittest_card570_undo_clicked_in_the_editor_moves_nothing_afterwards() {
 #[test]
 fn s349j_a_turn_answered_by_a_page_is_not_called_done() {
     for code in [200, 201, 403, 404] {
-        let mut t = grid(Tab::Favourites);
-        egui_extras::install_image_loaders(&t.d.h.ctx);
-        crate::fonts::install();
-        t.d.h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
-        t.d.frames(1);
-        t.d.server.on_fn(Method::Post, "api/photos/rotate/*", move |_| Reply::Bytes(code, b"<html>Sign in</html>".to_vec()));
-        let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
-        t.d.home_mut().photos.rotate(&ctx, &store, vec!["p2".into()], true);
-        t.d.frames(4);
-        assert!(t.d.home().photos.pick.note.is_none(), "{code}: no note with Undo");
-        let e = t.d.home().photos.error.clone().unwrap_or_default();
-        assert!(e.starts_with("Couldn't turn the picture: something other than Starbase"), "{code}: {e}");
+        // One home screen a thread: a second one in the same starts in the dark look Photos left, before its fonts.
+        std::thread::spawn(move || {
+            let mut t = grid(Tab::Favourites);
+            egui_extras::install_image_loaders(&t.d.h.ctx);
+            t.d.frames(1);
+            t.d.server.on_fn(Method::Post, "api/photos/rotate/*", move |_| Reply::Bytes(code, b"<html>Sign in</html>".to_vec()));
+            let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
+            t.d.home_mut().photos.rotate(&ctx, &store, vec!["p2".into()], true);
+            t.d.frames(4);
+            assert!(t.d.home().photos.pick.note.is_none(), "{code}: no note with Undo");
+            let e = t.d.home().photos.error.clone().unwrap_or_default();
+            assert!(e.starts_with("Couldn't turn the picture: something other than Starbase"), "{code}: {e}");
+        })
+        .join()
+        .unwrap();
     }
 }
 

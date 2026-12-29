@@ -227,24 +227,27 @@ fn s349j_an_album_share_a_page_answered_is_not_called_saved() {
     let picks: [(&str, fn(&mut starbase_design::ui::share_dialog::ShareDialog)); 3] =
         [("removed", |x| x.set("bob", None)), ("another role", |x| x.set("bob", Some(Role::Editor))), ("link off", |x| x.link = None)];
     for (what, pick) in picks {
-        let (s, mut d) = world();
-        s.on_fn(Method::Post, "api/photos/albums/ann/t1/members", |_| Reply::Bytes(200, b"<html>Sign in</html>".to_vec()));
-        crate::fonts::install();
-        d.h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
-        pick(d.home_mut().photos.alb.share.dialog.as_mut().unwrap());
-        d.frames(2);
-        d.click("Save");
-        d.frames(6);
-        assert_eq!(state(&d)["open"], json!(true), "{what}: the window stays");
-        let e = state(&d)["error"].as_str().unwrap_or_default().to_string();
-        assert!(e.starts_with("Not saved: something other than Starbase answered"), "{what}: {e}");
-        d.expect_no_text("Sharing saved");
-        // Signed in to the network: the same Save again.
-        s.on(Method::Post, "api/photos/albums/ann/t1/members", json!({}));
-        d.click("Save");
-        d.frames(6);
-        assert_eq!(state(&d)["open"], json!(false), "{what}");
-        let sent = saves(&s);
-        assert!(sent.len() == 2 && sent[0] == sent[1], "{what}: {sent:?}");
+        // One home screen a thread: a second one in the same starts in the dark look Photos left, before its fonts.
+        std::thread::spawn(move || {
+            let (s, mut d) = world();
+            s.on_fn(Method::Post, "api/photos/albums/ann/t1/members", |_| Reply::Bytes(200, b"<html>Sign in</html>".to_vec()));
+            pick(d.home_mut().photos.alb.share.dialog.as_mut().unwrap());
+            d.frames(2);
+            d.click("Save");
+            d.frames(6);
+            assert_eq!(state(&d)["open"], json!(true), "{what}: the window stays");
+            let e = state(&d)["error"].as_str().unwrap_or_default().to_string();
+            assert!(e.starts_with("Not saved: something other than Starbase answered"), "{what}: {e}");
+            d.expect_no_text("Sharing saved");
+            // Signed in to the network: the same Save again.
+            s.on(Method::Post, "api/photos/albums/ann/t1/members", json!({}));
+            d.click("Save");
+            d.frames(6);
+            assert_eq!(state(&d)["open"], json!(false), "{what}");
+            let sent = saves(&s);
+            assert!(sent.len() == 2 && sent[0] == sent[1], "{what}: {sent:?}");
+        })
+        .join()
+        .unwrap();
     }
 }
