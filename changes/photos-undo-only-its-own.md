@@ -1,5 +1,5 @@
 ### Fixed
-- Photos: Undo after "Move to bin" brings back only what that delete put in the Bin. If somebody put a picture back and deleted it again since, it stays in the Bin, and Undo says so.
+- Photos: Undo after "Move to bin" brings back only what that delete put in the Bin. If somebody put a picture back and deleted it again since, it stays in the Bin.
 - Photos: when an Undo breaks off, it says why and offers Try again, instead of "0 pictures are back".
 - Photos: when the connection drops just as you move pictures to the Bin, the page keeps asking until it knows whether they went, so that the Undo comes back.
 - Photos: if the server stops while a folder goes back from the Bin, the folder's note goes back with it.
