@@ -44,6 +44,9 @@ pub(crate) const SETTINGS: OwnWindow = OwnWindow {
     command: "stardocs.settings",
     grey: |_| false,
     file: |_, _| false,
+    is_open: |shell, _| shell.settings.is_open(),
+    covers: true,
+    takes: None,
     open: |shell, app, ctx, _, _| {
         if here(app) {
             shell.settings.open(ctx);
@@ -56,6 +59,9 @@ pub(crate) const PAGE_COLOUR: OwnWindow = OwnWindow {
     command: "stardocs.pageColour",
     grey: |_| false,
     file: |_, _| false,
+    is_open: |shell, _| shell.settings.is_open(),
+    covers: true,
+    takes: None,
     open: |shell, app, ctx, _, _| {
         if here(app) {
             shell.settings.open_at(ctx, "docs.page", starbase_design::page_dark::ROW);
@@ -69,6 +75,9 @@ pub(crate) const CORRECTIONS: OwnWindow = OwnWindow {
     command: "tools.autocorrect",
     grey: |app| app.session.why_disabled("tools.autocorrect").is_some(),
     file: |_, _| false,
+    is_open: |shell, _| shell.settings.is_open(),
+    covers: true,
+    takes: None,
     open: |shell, _, ctx, _, _| shell.settings.open_at(ctx, "docs.editing", starbase_design::corrections::ROW),
 };
 

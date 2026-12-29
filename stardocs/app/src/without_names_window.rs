@@ -104,6 +104,9 @@ pub(crate) const WINDOW: OwnWindow = OwnWindow {
     grey: |_| false,
     // No document on the page yet.
     file: |link, _| !ready(link),
+    is_open: |shell, _| shell.without_names.is_open(),
+    covers: true,
+    takes: None,
     open: |shell, app, _, _, params| shell.without_names.open(app, Format::of(params)),
 };
 

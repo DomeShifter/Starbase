@@ -6,8 +6,8 @@ use egui::{Color32, Context, RichText, Ui, vec2};
 use serde_json::{Value, json};
 use starbase_design::current::{size, space, text};
 use starbase_design::ui::{
-    self, BorderButtons, BorderLine, BorderPick, BorderPreview, Dropdown, LineKind, Look, MenuChoice, PreviewPara, PreviewSpan, list_below,
-    menu_below,
+    self, BorderButtons, BorderLine, BorderPick, BorderPreview, Dropdown, LineKind, Look, MenuChoice, PreviewPara, PreviewSpan, field_name,
+    list_below, menu_below, named_field,
 };
 use wordcraft_doc::para::{OBJ, Paragraph};
 use wordcraft_doc::props::{Border, BorderStyle, Rgb};
@@ -148,6 +148,9 @@ pub(crate) const TEXT: OwnWindow = OwnWindow {
     command: "stardocs.borders",
     grey: |app| app.session.why_disabled("para.borders").is_some(),
     file: |_, _| false,
+    is_open: |shell, _| shell.borders.is_open(),
+    covers: true,
+    takes: Some(|d| takes(d, false)),
     open: |shell, app, _, _, _| shell.borders.open(app, false),
 };
 
@@ -156,8 +159,16 @@ pub(crate) const PAGE: OwnWindow = OwnWindow {
     command: "stardocs.pageBorder",
     grey: |app| app.session.why_disabled("design.pageBorders").is_some(),
     file: |_, _| false,
+    is_open: |shell, _| shell.borders.is_open(),
+    covers: true,
+    takes: Some(|d| takes(d, true)),
     open: |shell, app, _, _, _| shell.borders.open(app, true),
 };
+
+/// WordCraft's window has both; its second part is the page's border.
+fn takes(d: &Dialog, page: bool) -> Option<Value> {
+    matches!(d, Dialog::Borders { form } if (form.tab == 1) == page).then(|| json!({}))
+}
 
 impl BordersWindow {
     pub fn is_open(&self) -> bool {
@@ -178,15 +189,6 @@ impl BordersWindow {
         let mut o = Open { page, kind, whole, patch: Patch::default(), key, shown: Shown::default(), stale: false, custom: None };
         o.read(app);
         self.open = Some(o);
-    }
-
-    /// WordCraft's own window for this, by any way that still leads to it: ours opens instead.
-    pub fn instead_of_wordcrafts(&mut self, app: &mut WordApp) {
-        if let Some(Dialog::Borders { form }) = &app.dialog {
-            let page = form.tab == 1;
-            app.dialog = None;
-            self.open(app, page);
-        }
     }
 
     /// Draws the window when it is open. Call before the page is drawn: the keys of a frame with
@@ -454,7 +456,7 @@ impl Open {
         let mut on_switch = false;
         let mut used = REST;
         if self.shown.parts.len() > 1 {
-            label(ui, look, "Apply to");
+            field_name(ui, look, "Apply to");
             let parts: Vec<&str> = self.shown.parts.iter().map(String::as_str).collect();
             let (picked, all) = ui::segmented(ui, look, &parts, self.shown.part, &[]);
             for (i, r) in all.iter().enumerate() {
@@ -475,7 +477,7 @@ impl Open {
             target(ui.ctx(), &format!("borders:paper:{i}"), *r);
         }
         self.note_line(ui, look, acts);
-        label(ui, look, "Border");
+        field_name(ui, look, "Border");
         self.border_row(ui, look, acts);
         ui.add_space(space::M);
         self.fields(ui, look, acts);
@@ -522,16 +524,16 @@ impl Open {
         let Some(next) = &self.shown.next else { return };
         let on = !next.all_off();
         ui.horizontal_top(|ui| {
-            field(ui, look, "Line", 124.0, on, |ui, w| self.line_field(ui, look, w, next, acts));
-            field(ui, look, "Thickness", 104.0, on, |ui, w| self.width_field(ui, look, w, next, acts));
-            field(ui, look, "Colour", 148.0, on, |ui, w| {
+            named_field(ui, look, "Line", 124.0, on, |ui, w| self.line_field(ui, look, w, next, acts));
+            named_field(ui, look, "Thickness", 104.0, on, |ui, w| self.width_field(ui, look, w, next, acts));
+            named_field(ui, look, "Colour", 148.0, on, |ui, w| {
                 let shown = if on { next.color } else { Seen::One(self.patch.color.and_then(Paint::rgb)) };
                 colour_field(ui, look, w, &ColourField { name: "Colour", none: "Automatic", shown, background: false }, acts);
             });
         });
         if !self.page {
             ui.add_space(space::M);
-            field(ui, look, "Background", 236.0, true, |ui, w| {
+            named_field(ui, look, "Background", 236.0, true, |ui, w| {
                 let shown = if next.background == Seen::Nothing { Seen::One(None) } else { next.background };
                 colour_field(ui, look, w, &ColourField { name: "Background", none: "None", shown, background: true }, acts);
             });
@@ -621,20 +623,6 @@ impl Open {
             acts.push(Act::Colour(background, Paint::Is(Rgb(c.r(), c.g(), c.b()))));
         }
     }
-}
-
-pub(crate) fn label(ui: &mut Ui, look: &Look, words: &str) {
-    ui.label(RichText::new(words).size(text::NOTE).color(look.dim));
-    ui.add_space(space::XS);
-}
-
-/// A dim name over a field `width` wide.
-pub(crate) fn field(ui: &mut Ui, look: &Look, name: &str, width: f32, enabled: bool, draw: impl FnOnce(&mut Ui, f32)) {
-    ui.vertical(|ui| {
-        ui.set_width(width);
-        label(ui, look, name);
-        ui.add_enabled_ui(enabled, |ui| draw(ui, width));
-    });
 }
 
 /// The Colour or the Background field, and what it calls having no colour of its own.

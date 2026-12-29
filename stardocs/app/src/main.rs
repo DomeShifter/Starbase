@@ -28,6 +28,7 @@ mod bundled_fonts;
 mod character_pictures;
 mod characters;
 mod columns;
+mod columns_window;
 mod corrections;
 // Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
 #[path = "../../../starsheets/app/src/emacs_keys.rs"]
@@ -48,6 +49,7 @@ mod joining;
 // Card 631: the engine's keys that have no place in Docs; paper and unit from the account.
 #[cfg(any(target_arch = "wasm32", test))]
 mod keys_out;
+mod lengths;
 mod line_spacing;
 mod link_window;
 mod looks;
