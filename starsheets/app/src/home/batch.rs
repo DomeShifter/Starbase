@@ -16,6 +16,9 @@ use starbase_design::ui::{JobKind, JobState};
 pub(super) const BATCH_FROM: usize = 20;
 /// How often a running job is asked how far it got.
 const POLL_EVERY: f64 = 1.0;
+/// A start that got no answer: how often the server is asked whether it ran, and how many times at most (two minutes).
+const ASK_LOST_EVERY: f64 = 4.0;
+const ASK_LOST_MOST: u32 = 30;
 
 /// What a batch request's answer is for.
 pub(super) enum BatchAsk {
@@ -46,6 +49,8 @@ pub(super) struct Back {
     pub id: String,
     /// The RAW file of a picture: the [`Back::key`] of that picture, with which it counts as one ("" = its own).
     pub part_of: String,
+    /// The job that put it there ("" = not known): what is in the Bin by a later delete isn't for this Undo.
+    pub job: String,
 }
 
 impl Back {
@@ -79,6 +84,10 @@ pub(super) struct Job {
     pub moved: usize,
     /// "running", "done", "cancelled", "failed".
     pub state: String,
+    /// The server's sentence about why it broke off.
+    pub message: String,
+    /// It broke off and the server couldn't save how far it was: `moved` may be too low.
+    pub unsure: bool,
     /// (name, why) of refused items.
     pub refused: Vec<(String, String)>,
     /// What an Undo sends back.
@@ -127,7 +136,15 @@ pub(super) struct Batches {
     /// Asked the server for a job left running (page reload) once.
     pub(super) checked: bool,
     /// Its start was sent and the answer lost ([`Home::lost_found`]).
-    lost: Option<Job>,
+    lost: Option<Lost>,
+}
+
+/// A start that got no answer. The server is asked until it says whether the job ran.
+struct Lost {
+    job: Job,
+    /// When it is asked next (None: it is being asked), and how often it couldn't say.
+    ask: Option<f64>,
+    failed: u32,
 }
 
 impl Job {
@@ -167,13 +184,27 @@ impl Job {
             bar.action = None;
         }
         // An undo that ended, with something that can be asked for once more.
-        if self.state == "done" && self.rest().is_some() {
+        let broke_off = self.state == "failed" && (self.undo_of.is_some() || self.op == "restore");
+        if (self.state == "done" || broke_off) && self.rest().is_some() {
             bar.action = Some("Try again".into());
         }
         if bar.state == JobState::Running {
             return bar;
         }
         let mut more = Vec::new();
+        if broke_off {
+            bar.warn = true;
+            if self.unsure {
+                bar.title = "The Undo broke off".into();
+                let places = if self.op == "move" { self.look() } else { "in the folder and the Bin" };
+                more.push(format!("Look {places} to see what is back."));
+            } else if self.moved == 0 {
+                bar.title = if self.op == "move" { "Nothing was moved back" } else { "Nothing was put back" }.into();
+            }
+            if !self.unsure && !self.message.is_empty() {
+                more.push(self.message.clone());
+            }
+        }
         if self.already > 0 {
             if self.already == self.moved && self.refused.is_empty() && self.state == "done" {
                 bar.title = if self.moved == 1 { "It was back already".into() } else { format!("All {} were back already", thousands(self.moved)) };
@@ -256,6 +287,8 @@ impl Job {
         self.id = v["job"].as_str().unwrap_or(&self.id).to_string();
         self.op = v["op"].as_str().unwrap_or(&self.op).to_string();
         self.state = v["state"].as_str().unwrap_or("running").to_string();
+        self.message = v["message"].as_str().unwrap_or("").to_string();
+        self.unsure = v["unsure"] == true;
         self.total = v["total"].as_u64().map_or(self.total, |n| n as usize);
         self.done = v["done"].as_u64().unwrap_or(0) as usize;
         let results = v["results"].as_array().cloned().unwrap_or_default();
@@ -272,7 +305,7 @@ impl Job {
                 let raw = r["id"].as_str().and_then(|i| self.with.get(i));
                 let of = raw.and_then(|main| results.iter().find(|m| m["id"] == main.as_str()));
                 let part_of = of.and_then(|m| Some(bin_key(&space, m["bin"].as_str()?))).unwrap_or_default();
-                Some(Back { bin: s("bin")?, original: s("original")?, space, id, part_of })
+                Some(Back { bin: s("bin")?, original: s("original")?, space, id, part_of, job: self.id.clone() })
             })
             .collect();
         self.back_move =
@@ -346,14 +379,17 @@ pub(super) fn unmove_body(items: &[Json]) -> Vec<u8> {
 
 /// The body that puts `items` back as one job.
 pub(super) fn restore_body(items: &[Back]) -> Vec<u8> {
-    let items: Vec<Json> = items
-        .iter()
-        .map(|i| match i.space.as_str() {
-            "" => serde_json::json!({"bin": i.bin, "original": i.original}),
-            space => serde_json::json!({"bin": i.bin, "original": i.original, "space": space, "id": i.id}),
-        })
-        .collect();
-    serde_json::json!({"op": "restore", "items": items}).to_string().into_bytes()
+    let item = |i: &Back| {
+        let mut v = serde_json::json!({"bin": i.bin, "original": i.original});
+        if !i.space.is_empty() {
+            (v["space"], v["id"]) = (i.space.as_str().into(), i.id.as_str().into());
+        }
+        if !i.job.is_empty() {
+            v["job"] = i.job.as_str().into();
+        }
+        v
+    };
+    serde_json::json!({"op": "restore", "items": items.iter().map(item).collect::<Vec<_>>()}).to_string().into_bytes()
 }
 
 impl Home {
@@ -485,10 +521,13 @@ impl Home {
             (ask @ (BatchAsk::Started | BatchAsk::Lost), Err(e)) => {
                 let lost = matches!(ask, BatchAsk::Lost);
                 let theirs = |j: &mut Job| j.op == "bin" && !j.place.is_empty();
-                if lost && let Some(j) = self.batch.job.take_if(theirs) {
+                let kept = if lost { self.batch.job.take_if(theirs) } else { None };
+                let says = if kept.is_some() { LOST.into() } else { e };
+                if let Some(job) = kept {
                     // Others' pictures may be gone from here now, and the Undo is what brings them back: the server
                     // is asked which jobs it has (below), and this one is known by its mark.
-                    self.batch.lost = Some(j);
+                    self.lost_not_found(now); // an earlier one
+                    self.batch.lost = Some(Lost { job, ask: None, failed: 0 });
                 }
                 if let Some(j) = self.batch.job.take() {
                     if let Some(g) = j.group {
@@ -502,7 +541,7 @@ impl Home {
                         self.undo.put_back(action);
                     }
                 }
-                self.error = Some(if self.batch.lost.is_some() { LOST.into() } else { e });
+                self.error = Some(says);
                 if lost {
                     // If it does run, it gets its bar back, with that bar's own Undo.
                     self.batch.checked = false;
@@ -544,7 +583,7 @@ impl Home {
             }
             (BatchAsk::Mine, Err(_)) => {
                 self.copies_not_found(now);
-                self.lost_not_found(now);
+                self.lost_not_told(now);
             }
             (BatchAsk::Mine, Ok(v)) => {
                 self.copies_found(ctx, &v);
@@ -564,18 +603,44 @@ impl Home {
 
     /// A start whose answer was lost: did it run after all? Its bar comes back with its Undo, ended or not.
     fn lost_found(&mut self, jobs: &Json, mine: &str, now: f64) {
-        let Some(lost) = self.batch.lost.as_ref() else { return };
-        let ran = jobs.as_array().into_iter().flatten().find(|r| lost.is_this(r));
-        let (Some(r), true) = (ran, self.batch.job.is_none()) else { return self.lost_not_found(now) };
-        let Some(mut j) = self.batch.lost.take() else { return };
+        let Some(jobs) = jobs.as_array() else { return self.lost_not_told(now) };
+        let Some(lost) = self.batch.lost.as_mut() else { return };
+        let Some(r) = jobs.iter().find(|r| lost.job.is_this(r)) else { return self.lost_not_found(now) };
+        if self.batch.job.is_some() {
+            // It ran: it gets the bar when the job on it is over.
+            lost.ask = Some(now + ASK_LOST_EVERY);
+            return;
+        }
+        let Some(Lost { job: mut j, .. }) = self.batch.lost.take() else { return };
         j.next_poll = now + POLL_EVERY;
         j.update(r, mine);
         self.batch.job = Some(j);
         self.error.take_if(|e| e == LOST);
     }
 
+    /// The server couldn't say which jobs it has: it is asked again, but not for ever.
+    fn lost_not_told(&mut self, now: f64) {
+        let Some(lost) = self.batch.lost.as_mut() else { return };
+        lost.failed += 1;
+        lost.ask = Some(now + ASK_LOST_EVERY);
+        if lost.failed >= ASK_LOST_MOST {
+            self.lost_not_found(now);
+        }
+    }
+
+    /// Asks again whether a lost start ran, once it is time: not while another job has the bar, nor while the page
+    /// says that it has no connection.
+    fn ask_for_lost(&mut self, ctx: &egui::Context, now: f64) {
+        let Some(at) = self.batch.lost.as_ref().and_then(|l| l.ask) else { return };
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - now).max(0.5)));
+        if now >= at && self.batch.job.is_none() && !self.store.reconnecting() {
+            self.batch.lost.iter_mut().for_each(|l| l.ask = None);
+            self.batch_call(ctx, Method::Get, "api/files/batch".into(), None, BatchAsk::Mine);
+        }
+    }
+
     fn lost_not_found(&mut self, now: f64) {
-        let Some(j) = self.batch.lost.take() else { return };
+        let Some(Lost { job: j, .. }) = self.batch.lost.take() else { return };
         if let Some(g) = j.group {
             self.undo.cannot(g, format!("The connection was lost: look {} to see what went.", j.look()));
             self.undo.answered(g, None, now);
@@ -590,6 +655,7 @@ impl Home {
             self.batch.checked = true;
             self.batch_call(ctx, Method::Get, "api/files/batch".into(), None, BatchAsk::Mine);
         }
+        self.ask_for_lost(ctx, now);
         let Some(job) = self.batch.job.as_mut() else { return };
         let running = job.job_state() == JobState::Running;
         if running && !job.id.is_empty() && !job.polling && now >= job.next_poll {
@@ -700,10 +766,19 @@ mod tests {
         assert_eq!(bar.detail.as_deref(), Some("1 couldn't be moved: you can only view it"));
         assert_eq!(bar.refused, vec![("Receipts 2026.pdf".to_string(), "You can only view it".to_string())]);
         // Someone else's file went to their own Bin: the Undo says whose, and which file (card 586).
-        let anns = Back { bin: "b.jpg".into(), original: "ann/b.jpg".into(), space: "ann".into(), id: "f2".into(), ..Default::default() };
-        assert_eq!(j.back, vec![Back::mine("a.jpg", "me/A/a.jpg"), anns, Back::mine("c.jpg", "me/A/c.jpg")]);
+        let anns = Back {
+            bin: "b.jpg".into(),
+            original: "ann/b.jpg".into(),
+            space: "ann".into(),
+            id: "f2".into(),
+            job: "ab12".into(),
+            ..Default::default()
+        };
+        let own = |bin, was| Back { job: "ab12".into(), ..Back::mine(bin, was) };
+        assert_eq!(j.back, vec![own("a.jpg", "me/A/a.jpg"), anns, own("c.jpg", "me/A/c.jpg")]);
         let sent: Json = serde_json::from_slice(&restore_body(&j.back)).unwrap();
-        assert_eq!(sent["items"][1], serde_json::json!({"bin": "b.jpg", "original": "ann/b.jpg", "space": "ann", "id": "f2"}));
+        assert_eq!(sent["items"][1], serde_json::json!({"bin": "b.jpg", "original": "ann/b.jpg", "space": "ann", "id": "f2", "job": "ab12"}));
+        assert_eq!(sent["items"][0], serde_json::json!({"bin": "a.jpg", "original": "me/A/a.jpg", "job": "ab12"}));
         assert_eq!(bar.action.as_deref(), Some("Undo"));
     }
 
