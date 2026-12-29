@@ -76,7 +76,8 @@ fn a_run_for_faces_gives_the_same_pictures_in_the_same_order() {
             let mut ahead = VecDeque::new();
             let new = run(&mixed(n), |ix| faces::todo_next(ix, M, 16, &skip, &mut ahead).unwrap());
             assert!(old.concat().len() > n / 4, "control: there is work");
-            assert_eq!(new, old, "{n} pictures, {} left out", skip.len());
+            assert!(new.iter().all(|b| b.len() <= 16), "a batch is too big");
+            assert_eq!(new.concat(), old.concat(), "{n} pictures, {} left out", skip.len());
         }
     }
 }
@@ -95,13 +96,12 @@ fn a_run_for_faces_sees_what_changed_meanwhile() {
     done(&ix, "t19");
     add(&ix, "f/new.jpg", "new", Some("2099-01-01T00:00:00"));
     let rest = run(&ix, |ix| faces::todo_next(ix, M, 16, &skip, &mut ahead).unwrap()).concat();
-    let got: HashSet<&str> = rest.iter().map(String::as_str).collect();
-    assert_eq!(got.len(), rest.len(), "nothing twice");
-    for gone in ["t16", "t17", "t18", "t19"] {
-        assert!(!got.contains(gone), "{gone} is not to be looked at any more");
-    }
-    assert!(got.contains("new"), "the one that arrived meanwhile");
-    assert_eq!(rest.len(), 60 - 20 + 1);
+    // Each once; not t16 to t19; and the one that arrived meanwhile. (`same` is `library`'s own.)
+    let mut want: Vec<String> = (20..60).map(|i| format!("t{i}")).chain(["new".to_string(), "same".to_string()]).collect();
+    let mut got = rest.clone();
+    want.sort();
+    got.sort();
+    assert_eq!(got, want);
     // Nothing left, then one more arrives: not "nothing new".
     add(&ix, "f/later.jpg", "later", None);
     assert_eq!(faces::todo_next(&ix, M, 16, &skip, &mut ahead).unwrap(), ["later"]);
