@@ -238,7 +238,9 @@ async fn copies_that_cannot_be_used_stop_photos_and_stay_as_they_are() {
     let l = in_use("ixs-bad").await;
     let data = as_restored(&l.app.store.root, "ixs-bad-data");
     let copy = data.join(".starsheets").join(META_COPY);
-    let damaged = [b"SQLite format 3\0".as_slice(), &[7u8; 5000]].concat();
+    // Its first bytes are still right, the rest is not.
+    let mut damaged = std::fs::read(&copy).unwrap();
+    damaged[100..].fill(7);
     std::fs::write(&copy, &damaged).unwrap();
     let app: Shared = Arc::new(crate::App::for_test(store(&data)).build());
     for _ in 0..2 {
