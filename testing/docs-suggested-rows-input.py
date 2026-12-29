@@ -12,7 +12,7 @@ Second part, a table without marks. ada is suggesting: Tab in the last cell and 
   Add row, Delete row : a click on such a row shows its card; a mouse click on each of its two buttons, saved, then Ctrl+Z.
   reopened: the same cards after opening the file again.
   bob     : he may edit, and deletes ada's row while suggesting: it stays with both marks. He refuses that himself: only
-            ada's mark is left.
+            ada's mark is left. Then he deletes it once more and leaves it at that.
   two     : ada's page, open since before that, saves a deleted row: her version becomes a "(conflicted copy)", and the
             document is as bob left it.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run). Missing data FAILS.
@@ -104,7 +104,7 @@ def words(b):
 
 def by_words(b):
     """The rows of a file by the words in them: who marked the row, and how."""
-    return {"".join(t for cell in c for t, _ in cell[0]): [(k, who) for k, who, _ in m] for m, c in rows(b)}
+    return {"".join(t for cell in c for t, _ in cell[0]): [(k, who.split(" (")[0].lower()) for k, who, _ in m] for m, c in rows(b)}
 
 
 def made_here(s, br, shots):
@@ -194,8 +194,12 @@ def made_here(s, br, shots):
     print("  after bob", both, flush=True)
     res["bob: ada's row has both marks"] = both == {**old, "Moss": [("ins", "ada"), ("del", "bob")]}
     press(click_cell(3), "reject")
-    last = saved("bob-refused")
-    res["bob: refused, only ada's mark is left"] = by_words(last) == old
+    res["bob: refused, only ada's mark is left"] = by_words(saved("bob-refused")) == old
+    # A lasting change, only a mark: it must not get lost when ada's older page saves.
+    click_cell(3)
+    s.hook("table.deleteRow")
+    last = saved("bob-again")
+    res["bob: his mark is there again"] = by_words(last) == both
 
     s.pg.close()
     s.pg = first
@@ -204,7 +208,9 @@ def made_here(s, br, shots):
     s.hook("table.deleteRow")
     files = lambda: sorted(f["name"] for f in s.ctx.request.get(f"{s.base}/api/files").json()["files"] if name in f["name"])  # noqa: E731
     s.wait_for(lambda: len(files()) > 1, secs=40)
-    print("  files", files(), flush=True)
+    sh = s.snapshot("shell") or {}
+    print("  files", files(), "| her page", {k: sh.get(k) for k in ("saved", "notice", "page")}, "dirty", s.snapshot("dirty"), "| document", by_words(stored("two")), flush=True)
+    s.shot(f"{br}-8-two")
     res["two: ada's later save is a copy, the document as bob left it"] = len(files()) == 2 and stored("two") == last
     copy = next((f["id"] for f in s.ctx.request.get(f"{s.base}/api/files").json()["files"] if name in f["name"] and f["id"] != fid), None)
     res["two: her deleted row is in the copy"] = bool(copy) and by_words(s.ctx.request.get(f"{s.base}/api/files/{copy}").body()) == {**old, "Ivy9": [("del", "ada")]}
@@ -308,7 +314,7 @@ def run(br, base):
     except Exception as e:
         res["error"] = False
         print(f"  [{br}] {type(e).__name__}: {str(e)[:400]}", flush=True)
-    ok = len(res) == 26 and all(res.values())
+    ok = len(res) == 27 and all(res.values())
     print(f"{'PASS' if ok else 'FAIL'} [{br}] {len(res)} checks {res}", flush=True)
     return ok
 
