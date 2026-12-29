@@ -494,7 +494,7 @@ impl Photos {
         let model = self.face_model().to_string();
         let mut engine: Option<Box<dyn Engine>> = None;
         // The pictures to look at next (faces::todo_next). Only in memory: a restart asks again.
-        let mut ahead = Default::default();
+        let mut ahead = std::collections::VecDeque::new();
         // A regroup cut short by a crash or stop is finished first (faces::REGROUP_UNFINISHED).
         if faces::regroup_unfinished(&self.db_lock().lock().unwrap_or_else(|e| e.into_inner())) {
             self.ml.dirty.store(true, Ordering::Relaxed);
@@ -552,6 +552,8 @@ impl Photos {
             let (q, w) = self.queued();
             if q + w > 0 {
                 self.ml.say("Waiting for thumbnails to be made.");
+                // New pictures are coming: ask again, so that the newest still go first.
+                ahead.clear();
                 self.ml.nap(Duration::from_secs(5));
                 continue;
             }

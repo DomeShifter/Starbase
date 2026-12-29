@@ -445,11 +445,36 @@ pub fn todo(ix: &Index, model: &str, n: usize) -> rusqlite::Result<Vec<String>> 
     st.query_map(params![model, n as i64], |r| r.get(0))?.collect()
 }
 
-/// The next `n` thumbnails of [`todo`], none of `skip`, in the same order. (Card 552: `ahead`
-/// will hold what was asked for in advance.)
-pub fn todo_next(ix: &Index, model: &str, n: usize, skip: &HashSet<String>, _ahead: &mut VecDeque<String>) -> rusqlite::Result<Vec<String>> {
-    // Asked for as many more as may be left out, so those never hide what comes after them.
-    Ok(todo(ix, model, n + skip.len())?.into_iter().filter(|t| !skip.contains(t)).take(n).collect())
+/// How many thumbnails [`todo_next`] asks for at once.
+const AHEAD: usize = 256;
+
+/// The next `n` thumbnails of [`todo`], none of `skip`, in the same order. [`todo`] goes through
+/// every ready picture, so it is asked for [`AHEAD`] at once and `ahead` keeps the rest for the
+/// next calls (card 552). Each one is looked up again before it is given: what was deleted, looked
+/// at or put in `skip` since then is not. Empty only when [`todo`] itself, asked now, has none.
+pub fn todo_next(ix: &Index, model: &str, n: usize, skip: &HashSet<String>, ahead: &mut VecDeque<String>) -> rusqlite::Result<Vec<String>> {
+    let mut due = conn(ix).prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM photos WHERE COALESCE(thumb, hash) = ?1 AND +state = 1)
+            AND NOT EXISTS(SELECT 1 FROM faces_done WHERE thumb = ?1 AND model = ?2)",
+    )?;
+    let mut out = Vec::new();
+    for asked in [false, true] {
+        if asked {
+            // As many more as may be left out, so those never hide what comes after them.
+            ahead.extend(todo(ix, model, AHEAD + skip.len())?);
+        }
+        while out.len() < n
+            && let Some(t) = ahead.pop_front()
+        {
+            if !skip.contains(&t) && due.query_row(params![t, model], |r| r.get(0))? {
+                out.push(t);
+            }
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// Thumbnails of ready pictures that lie only in shared drives (card 585: nobody's faces are
