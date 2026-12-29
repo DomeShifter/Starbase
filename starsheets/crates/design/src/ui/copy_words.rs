@@ -21,7 +21,7 @@ pub struct CopyRun {
     pub place: String,
     pub total: usize,
     pub done: usize,
-    /// It hasn't begun: another one runs.
+    /// It hasn't begun: another copy runs, or big moves hold the places.
     pub waiting: bool,
     pub cancelling: bool,
     pub reloaded: bool,
@@ -96,7 +96,7 @@ pub fn copy_run_words(c: &CopyRun, app: &str) -> JobBar {
     let detail = if c.cancelling {
         "Cancelling\u{2026}".to_string()
     } else if c.waiting {
-        "Waiting to copy. One copy runs at a time.".to_string()
+        "Waiting to copy. Another move or copy is running.".to_string()
     } else if c.reloaded {
         "Still running. Reloading the page didn't stop it.".to_string()
     } else {
@@ -124,7 +124,7 @@ pub fn copy_runs_words(runs: &[CopyRun]) -> JobBar {
         action: (!c.cancelling).then(|| CANCEL.to_string()),
     };
     let title = format!("Copying {}", pictures(runs.iter().map(|c| c.total).sum()));
-    let detail = "One copy runs at a time. The next one starts when one ends.".to_string();
+    let detail = "The next one starts when another move or copy ends.".to_string();
     JobBar { rows: runs.iter().map(row).collect(), ..bar(JobState::Running, title, detail) }
 }
 

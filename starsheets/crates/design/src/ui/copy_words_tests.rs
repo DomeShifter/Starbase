@@ -29,6 +29,10 @@ fn a_copy_on_its_way() {
     assert_eq!((two.title.as_str(), two.action.as_deref()), ("Copying 15 pictures", None));
     let rows: Vec<_> = two.rows.iter().map(|r| (r.label.as_str(), r.status.as_str())).collect();
     assert_eq!(rows, [("12 pictures to Holiday 2025", "4 of 12"), ("3 pictures to Garden", "Waiting to copy")]);
+    // What it waits for may be a big move too.
+    assert_eq!(two.detail.as_deref(), Some("The next one starts when another move or copy ends."));
+    let b = copy_run_words(&CopyRun { total: 3, waiting: true, ..Default::default() }, "Photos");
+    assert_eq!(b.detail.as_deref(), Some("Waiting to copy. Another move or copy is running."));
 }
 
 #[test]
