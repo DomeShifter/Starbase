@@ -46,6 +46,8 @@ mod clock;
 mod commenting;
 mod compress;
 mod contentsearch;
+#[cfg(test)]
+mod contentsearch_tests;
 mod cookies;
 #[cfg(test)]
 mod device_others_tests;

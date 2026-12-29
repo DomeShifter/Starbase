@@ -89,6 +89,8 @@ pub(crate) fn search(store: &Store, auth: bool, me: Option<&User>, text: &str) -
             hits.push(json!({ "id": id, "snippet": snippet }));
         }
     }
+    #[cfg(test)]
+    hooks::at(store, "answer");
     Ok(json!({ "hits": hits }))
 }
 
@@ -141,6 +143,8 @@ fn text_of(store: &Store, id: &str, path: &str) -> Option<Arc<str>> {
     {
         return Some(text.clone());
     }
+    #[cfg(test)]
+    hooks::at(store, "read");
     let text: Arc<str> = extract(&full, &ext_of(path)).unwrap_or_default().into();
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= MAX_CACHED {
@@ -243,13 +247,32 @@ fn snippet(text: &str, needle: &[char]) -> Option<String> {
     Some(s)
 }
 
+/// Tests: something happens at a point of a search of one server folder.
 #[cfg(test)]
-mod tests {
+pub(crate) mod hooks {
+    use super::*;
+    type Hook = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+    static HOOKS: LazyLock<Mutex<HashMap<std::path::PathBuf, Hook>>> = LazyLock::new(Default::default);
+
+    /// `hook` is given the point: "read" (a file's text is about to be read; true = that read fails), "answer"
+    /// (before the last look at who may see the hits), "part" (true = a part's time is over at once).
+    pub(crate) fn set(store: &Store, hook: Hook) {
+        HOOKS.lock().unwrap_or_else(|e| e.into_inner()).insert(store.root.clone(), hook);
+    }
+
+    pub(super) fn at(store: &Store, point: &str) -> bool {
+        let hook = HOOKS.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root).cloned();
+        hook.is_some_and(|h| h(point))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     use super::*;
     use crate::{auth, sharing};
     use std::io::Write;
 
-    fn zipped(path: &std::path::Path, parts: &[(&str, &str)]) {
+    pub(crate) fn zipped(path: &std::path::Path, parts: &[(&str, &str)]) {
         let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
         for (name, xml) in parts {
             z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
@@ -258,7 +281,7 @@ mod tests {
         z.finish().unwrap();
     }
 
-    fn docx(path: &std::path::Path, runs: &[&str]) {
+    pub(crate) fn docx(path: &std::path::Path, runs: &[&str]) {
         let body: String = runs.iter().map(|r| format!("<w:r><w:t>{r}</w:t></w:r>")).collect();
         let xml = format!(r#"<w:document xmlns:w="w"><w:body><w:p>{body}</w:p></w:body></w:document>"#);
         zipped(path, &[("word/document.xml", &xml)]);
@@ -372,6 +395,24 @@ mod tests {
             assert!(!zip_text(&full, Family::PowerPoint, one).unwrap().contains("kangaroo"), "{what}: the first part counts");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Paragraphs inside paragraphs (a text box) are read once, not once more for each level.
+    #[test]
+    fn a_paragraph_inside_others_is_read_once() {
+        let dir = crate::testapp::temp_folder("starsheets-cs-nested");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (open, close) = ("<w:p>".repeat(100), "</w:p>".repeat(100));
+        let xml = format!(
+            r#"<w:document xmlns:w="w"><w:p><w:r><w:t>before</w:t></w:r>{open}<w:r><w:t>kanga</w:t></w:r><w:r><w:t>roo</w:t></w:r>{close}<w:r><w:t>after</w:t></w:r></w:p></w:document>"#
+        );
+        zipped(&dir.join("a.docx"), &[("word/document.xml", &xml)]);
+        assert_eq!(words(&dir.join("a.docx")), "before kangaroo after");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn words(full: &std::path::Path) -> String {
+        extract(full, &ext_of(full.to_str().unwrap())).unwrap()
     }
 
     #[test]
