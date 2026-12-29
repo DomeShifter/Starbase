@@ -62,7 +62,7 @@ impl Packed {
     pub fn dots(&self, a: &[f32], block: usize) -> [f32; SIDE] {
         let mut sums = [0f32; SIDE];
         let one = SIDE * self.dim;
-        for (x, row) in a.iter().zip(self.data[block * one..(block + 1) * one].chunks_exact(SIDE)) {
+        for (x, row) in a.iter().zip(self.data[block * one..(block + 1) * one].as_chunks::<SIDE>().0) {
             for (s, y) in sums.iter_mut().zip(row) {
                 *s += x * y;
             }
