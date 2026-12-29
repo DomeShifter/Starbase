@@ -307,7 +307,11 @@ impl Home {
             self.error = Some(all);
         }
         if self.undo.only_jobs_left(group) {
-            self.refresh(ctx);
+            if self.list_flight.renames.remove(&group) {
+                self.refresh_rows(ctx);
+            } else {
+                self.refresh(ctx);
+            }
             self.reload_access(ctx);
             self.photos.person_files_changed(ctx, &self.store, false);
         }

@@ -261,7 +261,7 @@ fn kittest_card535_the_rows_of_one_folder_let_go_too() {
     let mut v = list(THEN);
     v["folders"].as_array_mut().expect("folders").remove(0);
     v["lazy"] = json!("ada");
-    d.home_mut().inbox.borrow_mut().push(super::Reply::Lazy(v));
+    d.home_mut().inbox.borrow_mut().push(super::Reply::Lazy(0, v));
     d.frames(2);
     assert_eq!(d.home().selected, []);
     let_go(&s, &d, "one folder's rows");
