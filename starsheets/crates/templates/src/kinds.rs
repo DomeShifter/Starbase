@@ -161,8 +161,8 @@ pub fn holds_one_sheet(path: &str) -> bool {
 /// Card 682: why the file `path` is not opened: `bytes` are clearly no text and no workbook either (a file only half
 /// written). The engine would show them as text, and the next cell typed would be saved over them. A text passes with a
 /// stray zero byte in it, in Windows-1252, and in UTF-16 with its mark; UTF-16 without its mark doesn't: it would be read as
-/// single bytes, and what is typed saved that way among the double ones. What starts as a workbook is the engine's to judge: a whole one
-/// opens as what it is, whatever its name (card 667), half of one doesn't.
+/// single bytes, and what is typed saved that way among the double ones. What starts as a workbook is the engine's to
+/// judge: a whole one opens as what it is, whatever its name (card 667), half of one doesn't.
 pub fn not_text(path: &str, bytes: &[u8]) -> Option<&'static str> {
     const PASS: [&[u8]; 4] = [b"PK", b"\xD0\xCF\x11\xE0", &[0xFF, 0xFE], &[0xFE, 0xFF]];
     let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
