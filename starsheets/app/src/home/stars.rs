@@ -131,9 +131,6 @@ impl Home {
             s.saved = asked;
         }
         let (item, saved) = (s.item.clone(), s.saved);
-        if unknown {
-            self.relist_quiet(ctx);
-        }
         if newer {
             if unknown || s.on != saved {
                 self.send_star(ctx, key);
@@ -147,8 +144,8 @@ impl Home {
             let name = self.label_of(&item);
             self.stars.refused.push((key, name, why));
         }
-        // A folder that isn't where it was (renamed, gone): the list knows.
-        if matches!(item, Item::Folder(_)) && self.star_row(&item).is_none() {
+        // Not known, or a folder that isn't where it was (renamed, gone): the list knows.
+        if unknown || (matches!(item, Item::Folder(_)) && self.star_row(&item).is_none()) {
             self.relist_quiet(ctx);
         }
         if self.stars.kept.values().all(|s| s.out.is_none()) {
