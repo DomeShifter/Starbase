@@ -15,3 +15,164 @@ package = "curve25519-dalek"
 version = "5.0.0"
 reason = "Wrong results only in builds with the AVX-512 backend switched on (a build flag or target-cpu=native). None of our builds sets one."
 look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0367"
+package = "zip"
+version = "3.0.0"
+reason = "Unpacking keeps the SUID and SGID bits. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. The repair is only in zip 9, which our engines don't take yet."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0367"
+package = "zip"
+version = "7.4.0"
+reason = "Unpacking keeps the SUID and SGID bits. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. This version is only named in the lock file and never built."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0367"
+package = "zip"
+version = "8.6.0"
+reason = "Unpacking keeps the SUID and SGID bits. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. It comes with Harper, whose newest version needs it."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0368"
+package = "zip"
+version = "3.0.0"
+reason = "Unpacking can make links that point outside the folder. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. The repair is only in zip 9, which our engines don't take yet."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0368"
+package = "zip"
+version = "7.4.0"
+reason = "Unpacking can make links that point outside the folder. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. This version is only named in the lock file and never built."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0368"
+package = "zip"
+version = "8.6.0"
+reason = "Unpacking can make links that point outside the folder. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. It comes with Harper, whose newest version needs it."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0369"
+package = "zip"
+version = "3.0.0"
+reason = "Unpacking sets permissions through links. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. The repair is only in zip 9, which our engines don't take yet."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0369"
+package = "zip"
+version = "7.4.0"
+reason = "Unpacking sets permissions through links. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. This version is only named in the lock file and never built."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0369"
+package = "zip"
+version = "8.6.0"
+reason = "Unpacking sets permissions through links. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. It comes with Harper, whose newest version needs it."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0429"
+package = "zip"
+version = "3.0.0"
+reason = "Unpacking stops the program on a link that says it is huge. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. The repair is only in zip 9, which our engines don't take yet."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0429"
+package = "zip"
+version = "7.4.0"
+reason = "Unpacking stops the program on a link that says it is huge. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. This version is only named in the lock file and never built."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0429"
+package = "zip"
+version = "8.6.0"
+reason = "Unpacking stops the program on a link that says it is huge. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. It comes with Harper, whose newest version needs it."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0545"
+package = "zip"
+version = "3.0.0"
+reason = "Encrypted entries are accepted without their check. The `aes-crypto` feature is off, and nothing is decrypted through zip. The repair is only in zip 9, which our engines don't take yet."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0545"
+package = "zip"
+version = "7.4.0"
+reason = "Encrypted entries are accepted without their check. The `aes-crypto` feature is off, and nothing is decrypted through zip. This version is only named in the lock file and never built."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0545"
+package = "zip"
+version = "8.6.0"
+reason = "Encrypted entries are accepted without their check. The `aes-crypto` feature is off, and nothing is decrypted through zip. It comes with Harper, whose newest version needs it."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0546"
+package = "zip"
+version = "7.4.0"
+reason = "Unpacking can write outside the folder through a chain of links. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. This version is only named in the lock file and never built."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0546"
+package = "zip"
+version = "8.6.0"
+reason = "Unpacking can write outside the folder through a chain of links. Needs unpacking to disk with `extract`: we, our engines and Harper only read single parts into memory. It comes with Harper, whose newest version needs it."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0547"
+package = "zip"
+version = "7.4.0"
+reason = "Old compression kinds reserve as much memory as the file says. The `legacy-zip` feature is off, so that code isn't built. This version is only named in the lock file and never built."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0547"
+package = "zip"
+version = "8.6.0"
+reason = "Old compression kinds reserve as much memory as the file says. The `legacy-zip` feature is off, so that code isn't built. It comes with Harper, whose newest version needs it."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0548"
+package = "zip"
+version = "3.0.0"
+reason = "The stream reader trusts names that differ from the list at the end of the file. Nothing calls the stream reader. The repair is only in zip 9, which our engines don't take yet."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0548"
+package = "zip"
+version = "7.4.0"
+reason = "The stream reader trusts names that differ from the list at the end of the file. Nothing calls the stream reader. This version is only named in the lock file and never built."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0548"
+package = "zip"
+version = "8.6.0"
+reason = "The stream reader trusts names that differ from the list at the end of the file. Nothing calls the stream reader. It comes with Harper, whose newest version needs it."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0724"
+package = "zbus"
+version = "5.19.0"
+reason = "Another program on the same computer can cut a program off from the desktop's message bus. Only in the Linux desktop programs, not in the server or the web apps; the engines of Sheets and Docs ask for exactly this version."
+look_again = 2027-03-22
