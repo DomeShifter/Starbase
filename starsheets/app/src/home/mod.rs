@@ -311,6 +311,9 @@ enum View {
     DriveBin(String),
 }
 
+/// From api/usage, in bytes: used by my files, in my bin, free on the disk, the disk's size. None: the server could not read it.
+type StorageSizes = (Option<u64>, Option<u64>, Option<u64>, Option<u64>);
+
 enum Reply {
     /// `api/files` (the whole list): the number of the read it answers, and the list.
     Listed(u64, Json),
@@ -332,7 +335,7 @@ enum Reply {
     /// A Restore or a delete for good in a Bin was refused (the server's words).
     BinRefused(String),
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
-    Storage(Option<u64>, Option<u64>, Option<u64>, Option<u64>),
+    Storage(StorageSizes),
     Refresh,
     /// One answer for a Drive upload file (its id in the batch, saved / already there / failed).
     Uploaded(usize, crate::store::Answer),
@@ -449,8 +452,7 @@ pub struct Home {
     folders: Vec<FolderRow>,
     /// The Bin shown, its rows and how its read went (card 446, bin.rs).
     bin: bin::BinList,
-    /// Bytes used by my files, bytes in my bin (None: the server could not read them), free bytes on the disk, its size (from api/usage).
-    storage: Option<(Option<u64>, Option<u64>, Option<u64>, Option<u64>)>,
+    storage: Option<StorageSizes>,
     /// My own folder ("" without accounts), whether I'm the server's owner, the tops of "Shared
     /// with me", and everyone's names.
     space: String,
@@ -1232,7 +1234,7 @@ impl Home {
     fn load_storage(&mut self, ctx: &egui::Context) {
         call(&self.store, &self.inbox, ctx, Method::Get, "api/usage".into(), None, |b| {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-            Reply::Storage(v["used"].as_u64(), v["bin"].as_u64(), v["free"].as_u64(), v["total"].as_u64())
+            Reply::Storage((v["used"].as_u64(), v["bin"].as_u64(), v["free"].as_u64(), v["total"].as_u64()))
         });
     }
 
@@ -2548,7 +2550,7 @@ impl Home {
                 Reply::ShareNoticeCleared(n, ok) => self.drv.share_notices.deleted(ctx, &n, ok),
                 Reply::Bin(ask, r) => self.take_bin(ctx, &ask, r),
                 Reply::BinRefused(e) => self.bin_refused(ctx, e),
-                Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
+                Reply::Storage(sizes) => self.storage = Some(sizes),
                 Reply::Refresh => self.refresh(ctx),
                 Reply::Uploaded(id, r) => self.uploads.answer(id, r, ctx.input(|i| i.time)),
                 Reply::Picked(to, files) => self.take_files(ctx, to, files),
