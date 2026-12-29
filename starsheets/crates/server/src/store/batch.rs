@@ -24,7 +24,8 @@
 //!
 //! Slice 4: `{"op": "move", …}` moves many files (see `batch_move.rs`).
 //!
-//! Card 586: `{"op": "copy", …}` copies pictures others shared (see `batch_copy.rs`).
+//! Card 586: `"bins"` beside a Bin job's ids: only what the person can bring back, and only into those Bins; `{"op": "ask_bin", …}`
+//! asks that first (see `batch_theirs.rs`). `{"op": "copy", …}` copies pictures others shared (see `batch_copy.rs`).
 
 use super::*;
 use std::collections::HashSet;
@@ -35,6 +36,8 @@ pub(super) mod copies;
 pub(crate) mod moves;
 #[path = "batch_restore.rs"]
 pub(crate) mod restore;
+#[path = "batch_theirs.rs"]
+mod theirs;
 
 /// Most ids in one batch (a bigger selection is split by the client).
 pub(crate) const BATCH_MAX: usize = 20_000;
@@ -242,6 +245,7 @@ impl Store {
 
     /// Records a new Bin job for `ids` (under the store lock); `refused` = {id: why} for the ids
     /// main.rs found the person may not change. Returns the job id; [`Self::spawn_batch`] runs it.
+    #[cfg(test)]
     pub(crate) fn create_batch(&self, who: &str, ids: &[String], refused: &Map<String, Value>) -> io::Result<String> {
         self.new_batch(who, "bin", ids, refused, json!({}))
     }
@@ -340,7 +344,7 @@ impl Store {
             }
             let at = index.get(fid).filter(|_| !self.held('f', fid)).cloned();
             if let Some(p) = at.as_ref().filter(|p| self.full(p).symlink_metadata().is_ok()) {
-                match starter.may_bin(fid, p).map_err(|no| Bad::new(403, no.why)).and_then(|()| self.not_busy(p)) {
+                match self.job_may_bin(&starter, &rec, fid, p).and_then(|()| self.not_busy(p)) {
                     Ok(()) => {
                         paths.push(p.clone());
                         which.push(fid.clone());
@@ -668,6 +672,9 @@ impl Store {
             },
             "results": done_results, "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
         });
+        if rec["mark"].is_string() {
+            v["mark"] = rec["mark"].clone();
+        }
         if rec["total"].is_u64() {
             // Slimmed: the refused items have lost their marks, so none there doesn't mean that there was none.
             v["summary"] = json!(true);
@@ -728,7 +735,8 @@ impl Store {
                 if s(&v, "op") == "copy" {
                     return self.start_copy(by, &v);
                 }
-                if s(&v, "op") != "bin" {
+                let ask = s(&v, "op") == "ask_bin";
+                if !ask && s(&v, "op") != "bin" {
                     return Err(Bad::new(400, "\"op\" is \"bin\", \"copy\", \"move\" or \"restore\""));
                 }
                 let ids = ids_of(&v, "ids");
@@ -738,7 +746,15 @@ impl Store {
                 if ids.len() > BATCH_MAX {
                     return Err(Bad::new(413, format!("at most {BATCH_MAX} at once")));
                 }
-                let id = self.create_batch(who, &ids, by.checked()?)?;
+                if ask {
+                    return self.ask_bin(by, &ids);
+                }
+                let mut extra = if v["bins"].is_array() { json!({"bins": ids_of(&v, "bins")}) } else { json!({}) };
+                // The page's own word for this start: it finds the job by it when the answer got lost.
+                if let Some(mark) = v["mark"].as_str().filter(|m| m.len() <= 64) {
+                    extra["mark"] = json!(mark);
+                }
+                let id = self.new_batch(who, "bin", &ids, by.checked()?, extra)?;
                 self.spawn_batch(&id);
                 Ok(Reply::Json(json!({"job": id, "total": ids.len()}), 202))
             }
