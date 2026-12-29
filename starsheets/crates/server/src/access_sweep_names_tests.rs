@@ -42,6 +42,14 @@ const MUST_WRITE: &[&str] = &[
     "PUT /api/photos/info/{file}",
 ];
 
+/// GET routes of Photos that say nothing to a member here, each with the reason. Every other one must answer, so
+/// a new route is searched too.
+const SILENT_PHOTOS: &[(&str, &str)] = &[
+    ("/api/photos/locked/ids", "Locked is closed"),
+    ("/api/photos/map/{x}/{x}/{x}/{x}", "no world map in a test"),
+    ("/api/photos/tiles/{x}/{x}/{x}", "no map tiles in a test"),
+];
+
 struct Names {
     app: Shared,
     ip: String,
@@ -299,6 +307,10 @@ async fn answers_name_folders_as_they_are_shown() {
         // Again, now that there is something in the Bin, in the activity and in the notices.
         crate::listcache::changed();
         asked += reads(&w, &t, &who.cookie, &who.folder, &mut found, &mut spoke).await;
+        let photos = all_routes(&w.app, &who.cookie).into_iter().filter(|(m, p, _)| m == "GET" && p.starts_with("/api/photos/"));
+        for (_, p, _) in photos.filter(|(_, p, _)| spoke.contains(p) == SILENT_PHOTOS.iter().any(|(s, _)| s == p)) {
+            silent.push(format!("{p} (edits: {}): SILENT_PHOTOS says otherwise", who.edits));
+        }
         eprintln!("names, edits {}: {asked} asked, {} routes answered: {spoke:?}", who.edits, spoke.len());
         all.extend(found.into_iter().map(|(route, what)| format!("edits {}: {route}: {what}", who.edits)));
     }

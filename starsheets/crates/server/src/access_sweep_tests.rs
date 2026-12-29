@@ -620,7 +620,9 @@ fn uri_for(r: &Row, id: &str, who: &str) -> String {
     let home = if who == "anon" { "" } else { who };
     match r.check.as_str() {
         "folder" => {
-            u = format!("{u}?path={}", enc(id));
+            // Photos names its folder `folder`.
+            let key = if u.starts_with("/api/photos") { "folder" } else { "path" };
+            u = format!("{u}?{key}={}", enc(id));
             if u.contains("/folders/move") || u.contains("/folders/copy") {
                 u.push_str(&format!("&to={}", enc(home)));
             }
@@ -875,6 +877,10 @@ async fn post_as(w: &World, who: &str, uri: &str, body: serde_json::Value) -> Go
 // Card 356 S3b: uploads, jobs, public-token routes and websockets (the table's `own` rows).
 #[path = "access_sweep_3b_tests.rs"]
 pub(crate) mod sweep_3b;
+
+// Photos' routes and checks, by the source.
+#[path = "access_photos_tests.rs"]
+mod sweep_photos;
 
 // Folder names in every answer.
 #[path = "access_sweep_names_tests.rs"]

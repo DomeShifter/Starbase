@@ -424,3 +424,26 @@ async fn access_sweep_websockets() {
     crate::folderlive::folder_changed(&w.app.store.root, &fake_folder);
     assert_eq!(next_text(&mut bob_fake_s, Duration::from_millis(500)).await, None, "nor of a made-up one");
 }
+
+// ---------------------------------------------------------------- Locked
+
+/// `POST /api/photos/locked/add` takes ids in its body: only the owner of a picture can lock it, and for
+/// everybody else a real picture and a made-up one are answered alike.
+#[tokio::test]
+async fn access_sweep_locked_takes_only_my_own() {
+    let w = world().await;
+    let (real, fake) = w.fresh("file", "/api/photos/locked/add").await;
+    let add = |who: &'static str, id: &str| {
+        let (w, body) = (&w, json!({"files": [id]}).to_string());
+        async move { put_bytes(w, who, "POST", "/api/photos/locked/add", body.as_bytes()).await }
+    };
+    for who in ["eve", "cam", "vic", "bob", "anon"] {
+        let (a, b) = (add(who, &real).await, add(who, &fake).await);
+        assert!(alike(&a, &b, [&real, &fake]), "{who}: {} {} vs {} {}", a.status, text(&a), b.status, text(&b));
+        assert!(refused(&a) || a.json["changed"] == 0, "{who}: {} {}", a.status, text(&a));
+        assert_eq!(who == "anon", a.status == 401, "{who}: {} {}", a.status, text(&a));
+    }
+    assert_eq!(w.go("vic", "GET", &format!("/api/files/{real}")).await.status, 200, "still where it was");
+    let mine = add("ann", &real).await;
+    assert_eq!((mine.status, mine.json["changed"].clone()), (200, json!(1)), "ann locks her own: {}", text(&mine));
+}

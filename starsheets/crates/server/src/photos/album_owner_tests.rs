@@ -298,3 +298,64 @@ async fn a_full_album_says_so() {
         assert_eq!(g.json["left_by"], json!({"full": 1, cause: 1}), "{url}");
     }
 }
+
+/// Turning a picture is for who may change it: "Can view" and having it by an album are refused by the server,
+/// whatever the app offers.
+#[tokio::test]
+async fn a_picture_to_look_at_is_not_turned() {
+    let w = world("turn").await;
+    let id = w.album("deb", &["look"]).await;
+    post(&w.app, &format!("/api/photos/albums/deb/{id}/members"), "deb", json!({"people": {"dan": "viewer"}})).await;
+    assert_eq!(w.seen("dan", &format!("deb/{id}")).await, "look*", "dan has it by the album");
+    let turn = |who: &'static str| {
+        let (app, uri) = (w.app.clone(), format!("/api/photos/rotate/{}", w.ids["look"]));
+        async move { send(&app, "POST", &uri, Some(who), &[], r#"{"dir": "left"}"#).await }
+    };
+    let side = w.app.store.full("ann/Look/look.jpg.xmp");
+    for who in ["bob", "dan"] {
+        let g = turn(who).await;
+        assert_eq!(g.status, 403, "{who}: {}", g.json);
+        assert!(!side.exists(), "{who} changed nothing");
+    }
+    let g = turn("deb").await;
+    assert_eq!(g.status, 200, "she may change it: {}", g.json);
+    assert!(side.exists());
+}
+
+/// Where a picture was taken: the album's owner reads it of a picture they have by the album when the album shows
+/// places, as its members do, and always of their own.
+#[tokio::test]
+async fn an_albums_places_switch_goes_for_its_owner_too() {
+    let w = world("places").await;
+    let id = w.album("bob", &["own", "look"]).await;
+    let al = format!("bob/{id}");
+    post(&w.app, &format!("/api/photos/albums/{al}/members"), "bob", json!({"people": {"deb": "editor", "dan": "viewer"}})).await;
+    w.share("ann/Work", &[("deb", Role::Edit)], Role::None);
+    post(&w.app, &format!("/api/photos/albums/{al}/add"), "deb", json!({"files": w.files(&["work"])})).await;
+    // Look is his to view only, and nothing he may pass on: the album says nothing about it.
+    assert_eq!(w.seen("bob", &al).await, "look own* work*");
+    assert_eq!(w.seen("dan", &al).await, "own* work*");
+    let place = |name: &'static str| {
+        let (app, uri) = (w.app.clone(), format!("/api/photos/info/{}?album={al}", w.ids[name]));
+        async move { !get(&app, &uri, Some("bob"), &[]).await.json["exif"]["lat"].is_null() }
+    };
+    assert!(place("work").await, "Info says the same as the row");
+    post(&w.app, &format!("/api/photos/albums/{al}/settings"), "bob", json!({"show_places": false})).await;
+    assert_eq!(w.seen("bob", &al).await, "look own* work", "his own stays his to know");
+    assert_eq!(w.seen("dan", &al).await, "own work");
+    assert!(!place("work").await);
+}
+
+/// Info of a picture in somebody's album says why it names nobody.
+#[tokio::test]
+async fn an_albums_picture_says_why_it_names_nobody() {
+    let w = world("names").await;
+    let id = w.album("bob", &["own"]).await;
+    let al = format!("bob/{id}");
+    post(&w.app, &format!("/api/photos/albums/{al}/members"), "bob", json!({"people": {"dan": "viewer"}})).await;
+    let faces = || async { get(&w.app, &format!("/api/photos/faces/{}?album={al}", w.ids["own"]), Some("dan"), &[]).await.json };
+    let on = service(&w.app.store).unwrap().faces_on();
+    assert_eq!(faces().await, json!({"on": on, "names": true, "people": [], "unnamed": 0}));
+    post(&w.app, &format!("/api/photos/albums/{al}/settings"), "bob", json!({"show_names": false})).await;
+    assert_eq!(faces().await, json!({"on": on, "names": false, "people": [], "unnamed": 0}));
+}

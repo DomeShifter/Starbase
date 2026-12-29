@@ -141,11 +141,11 @@ GET	/api/drives/{drive}/activity	drive	member	y	run
 GET	/api/drives/{drive}/move-preview	drive	member	y	run	
 PUT	/api/drives/{drive}/members	drive	Owner	y	run	
 POST	/api/drives/{drive}/leave	drive	member	y	run	
-GET	/api/photos	folder	View	y	census	?folder= path or ?folder_id=; S1b made the id form uniform
-POST	/api/photos/enable	folder	View	y	census	
-POST	/api/photos/disable	folder	View	y	census	
-GET	/api/photos/status	self	signin	n	census	
-GET	/api/photos/duplicates	self	signin	n	census	
+GET	/api/photos	folder	View	y	run	?folder= path or ?folder_id=; S1b made the id form uniform
+POST	/api/photos/enable	folder	Edit	y	run	
+POST	/api/photos/disable	folder	Owner	y	run	
+GET	/api/photos/status	self	signin	n	run	
+GET	/api/photos/duplicates	self	signin	n	run	
 GET	/api/photos/thumb/{file}/{x}	file	View	y	run	
 GET|POST	/api/photos/albums	self	signin	n	run	my own albums and the ones shared with me (S3a)
 GET	/api/photos/albums/{album}	album	Owner	y	run	my own album only (S3a: was signin)
@@ -158,22 +158,23 @@ POST	/api/photos/albums/{x}/{album}/rename	album	Manager	y	run	Manager
 POST	/api/photos/albums/{x}/{album}/delete	album	Manager	y	run	Manager, and the album's owner
 POST	/api/photos/albums/{x}/{album}/settings	album	Manager	y	run	Manager, and the album's owner
 POST	/api/photos/albums/{x}/{album}/star	album	View	y	run	Viewer: my own star
-GET	/api/photos/places	self	signin	n	census	
-GET	/api/photos/events	self	signin	n	census	
-GET	/api/photos/map	self	signin	n	census	which world map this server has (card 45)
-GET	/api/photos/map/{x}/{x}/{x}/{x}	self	signin	n	census	the same map for everybody signed in; which piece somebody asks for is never logged
-POST	/api/photos/map/download	admin	admin	n	census	a larger world map for the server: owner only
-POST	/api/photos/map/stop	admin	admin	n	census	owner only
-POST	/api/photos/map/discard	admin	admin	n	census	the unfinished map of a stopped download: owner only
-POST	/api/photos/map/remove	admin	admin	n	census	the larger world map, by its checksum: owner only
-GET	/api/photos/tiles/{x}/{x}/{x}	none	none	n	census	map tiles, no user data
-GET	/api/photos/shared	self	signin	n	census	
-GET|POST	/api/photos/people	self	signin	n	run	my own people only
+GET	/api/photos/places	self	signin	n	run	
+GET	/api/photos/events	self	signin	n	run	
+GET	/api/photos/map	self	signin	n	run	which world map this server has (card 45)
+GET	/api/photos/map/{x}/{x}/{x}/{x}	self	signin	n	run	the same map for everybody signed in; which piece somebody asks for is never logged
+POST	/api/photos/map/download	admin	admin	n	run	a larger world map for the server: owner only
+POST	/api/photos/map/stop	admin	admin	n	run	owner only
+POST	/api/photos/map/discard	admin	admin	n	run	the unfinished map of a stopped download: owner only
+POST	/api/photos/map/remove	admin	admin	n	run	the larger world map, by its checksum: owner only
+GET	/api/photos/tiles/{x}/{x}/{x}	self	signin	n	run	map tiles, no user data
+GET	/api/photos/shared	self	signin	n	run	
+GET	/api/photos/people	self	signin	n	run	my own people only
 GET	/api/photos/people/face/{x}/{file}	file	View	y	run	first slot is a face number, second is a FILE id (S3a2: was self)
-POST	/api/photos/people/merge	self	signin	n	census	ids must be mine: access_sweep_people_acts_by_a_stranger
-POST	/api/photos/people/faces/{x}	self	signin	y	census	ignore notface, faces must be mine: access_sweep_people_acts_by_a_stranger
-POST	/api/photos/people/{person}/same/open	person	Owner	y	census	opening a question: access_sweep_people_acts_by_a_stranger
-POST	/api/photos/people/merges/{x}/undo	self	signin	y	census	merge number is per account: access_sweep_people_acts_by_a_stranger
+POST	/api/photos/people/merge	self	signin	n	run	ids must be mine: access_sweep_people_acts_by_a_stranger
+POST	/api/photos/people/undo	self	signin	n	run	my own answers, by the names my app gave them
+POST	/api/photos/people/faces/{x}	self	signin	y	run	ignore notface, faces must be mine: access_sweep_people_acts_by_a_stranger
+POST	/api/photos/people/{person}/same/open	person	Owner	y	run	opening a question: access_sweep_people_acts_by_a_stranger
+POST	/api/photos/people/merges/{x}/undo	self	signin	y	run	merge number is per account: access_sweep_people_acts_by_a_stranger
 GET	/api/photos/people/{person}	person	Owner	y	run	my own person or group only (404 for anyone else)
 GET	/api/photos/people/{person}/faces	person	Owner	y	run	page of faces
 GET	/api/photos/people/{person}/photos	person	Owner	y	run	page of pictures
@@ -182,37 +183,38 @@ GET|POST	/api/photos/faces	self	signin	n	run	face recognition state / switch
 POST	/api/photos/faces/delete	self	signin	n	run	my own face data; {everyone:true} is the owner's (S3a2: was admin)
 POST	/api/photos/faces/models	admin	admin	n	run	download models: owner only
 GET	/api/photos/faces/{file}	file	View	y	run	?album= pass for shared albums
-GET|POST	/api/photos/tags	self	signin	n	census	
-POST	/api/photos/tags/describe	self	signin	n	census	
-POST	/api/photos/tags/delete	admin	admin	n	census	
-POST	/api/photos/tags/models	admin	admin	n	census	
+GET|POST	/api/photos/tags	self	signin	n	run	
+POST	/api/photos/tags/describe	self	signin	n	run	
+POST	/api/photos/tags/delete	self	signin	n	run	my own AI tags; {everyone:true} is the owner's
+POST	/api/photos/tags/models	admin	admin	n	run	
+GET	/api/photos/tags/{file}	file	View	y	run	
 POST	/api/photos/tags/{file}/remove	file	Edit	y	run	
 POST	/api/photos/tags/{file}/keep	file	Edit	y	run	
-GET	/api/photos/background	self	signin	n	census	
-POST	/api/photos/have	self	signin	n	census	
+GET	/api/photos/background	self	signin	n	run	
+POST	/api/photos/have	self	signin	n	run	
 GET	/api/photos/edits/{file}	file	View	y	run	viewers see the edits (S2: was GET|POST Edit)
 PUT|DELETE	/api/photos/edits/{file}	file	Edit	y	run	
 GET	/api/photos/info/{file}	file	View	y	run	S2: was GET|POST
 PUT	/api/photos/info/{file}	file	Edit	y	run	needs If-Match
 POST	/api/photos/rotate/{file}	file	Edit	y	run	
 POST	/api/photos/export/{file}	file	View	y	run	
-GET|POST	/api/photos/scan	self	signin	n	census	
-POST	/api/photos/duplicates/keepall	self	signin	n	census	
-POST	/api/photos/duplicates/unkeepall	self	signin	n	census	
-POST	/api/photos/duplicates/keepmany	self	signin	n	census	
-POST	/api/photos/duplicates/undomany	self	signin	n	census	
-POST	/api/photos/duplicates/keep	self	signin	n	census	
-POST	/api/photos/duplicates/undo	self	signin	n	census	
-POST	/api/photos/duplicates/preview	self	signin	n	census	
-GET	/api/photos/lookalikes	self	signin	n	census	
-POST	/api/photos/lookalikes/dismiss	self	signin	n	census	
-POST	/api/photos/lookalikes/undismiss	self	signin	n	census	
-POST	/api/photos/lookalikes/keepall	self	signin	n	census	
-GET	/api/photos/locked	self	signin	n	census	
-GET	/api/photos/locked/ids	self	signin	n	census	
-POST	/api/photos/locked/unlock	self	signin	n	census	
-POST	/api/photos/locked/lock	self	signin	n	census	
-POST	/api/photos/locked/add	file	Edit	n	census	
-POST	/api/photos/locked/remove	self	signin	n	census	
+GET|POST	/api/photos/scan	self	signin	n	run	
+POST	/api/photos/duplicates/keepall	self	signin	n	run	
+POST	/api/photos/duplicates/unkeepall	self	signin	n	run	
+POST	/api/photos/duplicates/keepmany	self	signin	n	run	
+POST	/api/photos/duplicates/undomany	self	signin	n	run	
+POST	/api/photos/duplicates/keep	self	signin	n	run	
+POST	/api/photos/duplicates/undo	self	signin	n	run	
+POST	/api/photos/duplicates/preview	self	signin	n	run	
+GET	/api/photos/lookalikes	self	signin	n	run	
+POST	/api/photos/lookalikes/dismiss	self	signin	n	run	
+POST	/api/photos/lookalikes/undismiss	self	signin	n	run	
+POST	/api/photos/lookalikes/keepall	self	signin	n	run	
+GET	/api/photos/locked	self	signin	n	run	
+GET	/api/photos/locked/ids	self	signin	n	run	
+POST	/api/photos/locked/unlock	self	signin	n	run	
+POST	/api/photos/locked/lock	self	signin	n	run	
+POST	/api/photos/locked/add	file	Owner	y	own	ids in the body: test:access_sweep_locked_takes_only_my_own
+POST	/api/photos/locked/remove	self	signin	n	run	
 GET	/api/photos/people/{person}/alike	person	Owner	y	run	people like this one
-POST	/api/photos/people/marked/{x}	self	signin	y	census	faces must be on MY list: access_sweep_people_acts_by_a_stranger
+POST	/api/photos/people/marked/{x}	self	signin	y	run	faces must be on MY list: access_sweep_people_acts_by_a_stranger

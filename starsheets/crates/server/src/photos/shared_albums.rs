@@ -176,10 +176,11 @@ impl<'a> Sight<'a> {
     fn look(&mut self, al: &Value, file: &str) -> Option<(Seen, bool)> {
         let (path, passed_on) = self.shown(al, file)?;
         let (a, viewer) = (self.a, self.viewer.as_ref()?);
+        let by_album = passed_on && shows(al, "show_places");
         let place = if passed_on && viewer.username != self.owner {
-            shows(al, "show_places")
+            by_album
         } else {
-            albums::may_know_place(self.own.get_or_insert_with(|| sharing::Access::cached(&a.store, a.auth, Some(viewer), false)), file)
+            by_album || albums::may_know_place(self.own.get_or_insert_with(|| sharing::Access::cached(&a.store, a.auth, Some(viewer), false)), file)
         };
         Some(((file.to_string(), path, place), passed_on))
     }
@@ -677,7 +678,8 @@ pub(super) async fn details(app: &Shared, me: Option<auth::User>, album: String,
         if faces {
             // The owner's names (names only: no links into the owner's People pages).
             let owner = album.split_once('/').map(|(o, _)| o).unwrap_or_default();
-            let got = if shows(&al, "show_names") { user_named(a, owner).and_then(|u| super::people::in_photo(a, Some(u), &id).ok()) } else { None };
+            let names = shows(&al, "show_names");
+            let got = if names { user_named(a, owner).and_then(|u| super::people::in_photo(a, Some(u), &id).ok()) } else { None };
             let people: Vec<Value> = got
                 .as_ref()
                 .and_then(|g| g["people"].as_array())
@@ -685,7 +687,7 @@ pub(super) async fn details(app: &Shared, me: Option<auth::User>, album: String,
                 .flatten()
                 .map(|p| json!({"name": p["name"], "box": p["box"]}))
                 .collect();
-            return Some(Ok(json!({"on": got.is_some(), "people": people, "unnamed": 0})));
+            return Some(Ok(json!({"on": super::service(&a.store).is_some_and(|s| s.faces_on()), "names": names, "people": people, "unnamed": 0})));
         }
         let file = a.store.safe_file(&path).and_then(|p| std::fs::File::open(p).ok());
         let mut d = super::info::details_of(file.as_ref());
