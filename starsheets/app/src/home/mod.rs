@@ -100,6 +100,8 @@ mod kanban_tags_tests;
 mod kanban_tags_ui;
 mod photo_copy;
 pub(crate) use kanban_tags_ui::TAG_LIST;
+#[cfg(test)]
+mod kinds_tests;
 mod leave;
 #[cfg(test)]
 mod legacy_docs_tests;
@@ -182,6 +184,8 @@ mod state_keys_tests;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod test;
 pub(crate) mod textpreview;
+#[cfg(test)]
+mod today_tests;
 #[cfg(test)]
 mod typed_list_tests;
 mod undo;
@@ -2044,6 +2048,7 @@ impl Home {
             }
             self.memo.borrow_mut().search_runs += 1;
             let fl = &self.filters;
+            let now = filters::Now::get();
             let scope = self.search_scope();
             let root_extra = self.mine_root().is_some_and(in_extra);
             let in_scope = |path: &str| match scope {
@@ -2057,10 +2062,12 @@ impl Home {
                 .collect::<Vec<_>>();
             let stats = (fl.any() && !folders.is_empty()).then(|| self.all_folder_stats());
             let newest = |p: &str| stats.as_ref().and_then(|m| m.get(p)).map_or(0, |s| s.0);
-            let folders = folders.into_iter().filter(|f| !fl.any() || fl.folder_ok(f, &self.space, newest(&f.path))).cloned().collect();
+            let folders = folders.into_iter().filter(|f| !fl.any() || fl.folder_ok(f, &self.space, newest(&f.path), now)).cloned().collect();
             let text = self.finder.found_for.to_lowercase() == q;
             let files = drive_files()
-                .filter(|f| (f.name.to_lowercase().contains(&q) || (text && self.finder.found.contains_key(&f.id))) && fl.file_ok(f, &self.space))
+                .filter(|f| {
+                    (f.name.to_lowercase().contains(&q) || (text && self.finder.found.contains_key(&f.id))) && fl.file_ok(f, &self.space, now)
+                })
                 .cloned()
                 .collect();
             let (mut folders, mut files) = self.sorted(folders, files);

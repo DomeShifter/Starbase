@@ -8,6 +8,7 @@
 //! nothing; a kind the editor cannot open shows only Dismiss.
 
 use serde_json::Value as Json;
+use starbase_templates::kinds::{FileKind, kind_of};
 
 use super::share_notice::{self as sn, Action, Notice, ShareNotices};
 
@@ -43,21 +44,13 @@ pub fn site_root(pathname: &str) -> String {
 pub fn open_url(n: &Notice, root: &str) -> Option<String> {
     let id = enc(&n.key);
     match n.item.as_str() {
-        "file" => {
-            let lower = n.name.to_lowercase();
-            let ends = |x: &[&str]| x.iter().any(|e| lower.ends_with(e));
-            if ends(&[".pptx"]) {
-                Some(format!("{root}slides/?file={id}"))
-            } else if ends(&[".docx", ".odt"]) {
-                Some(format!("{root}docs/?file={id}"))
-            } else if ends(&[".xlsx", ".xlsm", ".xls", ".csv", ".ods"]) {
-                Some(format!("{root}?file={id}"))
-            } else if ends(&[".kanban"]) {
-                Some(format!("{root}?board={id}"))
-            } else {
-                None
-            }
-        }
+        // Every ending the apps open, from the one table (card 340).
+        "file" => kind_of(&n.name).map(|kind| match kind {
+            FileKind::Slides => format!("{root}slides/?file={id}"),
+            FileKind::Doc | FileKind::Legacy => format!("{root}docs/?file={id}"),
+            FileKind::Sheet => format!("{root}?file={id}"),
+            FileKind::Board => format!("{root}?board={id}"),
+        }),
         "folder" => Some(format!("{root}?app=drive")),
         "notebook" => Some(format!("{root}?notes={id}")),
         _ => None,

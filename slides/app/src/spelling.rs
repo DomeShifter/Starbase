@@ -110,8 +110,21 @@ pub fn from_text(ctx: &egui::Context, dark: bool) {
     }
 }
 
+/// The checker keeps one list of own words for the whole program, and the tests run side by side in it: one that
+/// changes the words holds this to its end. Otherwise another test's words take the place of its own.
 #[cfg(test)]
-pub fn add_for_tests(word: &str) {
+pub struct WordsHeld(#[allow(dead_code, reason = "held, never read")] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+#[must_use]
+pub fn hold_words() -> WordsHeld {
+    static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A test that failed while holding it says so itself; the others go on.
+    WordsHeld(HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
+#[cfg(test)]
+pub fn add_for_tests(_held: &WordsHeld, word: &str) {
     BOOK.set(Book::no_account());
     book(|b| {
         b.add(&[Entry::new(word)], &Browser);
@@ -330,6 +343,7 @@ mod tests {
         use starbase_spell::own_words::Change;
         use starbase_spell::web::WordsError;
         use starbase_spell::word_sync::{Kept, List, Op};
+        let _words = hold_words();
         install_language(Language::EnGb, GB_AFF, GB_DIC);
         let right = |w: &str| spell::dictionary("en-US").is_some_and(|d| spell::is_correct(&d, w));
         let unread = || Err(WordsError { status: 503, message: "can't be read".into(), who: Some("ann".into()), damaged: false });

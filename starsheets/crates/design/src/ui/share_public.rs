@@ -75,11 +75,20 @@ pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
 /// The whole file goes out, so "View only" takes nothing away. "" = this kind has no public link.
 /// Drive opens the window for "a file", whatever it is: then the name's ending says which words fit.
 pub fn public_warning(kind: Kind, name: &str) -> &'static str {
+    use starbase_templates::kinds::{FileKind, kind_of};
     let ending = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     let kind = match (kind, ending.as_str()) {
-        (Kind::File, "docx" | "docm" | "doc" | "dotx" | "odt" | "rtf") => Kind::Doc,
-        (Kind::File, "xlsx" | "xlsm" | "xlsb" | "xls" | "xltx" | "ods") => Kind::Sheet,
-        (Kind::File, "pptx" | "pptm" | "ppsx" | "ppt" | "potx" | "odp") => Kind::Slides,
+        // Plain text: no comments, hidden sheets or names in it.
+        (Kind::File, "csv") => Kind::File,
+        // Office files no app here opens; a link still gives them away whole.
+        (Kind::File, "xlsb" | "xltx") => Kind::Sheet,
+        (Kind::File, "pptm" | "ppt" | "odp") => Kind::Slides,
+        (Kind::File, _) => match kind_of(name) {
+            Some(FileKind::Doc | FileKind::Legacy) => Kind::Doc,
+            Some(FileKind::Sheet) => Kind::Sheet,
+            Some(FileKind::Slides) => Kind::Slides,
+            Some(FileKind::Board) | None => Kind::File,
+        },
         _ => kind,
     };
     match kind {
