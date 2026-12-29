@@ -102,6 +102,8 @@ with session(browser=B, verify_theme=False) as S:
     shot("1-grid")
 
     # Three at once, in the list.
+    # A choice hides the view buttons.
+    P.keyboard.press("Escape"); P.wait_for_timeout(500)
     click_target(P, "List"); P.wait_for_timeout(1500)
     click_target(P, "item:" + b)
     for x in (c, d): click_target(P, "item:" + x, ctrl=True)
@@ -160,7 +162,7 @@ with session(browser=B, verify_theme=False) as S:
     P2 = S.owner_ctx().new_page(); S.goto("/?test", page=P2); P2.wait_for_function(f"!!{H}", timeout=180_000)
     wait(lambda: a in starred(P2), 60)
     P.bring_to_front()
-    click_target(P, "Starred"); P.wait_for_timeout(2000); shot("4-starred")
+    click_target(P, "drive:starred"); P.wait_for_timeout(2000); shot("4-starred")
     with Count() as n:
         menu(a, "Remove star")
         check(wait(lambda: "item:" + a not in targets(P), 10), "Starred: it leaves the page")
