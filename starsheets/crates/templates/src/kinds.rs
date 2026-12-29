@@ -159,14 +159,18 @@ pub fn holds_one_sheet(path: &str) -> bool {
 }
 
 /// Card 682: why the file `path` is not opened: `bytes` are clearly no text and no workbook either (a file only half
-/// written). The engine would show them as text, and the next cell typed would be saved over them. Every real text file
-/// passes, also in Windows-1252 or in UTF-16 with its mark. What starts as a workbook is the engine's to judge: a whole one
+/// written). The engine would show them as text, and the next cell typed would be saved over them. A text passes with a
+/// stray zero byte in it, in Windows-1252, and in UTF-16 with its mark; UTF-16 without its mark doesn't: it would be read as
+/// single bytes, and what is typed saved that way among the double ones. What starts as a workbook is the engine's to judge: a whole one
 /// opens as what it is, whatever its name (card 667), half of one doesn't.
 pub fn not_text(path: &str, bytes: &[u8]) -> Option<&'static str> {
     const PASS: [&[u8]; 4] = [b"PK", b"\xD0\xCF\x11\xE0", &[0xFF, 0xFE], &[0xFE, 0xFF]];
     let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    let ours = holds_one_sheet(path) || matches!(ext.as_str(), "xlsx" | "xlsm" | "ods");
-    (ours && bytes.contains(&0) && !PASS.iter().any(|head| bytes.starts_with(head)))
+    let book = matches!(ext.as_str(), "xlsx" | "xlsm" | "ods");
+    // Bytes that no text has. In packed or other binary data they are about one in ten.
+    let odd = || bytes.iter().filter(|b| matches!(b, 0..=8 | 14..=25 | 28..=31 | 127)).count();
+    let no_text = || matches!(odd(), odd if odd == bytes.len() || (odd > 1 && odd * 20 > bytes.len()));
+    (bytes.contains(&0) && (book || (holds_one_sheet(path) && no_text())) && !PASS.iter().any(|head| bytes.starts_with(head)))
         .then_some("it holds no text and no workbook. It may be damaged or only half written")
 }
 

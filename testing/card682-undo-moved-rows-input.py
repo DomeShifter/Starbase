@@ -3,6 +3,8 @@
 Ada and bob have it open. Bob ticks B5 with an x, right under ada's x in B4.
 1 above: ada puts a row in at the top, so ada's x stands in B5 now and bob's in B6. Bob's Undo must leave ada's x and say why; Undo of
   what bob types next works as ever. 2 below: a row put in under bob's cell stops nothing. 3 sheet: neither does a new sheet of ada's.
+4 again: a refused Undo pressed again skips that step, and the one before gets its turn. 5 back: bob's Undo is refused, ada takes her row
+  back, and bob's Undo works. 6 merge: cells that ada merges elsewhere stop nothing.
 All by real keys; ada's row and sheet by the command their menus use. Checked in both pages and after a reload.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card682-undo-moved-rows-input.py
 Exit 1 on any FAIL, 3 when the test itself is broken."""
@@ -129,6 +131,31 @@ def main():
         got = cells(pb)
         check("sheet: both steps of bob's are undone", got == {"A4": "ada", "B4": "x", "D1": "early"}, got)
         check("sheet: no message", said(pb) == "", said(pb))
+        for p in (pa, pb): p.close()
+
+        # 4 pressed again
+        fid, pa, pb = scene("again")
+        run(pa, "home.insertRows", rows="4:4"); time.sleep(1); undo(pb); undo(pb)
+        moved = {"D1": "early", "A5": "ada", "B5": "x", "A6": "bob", "B6": "x"}
+        both("again", "refused twice, nothing changed", pa, pb, moved)
+        check("again: bob reads why", said(pb) == MOVED, said(pb))
+        undo(pb); del moved["D1"]
+        both("again", "the third is for what he typed first", pa, pb, moved)
+        for p in (pa, pb): p.close()
+
+        # 5 the row is taken back
+        fid, pa, pb = scene("back")
+        run(pa, "home.insertRows", rows="1:1"); time.sleep(1); undo(pb)
+        check("back: bob is refused", said(pb) == MOVED, said(pb))
+        undo(pa); undo(pb)
+        both("back", "ada's row is gone and bob's x is undone", pa, pb, {"A4": "ada", "B4": "x", "D1": "early", "A5": "bob"})
+        for p in (pa, pb): p.close()
+
+        # 6 a merge elsewhere
+        fid, pa, pb = scene("merge")
+        run(pa, "home.mergeCells", range="C8:D8"); time.sleep(1); undo(pb)
+        both("merge", "bob's x is undone, ada's stays", pa, pb, {"A4": "ada", "B4": "x", "D1": "early", "A5": "bob"})
+        check("merge: no message", said(pb) == "", said(pb))
     print(f"{'FAILED ' + str(len(FAILS)) if FAILS else 'ALL PASS'} {B}", flush=True)
     sys.exit(1 if FAILS else 0)
 
