@@ -322,6 +322,7 @@ async fn an_unknown_deletion_empties_a_copy_and_never_a_healthy_list() {
     index_start::ready(&list(&data), &meta(&data)).unwrap().expect("control: taken");
     let ph = start_at(&data, None);
     assert_eq!(state(&ph)[..2], ["", ""], "the copy, after a stop");
+    assert_eq!(rows(&ph, "SELECT k FROM settings WHERE k = 'list_copied'"), "", "in use now: no longer a copy");
     ph.stop();
 
     // A damaged list repaired from a copy, and the same stop.
@@ -329,6 +330,8 @@ async fn an_unknown_deletion_empties_a_copy_and_never_a_healthy_list() {
     for c in copies.iter().filter(|c| c.is_file()) {
         older(&damaged, c);
     }
+    // Its journal goes too: it would heal the file.
+    let _ = std::fs::remove_file(list(&damaged).with_extension("sqlite-wal"));
     std::fs::write(list(&damaged), [5u8; 3000]).unwrap();
     let (ix, opened) = Index::open_or_rebuild(&list(&damaged), &copies).unwrap();
     assert!(opened.restored.is_some(), "control: repaired");
