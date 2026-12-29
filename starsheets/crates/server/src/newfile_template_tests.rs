@@ -174,7 +174,12 @@ async fn a_refusal_makes_nothing_says_why_and_the_same_token_works_afterwards() 
     assert_eq!(w.save_as(&w.ann, &signed, "Club", "no-5").await.json["error"], "This file is signed, so it can't be a template.");
     let odd = w.upload(&w.ann, "Odd.docx", b"\xD0\xCF\x11\xE0 a password file".to_vec()).await;
     assert_eq!(w.save_as(&w.ann, &odd, "Club", "no-6").await.json["error"], "This file can't be a template: it has a password or is damaged.");
-    assert_eq!(w.count(&w.ann, "ann").await, 3, "only the three uploads");
+    let deep = crate::xmldoc::tests::deeper(&doc("<w:p/>"));
+    let deep = w.upload(&w.ann, "Deep.docx", file(&[("word/document.xml", &deep)])).await;
+    for g in [w.save_as(&w.ann, &deep, "Club", "no-7").await, w.use_it(&w.ann, &deep, "Club", "no-8").await] {
+        assert_eq!(g.status, 422, "{}", g.json);
+    }
+    assert_eq!(w.count(&w.ann, "ann").await, 4, "only the four uploads");
     // The suggestions settled: the same window, the same token.
     let put = send(&w.app, &w.ip, "PUT", &format!("/api/files/{src}"), &w.ann, &[("if-match", "*")], file(&[])).await;
     let put = if put.status == 200 {

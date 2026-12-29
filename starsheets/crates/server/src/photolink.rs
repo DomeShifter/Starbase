@@ -201,4 +201,4 @@ pub(crate) fn odd_xml(b: &[u8], max: &XmlLimits) -> bool {
 
 #[cfg(test)]
 #[path = "photolink_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -109,3 +109,32 @@ fn password_deck_shows_its_pictures_with_the_unlock_cookie() {
     let img = serve(&st, &t, "media/0", &grant);
     assert_eq!((img.code, img.content_type), (200, "image/png"));
 }
+
+/// [`deck`] with one part changed.
+fn deck_with(name: &str, change: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut all = crate::docx_comments::tests::parts(&deck());
+    let part = all.get_mut(name).unwrap();
+    *part = change(std::str::from_utf8(part).unwrap()).into_bytes();
+    crate::docx_comments::tests::zip_of(&all.iter().map(|(n, b)| (n.as_str(), b.clone())).collect::<Vec<_>>())
+}
+
+/// A part nested beyond any presentation is met as a damaged one: no viewer, or that slide without its text.
+#[test]
+fn a_part_nested_beyond_any_document_is_met_as_a_damaged_one() {
+    use crate::xmldoc::tests::{broken, deeper};
+    let page = |data: Vec<u8>| crate::publicdeck::viewer(data, "Talk", "/x");
+    assert!(page(deck()).unwrap().contains("Hello"), "control");
+    for name in ["ppt/presentation.xml", "ppt/_rels/presentation.xml.rels"] {
+        assert_eq!((page(deck_with(name, deeper)), page(deck_with(name, broken))), (None, None), "{name}");
+    }
+    let html = page(deck_with("ppt/slides/slide1.xml", deeper)).unwrap();
+    assert!(!html.contains("Hello") && html.contains("Second slide") && html.contains("1 / 2"), "{html}");
+    for name in ["ppt/slides/slide1.xml", "ppt/slides/_rels/slide1.xml.rels"] {
+        assert_eq!(page(deck_with(name, deeper)), page(deck_with(name, broken)), "{name}");
+    }
+    // Groups in groups, as far as anybody goes by hand.
+    let grouped = |t: &str| {
+        t.replacen("<p:sp>", &format!("{}<p:sp>", "<p:grpSp>".repeat(40)), 1).replacen("</p:sp>", &format!("</p:sp>{}", "</p:grpSp>".repeat(40)), 1)
+    };
+    assert!(page(deck_with("ppt/slides/slide1.xml", grouped)).unwrap().contains("Hello"));
+}
