@@ -11,7 +11,7 @@
 //!   is not what the server sends (or a cache from another account) is thrown away, never guessed
 //!   at. Signing out forgets the copy ([`forget`]).
 
-use crate::browser_file::{FOREIGN, tells_who};
+use crate::saved::FOREIGN;
 use crate::settings::{Entry, check, tidy};
 use serde_json::{Map, Value, json};
 
@@ -21,6 +21,12 @@ pub const CACHE_KEY: &str = "starbase.settings";
 pub const DEBOUNCE_MS: u64 = 800;
 /// How long to wait before trying again after a save the server could not take.
 pub const RETRY_MS: u64 = 30_000;
+
+/// Whether `info`, the answer to `api/info`, is the server's: it always says whether somebody is signed in.
+/// Here and not in `browser_file`, which the server's build leaves out.
+pub fn tells_who(info: &serde_json::Value) -> bool {
+    info["signed_in"].is_boolean()
+}
 
 /// This browser's copy of one person's settings.
 #[derive(Clone, Debug, Default, PartialEq)]

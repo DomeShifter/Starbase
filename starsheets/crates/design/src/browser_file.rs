@@ -7,6 +7,7 @@ pub use web::{fetch, fetch_with, go_home, header, keep_copy, now, put_kept, quer
 
 use crate::save_rules::{copy_in_own_files, copy_words};
 pub use crate::saved::FOREIGN;
+pub use crate::settings_sync::tells_who;
 pub use crate::ui::version_client::enc;
 
 /// The server's address for `path` (`api/…`): each app sits in its own folder beside the home page.
@@ -76,11 +77,6 @@ pub fn ours(answer: Result<(u16, Vec<u8>), String>, needs: &[&str]) -> Result<(u
 /// Whether an answer to `api/files/ID/sharing` tells what this person may do (`you`). Else the app asks again.
 pub fn tells_role(code: u16, body: &[u8]) -> bool {
     is_ours(code, body, &["you"])
-}
-
-/// Whether `info`, the answer to `api/info`, is the server's: it always says whether somebody is signed in.
-pub fn tells_who(info: &serde_json::Value) -> bool {
-    info["signed_in"].is_boolean()
 }
 
 /// What to say of a request the server gave no answer to; `what`: what did not happen.
