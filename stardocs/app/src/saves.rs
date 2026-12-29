@@ -26,7 +26,10 @@ pub enum SendStep {
 
 /// Send was pressed: see [`may_send_unsent`].
 /// `half`: a reply or another box is half typed.
-pub fn send_step(page: Page, typing: bool, _half: bool, saves: &Saves) -> SendStep {
+pub fn send_step(page: Page, typing: bool, half: bool, saves: &Saves) -> SendStep {
+    if half && page == Page::Live {
+        return SendStep::HalfTyped;
+    }
     if may_send_unsent(page, typing, saves.unsaved()) {
         return SendStep::Now;
     }

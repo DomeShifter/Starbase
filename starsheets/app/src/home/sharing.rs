@@ -56,7 +56,7 @@ impl MyShare {
             link_since: v["link_since"].as_f64(),
             public_since: v["public_since"].as_f64(),
             public_ends: text_of(&v["public_ends"]),
-            known: false,
+            known: true,
         };
         (!s.people.is_empty() || s.link != "none" || s.public).then_some(s)
     }
@@ -78,7 +78,7 @@ impl MyShare {
             link_since: v["link_since"].as_f64(),
             public_since: v["public"]["since"].as_f64(),
             public_ends: text_of(&v["public"]["expires"]),
-            known: false,
+            known: v.is_object(),
         }
     }
 

@@ -426,7 +426,7 @@ impl Kept {
 
     /// A save is kept before it is sent: the next try may hang, or be refused as the one before.
     pub fn keep_first(&self) -> bool {
-        self.offline
+        self.offline || self.refused
     }
 
     /// Keeps `u`, the save `made`, as this visit's copy. Refused: the copy before it stays. True: the words

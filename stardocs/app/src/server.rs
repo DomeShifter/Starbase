@@ -18,7 +18,8 @@
 //!   and a save already waiting goes out right. The document is opened again only when the ids
 //!   can't be kept, and then not before all they wrote is saved ([`Link::reopen_when_free`]).
 //! - Changed elsewhere while a commenter wrote: their words stay on the page, unsaved, and are kept in
-//!   this browser; they are told to copy them (`save_answer::not_taken`, card 683).
+//!   this browser; they are told to copy them and add only what the file
+//!   doesn't have, as it may be their own save whose answer was lost (`save_answer::not_taken`, card 683).
 //! - A save goes over the version its content was made on, whatever was read since, and only the file
 //!   itself is ever saved, never an older version or the blank page of a file that did not open
 //!   (card 418: the rules are in `saves.rs`).
