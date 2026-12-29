@@ -723,16 +723,20 @@ def hiswords(d):
 
 
 def starts_reply(d, text):
-    """Bob's Comments panel is open and `text` is in the reply box of the first card, not posted."""
+    """Bob's Comments panel is open and `text` is in the reply box of his older comment, not posted. That is the last
+    card: a comment just written is above it, with Cancel where a reply box would be."""
     s = d.s
     if not d.bob.shell().get("commentsPaneOpen"):
         s.click_text("bar:comments")
         s.need(s.wait_for(lambda: s.snapshot("paneCards"), 10, 0.3), "his panel shows the comment")
     s.pg.wait_for_timeout(800)
-    x, y, w, h = s.snapshot("paneCards")[0]["rect"]
+    s.need(len(s.snapshot("paneCards")) == 2, "both of his comments are in the panel")
+    x, y, w, h = s.snapshot("paneCards")[-1]["rect"]
     s.click_xy(x + w / 2, y + h - 26)
     s.pg.keyboard.type(text, delay=30)
     s.pg.wait_for_timeout(400)
+    s.shot("reply-started")
+    s.need(len(s.snapshot("paneCards")) == 2 and s.snapshot("paneCards")[-1]["rect"][3] > h + 10, "his reply is in the box (the card grew by its buttons)")
 
 
 def posts_reply(d):
@@ -741,7 +745,7 @@ def posts_reply(d):
     s.pg.keyboard.type(" and more", delay=30)
     s.pg.wait_for_timeout(500)
     s.shot("reply-before-posting")
-    x, y, w, h = s.snapshot("paneCards")[0]["rect"]
+    x, y, w, h = s.snapshot("paneCards")[-1]["rect"]
     s.click_xy(x + w - 40, y + h - 26)
 
 
