@@ -364,15 +364,22 @@ pub fn confirm(ctx: &egui::Context, name: &str, title: &str, line: &str, action:
     answer
 }
 
-/// [`confirm`] with `extra` under the line (e.g. an owner-only "for everyone" checkbox).
+/// [`confirm`] with `extra` under the line (e.g. an owner-only "for everyone" checkbox), and its width.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub fn confirm_with(ctx: &egui::Context, name: &str, title: &str, line: &str, action: &str, extra: impl FnOnce(&mut Ui)) -> ui::Confirm {
+pub fn confirm_with(ctx: &egui::Context, name: &str, q: &ui::Question<'_>, extra: impl FnOnce(&mut Ui)) -> ui::Confirm {
     crate::input::note_modal(ctx);
-    let (answer, rects) = ui::confirm_dialog_with(ctx, &look(), name, title, line, action, extra);
+    let (answer, rects) = ui::confirm_dialog_with(ctx, &look(), name, q, extra);
     for (rect, which) in rects.into_iter().zip(["cancel", "ok"]) {
         target(ctx, &format!("{name}:{which}"), rect);
     }
     answer
+}
+
+/// The window over the page while the server does something that can't be stopped.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn wait(ctx: &egui::Context, name: &str, title: &str, line: &str) {
+    crate::input::note_modal(ctx);
+    ui::wait_dialog_at(ctx, &look(), name, title, line, false);
 }
 
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.
@@ -1219,11 +1226,12 @@ pub fn switch_row(ui: &mut Ui, target_name: &str, label: &str, hint: &str, on: &
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn button_row(ui: &mut Ui, target_name: &str, label: &str, hint: &str, button: &str, enabled: bool) -> egui::Response {
     let ctx = ui.ctx().clone();
-    setting_row(ui, label, hint, |ui| {
+    let add = |ui: &mut Ui| {
         let r = ui.add_enabled(enabled, secondary(button));
         target(&ctx, target_name, r.rect);
         r
-    })
+    };
+    if hint.is_empty() { ui::setting_line(ui, &look(), label, add) } else { setting_row(ui, label, hint, add) }
 }
 
 /// Space between two groups of fields in a dialog or panel.

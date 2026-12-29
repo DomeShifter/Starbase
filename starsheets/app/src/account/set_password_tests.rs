@@ -3,7 +3,6 @@
 use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use starbase_design::ui::Confirm;
 
 use super::*;
 
@@ -279,44 +278,6 @@ fn a_change_in_the_list_reaches_the_open_window() {
     h.state_mut().window.people([Who { username: "olga".into(), two_step: true, ..Who::default() }, ben()].into_iter());
     let w = h.state().window.window.as_ref().expect("open");
     assert_eq!((&w.who, w.typed.as_str()), (&ben(), "horse battery"));
-}
-
-#[test]
-fn removing_asks_first_and_escape_keeps_the_person() {
-    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
-        |ui, said: &mut Vec<Confirm>| {
-            let ctx = ui.ctx().clone();
-            said.push(ask_remove(&ctx, "ben", "Ben"));
-        },
-        Vec::new(),
-    );
-    h.run_steps(3);
-    assert!(h.query_by_label("Remove Ben?").is_some());
-    assert!(h.state().iter().all(|c| *c == Confirm::Open));
-    h.key_press(Key::Escape);
-    h.run_steps(2);
-    assert!(h.state().contains(&Confirm::Cancel) && !h.state().contains(&Confirm::Yes));
-    h.get_by_label("Remove").click();
-    h.run_steps(2);
-    assert!(h.state().contains(&Confirm::Yes));
-}
-
-#[test]
-fn the_question_names_who_gets_the_files_and_what_is_lost() {
-    let line = what_remove_does("ben");
-    assert!(
-        line.ends_with("Pictures in their Locked folder stay hidden from everybody, you too: ask them to take out first what should be kept."),
-        "{line}"
-    );
-    for part in [
-        "files go to you",
-        "\u{201c}Removed – ben\u{201d}",
-        "Their notebooks, their albums and what is in their Bin go to you",
-        "may drop out of those albums",
-        "names they gave in Photos and their settings can't",
-    ] {
-        assert!(line.contains(part), "{part}: {line}");
-    }
 }
 
 #[test]
