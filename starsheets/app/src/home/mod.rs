@@ -180,6 +180,9 @@ mod sidebar;
 mod sidebar_lazy_tests;
 #[cfg(test)]
 mod sort_pages_tests;
+mod stars;
+#[cfg(test)]
+mod stars_tests;
 #[cfg(test)]
 mod state_keys_tests;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -310,8 +313,11 @@ enum View {
 }
 
 enum Reply {
-    /// `api/files` (the whole list): the number of the read it answers, and the list.
-    Listed(u64, Json),
+    /// `api/files` (the whole list): the number of the read it answers, how many stars had been
+    /// answered when it was asked for (stars.rs), and the list.
+    Listed(u64, u64, Json),
+    /// The answer to a star: the item's key, what was asked, and how it went (stars.rs).
+    Starred(String, bool, Result<(), (u16, String)>),
     /// That read failed (status 0 = no answer, or the server's words; empty = please sign in).
     ListFailed(u64, String),
     /// Card 312 S5b: `api/home-start` (a Photos start: the list's start fields, no tree); Null when
@@ -391,7 +397,7 @@ enum Reply {
     /// The files whose text matches a search: (the search, [(file id, snippet)]).
     Found(String, Vec<(String, String)>),
     /// One folder inside an extra folder (or a search in it), read when opened.
-    Lazy(Json),
+    Lazy(u64, Json),
     Error(String),
     /// The server refused a copy (its words): the list on screen is not what is there.
     Refused(String),
@@ -584,6 +590,8 @@ pub struct Home {
     listed_at: f64,
     /// The whole-list reads in flight and waiting (card 346: at most one asked, one queued).
     list_flight: ListFlight,
+    /// The stars given here (stars.rs).
+    stars: stars::Stars,
 }
 
 /// Card 346: the whole file list is asked for once at a time. While one read is out, a new wish
@@ -593,8 +601,12 @@ pub struct Home {
 struct ListFlight {
     /// A `api/files` read is out.
     out: bool,
-    /// A full refresh (list, drives, storage) was wanted meanwhile.
+    /// A refresh (list, drives) was wanted meanwhile.
     full: bool,
+    /// The next refresh asks for the storage total too: all but the one after a rename do.
+    storage: bool,
+    /// The actions being answered that only rename: they change no size.
+    renames: HashSet<u64>,
     /// A quiet list read (another person's change in a folder I look at) was wanted meanwhile.
     quiet: bool,
     /// The number of the newest read sent; an answer to an older one never clears `out`.
@@ -1020,6 +1032,12 @@ impl Home {
     /// Asks for a fresh list, drives and storage. One read at a time: while one is out the wish is
     /// queued (once) and runs when the answer lands.
     fn refresh(&mut self, ctx: &egui::Context) {
+        self.list_flight.storage = true;
+        self.refresh_rows(ctx);
+    }
+
+    /// [`Home::refresh`], but asks for the storage total only where somebody else wished for it.
+    fn refresh_rows(&mut self, ctx: &egui::Context) {
         if self.list_flight.out {
             self.list_flight.full = true;
             return;
@@ -1034,7 +1052,9 @@ impl Home {
             self.load_bin(ctx);
         }
         self.load_drives(ctx);
-        self.load_storage(ctx);
+        if std::mem::take(&mut self.list_flight.storage) {
+            self.load_storage(ctx);
+        }
     }
 
     /// A request failed: the list itself, or anything else (a star, a copy). Never asks for the
@@ -1060,11 +1080,11 @@ impl Home {
         fl.out = true;
         fl.seq += 1;
         fl.since = gridcraft_ui_egui::monotonic_ms();
-        let seq = fl.seq;
+        let (seq, stars) = (fl.seq, self.stars.answers);
         // Wake up in time to give up on a read that never answers.
         ctx.request_repaint_after(std::time::Duration::from_millis(LIST_TIMEOUT_MS as u64 + 100));
         call_any(&self.store, &self.inbox, ctx, Method::Get, "api/files".into(), None, move |r| match r {
-            Ok(b) => Reply::Listed(seq, serde_json::from_slice(&b).unwrap_or_default()),
+            Ok(b) => Reply::Listed(seq, stars, serde_json::from_slice(&b).unwrap_or_default()),
             Err((_, e)) => Reply::ListFailed(seq, e),
         });
     }
@@ -1084,7 +1104,7 @@ impl Home {
     fn list_flight_done(&mut self, ctx: &egui::Context) {
         self.list_flight.out = false;
         if std::mem::take(&mut self.list_flight.full) {
-            self.refresh(ctx);
+            self.refresh_rows(ctx);
         }
     }
 
@@ -1159,9 +1179,10 @@ impl Home {
         let search = if q.is_empty() { String::new() } else { format!("&q={}", enc(q)) };
         let url = format!("api/files?folder={}{search}", enc(folder));
         let failed = serde_json::json!({ "lazy_failed": folder });
+        let stars = self.stars.answers;
         call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| match r {
-            Ok(b) => Reply::Lazy(serde_json::from_slice(&b).unwrap_or(failed)),
-            Err(_) => Reply::Lazy(failed),
+            Ok(b) => Reply::Lazy(stars, serde_json::from_slice(&b).unwrap_or(failed)),
+            Err(_) => Reply::Lazy(stars, failed),
         });
     }
 
@@ -1179,7 +1200,13 @@ impl Home {
         self.ask_lazy(ctx, &p, &q);
     }
 
+    #[cfg(test)]
     fn take_lazy(&mut self, v: Json) {
+        self.take_lazy_read(self.stars.answers, v);
+    }
+
+    /// `stars`: see [`Reply::Listed`].
+    fn take_lazy_read(&mut self, stars: u64, v: Json) {
         if let Some(f) = v["lazy_failed"].as_str() {
             self.take_moving(&v);
             self.lazy.failed.insert(f.to_string());
@@ -1192,7 +1219,7 @@ impl Home {
         // A part that does not read (card 347) is a failed read of that folder (Try again), with
         // the reason in the message line; the rows already shown stay, and nothing of it is
         // taken (not its `moving` either).
-        let (files, folders) = match parse_rows(&v) {
+        let (mut files, mut folders) = match parse_rows(&v) {
             Ok(rows) => rows,
             Err(e) => {
                 self.lazy.failed.insert(folder);
@@ -1201,6 +1228,7 @@ impl Home {
             }
         };
         self.take_moving(&v);
+        self.stars_over(stars, &mut files, &mut folders);
         self.lazy.failed.remove(&folder);
         self.lazy.done.insert(folder.clone());
         let searched = !v["q"].as_str().unwrap_or("").is_empty();
@@ -1316,14 +1344,21 @@ impl Home {
         self.apply_start_app(ctx);
     }
 
+    #[cfg(test)]
     fn take_list(&mut self, v: Json) {
+        self.take_list_read(self.stars.answers, v);
+    }
+
+    /// `stars`: see [`Reply::Listed`].
+    fn take_list_read(&mut self, stars: u64, v: Json) {
         // A list that does not read (card 347) is a failed read: the error page when nothing is
         // shown yet, else the message line over the last good list; nothing of it is taken (not
         // its rows, not whose space or admin).
-        let (files, folders) = match parse_rows(&v) {
+        let (mut files, mut folders) = match parse_rows(&v) {
             Ok(rows) => rows,
             Err(e) => return self.take_error(e),
         };
+        self.stars_over(stars, &mut files, &mut folders);
         self.take_moving(&v);
         self.load_failed = None;
         self.loading = false;
@@ -2517,10 +2552,10 @@ impl Home {
                         self.open_pending_board(ctx, Some(&why));
                     }
                 }
-                Reply::Listed(seq, _) if seq < self.list_flight.applied => {}
-                Reply::Listed(seq, v) => {
+                Reply::Listed(seq, ..) if seq < self.list_flight.applied => {}
+                Reply::Listed(seq, stars, v) => {
                     self.list_flight.applied = seq;
-                    self.take_list(v);
+                    self.take_list_read(stars, v);
                     if self.load_failed.is_none() {
                         self.say_binned(ctx);
                     }
@@ -2548,6 +2583,7 @@ impl Home {
                 Reply::BinRefused(e) => self.bin_refused(ctx, e),
                 Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
                 Reply::Refresh => self.refresh(ctx),
+                Reply::Starred(key, on, r) => self.star_answered(ctx, key, on, r),
                 Reply::Uploaded(id, r) => self.uploads.answer(id, r, ctx.input(|i| i.time)),
                 Reply::Picked(to, files) => self.take_files(ctx, to, files),
                 Reply::PickedFolder(base, files) => self.take_folder(ctx, &base, files),
@@ -2681,8 +2717,8 @@ impl Home {
                         self.error = Some(e);
                     }
                 }
-                Reply::Lazy(v) => {
-                    self.take_lazy(v);
+                Reply::Lazy(stars, v) => {
+                    self.take_lazy_read(stars, v);
                     self.let_go_of_replaced(ctx);
                 }
                 Reply::Found(q, hits) => {
@@ -2700,6 +2736,7 @@ impl Home {
                 }
             }
         }
+        self.stars_shown();
         self.list_flight_watchdog(ctx);
         self.flush_quiet_relist(ctx);
         let folder = self.photo_folder();
