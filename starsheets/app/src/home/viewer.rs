@@ -1718,9 +1718,10 @@ enum InfoPeople {
     NotInMyPhotos,
     Asking,
     Off,
-    /// By an album whose owner shows no names, or has named nobody in this picture.
+    /// By an album whose owner shows no names, has named nobody in this picture, or doesn't have it in their People.
     AlbumHidesNames,
     AlbumNamesNobody,
+    AlbumKnowsNoNames,
     /// Named people (card for their page, their face picture if here yet) and how many unnamed.
     Found(Vec<(super::photos::albums::Card, Option<egui::TextureHandle>)>, u64),
 }
@@ -1758,6 +1759,7 @@ fn nobody(v: &Json) -> InfoPeople {
         (Some(false), _) => InfoPeople::AlbumHidesNames,
         (_, Some(false)) => InfoPeople::Off,
         (Some(true), _) => InfoPeople::AlbumNamesNobody,
+        _ if v.get("names").is_some_and(Json::is_null) => InfoPeople::AlbumKnowsNoNames,
         _ => InfoPeople::Found(Vec::new(), 0),
     }
 }
@@ -1771,6 +1773,7 @@ fn people_note(p: &InfoPeople) -> Option<&'static str> {
         InfoPeople::Off => Some("Face recognition is off."),
         InfoPeople::AlbumHidesNames => Some("This album doesn't show people's names."),
         InfoPeople::AlbumNamesNobody => Some("The album's owner has named nobody in this picture."),
+        InfoPeople::AlbumKnowsNoNames => Some("No names are known for this picture."),
         InfoPeople::Found(v, 0) if v.is_empty() => Some("No faces found"),
         InfoPeople::Found(..) => None,
     }
@@ -2570,6 +2573,7 @@ mod tests {
         assert_eq!(says(json!({"on": true, "names": false})), "This album doesn't show people's names.");
         assert_eq!(says(json!({"on": false, "names": false})), "This album doesn't show people's names.");
         assert_eq!(says(json!({"on": true, "names": true})), "The album's owner has named nobody in this picture.");
+        assert_eq!(says(json!({"on": true, "names": null})), "No names are known for this picture.");
         assert_eq!(says(json!({"on": false, "names": true})), "Face recognition is off.");
         assert_eq!(people_note(&InfoPeople::Found(Vec::new(), 2)), None);
         assert_eq!(unnamed_label(1), "1 unnamed face");

@@ -36,7 +36,7 @@ GET	/api/link-preview/settings	self	signin	n	run	anyone signed in reads the on/o
 POST	/api/link-preview/settings	admin	admin	n	run	
 GET	/api/link-preview	self	signin	n	run	
 GET	/api/link-preview/image	self	signin	n	run	
-GET|POST	/api/bin-purge	self	signin	n	run	
+GET|POST	/api/bin-purge	admin	admin	n	run	the clean-up of every bin: owner only
 GET|POST	/api/storage	admin	admin	n	run	
 GET	/api/storage/watch	admin	admin	n	run	
 GET|POST	/api/backup	admin	admin	n	run	
@@ -179,11 +179,13 @@ GET	/api/photos/people/{person}	person	Owner	y	run	my own person or group only (
 GET	/api/photos/people/{person}/faces	person	Owner	y	run	page of faces
 GET	/api/photos/people/{person}/photos	person	Owner	y	run	page of pictures
 POST	/api/photos/people/{person}/{x}	person	Owner	y	run	swept with name; every act is checked in access_sweep_people_acts_by_a_stranger
-GET|POST	/api/photos/faces	self	signin	n	run	face recognition state / switch
+GET	/api/photos/faces	self	signin	n	run	face recognition state
+POST	/api/photos/faces	admin	admin	n	run	the switch, for the whole server: owner only
 POST	/api/photos/faces/delete	self	signin	n	run	my own face data; {everyone:true} is the owner's (S3a2: was admin)
 POST	/api/photos/faces/models	admin	admin	n	run	download models: owner only
 GET	/api/photos/faces/{file}	file	View	y	run	?album= pass for shared albums
-GET|POST	/api/photos/tags	self	signin	n	run	
+GET	/api/photos/tags	self	signin	n	run	
+POST	/api/photos/tags	admin	admin	n	run	the switches, for the whole server: owner only
 POST	/api/photos/tags/describe	self	signin	n	run	
 POST	/api/photos/tags/delete	self	signin	n	run	my own AI tags; {everyone:true} is the owner's
 POST	/api/photos/tags/models	admin	admin	n	run	

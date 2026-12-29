@@ -1,7 +1,10 @@
 //! Photos in the access table, by the source: a new route needs a row, and a new check of its own beside the
 //! one place that answers who may see a picture (photos/visible.rs) needs a reason.
 //!
-//! Not seen: a method that only the handler behind an arm tells apart.
+//! Not seen: what only the handler behind an arm tells apart, by method or by the last word of the address
+//! (`match act`: albums.rs and shared_albums.rs `change`, people.rs `mark_faces`, `marked` and `change`). A new word
+//! there needs its own test: album_owner_tests.rs, shared_albums_tests.rs and `access_sweep_people_acts_by_a_stranger`
+//! have the ones of today.
 
 use super::*;
 
@@ -90,25 +93,28 @@ fn every_photos_row_is_asked() {
     assert!(only_listed.is_empty(), "{only_listed:?}");
 }
 
-const CHECKS_COUNTED: [&str; 4] = ["file_role(", "folder_role(", "Access::new(", "photo_allowed("];
+const CHECKS_COUNTED: [&str; 6] = ["file_role(", "folder_role(", "Access::new(", "photo_allowed(", "Access::cached(", "with_locked("];
 
 /// How often each file asks by itself, in the order of [`CHECKS_COUNTED`]. This list may only get shorter: a new
 /// place asks photos/visible.rs.
-const OWN_CHECKS: &[(&str, [usize; 4])] = &[
-    ("album_handover.rs", [0, 0, 1, 0]),
-    ("albums.rs", [3, 0, 3, 2]),
-    ("edits.rs", [2, 0, 2, 0]),
-    ("export.rs", [2, 2, 2, 0]),
-    ("keep_merge.rs", [0, 1, 1, 0]),
-    ("keep_moves.rs", [0, 0, 1, 0]),
-    ("locked.rs", [1, 0, 1, 0]),
-    ("lookalike_route.rs", [0, 0, 1, 0]),
-    ("people.rs", [1, 0, 1, 1]),
-    ("routes.rs", [1, 2, 3, 3]),
-    ("scan_now.rs", [0, 1, 2, 1]),
-    ("shared_albums.rs", [3, 0, 2, 1]),
-    ("shared_all.rs", [2, 1, 1, 0]),
-    ("shared_page.rs", [0, 0, 1, 0]),
+const OWN_CHECKS: &[(&str, [usize; 6])] = &[
+    ("album_handover.rs", [0, 0, 1, 0, 0, 0]),
+    ("albums.rs", [3, 0, 3, 2, 2, 0]),
+    ("edits.rs", [2, 0, 2, 0, 0, 0]),
+    ("events.rs", [0, 0, 0, 0, 1, 0]),
+    ("export.rs", [2, 2, 2, 0, 0, 0]),
+    ("keep_merge.rs", [0, 1, 1, 0, 0, 0]),
+    ("keep_moves.rs", [0, 0, 1, 0, 0, 0]),
+    ("library.rs", [0, 0, 0, 0, 3, 0]),
+    ("locked.rs", [1, 0, 1, 0, 0, 1]),
+    ("lookalike_cache.rs", [0, 0, 0, 0, 1, 0]),
+    ("lookalike_route.rs", [0, 0, 1, 0, 0, 0]),
+    ("people.rs", [1, 0, 1, 1, 1, 1]),
+    ("routes.rs", [1, 2, 3, 3, 1, 0]),
+    ("scan_now.rs", [0, 1, 2, 1, 0, 0]),
+    ("shared_albums.rs", [3, 0, 2, 1, 3, 0]),
+    ("shared_all.rs", [2, 1, 1, 0, 0, 0]),
+    ("shared_page.rs", [0, 0, 1, 0, 0, 0]),
 ];
 
 #[test]
@@ -116,12 +122,12 @@ fn photos_asks_who_may_see_a_picture_in_one_place() {
     let count = |t: &str, what: &str| {
         t.match_indices(what).filter(|(i, _)| *i == 0 || !(t.as_bytes()[i - 1].is_ascii_alphanumeric() || t.as_bytes()[i - 1] == b'_')).count()
     };
-    let found: Vec<(String, [usize; 4])> = photos_source()
+    let found: Vec<(String, [usize; 6])> = photos_source()
         .into_iter()
         .filter(|(f, _)| f != "visible.rs")
         .map(|(f, ls)| (f, CHECKS_COUNTED.map(|w| ls.iter().map(|l| count(l, w)).sum())))
         .filter(|(_, n)| n.iter().any(|n| *n > 0))
         .collect();
-    let known: Vec<(String, [usize; 4])> = OWN_CHECKS.iter().map(|(f, n)| (f.to_string(), *n)).collect();
+    let known: Vec<(String, [usize; 6])> = OWN_CHECKS.iter().map(|(f, n)| (f.to_string(), *n)).collect();
     assert_eq!(found, known, "more: ask photos/visible.rs instead; fewer: well done, lower the number here ({CHECKS_COUNTED:?})");
 }

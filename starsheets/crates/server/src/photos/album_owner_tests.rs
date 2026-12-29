@@ -344,6 +344,18 @@ async fn an_albums_places_switch_goes_for_its_owner_too() {
     assert_eq!(w.seen("bob", &al).await, "look own* work", "his own stays his to know");
     assert_eq!(w.seen("dan", &al).await, "own work");
     assert!(!place("work").await);
+    // The same for one he may only look at by himself, and the page says to ask for it by the album.
+    w.share("ann/Work", &[("deb", Role::Edit), ("bob", Role::View)], Role::None);
+    for on in [false, true] {
+        post(&w.app, &format!("/api/photos/albums/{al}/settings"), "bob", json!({"show_places": on})).await;
+        assert_eq!(w.seen("bob", &al).await, if on { "look own* work*" } else { "look own* work" });
+        assert_eq!(place("work").await, on, "Info says the same as the row");
+        assert!(!place("look").await, "the album doesn't pass it on");
+        let p = page(&w, "bob", &al).await;
+        assert_eq!((&p["work"]["ask"], &p["look"]["ask"]), (&if on { json!(al) } else { Value::Null }, &Value::Null));
+        let plain = get(&w.app, &format!("/api/photos/info/{}", w.ids["work"]), Some("bob"), &[]).await.json;
+        assert!(plain["exif"]["lat"].is_null(), "not by the album");
+    }
 }
 
 /// Info of a picture in somebody's album says why it names nobody.
@@ -356,6 +368,10 @@ async fn an_albums_picture_says_why_it_names_nobody() {
     let faces = || async { get(&w.app, &format!("/api/photos/faces/{}?album={al}", w.ids["own"]), Some("dan"), &[]).await.json };
     let on = service(&w.app.store).unwrap().faces_on();
     assert_eq!(faces().await, json!({"on": on, "names": true, "people": [], "unnamed": 0}));
+    // Not in the folders his own Photos show, so his People doesn't have it: nothing is said of what he named.
+    let bob = auth::users(&w.app.store).into_iter().find(|u| u.username == "bob").unwrap();
+    mounts::set_photos_mode(&w.app.store, &bob, mounts::PhotosMode::Only).unwrap();
+    assert_eq!(faces().await, json!({"on": on, "names": null, "people": [], "unnamed": 0}));
     post(&w.app, &format!("/api/photos/albums/{al}/settings"), "bob", json!({"show_names": false})).await;
     assert_eq!(faces().await, json!({"on": on, "names": false, "people": [], "unnamed": 0}));
 }
