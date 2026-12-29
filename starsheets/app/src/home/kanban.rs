@@ -210,7 +210,7 @@ fn set_board_url(id: Option<&str>, push: bool) {
     }
 }
 
-fn tab_hidden() -> bool {
+pub(super) fn tab_hidden() -> bool {
     web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden())
 }
 

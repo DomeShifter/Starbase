@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use gridcraft_engine::Session;
 use gridcraft_engine::formula::adjust::Edit;
 use gridcraft_engine::model::Workbook;
@@ -27,6 +27,8 @@ use crate::store::now;
 mod away;
 #[path = "live_points.rs"]
 mod points;
+#[path = "live_replaced.rs"]
+pub mod replaced;
 #[path = "live_sheets.rs"]
 mod sheets;
 #[path = "live_stop.rs"]
@@ -86,6 +88,8 @@ enum RoomMsg {
         can_edit: bool,
         out: UnboundedSender<String>,
         have: Option<String>,
+        /// Its Hello's.
+        last: Option<u64>,
         /// Its sign-in (None: a desktop app, or sign-in off).
         line: Option<Arc<Line>>,
     },
@@ -96,7 +100,7 @@ enum RoomMsg {
         client: String,
         msg: ToServer,
     },
-    /// The file was replaced through the files API (a version restored): read it again.
+    /// The file was replaced through the files API (a version restored): look at it at once (`check_disk`).
     Replaced,
     /// Sharing or accounts changed: check again who may still view or edit.
     Recheck,
@@ -163,8 +167,12 @@ pub struct Rooms {
     /// How many "a source changed" messages were sent to rooms (tests count them: a loop of
     /// imports must not send them for ever).
     pub announcements: std::sync::atomic::AtomicUsize,
+    /// What was put over an open file through the files API (card 682).
+    pub replacements: replaced::Replacements,
     /// The server stopping (card 419).
     ending: stop::Ending,
+    /// Who has which file open in the apps without a room (card 661).
+    pub here: crate::here::Files,
 }
 
 impl Rooms {
@@ -189,6 +197,7 @@ impl Rooms {
         let (tx, rx) = channel();
         let _ = tx.send(msg);
         map.insert(file.to_string(), tx);
+        app.rooms.replacements.opens(file);
         let (app, file) = (app.clone(), file.to_string());
         let _ = std::thread::Builder::new().name(format!("room-{file}")).spawn(move || Room::run(app, file, rx));
     }
@@ -286,6 +295,7 @@ impl Rooms {
         for tx in self.map.lock().unwrap_or_else(|e| e.into_inner()).values() {
             let _ = tx.send(RoomMsg::Recheck);
         }
+        self.here.recheck();
     }
 }
 
@@ -306,8 +316,18 @@ pub(crate) fn live_role(app: &crate::App, user: Option<&crate::auth::User>, file
 /// a recheck finds it once for the whole room, not once per person (data review S1).
 /// Call under the store lock.
 fn live_role_at(app: &crate::App, user: Option<&crate::auth::User>, file: &str, now: Option<String>) -> crate::sharing::Role {
-    use crate::sharing::{Access, Role};
-    let a = Access::new(&app.store, app.auth, user);
+    role_in(app, &crate::sharing::Access::new(&app.store, app.auth, user), user, file, now)
+}
+
+/// [`live_role_at`] with `user`'s view already made (here.rs: one view for all their files).
+pub(crate) fn role_in(
+    app: &crate::App,
+    a: &crate::sharing::Access,
+    user: Option<&crate::auth::User>,
+    file: &str,
+    now: Option<String>,
+) -> crate::sharing::Role {
+    use crate::sharing::Role;
     if a.cannot_tell(file) {
         crate::store::failed_reads::count_one();
         return Role::None;
@@ -404,19 +424,10 @@ fn recheck_place(app: &crate::App, file: &str) -> Place {
 // ---------------------------------------------------------------- connections
 
 pub async fn ws(State(app): State<Shared>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    // Listening for removed devices before the sign-in is checked: a device removed in between
-    // is caught either way (refused here, or seen as a change at once).
-    let revoked = crate::devices::REVOKED.subscribe();
-    // The same for the sign-in itself.
-    let line = crate::session_line(&app, &headers);
-    // Card 334 slice 3: who is asking, worked out once (was twice: the check, then the person).
-    let user = crate::current_user(&app, &headers);
-    if app.auth && user.is_none() {
-        return crate::please_sign_in(&app, &headers).into_response();
-    }
-    // A desktop app signed in with a device token (devices.rs): its connection ends as soon as
-    // that device is removed.
-    let device = crate::guard::device_token(&headers).filter(|_| app.auth).map(|t| crate::devices::hash(&t));
+    let lines::Caller { user, device, revoked, line } = match lines::caller(&app, &headers) {
+        Ok(caller) => caller,
+        Err(refused) => return refused,
+    };
     // A tab's biggest message is a change sent whole; packed it stays well under MAX_FRAME (and
     // a frame may unpack to at most sync::MAX_UNPACKED).
     upgrade
@@ -500,10 +511,10 @@ async fn serve(
     joined: &mut Option<(String, String)>,
 ) {
     // The first message says which file.
-    let (file, tab, have) = loop {
+    let (file, tab, have, last) = loop {
         match socket.recv().await {
             Some(Ok(Message::Text(t))) => match serde_json::from_str::<ToServer>(&t) {
-                Ok(ToServer::Hello { file, build, client, protocol, have, page }) => {
+                Ok(ToServer::Hello { file, build, client, protocol, have, page, last }) => {
                     // Only a different protocol needs the tab to reload (not every new build).
                     if needs_reload(protocol) {
                         crate::log::note(&app.store, &format!("tab of {} on an older Starbase (build {build:?}) asked to reload", who(&user)));
@@ -520,7 +531,7 @@ async fn serve(
                     }
                     // Only for undo after reconnecting (with the username); kept short.
                     let tab: String = client.chars().take(64).collect();
-                    break (file, tab, have);
+                    break (file, tab, have, last);
                 }
                 // A tab older than protocol 3 sends `{"t": "hello", …}` without "c": it reads our
                 // Reload (`{"t": "reload"}`) the same as before, and gets the new app.
@@ -594,7 +605,7 @@ async fn serve(
     let _open = app.rooms.ending.socket();
     let name = who(&user);
     *joined = Some((file.clone(), client.clone()));
-    app.rooms.send(app, &file, RoomMsg::Join { client: client.clone(), tab, user, can_edit, out, have, line });
+    app.rooms.send(app, &file, RoomMsg::Join { client: client.clone(), tab, user, can_edit, out, have, last, line });
     // A ping now and then keeps proxies from closing a quiet connection.
     let mut ping = tokio::time::interval(Duration::from_secs(30));
     ping.tick().await;
@@ -843,6 +854,8 @@ struct Room {
     /// The file's version on disk when we last read or wrote it, and when we last looked.
     disk: Option<String>,
     disk_checked: Instant,
+    /// It was replaced through the files API: looked at again as soon as no save runs (card 682).
+    look_now: bool,
     /// When the preview picture was last drawn (at most once a minute while people edit).
     thumb_at: Option<Instant>,
     /// Where the file is (its path in the store), to notice it being moved or binned.
@@ -981,6 +994,7 @@ impl Room {
             guests: 0,
             disk: None,
             disk_checked: Instant::now(),
+            look_now: false,
             thumb_at: None,
             path: None,
             last_place: None,
@@ -1041,7 +1055,7 @@ impl Room {
             }
             room.save_finished();
             // Not while our own save writes the file: that would look like a change from outside.
-            if room.saving.is_none() && room.disk_checked.elapsed() >= DISK_CHECK {
+            if room.saving.is_none() && (room.look_now || room.disk_checked.elapsed() >= DISK_CHECK) {
                 room.check_disk();
             }
             if room.access_checked.elapsed() >= if room.held.is_some() { RECHECK_AGAIN } else { RECHECK } {
@@ -1070,6 +1084,7 @@ impl Room {
             return false;
         }
         map.remove(&self.file);
+        self.app.rooms.replacements.closes(&self.file);
         true
     }
 
@@ -1170,7 +1185,15 @@ impl Room {
 
     /// Welcome for a tab: without the workbook when the tab already opened exactly this version
     /// and nothing has changed here since (it checks the fingerprint, and asks again if it differs).
-    fn welcome(&mut self, have: Option<String>, can_edit: bool, you: &str, mark: Option<&str>, user: Option<&crate::auth::User>) -> ToClient {
+    /// `last`: the revision of the copy it has, when it was here before.
+    fn welcome(
+        &mut self,
+        (have, last): (Option<String>, Option<u64>),
+        can_edit: bool,
+        you: &str,
+        mark: Option<&str>,
+        user: Option<&crate::auth::User>,
+    ) -> ToClient {
         let you = you.to_string();
         let last_edit = self.last_edit_now(user);
         let done = self.marks.done(mark.unwrap_or_default());
@@ -1193,6 +1216,7 @@ impl Room {
                 save_problem: None,
                 saved_at: Some(self.saved_at),
                 binned: self.path.is_none(),
+                since: None,
             };
         }
         let (workbook, spills) = self.snapshot();
@@ -1214,6 +1238,7 @@ impl Room {
             save_problem,
             saved_at: Some(self.saved_at),
             binned: self.path.is_none(),
+            since: last.and_then(|last| self.nothing_moved(last)),
         }
     }
 
@@ -1244,7 +1269,7 @@ impl Room {
     fn handle(&mut self, msg: RoomMsg) {
         let Some(msg) = self.hold(msg) else { return };
         match msg {
-            RoomMsg::Join { client, tab, user, can_edit, out, have, line } => {
+            RoomMsg::Join { client, tab, user, can_edit, out, have, last, line } => {
                 let can_edit = can_edit && !self.is_cut();
                 let out = Out { to: out, line, waits: RefCell::default() };
                 // Names are the server's and never reused, so this doesn't happen; if it did, the
@@ -1260,7 +1285,7 @@ impl Room {
                 if mark.is_some() {
                     self.clients.retain(|_, c| c.mark != mark);
                 }
-                let welcome = self.welcome(have, can_edit, &client, mark.as_deref(), user.as_ref());
+                let welcome = self.welcome((have, last), can_edit, &client, mark.as_deref(), user.as_ref());
                 // Without the workbook: the tab has this very copy, also under what it did meanwhile.
                 let has_it = matches!(welcome, ToClient::Welcome { workbook: None, .. }).then_some(self.seq);
                 out.send(text(&welcome));
@@ -1320,7 +1345,7 @@ impl Room {
                     self.save_if_due(true);
                 }
             }
-            RoomMsg::Replaced => self.reload(),
+            RoomMsg::Replaced => self.look_now = true,
             RoomMsg::Recheck => self.recheck(),
             RoomMsg::AddSheets { name, bytes, by, reply } => {
                 let _ = reply.send(self.add_sheets(&name, &bytes, &by));
@@ -1459,16 +1484,28 @@ impl Room {
         Some((if others { sync::LATE_OTHERS } else { sync::LATE }, last))
     }
 
+    /// Revision `made` as this room counts it, when all that moved cells since is known: not one of another
+    /// room that showed other contents, nor one that is forgotten or not there yet.
+    fn placed(&self, made: u64) -> Option<u64> {
+        let (same, opened) = &self.same;
+        let made = if same.contains(&made) { *opened } else { made };
+        (made >= *opened && made >= self.movers_forgot && made <= self.seq).then_some(made)
+    }
+
+    /// Card 706: said to a tab that was away, whose copy is revision `last`, when it is certain. A row of
+    /// its own counts as well: it may not have heard that it went in.
+    fn nothing_moved(&self, last: u64) -> Option<sync::Since> {
+        let last = self.placed(last)?;
+        let moved = self.movers.iter().rev().take_while(|m| m.seq > last).any(|m| m.moves == Moves::Cells);
+        (!moved).then_some(sync::Since::NothingMoved)
+    }
+
     /// Card 529: why a change made on revision `made` may not go in: somebody else may have moved the
     /// cells it names since, or this tab's own undo did, which it had not heard of. With the
     /// connection that did it last. Its own other changes it had on screen. A revision that can't be
     /// placed (another room's that showed other contents, or none) is refused too.
     fn strayed(&self, client: &str, made: u64, change: &Change) -> Option<(&'static str, String)> {
-        let (same, opened) = &self.same;
-        let made = if same.contains(&made) { *opened } else { made };
-        if made < *opened || made < self.movers_forgot || made > self.seq {
-            return Some((sync::MOVED, String::new()));
-        }
+        let Some(made) = self.placed(made) else { return Some((sync::MOVED, String::new())) };
         let me = self.tab_key(client);
         let one_cell = sync::is_typing(change);
         let counts = |m: &&Mover| (m.undo || m.tab != me) && (m.moves == Moves::Cells || !one_cell);
@@ -2061,7 +2098,7 @@ impl Room {
             let can_edit = role >= crate::sharing::Role::Edit && !self.is_cut();
             if self.clients.get(&k).is_some_and(|c| c.can_edit != can_edit) {
                 let (mark, user) = self.clients.get(&k).map(|c| (c.mark.clone(), c.user.clone())).unwrap_or_default();
-                let welcome = self.welcome(None, can_edit, &k, mark.as_deref(), user.as_ref());
+                let welcome = self.welcome((None, None), can_edit, &k, mark.as_deref(), user.as_ref());
                 if let Some(c) = self.clients.get_mut(&k) {
                     c.can_edit = can_edit;
                     c.person.can = can_word(can_edit);
@@ -2194,11 +2231,13 @@ impl Room {
         self.app.store.version_of(&self.app.store.full(&path)).ok()
     }
 
-    /// Someone may have changed the file outside StarSheets (in Excel, over a file share). If so,
-    /// their version wins the file: changes made here that weren't saved yet go into a copy next
-    /// to it, and every tab is shown the file as it is on disk now. Nothing is written over.
+    /// Someone may have changed the file outside this room (in Excel, over a file share, or by restoring or
+    /// uploading a version: `replaced::How`). If so, their version wins the file: changes made here that
+    /// weren't saved yet go into a copy next to it, and every tab is shown the file as it is on disk now.
+    /// Nothing is written over.
     fn check_disk(&mut self) {
         self.disk_checked = Instant::now();
+        self.look_now = false;
         self.check_place();
         // Not there: `check_place` looked, and looking again would list the whole folder tree.
         let now_on_disk = self.path.is_some().then(|| self.disk_now()).flatten();
@@ -2215,6 +2254,7 @@ impl Room {
         // every tab keeps what it shows, and the copy is tried again on the next check (the folder
         // may be writable again). Told once per reason, not at every check.
         if let Some(Err(why)) = &kept {
+            let what = self.app.rooms.replacements.how(&self.file, now_on_disk.as_deref()).said();
             self.save_failed_at = Some(Instant::now());
             self.copy_fails = self.copy_fails.saturating_add(1);
             self.copy_failed_at = Some(Instant::now());
@@ -2222,14 +2262,11 @@ impl Room {
             if self.copy_told.as_ref() != Some(said) {
                 crate::log::note(
                     &self.app.store,
-                    &format!(
-                        "{} changed outside Starbase; unsaved changes could NOT be kept ({detail}) and are still open",
-                        self.path.clone().unwrap_or_default()
-                    ),
+                    &format!("{}: {what}; unsaved changes could NOT be kept ({detail}) and are still open", self.path.clone().unwrap_or_default()),
                 );
                 self.all_each(|c| ToClient::Message {
                     text: format!(
-                        "This file was changed outside Starbase. Your changes couldn't be saved as a copy: {}. They're still here; use File > Download to keep them.",
+                        "{what}. Your changes couldn't be saved as a copy: {}. They're still here; use File > Download to keep them.",
                         self.not_saved_for(c.user.as_ref(), said)
                     ),
                 });
@@ -2240,31 +2277,31 @@ impl Room {
         self.copy_told = None;
         self.copy_fails = 0;
         self.copy_failed_at = None;
+        if matches!(kept, Some(Ok(_))) {
+            self.dirty_since = None; // kept: don't make a second copy if reading fails below
+        }
+        let opened = self.reload();
+        // Of the file that was read: another one may have come since the look above.
+        let how = self.app.rooms.replacements.how(&self.file, if opened { self.disk.as_deref() } else { now_on_disk.as_deref() });
         crate::log::note(
             &self.app.store,
             &format!(
-                "{} changed outside Starbase; {}",
+                "{}: {}; {}",
                 self.path.clone().unwrap_or_default(),
+                how.said(),
                 match &kept {
                     Some(Ok(kept)) => format!("unsaved changes kept in {}", crate::store::join(&kept.folder, &kept.name)),
                     _ => "nothing was unsaved".into(),
                 }
             ),
         );
-        if matches!(kept, Some(Ok(_))) {
-            self.dirty_since = None; // kept: don't make a second copy if reading fails below
+        for c in self.clients.values() {
+            let user = c.user.as_ref();
+            let kept = kept.as_ref().and_then(|kept| kept.as_ref().ok()).map(|kept| kept.said_to(user));
+            if let Some(said) = how.told(opened, kept.as_deref()) {
+                c.out.send(text(&ToClient::Message { text: crate::hidepath::shown_text(&self.app.store, user, &said) }));
+            }
         }
-        self.reload();
-        self.all_each(|c| {
-            let text = match &kept {
-                Some(Ok(kept)) => format!(
-                    "This file was changed outside Starbase (for example in Excel). You're now seeing that version; the changes made here in the last few seconds are {}.",
-                    kept.said_to(c.user.as_ref())
-                ),
-                _ => "This file was changed outside Starbase (for example in Excel), so it was opened again.".to_string(),
-            };
-            ToClient::Message { text: crate::hidepath::shown_text(&self.app.store, c.user.as_ref(), &text) }
-        });
     }
 
     /// Notices the file being renamed, moved (here or in another tab, by anyone) or put in the bin,
@@ -2406,10 +2443,12 @@ impl Room {
         Ok((name, version))
     }
 
-    /// Reads the file again and gives every tab the new state (history starts again).
-    fn reload(&mut self) {
+    /// Reads the file again and gives every tab the new state (history starts again). False: it can't be opened, and
+    /// everything is as it was.
+    fn reload(&mut self) -> bool {
         let was_cut = self.is_cut();
-        if self.open().is_ok() {
+        let opened = self.open().is_ok();
+        if opened {
             self.history.clear();
             self.undone.clear();
             self.dirty_since = None;
@@ -2426,6 +2465,7 @@ impl Room {
                 self.recheck();
             }
         }
+        opened
     }
 
     /// Whether the file held more than a sheet can (card 668). Only a part of it is here, so nobody types in it and

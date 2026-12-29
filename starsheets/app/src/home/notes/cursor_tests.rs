@@ -281,6 +281,26 @@ fn notes_cursor_nothing_comes_in_while_a_word_is_composed() {
     }
 }
 
+/// The tab is hidden while a row is being composed in "List item": the composing goes on, and the word is there once.
+#[test]
+fn notes_cursor_a_row_being_composed_stays_in_its_field() {
+    let (n, mut s) = starts(&["one", "two"]);
+    let mut h = running(n);
+    focus(&mut h, 3);
+    composes(&mut h, "mil");
+    let ctx = h.ctx.clone();
+    assert!(h.state().composing && h.state_mut().unseen(&ctx, vec![], 0.0).1.is_none());
+    h.run_steps(2);
+    composes(&mut h, "milk");
+    h.event(Event::Ime(ImeEvent::Commit("milk".into())));
+    h.run_steps(2);
+    let e = h.state().editor.as_ref().unwrap();
+    assert_eq!((e.new_item.as_str(), e.items.len()), ("milk", 2));
+    done(h.state_mut(), &mut s);
+    let note = s.notes().into_iter().find(|x| x["id"] == "a").unwrap();
+    assert_eq!(note["items"], serde_json::json!([[false, "one"], [false, "two"], [false, "milk"]]));
+}
+
 /// However the composing ends, theirs come in after it.
 #[test]
 fn notes_cursor_composing_never_stays_for_ever() {

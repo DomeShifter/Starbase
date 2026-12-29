@@ -305,7 +305,7 @@ impl Home {
     }
 
     /// Moves items to the bin; Ctrl+Z or the note's Undo puts them back (undo.rs). Something of
-    /// someone else's goes to their bin, which only they can restore from: no Undo for that.
+    /// someone else's goes to their bin; the server says whether an Undo may still bring it back.
     pub(super) fn delete(&mut self, ctx: &egui::Context, items: Vec<Item>) {
         let label = bin_note(items.len(), "items", "bin");
         self.delete_saying(ctx, items, label);
@@ -332,8 +332,11 @@ impl Home {
                     let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                     // Pictures Photos lists from subfolders or albums aren't in the Drive's list: the server says where it was.
                     let original = if original.is_empty() { v["original"].as_str().unwrap_or("").to_string() } else { original };
-                    let bin = v["bin"].as_str().filter(|_| v["space"].as_str() == Some(mine.as_str()) && !original.is_empty())?;
-                    Some(undo::Step::Binned { bin: bin.to_string(), original, id })
+                    let bin = v["bin"].as_str().filter(|_| !original.is_empty())?;
+                    let space = v["space"].as_str().unwrap_or("");
+                    let space = if space == mine { String::new() } else { space.to_string() };
+                    // A folder in another person's Bin has nothing the server could tell it by.
+                    (space.is_empty() || !id.is_empty()).then(|| undo::Step::Binned { bin: bin.to_string(), original, id, space })
                 });
                 match r {
                     Ok(None) => Reply::DidForGood(group, batch::ONLY_THEY.into(), None),
@@ -786,6 +789,7 @@ impl Home {
                     self.delete_saying(ctx, ids.into_iter().map(Item::File).collect(), bin_note(n, "pictures", "the Bin"));
                 }
                 photos::Out::Info(id) => self.show_details(ctx, Item::File(id)),
+                photos::Out::AskBin(want) => self.ask_bin(ctx, want),
                 photos::Out::CopyToMine(want) => self.open_copy_window(ctx, want),
                 photos::Out::Copy(ids) => self.set_clipboard(ctx, ids.into_iter().map(Item::File).collect(), false),
                 photos::Out::NewFolder => {

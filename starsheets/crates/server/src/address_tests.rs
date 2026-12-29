@@ -81,6 +81,7 @@ async fn addresses_in_any_odd_form_are_refused_for_every_prefix() {
         "/api/connect",
         "/api/live",
         "/api/folders/live",
+        "/api/here",
         "/api/home-start",
         "/api/login",
         "/healthz",

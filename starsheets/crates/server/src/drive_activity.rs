@@ -150,6 +150,17 @@ pub(crate) fn note_items(store: &Store, by: &str, kind: &str, paths: &[String]) 
     }
 }
 
+/// [`note_items`] for a part of job `job`, once: after a stop it may be asked for again.
+pub(crate) fn note_items_once(store: &Store, by: &str, kind: &str, paths: &[String], job: &str) {
+    let Some(id) = paths.first().and_then(|p| drive_of(p)) else { return };
+    let items: Vec<&str> = paths.iter().filter(|p| drive_of(p) == Some(id)).map(String::as_str).collect();
+    let mut line = item_fields(by, kind, &items);
+    if !read(store, id).iter().any(|l| l["job"] == job && l["kind"] == kind && l["item"] == line["item"]) {
+        line["job"] = json!(job);
+        note_at(store, id, crate::drives::now_ms(), line);
+    }
+}
+
 fn item_fields(by: &str, kind: &str, items: &[&str]) -> Value {
     let first = clean_item(&crate::store::base_of(items[0]));
     if items.len() == 1 {

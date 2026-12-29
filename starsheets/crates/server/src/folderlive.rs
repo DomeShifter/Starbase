@@ -20,7 +20,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -84,14 +84,10 @@ pub fn matches(app: &crate::App, user: Option<&auth::User>, watches: &[(u64, Str
 }
 
 pub async fn ws(State(app): State<Shared>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    let revoked = crate::devices::REVOKED.subscribe();
-    let line = crate::session_line(&app, &headers);
-    // Card 334 slice 3: who is asking, worked out once (was twice: the check, then the person).
-    let user = crate::current_user(&app, &headers);
-    if app.auth && user.is_none() {
-        return crate::please_sign_in(&app, &headers).into_response();
-    }
-    let device = crate::guard::device_token(&headers).filter(|_| app.auth).map(|t| crate::devices::hash(&t));
+    let lines::Caller { user, device, revoked, line } = match lines::caller(&app, &headers) {
+        Ok(caller) => caller,
+        Err(refused) => return refused,
+    };
     upgrade.max_message_size(256 * 1024).on_upgrade(move |mut socket| async move {
         tokio::select! {
             biased;

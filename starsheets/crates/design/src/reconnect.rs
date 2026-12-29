@@ -26,6 +26,25 @@ pub fn load_retry_secs(failures: u32) -> f64 {
     2f64.powi(failures.saturating_sub(1).min(10) as i32).min(LOAD_RETRY_MAX)
 }
 
+/// What `ask` gets, asked again with [`load_retry_secs`] in between until there is an answer: for what a page asks
+/// once, when it opens.
+#[cfg(target_arch = "wasm32")]
+pub async fn until_answered<T, F: Future<Output = Option<T>>>(ask: impl Fn() -> F) -> T {
+    let mut failures = 0;
+    loop {
+        if let Some(answer) = ask().await {
+            return answer;
+        }
+        failures += 1;
+        let pause = js_sys::Promise::new(&mut |done, _| {
+            if let Some(w) = web_sys::window() {
+                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&done, (load_retry_secs(failures) * 1000.0) as i32);
+            }
+        });
+        let _ = wasm_bindgen_futures::JsFuture::from(pause).await;
+    }
+}
+
 /// Whether an answer means "the server can't be reached right now" (worth asking again): no
 /// answer at all, or the proxy's "the server behind me is down" (502, 503, 504).
 pub fn retryable(answer: &Result<u16, String>) -> bool {

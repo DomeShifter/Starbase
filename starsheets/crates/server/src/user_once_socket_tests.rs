@@ -78,7 +78,7 @@ async fn live_sockets_refuse_missing_forged_ended_expired_and_removed() {
     let ann = person(&app, &ip, &boss, "ann").await;
     let amy = person(&app, &ip, &boss, "amy").await;
     let dan = person(&app, &ip, &boss, "dan").await;
-    let paths = ["/api/live", "/api/folders/live"];
+    let paths = ["/api/live", "/api/folders/live", "/api/here"];
     for p in paths {
         for c in [&ann, &amy, &dan] {
             let (l, s) = open(&app, p, c).await;

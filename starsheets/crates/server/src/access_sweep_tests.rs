@@ -281,7 +281,7 @@ fn access_sweep_table_matches_router_source() {
 }
 
 /// Table rows main.rs answers itself, before ROUTES is read (the health check, the live connections).
-const MAIN_ROUTES: &[&str] = &["/healthz", "/api/live", "/api/folders/live"];
+const MAIN_ROUTES: &[&str] = &["/healthz", "/api/live", "/api/folders/live", "/api/here"];
 
 /// ROUTES rows that are no route of their own: they only catch what the rows before them left over.
 const LEFTOVER_ROWS: &[(&str, &str)] = &[
@@ -875,6 +875,10 @@ async fn post_as(w: &World, who: &str, uri: &str, body: serde_json::Value) -> Go
 // Card 356 S3b: uploads, jobs, public-token routes and websockets (the table's `own` rows).
 #[path = "access_sweep_3b_tests.rs"]
 pub(crate) mod sweep_3b;
+
+// Folder names in every answer.
+#[path = "access_sweep_names_tests.rs"]
+mod sweep_names;
 
 /// Card 356 S3b: a row marked `own` is swept by a test of its own, named in the last column
 /// (`test:<name>`); that test must exist, so the mark can't outlive it.

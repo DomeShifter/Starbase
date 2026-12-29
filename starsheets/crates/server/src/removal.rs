@@ -28,6 +28,7 @@ pub(crate) const NOT_OWNER: &str = "Only the owner can do that.";
 pub(crate) const SOMEBODY_ELSE: &str = "Somebody else has this username now.";
 pub(crate) const CANT: &str = "That person can't be removed.";
 pub(crate) const BUSY: &str = "Something is being copied or moved from or to their folder. Wait until that is done, then try again.";
+pub(crate) const HALF_BACK: &str = "Something is only half put back from their Bin or into their folder, and Starbase can't finish that now: a disk may be away. Nothing was changed. Try again when it is there.";
 const NO_FOLDER: &str = "There is no such folder without an account.";
 const OWN: &str = "You can't remove your own account.";
 
@@ -188,6 +189,7 @@ pub(crate) async fn put_away(app: &Shared, me: Option<auth::User>, q: &HashMap<S
         if store.transfers_touch(&name) {
             return Err((409, BUSY.to_string()));
         }
+        store.finish_half_back(&name).map_err(|_| (409, HALF_BACK.to_string()))?;
         let away =
             spaces::retire_to(store, &name, &me.username, true).map_err(|e| no(io::Error::other(format!("Not everything is put away yet. {e}"))))?;
         log::note(store, &format!("the folder {name:?} had no account; it is now {:?}, with {:?} still in its Bin", away.folder, away.stayed));

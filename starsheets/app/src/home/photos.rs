@@ -603,6 +603,10 @@ pub(super) struct PhotoMode {
     pub drive_viewer: bool,
     /// "Copy to my files" is offered: the pictures here are others' (Home says so each frame).
     pub copy_offer: bool,
+    /// What is shown here is others': "Move to bin" asks first, and offers it on the shared pages (card 586).
+    pub bin_asks: bool,
+    /// Files of others I may only look at, from Home's list.
+    pub view_files: std::collections::HashSet<String>,
     booted: bool,
     /// The one-time "how to hide pictures" note: Got it was pressed (a setting, kept).
     hint_dismissed: bool,

@@ -1742,12 +1742,7 @@ fn list_files(inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context) {
             .as_array()
             .into_iter()
             .flatten()
-            // The editor's Open dialog: spreadsheets and documents only (the server lists every
-            // file since the any-file Drive; photos and the like open from the Drive).
-            .filter(|f| {
-                let n = f["name"].as_str().unwrap_or("").to_lowercase();
-                [".xlsx", ".xlsm", ".xls", ".csv", ".ods", ".docx", ".odt", ".pptx"].iter().any(|x| n.ends_with(x))
-            })
+            .filter(|f| crate::store::in_open_list(f["name"].as_str().unwrap_or("")))
             .map(|f| crate::filebrowser::FileInfo {
                 id: s(f, "id"),
                 name: s(f, "name"),

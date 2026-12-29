@@ -26,3 +26,8 @@ pub(crate) async fn seed_face(app: &crate::Shared, path: &str, axis: usize) -> i
     ph.with_db(|ix| faces::keep(ix, &thumb, &model, &[found])).unwrap();
     ph.with_db(|ix| faces::faces(ix, &model)).unwrap().into_iter().find(|f| f.thumb == thumb).expect("the kept face").id
 }
+
+/// Waits until Photos has read everything there is now.
+pub(crate) async fn settled(app: &crate::Shared) {
+    testkit::settle_async(&service(&app.store).expect("photos service")).await;
+}
