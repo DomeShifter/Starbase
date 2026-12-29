@@ -279,6 +279,8 @@ struct State {
     left_here: Option<Vec<Unsent>>,
     /// The server's version history reply, for the panel ([`Link::take_history`]).
     history: Option<(Result<crate::versions::Listing, String>, bool)>,
+    /// A Restore was not done: "Restored … Undo" goes from the page ([`Link::take_not_restored`]).
+    not_restored: bool,
 }
 
 #[derive(Clone)]
@@ -1802,6 +1804,11 @@ impl Link {
         });
     }
 
+    /// Whether a Restore failed since this was last asked. The panel said it was done at the click.
+    pub fn take_not_restored(&self) -> bool {
+        std::mem::take(&mut self.state.borrow_mut().not_restored)
+    }
+
     pub fn take_history(&self) -> Option<(Result<crate::versions::Listing, String>, bool)> {
         self.state.borrow_mut().history.take()
     }
@@ -1852,7 +1859,11 @@ impl Link {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let answer = checked(fetch("POST", &api(&url), None, None).await, vc::needs(&req));
-            link.state.borrow_mut().restoring = false;
+            {
+                let mut s = link.state.borrow_mut();
+                s.restoring = false;
+                s.not_restored = !matches!(answer, Ok((200, ..)));
+            }
             match answer {
                 Ok((200, _, body)) => {
                     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();

@@ -18,7 +18,7 @@ use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
-use starbase_design::browser_file::{FOREIGN, checked, is_a_file, new_file, no_answer, ours, read_answer};
+use starbase_design::browser_file::{FOREIGN, checked, is_a_file, is_ours, new_file, no_answer, ours, read_answer};
 use starbase_design::saved::{By, LastSave};
 use starbase_design::to_bin::{LIVE_LIMIT_S, Page};
 use starbase_design::ui::not_open::{Act, Why};
@@ -1464,9 +1464,11 @@ fn send(
     ctx: egui::Context,
     then: impl FnOnce(u16, web_sys::Headers, Vec<u8>) -> Reply + 'static,
 ) {
+    let failed = if method == Method::Put { "Not saved" } else { "That didn't work" };
     wasm_bindgen_futures::spawn_local(async move {
         let reply = match fetch(method, &url, body, if_match).await {
             Ok((status, headers, bytes)) if status < 400 || status == 409 => then(status, headers, bytes),
+            Ok((status, _, bytes)) if !is_ours(status, &bytes, &[]) => Reply::Failed(no_answer(failed, FOREIGN)),
             Ok((status, _, bytes)) => {
                 let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
                 Reply::Failed(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))

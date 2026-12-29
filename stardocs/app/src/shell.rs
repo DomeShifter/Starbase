@@ -2242,6 +2242,9 @@ impl Shell {
             self.history.name_current();
         }
         let server = link.filter(|l| l.has_history());
+        if server.is_some_and(Link::take_not_restored) {
+            self.history.panel.toast = None;
+        }
         if let Some((r, more)) = server.and_then(Link::take_history) {
             self.history.loaded(r, more);
         }

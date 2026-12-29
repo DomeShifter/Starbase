@@ -382,6 +382,8 @@ def restore(s, res, case):
         newest = f.there()
         older()
     s.need(not done(), "nothing said of a restore yet")
+    # Sheets reads the page again after a restore, without `&test`: put it back, or the page tells nothing.
+    s.pg.route(re.compile(r"\?file=[^&]*$"), lambda r: r.fulfill(status=302, headers={"location": r.request.url + "&test"}) if r.request.resource_type == "document" else r.fallback())
     p.at = ("POST", r"/restore$")
     s.click_text("history:restore")
     res["the page answered"] = bool(s.wait_for(lambda: p.met, 15, 0.1))
