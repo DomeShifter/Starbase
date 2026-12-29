@@ -89,11 +89,12 @@ async fn setup_says_when_the_server_had_accounts() {
         assert_eq!(new(&[had], true).await, true, "{had:?}");
         assert_eq!(new(&[had], false).await, false, "no sign-in, no window: {had:?}");
     }
-    // With an owner there is nothing to say; when their list goes away under the running server there is.
+    // With an owner there is nothing to say. When their list goes away under the running server, it
+    // can't be read (card 518): that is said, and no first account is asked for.
     let (app, ip, _) = owned().await;
     let before = info(&app, &ip, "").await.json;
     assert_eq!((&before["setup"], &before["had_accounts"]), (&json!(false), &json!(false)));
     std::fs::remove_dir_all(app.store.meta()).unwrap();
-    let after = info(&app, &ip, "").await.json;
-    assert_eq!((&after["setup"], &after["had_accounts"]), (&json!(true), &json!(true)));
+    let after = info(&app, &ip, "").await;
+    assert_eq!((after.status, &after.json["unread"], &after.json["setup"]), (503, &json!(true), &Value::Null), "{:?}", after.json);
 }
