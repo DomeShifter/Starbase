@@ -126,6 +126,43 @@ async fn a_folder_put_in_the_place_of_one_that_is_away_has_not_its_share() {
     }
 }
 
+/// The page asks for the list again after each folder action. That list is read anew, never the one
+/// kept from before: the id of a subfolder removed on the disk goes with it, and a subfolder made
+/// there again later has a new one.
+#[tokio::test]
+async fn the_list_after_a_folder_action_brings_ids_of_subfolders_in_line() {
+    for (how, now) in [("rename", "ann/Crew"), ("move", "ann/Into/Team")] {
+        let w = World::new().await;
+        ok(&w, "POST", &format!("/api/folders?path={}&name=Into", enc("ann")), json!(null)).await;
+        let was = id_at(&w, "ann/Team/Trip");
+        assert!(!was.is_empty(), "control: it has an id");
+        let known = |id: &str| w.app.store.load_json(&w.app.store.meta().join("folders.json")).contains_key(id);
+        // Kept for ann from here on, with the subfolder in it.
+        ok(&w, "GET", "/api/files", json!(null)).await;
+        std::fs::remove_dir_all(w.disk("ann/Team/Trip")).unwrap();
+
+        let before = crate::listcache::changes_here();
+        let p = enc("ann/Team");
+        let uri = match how {
+            "rename" => format!("/api/folders/rename?path={p}&name=Crew"),
+            _ => format!("/api/folders/move?path={p}&to={}", enc("ann/Into")),
+        };
+        ok(&w, "POST", &uri, json!(null)).await;
+        assert!(crate::listcache::changes_here() > before, "{how}: no list from before it is used again");
+        let list = ok(&w, "GET", "/api/files", json!(null)).await;
+        let has = |v: &Value, path: &str| v["folders"].as_array().unwrap().iter().any(|p| p == path);
+        assert!(has(&list, now) && !has(&list, &format!("{now}/Trip")), "{how}: as it is on the disk: {list}");
+        assert!(!known(&was), "{how}: the id went with the subfolder");
+
+        std::fs::create_dir(w.disk(&format!("{now}/Trip"))).unwrap();
+        // Made on the disk, so only the next list that is read anew knows it.
+        crate::listcache::changed();
+        ok(&w, "GET", "/api/files", json!(null)).await;
+        let new = id_at(&w, &format!("{now}/Trip"));
+        assert!(!new.is_empty() && new != was, "{how}: a new id, not {was}: {new}");
+    }
+}
+
 /// In a shared drive: a folder made there and one put in on the disk just now. Each keeps its one id
 /// through the action and its Undo.
 #[tokio::test]
