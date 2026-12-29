@@ -353,12 +353,12 @@ fn head_shape(head: &str) -> Vec<String> {
 
 /// `GET /api/live` (a spreadsheet room) and `GET /api/folders/live` (folder watches) need a signed-in
 /// person and a same-origin page; the file or folder asked for is judged per message, and a
-/// stranger gets the same answer for a real one and a made-up one.
+/// stranger gets the same answer for a real one and a made-up one. (`/api/here`'s messages: here_tests.rs.)
 #[tokio::test]
 async fn access_sweep_websockets() {
     let w = world().await;
     let (file, fake_file) = w.fresh("file", "/api/files/{file}").await;
-    for path in ["/api/live", "/api/folders/live"] {
+    for path in ["/api/live", "/api/folders/live", "/api/here"] {
         // Signed out, or with a made-up session: refused at the handshake, the same both ways.
         let (a, _) = socket(&w.app, path, "", "").await;
         let (b, _) = socket(&w.app, path, "x=nonsense", "").await;

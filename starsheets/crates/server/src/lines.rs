@@ -1,4 +1,4 @@
-//! Live lines (the WebSockets of live.rs and folderlive.rs) follow the sign-in they were opened with:
+//! Live lines (the WebSockets of live.rs, folderlive.rs and here.rs) follow the sign-in they were opened with:
 //! a line stands as long as its sign-in does. Every line of a browser session is listed here under
 //! that session's hash (never the token):
 //!
@@ -18,6 +18,8 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse as _, Response};
 use tokio::sync::watch;
 
 use crate::store::Store;
@@ -34,6 +36,33 @@ const DUE: Duration = Duration::from_millis(RECHECK.as_millis() as u64 / 6);
 pub(crate) const SIGN_IN_OVER: u16 = 4003;
 /// How long the page may take to hear that.
 const GOODBYE: Duration = Duration::from_secs(3);
+
+/// Who opens a live line, and what ends it. The door of all of them: live.rs, folderlive.rs, here.rs.
+pub struct Caller {
+    /// `None`: sign-in is off.
+    pub user: Option<auth::User>,
+    /// The hash of the token of a desktop app (devices.rs): its lines end as soon as that device is removed.
+    pub device: Option<String>,
+    /// Moves on when any device was removed.
+    pub revoked: watch::Receiver<u64>,
+    /// The sign-in of a browser session.
+    pub line: Option<Arc<Line>>,
+}
+
+/// Who asks for a live line; signed out: the refusal.
+pub fn caller(app: &Shared, headers: &HeaderMap) -> Result<Caller, Response> {
+    // Listening for removed devices before the sign-in is checked: a device removed in between
+    // is caught either way (refused here, or seen as a change at once). The same for the sign-in itself.
+    let revoked = crate::devices::REVOKED.subscribe();
+    let line = crate::session_line(app, headers);
+    // Card 334 slice 3: who is asking, worked out once (was twice: the check, then the person).
+    let user = crate::current_user(app, headers);
+    if app.auth && user.is_none() {
+        return Err(crate::please_sign_in(app, headers).into_response());
+    }
+    let device = crate::guard::device_token(headers).filter(|_| app.auth).map(|t| crate::devices::hash(&t));
+    Ok(Caller { user, device, revoked, line })
+}
 
 /// The open lines of one server (one storage folder).
 struct Open {

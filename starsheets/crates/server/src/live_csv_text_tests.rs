@@ -117,6 +117,27 @@ fn a_file_cut_on_opening_can_only_be_read() {
     }
 }
 
+/// Card 661: the others are told that its owner can only look at it, too.
+#[test]
+fn a_file_cut_on_opening_is_told_as_viewed() {
+    let wide = format!("a{}last\r\n1\r\n", ",".repeat(gridcraft_engine::core::MAX_COLS as usize));
+    for (bytes, want) in [(wide.as_str(), "view"), ("a\r\n1\r\n", "edit")] {
+        let (app, file, _) = served("t.csv", bytes.as_bytes(), None);
+        let mut a = adas(&app, &file);
+        let _second = adas_second(&app, &file);
+        let mut told = Vec::new();
+        wait_until(|| {
+            while let Ok(m) = a.rx.try_recv() {
+                if let ToClient::People { people, .. } = serde_json::from_str(&m).unwrap() {
+                    told = people.into_iter().map(|p| p.can).collect();
+                }
+            }
+            told.len() == 2
+        });
+        assert_eq!(told, [want, want]);
+    }
+}
+
 /// Card 668: the columns are as wide as their dates need, and that is no change to the file: opening writes nothing, and
 /// neither does the next save write anything but the cell.
 #[test]

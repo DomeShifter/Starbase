@@ -60,6 +60,12 @@ impl Saves {
         self.run.unsaved() || self.refused.is_some() || !self.aside.is_empty()
     }
 
+    /// What the others with the file open are told as "editing" (card 661). `dirty`: something isn't queued yet.
+    /// Not a save that was refused for good: that one stays unsaved without anybody typing.
+    pub fn editing(&self, dirty: bool) -> bool {
+        !self.refused() && (dirty || self.unsaved())
+    }
+
     pub fn busy(&self) -> bool {
         self.run.busy()
     }

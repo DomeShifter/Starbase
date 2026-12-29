@@ -1,6 +1,6 @@
 //! Who else has this file open (card 661): a circle for each person and "+N" for the rest, with the
 //! name and what they may do when the pointer rests on it. Sheets draws it in the header's Extras
-//! part; made to be shared by every app that shows who is here.
+//! part, Docs and Slides through `here_line`.
 
 use super::Look;
 use crate::current::text;
@@ -11,6 +11,9 @@ use egui::{RichText, Ui};
 const CIRCLE: f32 = 30.0;
 pub const CIRCLES: usize = 5;
 
+/// [`Here::can`] of somebody who is changing the file now: the server knows of changes of theirs that aren't saved.
+pub const EDITING: &str = "editing";
+
 /// Somebody with the file open.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Here {
@@ -18,8 +21,8 @@ pub struct Here {
     pub username: String,
     pub name: String,
     pub colour: String,
-    /// What they may do, as the server says it: "edit", "comment" or "view". Another word (a server
-    /// newer or older than this page) says nothing about it.
+    /// What they may do, as the server says it: "edit", "comment" or "view", or [`EDITING`]. Another
+    /// word (a server newer or older than this page) says nothing about it.
     pub can: String,
 }
 
@@ -42,12 +45,18 @@ pub fn others_here(tabs: impl IntoIterator<Item = (String, Here)>, you: &str, me
     out
 }
 
-/// What the pointer shows for one of them. "Can edit" and not "editing": having the file open is
-/// all that is known.
-fn hint(p: &Here, same: &SameNames) -> String {
+/// Their name, with the username when somebody else here has the same name.
+pub fn shown_name(p: &Here, same: &SameNames) -> String {
     let name = if p.name.trim().is_empty() { &p.username } else { p.name.trim() };
-    let who = if same.username_shown(&p.name, &p.username, "") { format!("{name} ({})", p.username) } else { name.to_string() };
+    if same.username_shown(&p.name, &p.username, "") { format!("{name} ({})", p.username) } else { name.to_string() }
+}
+
+/// What the pointer shows for one of them. "Can edit" and not "editing" while having the file open is all that is
+/// known.
+fn hint(p: &Here, same: &SameNames) -> String {
+    let who = shown_name(p, same);
     match p.can.as_str() {
+        EDITING => format!("{who}: editing"),
         "edit" => format!("{who}: can edit"),
         "comment" => format!("{who}: can comment"),
         "view" => format!("{who}: viewing"),

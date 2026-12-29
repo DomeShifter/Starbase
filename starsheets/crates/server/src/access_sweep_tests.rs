@@ -281,7 +281,7 @@ fn access_sweep_table_matches_router_source() {
 }
 
 /// Table rows main.rs answers itself, before ROUTES is read (the health check, the live connections).
-const MAIN_ROUTES: &[&str] = &["/healthz", "/api/live", "/api/folders/live"];
+const MAIN_ROUTES: &[&str] = &["/healthz", "/api/live", "/api/folders/live", "/api/here"];
 
 /// ROUTES rows that are no route of their own: they only catch what the rows before them left over.
 const LEFTOVER_ROWS: &[(&str, &str)] = &[

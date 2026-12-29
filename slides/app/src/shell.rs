@@ -691,6 +691,10 @@ impl Shell {
             if let Some(r) = out.bar {
                 target(&ctx, "save:moving-bar", r);
             }
+            // Card 661: at the same place, while somebody else is editing it too.
+            for (name, rect) in starbase_design::here_line::bar(&ctx, look, !d.moving() && !d.view_only() && d.can_change(), top) {
+                target(&ctx, &name, rect);
+            }
             let page = egui::Rect::from_min_max(egui::pos2(ctx.content_rect().left(), top), ctx.content_rect().max);
             let room = d.history_room(ui);
             target(&ctx, "history:content", room);
@@ -1013,7 +1017,13 @@ impl Shell {
                     slideshow = r.clicked();
                     Some(r)
                 }
-                starbase_design::header::Part::Extras => None,
+                starbase_design::header::Part::Extras => {
+                    // The other people with this file open (card 661).
+                    for (name, rect) in starbase_design::here_line::circles(ui, look) {
+                        target(ui.ctx(), &name, rect);
+                    }
+                    None
+                }
             })
         });
         // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
