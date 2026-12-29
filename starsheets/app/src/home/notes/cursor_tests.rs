@@ -8,7 +8,7 @@ use super::book::{Item, Notebook, State};
 use super::state::Notes;
 use super::unsaved_tests::{Server, all_well, done, look, open_note, page, settle};
 
-fn dialog(n: Notes) -> Harness<'static, Notes> {
+pub(super) fn dialog(n: Notes) -> Harness<'static, Notes> {
     let mut h =
         Harness::builder().with_size(vec2(700.0, 900.0)).with_accessibility_check(false).build_ui_state(|ui, n: &mut Notes| n.edit_ui(ui.ctx()), n);
     h.run_steps(2);
@@ -16,7 +16,7 @@ fn dialog(n: Notes) -> Harness<'static, Notes> {
 }
 
 /// The keyboard goes to field `i` of the dialog, from the top: title, then the text, or the rows and "List item".
-fn focus(h: &mut Harness<'static, Notes>, i: usize) {
+pub(super) fn focus(h: &mut Harness<'static, Notes>, i: usize) {
     h.get_all_by(|n| matches!(n.role(), Role::TextInput | Role::MultilineTextInput)).nth(i).unwrap().focus();
     h.run_steps(2);
 }

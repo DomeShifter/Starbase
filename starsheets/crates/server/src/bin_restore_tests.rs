@@ -55,8 +55,10 @@ impl World {
     /// The same job, not started: the test takes its steps.
     fn job_of(&self, who: &str, rows: &[Value]) -> String {
         let f = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
-        let items: Vec<BackItem> =
-            rows.iter().map(|r| BackItem { space: f(r, "space"), name: f(r, "bin"), original: f(r, "original"), id: f(r, "id") }).collect();
+        let items: Vec<BackItem> = rows
+            .iter()
+            .map(|r| BackItem { space: f(r, "space"), name: f(r, "bin"), original: f(r, "original"), id: f(r, "id"), job: f(r, "job") })
+            .collect();
         self.store().create_restore_of(who, who, &items).unwrap()
     }
     fn step(&self, job: &str) -> bool {
@@ -424,6 +426,187 @@ async fn what_another_put_in_the_bin_is_not_the_jobs() {
         assert_eq!((w.at(theirs), w.in_bins_of(theirs)), (None, vec![space.to_string()]), "{folder}: what {other} deleted came back");
     }
     assert!(w.at(&pic).is_some());
+}
+
+const LATER: &str = "It was deleted again after that.";
+
+impl World {
+    /// `who` deletes the file `id` as a job: the row an Undo sends back, which names that job.
+    async fn binned_as_job(&self, who: &str, id: &str, space: &str) -> Value {
+        let g = self.ask(who, "POST", "/api/files/batch", json!({"op": "bin", "ids": [id]})).await;
+        let v = self.ended(who, g.json["job"].as_str().unwrap()).await;
+        assert_eq!(v["binned"], json!(1), "{v}");
+        let mut row = v["results"][0].clone();
+        (row["job"], row["space"]) = (v["job"].clone(), json!(space));
+        row
+    }
+    /// Changes a list of the server's on the disk.
+    fn rewrite(&self, list: &str, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+        let path = self.store().meta().join(list);
+        let mut all = self.store().load_json(&path);
+        change(&mut all);
+        self.store().save_json(&path, &Value::Object(all)).unwrap();
+        store::forget_kept(&path);
+    }
+}
+
+/// Put back and deleted again under the same name, by somebody else in a shared drive or by the same person in a second
+/// tab: the Undo of the first delete leaves the later one alone, for good. The later one's own Undo brings it back, and
+/// so does a page from before, which sends no job.
+#[tokio::test]
+async fn an_undo_leaves_a_later_delete() {
+    let w = shelves("later").await;
+    let (drive, pic) = w.drive_picture().await;
+    let people = json!([["ann", "manager"], ["bob", "editor"], ["cem", "editor"]]);
+    let version = w.ok("ann", "GET", &format!("/api/drives/{drive}"), Value::Null).await["version"].clone();
+    w.ok("ann", "PUT", &format!("/api/drives/{drive}/members"), json!({"members": people, "version": version})).await;
+    let (team, cems, own) = (format!("+{drive}"), w.id("cem/Pics/p0.jpg"), w.id("bob/Own/mine.jpg"));
+    // (the file, whose Bin, who undoes, who puts it back and deletes it again)
+    for (id, space, first, second) in [(&pic, &*team, "ann", "cem"), (&cems, "cem", "bob", "bob"), (&own, "bob", "bob", "bob")] {
+        let old = w.binned_as_job(first, id, space).await;
+        assert_eq!(w.put_back(second, std::slice::from_ref(&old)).await["restored"], json!(1), "{space}: its own job's");
+        let new = w.binned_as_job(second, id, space).await;
+        assert_eq!((&new["bin"], new["job"] != old["job"]), (&old["bin"], true), "control: the same name");
+        let v = w.put_back(first, std::slice::from_ref(&old)).await;
+        assert_eq!((&v["state"], &v["restored"], &v["failed"][0]["why"]), (&json!("done"), &json!(0), &json!(LATER)), "{space}: {v}");
+        assert!(v["failed"][0]["again"].is_null() && w.at(id).is_none(), "{space}: {v}");
+        assert_eq!(w.put_back(second, std::slice::from_ref(&new)).await["restored"], json!(1), "{space}");
+        // Deleted by itself, not in a job: that is a later delete too.
+        w.ok(second, "DELETE", &format!("/api/files/{id}"), Value::Null).await;
+        // Not in the very second in which that job ended: the Bin's list counts in seconds.
+        let bin = format!("{space}/{}", old["bin"].as_str().unwrap());
+        w.rewrite("bin.json", |all| all[&bin]["deleted"] = json!(all[&bin]["deleted"].as_i64().unwrap() + 5));
+        let v = w.put_back(first, std::slice::from_ref(&old)).await;
+        assert_eq!((&v["restored"], &v["failed"][0]["why"]), (&json!(0), &json!(LATER)), "{space}: {v}");
+        let mut before = old.clone();
+        before.as_object_mut().unwrap().remove("job");
+        assert_eq!(w.put_back(first, &[before]).await["restored"], json!(1), "{space}: a page from before");
+        assert!(w.at(id).is_some(), "{space}");
+        // It is back: an Undo that names the first job says so where the file is known, and moves nothing.
+        assert!(w.put_back(first, &[old]).await["failed"].to_string().find(LATER).is_none() && w.at(id).is_some(), "{space}");
+    }
+}
+
+/// A server from before wrote no job into the Bin's list: the time says whether that delete was the job's.
+#[tokio::test]
+async fn a_bin_record_without_a_job_is_told_by_its_time() {
+    let w = shelves("no-job").await;
+    let id = w.id("cem/Pics/p0.jpg");
+    for (deleted, job_known, back) in [("while it ran", true, true), ("before", true, false), ("after", true, false), ("while it ran", false, false)]
+    {
+        let row = w.binned_as_job("bob", &id, "cem").await;
+        let (job, bin) = (row["job"].as_str().unwrap(), format!("cem/{}", row["bin"].as_str().unwrap()));
+        let mut ended = 0;
+        w.rewrite("batches.json", |all| {
+            ended = all[job]["ended"].as_i64().unwrap() - 60;
+            (all[job]["started"], all[job]["ended"]) = (json!(ended - 10), json!(ended));
+        });
+        w.rewrite("bin.json", |all| {
+            assert!(all[&bin].as_object_mut().unwrap().remove("job").is_some(), "control");
+            all[&bin]["deleted"] = json!(match deleted {
+                "before" => ended - 11,
+                "after" => ended + 1,
+                _ => ended - 5,
+            });
+        });
+        // An ended job's record goes after a day.
+        if !job_known {
+            w.rewrite("batches.json", |all| drop(all.remove(job)));
+        }
+        let v = w.put_back("bob", std::slice::from_ref(&row)).await;
+        assert_eq!((&v["restored"], w.at(&id).is_some()), (&json!(usize::from(back)), back), "{deleted}, {job_known}: {v}");
+        if !back {
+            assert_eq!(v["failed"][0]["why"], json!(LATER), "{deleted}, {job_known}");
+            let mut any = row.clone();
+            any.as_object_mut().unwrap().remove("job");
+            assert_eq!(w.put_back("bob", &[any]).await["restored"], json!(1));
+        }
+    }
+}
+
+/// Stopped after a folder went back: the note of where a removed person's folder is follows it at the next start,
+/// also for a job of a server that wrote down only names.
+#[tokio::test]
+async fn after_a_stop_the_note_follows_the_folder_back() {
+    for old_server in [false, true] {
+        let w = shelves("note").await;
+        let note = w.store().meta().join("unfinished-removals.json");
+        let write = |at: &str| {
+            w.store().save_json(&note, &json!({"zed": at})).unwrap();
+            store::forget_kept(&note);
+        };
+        let noted = || w.store().load_json(&note)["zed"].clone();
+        write("boss/Pics");
+        w.ok("boss", "DELETE", "/api/folders?path=boss%2FPics", Value::Null).await;
+        assert_eq!(noted(), "boss/.bin/Pics", "control");
+        let job = w.job_of("boss", &[json!({"space": "boss", "bin": "Pics", "original": "boss/Pics"})]);
+        STOP_BACK_AT.set(Some(1));
+        w.step(&job);
+        STOP_BACK_AT.set(None);
+        // As a stop between the move and the note leaves it.
+        write("boss/.bin/Pics");
+        if old_server {
+            let path = w.store().meta().join("batches.json");
+            let mut all = w.store().load_json(&path);
+            assert!(all[&job].as_object_mut().unwrap().remove("moving").is_some(), "control");
+            w.store().save_json(&path, &Value::Object(all)).unwrap();
+            store::forget_kept(&path);
+        }
+        w.restart();
+        assert_eq!(w.ended("boss", &job).await["restored"], json!(1));
+        assert!(w.store().full("boss/Pics/p0.jpg").is_file());
+        assert_eq!(noted(), "boss/Pics", "old server: {old_server}");
+    }
+}
+
+/// The Bin's list has two records of one file, whichever comes first: a job that was cut off finds its own.
+#[tokio::test]
+async fn of_two_records_of_a_file_the_jobs_own_counts() {
+    let w = shelves("two").await;
+    let ids = w.ids(&["cem/Pics/p0.jpg", "cem/Pics/p1.jpg"]);
+    let job = w.waiting_bin("bob", &ids);
+    STOP_AFTER_RENAMES.set(true);
+    w.step(&job);
+    STOP_AFTER_RENAMES.set(false);
+    let mut bins = w.bins();
+    for (name, id) in ["cem/a.jpg", "cem/z.jpg"].iter().zip(&ids) {
+        let mut stale = bins.values().find(|r| r["files"][""] == json!(id)).unwrap().clone();
+        stale["job"] = json!("an older job");
+        bins.insert(name.to_string(), stale);
+    }
+    let path = w.store().meta().join("bin.json");
+    w.store().save_json(&path, &Value::Object(bins)).unwrap();
+    store::forget_kept(&path);
+    w.restart();
+    let v = w.ended("bob", &job).await;
+    assert_eq!((&v["binned"], &v["failed"]), (&json!(2), &json!([])), "{v}");
+    assert!(v["results"].as_array().unwrap().iter().all(|r| ["p0.jpg", "p1.jpg"].contains(&r["bin"].as_str().unwrap())), "{v}");
+}
+
+/// Somebody else had deleted it, and who may bring it back can't be read at that moment: the job says that, and not
+/// that the picture is gone.
+#[tokio::test]
+async fn rights_that_cant_be_read_are_not_a_missing_picture() {
+    let w = shelves("unread").await;
+    let (drive, _) = w.drive_picture().await;
+    let paths: Vec<String> = (0..12).map(|n| format!("+{drive}/Pics/n{n}.jpg")).collect();
+    paths.iter().zip(100..).for_each(|(p, shade)| w.put(p, &picture(shade)));
+    w.scan();
+    let record = w.store().full(&format!("+{drive}/.drive.json"));
+    let mut unread = 0;
+    for (ok, path) in paths.iter().enumerate() {
+        let id = w.id(path);
+        let job = w.waiting_bin("bob", std::slice::from_ref(&id));
+        w.binned("ann", std::slice::from_ref(&id)).await;
+        store::fail_read_anywhere(&record, ok);
+        while w.step(&job) {}
+        store::end_fail_anywhere(&record);
+        store::failed_in_kept(&record);
+        let why = w.kept(&job).await["failed"][&id].as_str().unwrap_or("").to_string();
+        assert!(why == ALREADY || why.contains("couldn't read who shares"), "read {ok}: {why}");
+        unread += usize::from(why != ALREADY);
+    }
+    assert!(unread > 0, "no read of the record failed: the test tests nothing");
 }
 
 /// Cut off after the renames: what the job itself had put in the Bin counts and comes back with its Undo; what the

@@ -105,6 +105,18 @@ async fn location_moves_into_a_shared_folder() {
     assert_eq!(details_now(&app, "ada/T/a.jpg"), [true, true, false], "a in the shared folder gets b's date and place");
 }
 
+/// For a failed assertion: every pair in the index, and whether a scan or a read was still going on.
+fn pairs_now(app: &Shared, th: &std::collections::HashMap<String, String>) -> String {
+    let svc = service(&app.store).unwrap();
+    let name = |k: String| th.iter().find(|(_, t)| **t == k).map_or(k.clone(), |(p, _)| p.clone());
+    let rows: Vec<String> = svc.with_db(|ix| {
+        let mut s = ix.conn().prepare("SELECT a, b, COALESCE(verdict, -1), COALESCE(reason, '') FROM lookalike_pair").unwrap();
+        let row = |r: &rusqlite::Row| Ok(format!("{} + {}: {} {}", name(r.get(0)?), name(r.get(1)?), r.get::<_, i64>(2)?, r.get::<_, String>(3)?));
+        s.query_map([], row).unwrap().map(Result::unwrap).collect()
+    });
+    format!("scanning {}, waiting and being read {:?}, pairs {rows:#?}", svc.scan_busy(), svc.queued())
+}
+
 /// M2 (rule 8): a moment photo moves nothing. (1) m1 ticked (chosen, with its moment pair) is
 /// binned and its date goes nowhere. (2) and (3): see below (round 3 L5 and M4).
 #[tokio::test]
@@ -173,11 +185,11 @@ async fn r906_m2_a_moment_photo_moves_nothing_and_receives_nothing() {
     // must not be served from before it.
     super::lookalike_cache::changed(&app.store.root);
     let (p, status, r) = keep_matches_arriving(&app, "ada", "c3.jpg").await;
-    assert!(p.contains_key("m3.jpg") && p.contains_key("a3.jpg"), "one group: {p:?}");
-    assert_eq!(p["a3.jpg"]["v3"]["moment"], json!(true), "{p:?}");
+    assert!(p.contains_key("m3.jpg") && p.contains_key("a3.jpg"), "one group: {p:?} {}", pairs_now(&app, &th));
+    assert_eq!(p["a3.jpg"]["v3"]["moment"], json!(true), "{p:?} {}", pairs_now(&app, &th));
     let c3 = ids["ada/P/c3.jpg"].clone();
-    assert_eq!(p["b3.jpg"]["v3"]["arriving"], json!([{"field": "date", "from": c3}]), "{p:?}");
-    assert_eq!((status, binned(&r)), (200, vec![c3]), "{r}");
+    assert_eq!(p["b3.jpg"]["v3"]["arriving"], json!([{"field": "date", "from": c3}]), "{p:?} {}", pairs_now(&app, &th));
+    assert_eq!((status, binned(&r)), (200, vec![c3]), "{r} {}", pairs_now(&app, &th));
     assert_eq!(details_now(&app, "ada/P/b3.jpg"), [true, false, false], "b3 gets c3's date, never a3's camera");
     assert_eq!(details_now(&app, "ada/P/m3.jpg"), [false, false, false], "m3 gets nothing from a3");
 }

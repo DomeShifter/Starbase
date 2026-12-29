@@ -99,6 +99,16 @@ impl Default for Notebook {
     }
 }
 
+pub(super) const LABEL_TOO_LONG: &str = "A label holds 50 characters at most.";
+
+/// Why a notebook that lists `listed` labels can't have `name` as one more.
+pub(super) fn no_room_for_label(name: &str, listed: usize) -> Option<&'static str> {
+    if name.trim().chars().count() > MAX_LABEL {
+        return Some(LABEL_TOO_LONG);
+    }
+    (listed >= MAX_LABELS).then_some("A notebook holds 100 labels at most.")
+}
+
 fn clip_to(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => text[..at].to_string(),
@@ -346,7 +356,7 @@ impl Notebook {
         self.notes.len() != before
     }
 
-    fn has_label(&self, name: &str) -> bool {
+    pub(super) fn has_label(&self, name: &str) -> bool {
         self.labels.iter().any(|l| l.to_lowercase() == name.to_lowercase())
     }
 
@@ -354,7 +364,7 @@ impl Notebook {
     /// many labels: nothing is added.
     pub(super) fn add_label(&mut self, name: &str) -> bool {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > MAX_LABEL || self.labels.len() >= MAX_LABELS || self.has_label(name) {
+        if name.is_empty() || no_room_for_label(name, self.labels.len()).is_some() || self.has_label(name) {
             return false;
         }
         self.labels.push(name.to_string());
