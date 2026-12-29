@@ -51,6 +51,8 @@ pub(super) struct NumberField<'a> {
     pub ink: Color32,
     /// Room kept at the right, for an arrow.
     pub right: f32,
+    /// What an empty field says, in grey.
+    pub hint: &'a str,
 }
 
 /// The little outlined field for a number, shared by the font size box and [`super::step_box`]. Taking the
@@ -63,6 +65,7 @@ pub(super) fn number_field(ui: &mut Ui, look: &Look, id: egui::Id, typed: &mut S
         .align(egui::Align2::CENTER_CENTER)
         .font(ui_font(ui.style(), text::BODY))
         .text_color(f.ink)
+        .hint_text(egui::RichText::new(f.hint).color(look.dim))
         .margin(Margin { left: 4, right: 4 + f.right as i8, top: 5, bottom: 5 })
         .background_color(Color32::TRANSPARENT);
     let r = ui
@@ -98,7 +101,7 @@ pub fn size_box(ui: &mut Ui, look: &Look, shown: SizeShown) -> SizeBoxOut {
     let focused = ui.memory(|m| m.has_focus(id));
     let was_open = egui::Popup::is_id_open(ui.ctx(), list);
     let mut typed = if focused { ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone()) } else { value.clone() };
-    let r = number_field(ui, look, id, &mut typed, NumberField { name: SIZE_BOX_LABEL, width: 30.0 + ARROW, chars: 5, ink, right: ARROW });
+    let r = number_field(ui, look, id, &mut typed, NumberField { name: SIZE_BOX_LABEL, width: 30.0 + ARROW, chars: 5, ink, right: ARROW, hint: "" });
     let arrow = r.rect.with_min_x(r.rect.right() - ARROW - 4.0);
     paint_dropdown_arrow(ui.painter(), pos2(arrow.center().x, r.rect.center().y), if ui.is_enabled() { look.text } else { look.dim });
     if r.hovered() && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| arrow.contains(p)) {

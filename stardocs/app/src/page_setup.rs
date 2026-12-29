@@ -5,14 +5,14 @@
 use egui::{Context, RichText, Ui, vec2};
 use serde_json::{Value, json};
 use starbase_design::current::{space, text};
-use starbase_design::half_written::WindowField;
-use starbase_design::ui::{self, Dropdown, Look, MenuChoice, PageShape, list_below};
+use starbase_design::ui::{self, Dropdown, Look, MenuChoice, PageShape, field_name, list_below, named_field};
 use wordcraft_doc::section::{PageVAlign, SectionProps};
 use wordcraft_engine::cmd::page::apply::{self, Info, Patch, Piece, Target};
-use wordcraft_geom::{Unit, paper_by_name, paper_name, parse_measure};
+use wordcraft_geom::{Unit, paper_by_name, paper_name};
 use wordcraft_ui_egui::{WordApp, dialogs::Dialog};
 
-use crate::borders_window::{field, keep_keys, label};
+use crate::borders_window::keep_keys;
+use crate::lengths::{self, Units};
 use crate::own_windows::OwnWindow;
 use crate::shell::target;
 
@@ -147,6 +147,9 @@ pub(crate) const WINDOW: OwnWindow = OwnWindow {
     command: "stardocs.pageSetup",
     grey: |app| !allowed(app),
     file: |_, _| false,
+    is_open: |shell, _| shell.page_setup.is_open(),
+    covers: true,
+    takes: Some(|d| matches!(d, Dialog::PageSetup { .. }).then(|| json!({}))),
     open: |shell, app, _, _, _| {
         if allowed(app) {
             shell.page_setup.open(app);
@@ -178,16 +181,6 @@ impl PageSetup {
         self.open = Some(o);
     }
 
-    /// WordCraft's own window for this, by any way that still leads to it: ours opens instead.
-    pub fn instead_of_wordcrafts(&mut self, app: &mut WordApp) {
-        if matches!(app.dialog, Some(Dialog::PageSetup { .. })) {
-            app.dialog = None;
-            if allowed(app) {
-                self.open(app);
-            }
-        }
-    }
-
     /// Draws the window when it is open. Call before the page is drawn: the keys of a frame with
     /// the window open are the window's, none may reach the document.
     pub fn ui(&mut self, app: &mut WordApp, ctx: &Context) {
@@ -210,7 +203,7 @@ impl PageSetup {
         let list_open = egui::Popup::is_any_open(ctx);
         let look = Look::pick(crate::theme::is_dark());
         let may = allowed(app);
-        let units = Units { unit: app.session.units(), decimal: app.session.region().decimal(), american: app.session.region().uses_letter() };
+        let units = Units::of(app);
         let mut acts = Vec::new();
         let out = ui::pick_dialog(ctx, look, "page_setup", WIDTH, "Page setup", "", |ui| o.body(ui, look, &units, may, &mut acts));
         target(ctx, "page:window", out.rect);
@@ -259,30 +252,10 @@ fn key(app: &WordApp) -> (u64, u64, wordcraft_engine::Selection) {
     (app.session.document_id(), app.session.rev(), app.session.sel.clone())
 }
 
-/// How lengths are written and which papers come first.
-struct Units {
-    unit: Unit,
-    decimal: char,
-    american: bool,
-}
-
-impl Units {
-    fn show(&self, pt: f32) -> String {
-        self.unit.format_with(pt, self.decimal)
-    }
-
-    /// "21 × 29.7 cm"
-    fn sheet(&self, w: f32, h: f32) -> String {
-        format!("{} × {}", self.unit.number(w, self.decimal), self.show(h))
-    }
-}
-
 /// `text` as a length that field `f` can have.
 fn read_length(f: Len, text: &str, unit: Unit) -> Option<f32> {
     let least = if matches!(f, Len::Width | Len::Height) { LEAST } else { 0.0 };
-    // 0.25 cm is a hair less than the least side, and 55.88 cm one more than the longest.
-    let v = parse_measure(text, unit).filter(|v| (least - 0.2..=MOST + 0.2).contains(v))?;
-    Some(v.clamp(least, MOST))
+    lengths::read(text, least, MOST, unit)
 }
 
 fn same<T: PartialEq + Copy>(mut all: impl Iterator<Item = T>) -> Option<T> {
@@ -344,7 +317,7 @@ fn paper_label(name: &str) -> String {
     name.replace('#', "")
 }
 
-fn shape(x: &SectionProps) -> PageShape {
+pub(crate) fn shape(x: &SectionProps) -> PageShape {
     PageShape { size: vec2(x.page_w, x.page_h), top: x.margin_top, bottom: x.margin_bottom, left: x.margin_left, right: x.margin_right }
 }
 
@@ -725,7 +698,7 @@ impl Open {
     }
 
     fn apply_to(&self, ui: &mut Ui, look: &Look, acts: &mut Vec<Act>) {
-        label(ui, look, "Apply to");
+        field_name(ui, look, "Apply to");
         let choices = &self.shown.choices;
         if let [(_, only)] = &choices[..] {
             ui.label(RichText::new(only).size(text::BODY).color(look.text));
@@ -758,7 +731,7 @@ impl Open {
             Some(name) => paper_label(name),
             None => "Mixed".into(),
         };
-        label(ui, look, "Paper");
+        field_name(ui, look, "Paper");
         let width = ui.available_width();
         let r = ui.add(Dropdown::field(look, word.as_str(), width).name(format!("Paper: {word}")));
         target(ui.ctx(), "page:paper", r.rect);
@@ -809,7 +782,7 @@ impl Open {
     }
 
     fn direction(&self, ui: &mut Ui, look: &Look, acts: &mut Vec<Act>) -> bool {
-        label(ui, look, "Direction");
+        field_name(ui, look, "Direction");
         let half = ui.available_width() / 2.0;
         let chosen = self.shown.next.wide.map_or(usize::MAX, usize::from);
         let (picked, all) = ui::segmented(ui, look, &["Portrait", "Landscape"], chosen, &[half, half]);
@@ -831,7 +804,7 @@ impl Open {
             None if fields => ("Custom", String::new()),
             None => ("Mixed", String::new()),
         };
-        label(ui, look, "Margins");
+        field_name(ui, look, "Margins");
         let width = ui.available_width();
         let r = ui.add(Dropdown::field(look, word, width).note(look, note).name(format!("Margins: {word}")));
         target(ui.ctx(), "page:margins", r.rect);
@@ -872,22 +845,13 @@ impl Open {
     /// A field for one length: what is typed in it, else `value` (`None`: Mixed).
     #[allow(clippy::too_many_arguments, reason = "a field is all of these")]
     fn length(&self, ui: &mut Ui, look: &Look, units: &Units, f: Len, name: &str, width: f32, value: Option<f32>, acts: &mut Vec<Act>) {
-        field(ui, look, name, width, true, |ui, _| {
-            let mut words = self.typed[f as usize].clone().unwrap_or_else(|| value.map_or(String::new(), |v| units.show(v)));
-            let r = ui::text_field(ui, look, &format!("page_{f:?}"), &mut WindowField(&mut words), "Mixed");
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
-            target(ui.ctx(), &format!("page:{f:?}"), r.rect);
-            if r.gained_focus() {
-                // A new number goes over the old one.
-                let mut state = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
-                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(words.chars().count()));
-                state.cursor.set_char_range(Some(all));
-                state.store(ui.ctx(), r.id);
-            }
-            if r.changed() {
-                acts.push(Act::Typed(f, words));
-            }
-            if r.lost_focus() {
+        named_field(ui, look, name, width, true, |ui, _| {
+            let words = self.typed[f as usize].clone().unwrap_or_else(|| value.map_or(String::new(), |v| units.show(v)));
+            let wrong = self.typed[f as usize].as_ref().is_some_and(|t| read_length(f, t, units.unit).is_none());
+            let out = ui::length_field(ui, look, &format!("page_{f:?}"), name, &words, wrong);
+            target(ui.ctx(), &format!("page:{f:?}"), out.rect);
+            acts.extend(out.typed.map(|words| Act::Typed(f, words)));
+            if out.left {
                 acts.push(Act::Left(f));
             }
         });
@@ -932,7 +896,7 @@ impl Open {
         ui.add_space(space::M);
         ui.horizontal_top(|ui| {
             let width = (ui.available_width() - space::L) / 2.0;
-            field(ui, look, "Text on the page", width, true, |ui, w| self.place(ui, look, w, acts));
+            named_field(ui, look, "Text on the page", width, true, |ui, w| self.place(ui, look, w, acts));
             if self.info.sections.iter().any(|x| x.gutter > 0.0) {
                 self.length(ui, look, units, Len::Gutter, "Space for binding", width, self.shown.next.gutter, acts);
             }

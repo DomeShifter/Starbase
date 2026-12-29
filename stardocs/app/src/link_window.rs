@@ -16,6 +16,7 @@ use wordcraft_doc::{Document, Path, Pos, StoryRef};
 use wordcraft_engine::Session;
 use wordcraft_ui_egui::{WordApp, dialogs::Dialog};
 
+use crate::own_windows::OwnWindow;
 use crate::shell::target;
 
 const COMMAND: &str = "insert.link";
@@ -217,6 +218,17 @@ pub fn allowed(app: &WordApp) -> bool {
     app.session.why_disabled(COMMAND).is_none()
 }
 
+/// Insert › Link, and Ctrl+K.
+pub(crate) const WINDOW: OwnWindow = OwnWindow {
+    command: "ui.dialog:link",
+    grey: |app| !allowed(app),
+    file: |_, _| false,
+    is_open: |shell, _| shell.link_window.is_open(),
+    covers: true,
+    takes: Some(|d| matches!(d, Dialog::Link { .. }).then(|| json!({}))),
+    open: |shell, app, _, _, _| shell.link_window.open(app),
+};
+
 impl LinkWindow {
     pub fn is_open(&self) -> bool {
         self.open.is_some()
@@ -228,6 +240,9 @@ impl LinkWindow {
         self.in_columns = [app.session.column_segments().is_some(), self.in_columns[0]];
         if self.waiting > 0 {
             self.held.extend(ctx.input_mut(|i| ui::split_typing(&mut i.events, 0)));
+        } else if self.open.is_some() && self.form.is_opening() {
+            // It opened after the page was drawn: it isn't there yet to take this typing itself.
+            self.form.typed_before(ctx.input_mut(|i| ui::split_typing(&mut i.events, 0)));
         } else if self.open.is_none() && free && allowed(app) {
             let ctrl_k = |e: &Event| {
                 matches!(e, Event::Key { key: Key::K, pressed: true, modifiers, .. }
@@ -242,16 +257,16 @@ impl LinkWindow {
         }
     }
 
-    /// WordCraft's own window for this, by any way that leads to it: ours opens instead.
-    pub fn instead_of_wordcrafts(&mut self, app: &mut WordApp, ctx: &Context) {
-        if matches!(app.dialog, Some(Dialog::Link { .. })) {
-            app.dialog = None;
-            if self.open.is_none() && allowed(app) {
-                self.open = Open::new(app, self.in_columns.contains(&true));
-                self.form.typed_before(std::mem::take(&mut self.held));
-                self.waiting = 0;
-            }
+    pub fn open(&mut self, app: &mut WordApp) {
+        if self.open.is_none() && allowed(app) {
+            self.open = Open::new(app, self.in_columns.contains(&true));
+            self.form.typed_before(std::mem::take(&mut self.held));
+            self.waiting = 0;
         }
+    }
+
+    /// Ctrl+K was pressed: a frame less to wait for its window.
+    pub fn wait(&mut self, ctx: &Context) {
         if self.waiting > 0 {
             self.waiting -= 1;
             ctx.request_repaint();
