@@ -347,6 +347,12 @@ async fn an_error_is_not_nothing_new() {
         assert_eq!(ask(&kept), (false, vec![]), "picks {picks}");
         rename("faces_gone", "faces_done");
         assert_eq!(ask(&kept), (false, vec![("t1".to_string(), model.clone())]), "picks {picks}: control");
+        if !picks {
+            // Only the question for new ones fails; the one for older ones finds none.
+            ph.with_db(|ix| ix.conn().execute_batch("ALTER TABLE photos RENAME COLUMN taken TO taken_gone")).unwrap();
+            assert_eq!(ask(&kept), (false, vec![]), "only the first question fails");
+            ph.with_db(|ix| ix.conn().execute_batch("ALTER TABLE photos RENAME COLUMN taken_gone TO taken")).unwrap();
+        }
         if picks {
             put(&ph, "bob/Pics/2.jpg", "t2");
             rename("photos", "photos_gone");
