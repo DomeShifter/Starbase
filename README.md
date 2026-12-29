@@ -345,21 +345,22 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
 - **Docs, suggestions:** a PDF or print has the text as it was before the open suggestions; every other format, and
   the small picture in Drive, has it as if they were accepted. Some things done while suggesting are not marked as
   suggestions and are in the PDF as well. In the layout: page setup, a section break, merged cells, a new column,
-  and a row, table or footnote put in and left empty. In the text: a contents list, a checklist box or its tick, a
+  and a table or footnote put in and left empty. In the text: a contents list, a checklist box or its tick, a
   link on words that were there, the paragraph break where a table was put into a paragraph, and the style old text
   takes when several paragraphs are pasted into it. A total (`=SUM`) updated after a suggestion keeps
   that sum. The other way round, a table, row or footnote that was empty before, without an automatic number either,
   and only holds suggested words is left out. A new paragraph before a table can leave an empty line.
   Rejecting a pasted table takes out its words, but leaves the empty table in the document: delete it yourself.
-- **Docs, table rows suggested in Word:** a Word file (.docx) keeps which rows were added or deleted as a suggestion,
-  and accepting or rejecting the words in such a row settles the row too. Docs does not show the mark on the row
-  itself, and a row with no suggestion inside its cells has no card: select the whole row and accept or reject that,
-  or use Accept all or Reject all. If a row that should go still holds somebody else's open suggestion, it stays as an
-  ordinary row; when that is refused later too, an empty row is left, which you delete yourself. Rows
-  you add or delete here while suggesting get no such mark yet. Marks on single cells (added, deleted, merged) are
-  lost when Docs saves the file, and a row moved in Word stays behind empty when you accept the move. Saved as .odt,
-  .rtf or Word 2003 XML the marks on rows are lost: an added row stays, and a deleted one stays with its words struck
-  out.
+- **Docs, suggested table rows:** a row you add or delete while suggesting, and one that was suggested in Word, is
+  marked in the file (.docx), and its card says "Add row" or "Delete row". Deleting a whole table suggests deleting
+  all its rows. Docs does not colour the row itself, and a row from Word with no suggestion inside its cells has no
+  card: select the whole row and accept or reject that, or use Accept all or Reject all. If a row that should go
+  still holds somebody else's open suggestion, it stays as an ordinary row; when that is refused later too, an empty
+  row can be left, which you delete yourself. Reject all brings the old rows back. Not marked yet: a table
+  you put in, columns, single cells, merging and splitting, and the rows of a table that you cut, or delete together
+  with text around it. Marks on single cells from Word are lost when Docs saves the file, and a row moved in Word
+  stays behind empty when you accept the move. Saved as .odt, .rtf or Word 2003 XML the marks on rows are lost: an
+  added row stays, and a deleted one stays with its words struck out.
 - **Docs, contents lists and suggestions:** a PDF or print leaves the contents list, lists of figures and tables,
   the index and page references as they stand in the document. A list that was updated while suggestions were open
   can still name a suggested heading, and its page numbers count the suggested text. Update it once the suggestions
