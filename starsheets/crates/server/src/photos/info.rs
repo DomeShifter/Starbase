@@ -54,9 +54,9 @@ pub(super) fn with_sidecar(d: &mut Details, o: &super::sidecar_meta::Over) {
 
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/// Search words for a picture: its folders, camera, lens, year and month, then its labels and
-/// subject (no repeats, in that order).
-pub fn keywords(path: &str, d: &Details, i: &Info) -> Vec<String> {
+/// Search words for a picture: its `folders` (`Access::folder_words`), camera, lens, year and month,
+/// then its labels and subject (no repeats, in that order).
+pub fn keywords(folders: &str, d: &Details, i: &Info) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |s: &str| {
         let s = s.trim();
@@ -64,9 +64,7 @@ pub fn keywords(path: &str, d: &Details, i: &Info) -> Vec<String> {
             out.push(s.to_string());
         }
     };
-    let folder = store::parent_of(path);
-    // The first part is the person's own space: not a keyword.
-    for part in folder.split('/').skip(1) {
+    for part in folders.split('/') {
         add(part);
     }
     for s in [&d.make, &d.model, &d.lens].into_iter().flatten() {
@@ -109,7 +107,7 @@ fn reply_get(l: &Look) -> Value {
     let info = l.bytes().map(sidecar::read_info).unwrap_or_default();
     let why = why_not(l);
     json!({
-        "exif": d, "info": info, "keywords": keywords(&l.path, &d, &info), "folder": store::parent_of(&l.path),
+        "exif": d, "info": info, "keywords": keywords(&l.words, &d, &info), "folder": store::parent_of(&l.path),
         "etag": l.etag(), "details_added": super::keep_merge::added_for_info(l.bytes()), "writable": why.is_none(), "reason": why.map(|w| w.0),
     })
 }
