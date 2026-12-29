@@ -14,7 +14,7 @@ const READY: i64 = 1;
 
 /// `n` read pictures with their own content, then five rows that share the content `same`:
 /// not read yet, read, failed, read, read.
-fn library(n: usize) -> Index {
+pub(super) fn library(n: usize) -> Index {
     let path = tmp("contentix").join("photos.db");
     drop(Index::open(&path).unwrap());
     let mut c = rusqlite::Connection::open(&path).unwrap();
@@ -65,7 +65,7 @@ fn a_lookup_by_content_never_goes_through_all_read_pictures() {
 }
 
 /// SQLite's own steps for one call of `f`, to the nearest ten.
-fn steps<T>(ix: &mut Index, f: impl FnOnce(&Index) -> T) -> (u64, T) {
+pub(super) fn steps<T>(ix: &mut Index, f: impl FnOnce(&Index) -> T) -> (u64, T) {
     let n = Arc::new(AtomicU64::new(0));
     let seen = n.clone();
     ix.conn_mut()
