@@ -3,7 +3,7 @@
 
 use super::*;
 use starbase_clipboard::PasteRoute;
-use starbase_design::browser_file::{FOREIGN, names, no_answer, ours};
+use starbase_design::browser_file::names;
 use starbase_design::ui::version_client as vc;
 
 /// What the Details tab shows: (title, the label/value rows, the who-has-access lines).
@@ -1003,6 +1003,7 @@ impl Home {
 /// The answer to a copy, or why not. A refusal by the server means that this page shows
 /// something that is not so any more: the list is read again (card 535).
 fn copied(r: Result<Vec<u8>, (u16, String)>, start: bigmove::BigStart, photos: bool) -> Reply {
+    let r = r.map_err(|(s, e)| if s == undo::NOT_OURS { (s, no_answer("No copy made", FOREIGN)) } else { (s, e) });
     match r.and_then(|b| copy_made(&b).map(|()| b).map_err(|why| (0, why))) {
         Ok(b) => Reply::Copied { start, answer: serde_json::from_slice(&b).unwrap_or_default(), photos },
         Err((s, e)) if s >= 400 && s != 401 => Reply::Refused(e),

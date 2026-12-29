@@ -20,6 +20,7 @@ use serde_json::Value as Json;
 use crate::house;
 use crate::store::{Backend, Method, enc};
 use crate::theme;
+use starbase_design::browser_file::{FOREIGN, no_answer, ours};
 use starbase_design::page_dark;
 use starbase_design::ui::new_dialog::NewKind;
 
@@ -59,6 +60,8 @@ mod filepreview;
 mod filters;
 mod folder_upload;
 mod folderwatch;
+#[cfg(test)]
+mod foreign_answer_tests;
 #[cfg(test)]
 mod grid_order_tests;
 #[cfg(test)]
@@ -393,6 +396,8 @@ enum Reply {
     Moving(bigmove::BigStart, Json),
     /// One request of an undo answered.
     Undone(Result<Option<(String, Option<String>)>, String>),
+    /// A page before the server answered one request of an undo: that step can be asked for again.
+    NotUndone(undo::Step),
     /// The files whose text matches a search: (the search, [(file id, snippet)]).
     Found(String, Vec<(String, String)>),
     /// One folder inside an extra folder (or a search in it), read when opened.
@@ -879,7 +884,7 @@ fn call_any_if(
                 Err(e) => log::warn!("request {what} /{path} failed: {e}"),
                 _ => {}
             }
-            let reply = match answer {
+            let reply = match ours(answer, &[]) {
                 Ok((s, bytes)) if s < 400 => then(Ok(bytes)),
                 Ok((401, _)) => {
                     #[cfg(target_arch = "wasm32")]
@@ -890,6 +895,8 @@ fn call_any_if(
                     let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
                     then(Err((s, crate::home::photos::said(&v, s))))
                 }
+                // A page before the server: nothing was done, and that is known.
+                Err(e) if e == FOREIGN => then(Err((undo::NOT_OURS, no_answer("That didn't work", &e)))),
                 Err(e) => then(Err((0, e))),
             };
             inbox2.borrow_mut().push(reply);
@@ -2676,6 +2683,7 @@ impl Home {
                     }
                     self.big_started(ctx, start, &v);
                 }
+                Reply::NotUndone(step) => self.not_undone(ctx, step),
                 Reply::Undone(r) => {
                     self.undone(ctx, r);
                     self.reload_access(ctx);
