@@ -435,6 +435,7 @@ impl eframe::App for WebShell {
                 share_notice: self.share.notice_state(),
                 message: self.messages.shown().map(|(title, text)| serde_json::json!({ "title": title, "text": text })).into(),
                 print: self.print.state(),
+                copy_to: self.copyto.says().into(),
             };
             test.process(ui.ctx(), parts);
             // `?gallery&test`: the house style's component gallery (house_kit.rs), no sign-in needed.

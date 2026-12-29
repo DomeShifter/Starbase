@@ -306,6 +306,12 @@ pub fn offline_detail(words: &str) -> &str {
     words.strip_prefix(OFFLINE_STATUS).map_or(words, |w| w.trim_start_matches(['.', ' ']))
 }
 
+/// [`offline_words`] while the title row gives the reason already and sends the person to another tab
+/// ([`crate::saved::FOREIGN`]): only what this browser does not keep, for that is lost with this tab.
+pub fn beside_reason(words: &str) -> Option<String> {
+    (words != offline_words(crate::unsent::Keeping::All, 0.0, 0)).then(|| offline_detail(words).to_string())
+}
+
 /// The unsent-changes bar's words, beside Discard and Send.
 pub fn unsent_words(at: f64, now: f64, offset_min: i32) -> String {
     format!("Unsent changes found, up to {}.", clock(at, now, offset_min, "today "))

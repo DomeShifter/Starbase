@@ -59,8 +59,8 @@ use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, co
 use crate::template::Want;
 use crate::versions::Req;
 use starbase_design::browser_file::{
-    FOREIGN, MadeCopy, enc, go_home, header, home_address, is_a_file, keep_copy, names, now, ours, put_kept, query_param, reason, restored_words,
-    said, set_title, sign_in_and_return, tells_role,
+    FOREIGN, MadeCopy, checked, enc, go_home, header, home_address, is_a_file, keep_copy, names, new_file, no_answer, now, ours, put_kept,
+    query_param, read_answer, reason, restored_words, said, set_title, sign_in_and_return, tells_role, tells_who,
 };
 pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with};
 use starbase_design::half_written::ThisDocument;
@@ -279,6 +279,8 @@ struct State {
     left_here: Option<Vec<Unsent>>,
     /// The server's version history reply, for the panel ([`Link::take_history`]).
     history: Option<(Result<crate::versions::Listing, String>, bool)>,
+    /// A Restore was not done: "Restored … Undo" goes from the page ([`Link::take_not_restored`]).
+    not_restored: bool,
 }
 
 #[derive(Clone)]
@@ -334,8 +336,11 @@ impl Link {
     fn ask_who(&self) {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let ask = || async { fetch("GET", &api("api/info"), None, None).await.ok().filter(|r| r.0 == 200).map(|r| r.2) };
-            let v: serde_json::Value = serde_json::from_slice(&starbase_design::reconnect::until_answered(ask).await).unwrap_or_default();
+            let ask = || async {
+                let (_, _, body) = fetch("GET", &api("api/info"), None, None).await.ok().filter(|r| r.0 == 200)?;
+                serde_json::from_slice(&body).ok().filter(tells_who)
+            };
+            let v: serde_json::Value = starbase_design::reconnect::until_answered(ask).await;
             link.state.borrow_mut().no_accounts = v["auth"] == false;
             if let Some(me) = crate::who::from_info(&v) {
                 let mut s = link.state.borrow_mut();
@@ -650,7 +655,7 @@ impl Link {
         };
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            match fetch("GET", &api(&format!("api/files/{id}")), None, None).await {
+            match read_answer(fetch("GET", &api(&format!("api/files/{id}")), None, None).await, |h| header(h, "X-File-Name").is_some()) {
                 Ok((200, headers, bytes)) => {
                     let name = header(&headers, "X-File-Name")
                         .map(|n| serde_json::from_str::<String>(&n).unwrap_or(n))
@@ -682,7 +687,7 @@ impl Link {
                 }
                 Err(e) => {
                     link.absent(cycle, Why::Away);
-                    link.not_read(cycle, &format!("Couldn't reach the server: {e}"));
+                    link.not_read(cycle, no_answer("Couldn't open the document", &e).trim_end_matches('.'));
                 }
             }
             link.ctx.request_repaint();
@@ -1082,18 +1087,8 @@ impl Link {
     fn send_new(&self, ask: NewAsk, tab: Option<web_sys::Window>) {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let made = match fetch("POST", &api(&ask.query()), None, None).await {
-                Ok((status, _, body)) if status < 300 => {
-                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                    Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string()))
-                }
-                Ok((status, _, body)) => {
-                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                    Err(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))
-                }
-                Err(_) if ask.as_template => Err(starbase_design::ui::new_dialog::OFFLINE_SAVE.to_string()),
-                Err(_) => Err(starbase_design::ui::new_dialog::OFFLINE.to_string()),
-            };
+            use starbase_design::ui::new_dialog::{OFFLINE, OFFLINE_SAVE};
+            let made = new_file(fetch("POST", &api(&ask.query()), None, None).await, if ask.as_template { OFFLINE_SAVE } else { OFFLINE });
             let made = match (made, tab) {
                 (Ok((id, name)), Some(t)) => {
                     let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
@@ -1230,13 +1225,11 @@ impl Link {
     pub fn offline_words(&self, typing: bool) -> Option<String> {
         let mut s = self.state.borrow_mut();
         // The title row says that something else answers: "Offline" beside it would be a second reason.
-        if s.facts.foreign() {
-            return None;
-        }
+        let reason_shown = s.facts.foreign() && !s.facts.gone && !s.view_only && matches!(s.saved, Saved::Failed(_) | Saved::Saving);
         let aside = s.saves.aside_made().is_some();
         let words = s.kept.bar(now(), typing, aside, offset_min(now()))?;
         self.ctx.request_repaint_after(std::time::Duration::from_secs(1));
-        Some(words)
+        if reason_shown { starbase_design::save::beside_reason(&words) } else { Some(words) }
     }
 
     pub fn saved(&self) -> Saved {
@@ -1800,15 +1793,20 @@ impl Link {
         let Some((_, url)) = vc::request(API, &id, &req) else { return };
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let r = match fetch("GET", &api(&url), None, None).await {
+            let r = match checked(fetch("GET", &api(&url), None, None).await, vc::needs(&req)) {
                 Ok((200, _, body)) => Ok(crate::versions::Listing::parse_bytes(&body)),
                 Ok((403, ..)) => Err("Only people who can edit this document can see its version history.".to_string()),
                 Ok((code, _, body)) => Err(format!("Couldn't load the version history ({}).", reason(code, &body))),
-                Err(e) => Err(format!("Couldn't reach the server: {e}")),
+                Err(e) => Err(no_answer("Couldn't load the version history", &e)),
             };
             link.state.borrow_mut().history = Some((r, more));
             link.ctx.request_repaint();
         });
+    }
+
+    /// Whether a Restore failed since this was last asked. The panel said it was done at the click.
+    pub fn take_not_restored(&self) -> bool {
+        std::mem::take(&mut self.state.borrow_mut().not_restored)
     }
 
     pub fn take_history(&self) -> Option<(Result<crate::versions::Listing, String>, bool)> {
@@ -1855,12 +1853,17 @@ impl Link {
     /// restore makes a new version and deletes nothing.
     pub fn restore_version(&self, v: &str) {
         let Some(id) = self.id() else { return };
-        let Some((_, url)) = vc::request(API, &id, &Req::Restore(v.to_string())) else { return };
+        let req = Req::Restore(v.to_string());
+        let Some((_, url)) = vc::request(API, &id, &req) else { return };
         self.state.borrow_mut().restoring = true;
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let answer = fetch("POST", &api(&url), None, None).await;
-            link.state.borrow_mut().restoring = false;
+            let answer = checked(fetch("POST", &api(&url), None, None).await, vc::needs(&req));
+            {
+                let mut s = link.state.borrow_mut();
+                s.restoring = false;
+                s.not_restored = !matches!(answer, Ok((200, ..)));
+            }
             match answer {
                 Ok((200, _, body)) => {
                     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -1880,7 +1883,7 @@ impl Link {
                 }
                 Err(e) => {
                     link.end_preview();
-                    link.news(format!("Couldn't reach the server: {e}"));
+                    link.news(no_answer("Couldn't restore that version", &e));
                 }
             }
             link.ctx.request_repaint();

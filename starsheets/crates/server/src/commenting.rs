@@ -240,10 +240,13 @@ pub(crate) async fn put(
             Err(_) => return Err(error(500, "couldn't save the document")),
         }
         a.store.note_wrote(&file, &fpath, &merged.bytes);
-        let version = a.store.version_of(&fpath).unwrap_or_default();
+        let version = a.store.version_of(&fpath);
         let at = if same_run { last["at"].as_u64().unwrap_or_else(now) } else { now() };
         let mut runs = all.get("runs").and_then(Value::as_object).cloned().unwrap_or_default();
-        runs.insert(file.clone(), json!({"by": me.username, "at": at, "version": version, "kept": a.store.newest_kept(&file)}));
+        runs.insert(
+            file.clone(),
+            json!({"by": me.username, "at": at, "version": version.as_deref().unwrap_or_default(), "kept": a.store.newest_kept(&file)}),
+        );
         all.insert("runs".into(), Value::Object(runs));
         // Whose comments these are, for their next save.
         let mut owned = all.get("owned").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -254,6 +257,8 @@ pub(crate) async fn put(
         all.insert("owned".into(), Value::Object(owned));
         let _ = a.store.save_json(&log, &Value::Object(all));
         let _ = spaces::note_changed(&a.store, &file, &me.username);
+        // The comments are in the file; an empty version would read as somebody else's answer.
+        let Ok(version) = version else { return Err(error(500, "couldn't read the saved document")) };
         answer(version, merged.left_out, [("ids", json!(merged.ids)), ("no_place", json!(merged.no_place))])
     })
     .await;
