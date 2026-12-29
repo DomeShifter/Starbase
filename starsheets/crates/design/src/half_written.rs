@@ -378,7 +378,7 @@ impl SignOutQuestion {
         this: &ThisDocument,
         target: impl Fn(&egui::Context, &str, egui::Rect),
     ) -> Option<Agreed> {
-        let here = Here { store: &Browser, me: me(), other: self.open.then(crate::page_person::somebody_else).flatten() };
+        let here = Here { store: &Browser, me: me(), other: self.open.then(crate::page_person::somebody_else_once).flatten() };
         self.ui_in(ctx, look, engine, unsaved, this, &here, target)
     }
 
@@ -458,7 +458,7 @@ impl SignOutQuestion {
             // Its own copy may have come or grown since: that is the document the window named.
             let of_others = |l: &Left| l.copies.iter().filter(|c| !this.unsent || !this.keys.contains(&c.key)).cloned().collect::<Vec<_>>();
             if now.others != shown.others || of_others(&now) != of_others(&shown) {
-                self.shown = Some(now);
+                (self.shown, self.sends) = (Some(now), this.sends.clone());
                 ctx.request_repaint();
                 return None;
             }
@@ -486,6 +486,7 @@ impl SignOutQuestion {
             Confirm::Cancel => None,
         };
         if answer == Confirm::Yes && self.shown.is_some() {
+            self.sends = this.sends.clone();
             ctx.request_repaint();
             return None;
         }
@@ -502,7 +503,7 @@ fn stay_words(this: &ThisDocument, now: &Left, sends: &Sends) -> String {
     let others = &now.to_be_sent().names(Some(""), &this.keys)[1..];
     let their = if others.len() == 1 { "its" } else { "their" };
     let open = (!others.is_empty()).then(|| format!("Open {} to send {their} changes.", listed(others)));
-    let goes = |key: &String| (sends.words && this.keys.contains(key)) || sends.earlier.as_ref() == Some(key);
+    let goes = |key: &String| (sends.words && this.keys.contains(key)) || sends.earlier.as_ref() == Some(key) || sends.on_the_way.contains(key);
     let other = if *sends == Sends::default() { "Unsent" } else { "Other unsent" };
     let own = now.of_file(&this.keys).any(|c| !goes(&c.key));
     let kept = own.then(|| format!("{other} changes to {} are still in this browser.", listed(&Left::default().names(Some(&this.name), &[]))));
@@ -544,7 +545,9 @@ fn unsent_window(
         } else {
             (format!("{} unsent copies", shown.others), "are", "They stay")
         };
-        lines.push(format!("{n} in this browser {are} kept only under your username. {they} here until you open the document."));
+        // The one that is open offers its copy already.
+        let until = if shown.others_here { "when you sign out" } else { "until you open the document" };
+        lines.push(format!("{n} in this browser {are} kept only under your username. {they} here {until}."));
     }
     let out = ["Sign out", "Sign out and delete it here", "Sign out and delete them here"][names.len().min(2)];
     let buttons = [out, if *sends == Sends::default() { "Stay" } else { "Stay and send it" }];
