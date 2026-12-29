@@ -425,11 +425,19 @@ impl Home {
     }
 
     /// Move to bin on many files: one job.
-    pub(super) fn bin_as_job(&mut self, ctx: &egui::Context, ids: Vec<String>) {
+    pub(super) fn bin_as_job(&mut self, ctx: &egui::Context, ids: Vec<String>, left_out: usize) {
         let names = ids.iter().filter_map(|id| Some((id.clone(), self.file(id)?.name.clone()))).collect();
         let group = Some(self.undo.start(String::new(), 1, false));
-        self.batch.job =
-            Some(Job { op: "bin".into(), total: ids.len(), state: "running".into(), photos: self.photos.on, names, group, ..Default::default() });
+        self.batch.job = Some(Job {
+            op: "bin".into(),
+            total: ids.len(),
+            state: "running".into(),
+            photos: self.photos.on,
+            names,
+            left_out,
+            group,
+            ..Default::default()
+        });
         self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(bin_body(&ids)), BatchAsk::Started);
         self.selected.clear();
     }

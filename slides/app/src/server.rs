@@ -28,8 +28,8 @@ use crate::savequeue::{
     Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, may_save, may_show, next, next_step, saves, typed_too_early,
 };
 use starbase_design::browser_file::{
-    FOREIGN, MadeCopy, enc, go_home, header, home_address, keep_copy, now, ours, put_kept, query_param, reason, restored_words, said, set_title,
-    sign_in_and_return, tells_role,
+    FOREIGN, MadeCopy, enc, go_home, header, home_address, keep_copy, new_file, no_answer, now, ours, put_kept, query_param, read_answer, reason,
+    restored_words, said, set_title, sign_in_and_return, tells_role, tells_who,
 };
 pub(crate) use starbase_design::browser_file::{api, fetch};
 use starbase_design::save::Reply;
@@ -239,8 +239,11 @@ impl Link {
     fn ask_who(&self) {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let ask = || async { fetch("GET", &api("api/info"), None, None).await.ok().filter(|r| r.0 == 200).map(|r| r.2) };
-            let v: serde_json::Value = serde_json::from_slice(&starbase_design::reconnect::until_answered(ask).await).unwrap_or_default();
+            let ask = || async {
+                let (_, _, body) = fetch("GET", &api("api/info"), None, None).await.ok().filter(|r| r.0 == 200)?;
+                serde_json::from_slice(&body).ok().filter(tells_who)
+            };
+            let v: serde_json::Value = starbase_design::reconnect::until_answered(ask).await;
             let mut st = link.state.borrow_mut();
             st.no_accounts = v["auth"] == false;
             if let Some(me) = crate::who::from_info(&v) {
@@ -424,7 +427,7 @@ impl Link {
             let s = self.state.borrow();
             (s.cycle, s.version.clone())
         };
-        match fetch("GET", &api(&format!("api/files/{id}")), None, None).await {
+        match read_answer(fetch("GET", &api(&format!("api/files/{id}")), None, None).await, |h| header(h, "X-File-Name").is_some()) {
             Ok((200, headers, bytes)) => {
                 let name = header(&headers, "X-File-Name")
                     .map(|n| serde_json::from_str::<String>(&n).unwrap_or(n))
@@ -463,12 +466,12 @@ impl Link {
                 }
             }
             Err(e) => {
-                let why = format!("Couldn't reach the server: {e}");
+                let why = no_answer("Couldn't open the presentation", &e);
                 if base.is_empty() {
                     self.state.borrow_mut().absent = Some(Why::Away);
                     self.fail(&why);
                 } else {
-                    self.not_read(cycle, &why);
+                    self.not_read(cycle, why.trim_end_matches('.'));
                 }
             }
         }
@@ -1318,17 +1321,7 @@ impl crate::shell::Drive for Link {
         let tab = web_sys::window().and_then(|w| w.open_with_url_and_target("about:blank", "_blank").ok().flatten());
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let made = match fetch("POST", &api(&ask.query()), None, None).await {
-                Ok((status, _, body)) if status < 300 => {
-                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                    Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string()))
-                }
-                Ok((status, _, body)) => {
-                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                    Err(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))
-                }
-                Err(_) => Err(starbase_design::ui::new_dialog::OFFLINE.to_string()),
-            };
+            let made = new_file(fetch("POST", &api(&ask.query()), None, None).await, starbase_design::ui::new_dialog::OFFLINE);
             let made = match (made, tab) {
                 (Ok((id, name)), Some(t)) => {
                     let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();

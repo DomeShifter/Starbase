@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex};
 use egui::{Color32, Rect, RichText, Sense, Ui, pos2, vec2};
 use serde_json::Value as Json;
 
+mod adding;
+#[cfg(test)]
+mod album_own_tests;
 pub(super) mod albums;
 mod compare_exact;
 mod compare_model;
@@ -70,7 +73,7 @@ mod timeline;
 pub(in crate::home) use timeline::FolderChip;
 mod upload;
 
-pub(super) use pick::{Act, Out};
+pub(super) use pick::{Act, Out, left_words};
 
 use super::viewer::Viewer;
 use crate::house;
@@ -224,6 +227,12 @@ pub(super) struct Pic {
     /// Card 312 P3.2: its ThumbHash (the listing's `th`, base64), drawn as a colour tile until the
     /// preview arrives; None: the grey tile (not made since the server learnt it).
     pub th: Option<String>,
+    /// Shown to me only because it is in this album (OWNER/ID, the listing's `album`): only to look at.
+    pub album: Option<String>,
+    /// Mine to open, but outside the folders my Photos show: its preview is asked by this album (the listing's `ask`).
+    pub ask: Option<String>,
+    /// I may open the file but not change it (the listing's `role`).
+    pub view_only: bool,
 }
 
 /// A JSON list of words (`labels`, `ai`), blanks dropped.
@@ -1175,6 +1184,9 @@ impl PhotoMode {
                 labels: words(&p["labels"]),
                 ai: words(&p["ai"]),
                 th: p["th"].as_str().map(str::to_string),
+                album: p["album"].as_str().map(str::to_string),
+                ask: p["ask"].as_str().map(str::to_string),
+                view_only: p["role"].as_str().is_some_and(|r| !starbase_design::Role::parse(r).is_some_and(|r| r.can_edit())),
             })
             .collect()
     }
@@ -1367,7 +1379,7 @@ impl PhotoMode {
                 Got::Merged(v, words, name) => self.merged(ctx, store, &v, words, name),
                 Got::Unmerged(words) => self.unmerged(ctx, store, &words),
                 Got::AddEnded(act, gone, inner) => match *inner {
-                    Got::Added(c, n, asked, ids, note) => self.added(ctx, store, act, c, n, asked, ids, note),
+                    Got::Added(c, n, there, ids, note) => self.added(ctx, store, act, c, n, there, ids, note),
                     other => {
                         if gone {
                             self.out.push(Out::Lost(act, "in the album"));
@@ -1625,7 +1637,7 @@ impl PhotoMode {
         } else if id.starts_with("face/") {
             // People's sharp face pictures: "face/FACE/FILE".
             format!("api/photos/people/{id}?v={}", v.unwrap_or(""))
-        } else if size == ORIGINAL && self.alb.pass.contains_key(id) {
+        } else if size == ORIGINAL && self.alb.pass.get(id).is_some_and(|p| !p.mine) {
             // Shared with me through an album: the album pass gives the screen size, not the file.
             format!("api/photos/thumb/{id}/{SCREEN}?v={}", v.unwrap_or(""))
         } else if size == ORIGINAL || self.browser_drawn(id) {
@@ -1747,10 +1759,10 @@ impl PhotoMode {
         );
     }
 
-    /// `?album=OWNER/ID` (after `sep`) for a picture I see only through an album shared with me
-    /// (the server's album pass); nothing for my own pictures.
+    /// `?album=OWNER/ID` (after `sep`) for a picture the server shows me only by that album
+    /// (the server's album pass); nothing for the others.
     pub(super) fn album_pass(&self, id: &str, sep: char) -> String {
-        self.alb.pass.get(id).map_or_else(String::new, |a| format!("{sep}album={}", enc(a)))
+        self.alb.pass.get(id).map_or_else(String::new, |p| format!("{sep}album={}", enc(&p.album)))
     }
 
     /// Asks for picture `id`'s details for the Info panel, once per picture.
@@ -1866,7 +1878,7 @@ impl PhotoMode {
                 Some(super::undo::rotate_body(left)),
                 Box::new(move |a| {
                     let gone = pick::lost(&a);
-                    let r = match a {
+                    let r = match starbase_design::browser_file::ours(a, &["etag"]) {
                         Ok((200, b)) => Ok(serde_json::from_slice::<Json>(&b).ok().and_then(|v| v["thumb_v"].as_str().map(str::to_string))),
                         Ok((s, b)) => {
                             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -2267,7 +2279,8 @@ impl PhotoMode {
         }
         let starred = self.pics[i].starred;
         let star = star_rect(rect);
-        let may_star = starred || self.shared_page().is_none();
+        let can_star = self.shared_page().is_none() && self.pic_may(&self.pics[i], Act::Favourite);
+        let may_star = starred || can_star;
         let over_star = may_star && resp.hovered() && ui.input(|inp| inp.pointer.hover_pos()).is_some_and(|p| star.expand(2.0).contains(p));
         if (resp.hovered() && may_star) || starred {
             star_paint(ui, &painter, star, starred, over_star);
@@ -2308,7 +2321,7 @@ impl PhotoMode {
         if resp.double_clicked() && !self.alb.selected.is_empty() {
             return Some(Hit::Double);
         }
-        if resp.clicked() && self.shared_page().is_none() && resp.interact_pointer_pos().is_some_and(|p| star_rect(seen).expand(2.0).contains(p)) {
+        if resp.clicked() && can_star && resp.interact_pointer_pos().is_some_and(|p| star_rect(seen).expand(2.0).contains(p)) {
             return Some(Hit::Menu(Act::Favourite, vec![self.pics[i].id.clone()]));
         }
         if resp.clicked() {
