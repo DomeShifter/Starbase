@@ -30,6 +30,9 @@ fn doc(mark: &str, paragraphs: &[&str]) -> Vec<u8> {
     w.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
     let ps: String = [mark].iter().chain(paragraphs).map(|p| format!("<p><t>{p}</t></p>")).collect();
     w.write_all(format!("<document><body>{ps}</body></document>").as_bytes()).unwrap();
+    // Written by our Docs: a file from outside gets a name at its first save, and is never thinned out.
+    w.start_file("docProps/app.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    w.write_all(b"<Properties><Application>WordCraft</Application></Properties>").unwrap();
     w.finish().unwrap().into_inner()
 }
 
