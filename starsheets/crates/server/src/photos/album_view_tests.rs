@@ -179,7 +179,8 @@ async fn an_album_follows_the_rights_of_now() {
     look(Role::View, Role::Edit);
     post(&w.app, &format!("/api/photos/albums/{al}/remove"), "bob", json!({"files": w.files(&["look"])})).await;
     assert_eq!(post(&w.app, &format!("/api/photos/albums/{al}/add"), "deb", json!({"files": w.files(&["look"])})).await.json["added"], 1);
-    assert_eq!((w.seen("bob", &al).await, w.seen("dan", &al).await), ("look own*".into(), "look* own*".into()));
+    // The album shows places, so its owner is told this one too, as its members are.
+    assert_eq!((w.seen("bob", &al).await, w.seen("dan", &al).await), ("look* own*".into(), "look* own*".into()));
     look(Role::View, Role::View);
     assert_eq!((w.seen("cy", &al).await, w.seen("dan", &al).await), ("look own*".into(), "own*".into()));
 }
@@ -525,9 +526,8 @@ async fn what_i_put_in_an_album_stays_when_my_own_photos_show_other_folders() {
             mounts::set_photos_mode(&w.app.store, &user(who), mounts::PhotosMode::Only).unwrap();
         }
         for person in ["bob", "cy", "dan", "eve"] {
-            // The album's owner has neither in their own account, so isn't told where they were taken.
-            let want = if person == "cy" { "own work" } else { "own* work*" };
-            assert_eq!(w.seen(person, &al).await, want, "{person}, after {who:?} chose");
+            // The album shows places: its owner, who has neither in their own account, is told them too.
+            assert_eq!(w.seen(person, &al).await, "own* work*", "{person}, after {who:?} chose");
             assert!(w.note(person, &al).await.is_null(), "{person}, after {who:?} chose");
         }
         assert!(w.note("cy", &id).await.is_null(), "after {who:?} chose");
