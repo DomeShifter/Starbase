@@ -28,8 +28,8 @@ impl Start {
         let told = info(status, &body);
         if told.is_none() {
             self.failures += 1;
-            let words = serde_json::from_slice::<Json>(&body).ok().filter(|v| status >= 400 && v["error"].is_string());
-            self.why = words.map_or_else(|| NOT_REACHED.to_string(), |v| crate::home::said(&v, status));
+            let v: Json = serde_json::from_slice(&body).unwrap_or_default();
+            self.why = v["error"].as_str().filter(|_| status >= 400).unwrap_or(NOT_REACHED).to_string();
         }
         told
     }
