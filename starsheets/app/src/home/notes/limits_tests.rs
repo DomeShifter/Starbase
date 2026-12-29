@@ -404,6 +404,8 @@ fn notes_limits_edit_labels_closed_adds_nothing() {
                 h.run_steps(3);
             }
         } else {
+            // The first one only leaves the field.
+            key(&mut h, egui::Key::Escape);
             key(&mut h, egui::Key::Escape);
         }
         assert!(h.state().labels_ui.is_none(), "{cross}");
