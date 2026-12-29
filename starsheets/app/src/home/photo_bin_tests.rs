@@ -32,6 +32,8 @@ struct World {
     list_fails: Cell<usize>,
     /// The job with this number breaks off with the server's sentence: after its first item, or before any.
     broke: Cell<Option<(usize, bool)>>,
+    /// It broke off because its own record couldn't be saved: what it counts may be too little.
+    unsure: Cell<bool>,
 }
 
 const UNREAD: &str = "Starbase couldn't read who shares what a moment ago, so this was left as it was. Try again.";
@@ -67,6 +69,9 @@ impl World {
             let first: Vec<Json> = v["results"].as_array().unwrap().iter().take(usize::from(some)).cloned().collect();
             (v["state"], v["message"], v["moved"], v["done"]) = (json!("failed"), json!(UNREAD), json!(first.len()), json!(first.len()));
             v["results"] = json!(first);
+            if self.unsure.get() {
+                (v["unsure"], v["message"]) = (json!(true), json!("The files are at their new place."));
+            }
         }
         if self.late.get() && self.away.get() == n {
             (v["results"], v["summary"]) = (json!([]), json!(true));
@@ -461,6 +466,25 @@ fn kittest_card586_an_undo_that_broke_off_says_why() {
 #[test]
 fn kittest_card586_an_undo_that_broke_off_half_way_says_why() {
     broke_off(true);
+}
+
+/// The server couldn't save how far the Undo was: the bar gives no number, and says where to look.
+#[test]
+fn kittest_card586_an_undo_that_lost_its_count_says_where_to_look() {
+    for some in [false, true] {
+        let mut t = page(&["a", "b", "c"], &["a", "b", "c"]);
+        t.bin_all();
+        t.hit(YES);
+        t.ends();
+        t.w.broke.set(Some((2, some)));
+        t.w.unsure.set(true);
+        t.hit("job-bar:undo");
+        t.ends();
+        assert_eq!(t.bar(), ("The Undo broke off".into(), "Look in the folder and the Bin to see what is back.".into()));
+        assert_eq!(t.d.count_text("Try again"), 1, "the button");
+        t.hit("job-bar:undo");
+        assert_eq!(t.jobs()[2]["items"].as_array().unwrap().len(), if some { 2 } else { 3 });
+    }
 }
 
 /// Sam's Bin couldn't be looked into for one of them: the Undo has ended, and that one can still be asked for again,

@@ -440,6 +440,14 @@ impl World {
         (row["job"], row["space"]) = (v["job"].clone(), json!(space));
         row
     }
+    /// Changes a list of the server's on the disk.
+    fn rewrite(&self, list: &str, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+        let path = self.store().meta().join(list);
+        let mut all = self.store().load_json(&path);
+        change(&mut all);
+        self.store().save_json(&path, &Value::Object(all)).unwrap();
+        store::forget_kept(&path);
+    }
 }
 
 /// Put back and deleted again under the same name, by somebody else in a shared drive or by the same person in a second
@@ -465,6 +473,9 @@ async fn an_undo_leaves_a_later_delete() {
         assert_eq!(w.put_back(second, std::slice::from_ref(&new)).await["restored"], json!(1), "{space}");
         // Deleted by itself, not in a job: that is a later delete too.
         w.ok(second, "DELETE", &format!("/api/files/{id}"), Value::Null).await;
+        // Not in the very second in which that job ended: the Bin's list counts in seconds.
+        let bin = format!("{space}/{}", old["bin"].as_str().unwrap());
+        w.rewrite("bin.json", |all| all[&bin]["deleted"] = json!(all[&bin]["deleted"].as_i64().unwrap() + 5));
         let v = w.put_back(first, std::slice::from_ref(&old)).await;
         assert_eq!((&v["restored"], &v["failed"][0]["why"]), (&json!(0), &json!(LATER)), "{space}: {v}");
         let mut before = old.clone();
@@ -473,6 +484,39 @@ async fn an_undo_leaves_a_later_delete() {
         assert!(w.at(id).is_some(), "{space}");
         // It is back: an Undo that names the first job says so where the file is known, and moves nothing.
         assert!(w.put_back(first, &[old]).await["failed"].to_string().find(LATER).is_none() && w.at(id).is_some(), "{space}");
+    }
+}
+
+/// A server from before wrote no job into the Bin's list: the time says whether that delete was the job's.
+#[tokio::test]
+async fn a_bin_record_without_a_job_is_told_by_its_time() {
+    let w = shelves("no-job").await;
+    let id = w.id("cem/Pics/p0.jpg");
+    for (deleted, job_known, back) in [("while it ran", true, true), ("before", true, false), ("after", true, false), ("while it ran", false, false)]
+    {
+        let row = w.binned_as_job("bob", &id, "cem").await;
+        let (job, bin) = (row["job"].as_str().unwrap(), format!("cem/{}", row["bin"].as_str().unwrap()));
+        w.rewrite("batches.json", |all| (all[job]["started"], all[job]["ended"]) = (json!(1000), json!(1010)));
+        w.rewrite("bin.json", |all| {
+            assert!(all[&bin].as_object_mut().unwrap().remove("job").is_some(), "control");
+            all[&bin]["deleted"] = json!(match deleted {
+                "before" => 999,
+                "after" => 1011,
+                _ => 1005,
+            });
+        });
+        // An ended job's record goes after a day.
+        if !job_known {
+            w.rewrite("batches.json", |all| drop(all.remove(job)));
+        }
+        let v = w.put_back("bob", std::slice::from_ref(&row)).await;
+        assert_eq!((&v["restored"], w.at(&id).is_some()), (&json!(usize::from(back)), back), "{deleted}, {job_known}: {v}");
+        if !back {
+            assert_eq!(v["failed"][0]["why"], json!(LATER), "{deleted}, {job_known}");
+            let mut any = row.clone();
+            any.as_object_mut().unwrap().remove("job");
+            assert_eq!(w.put_back("bob", &[any]).await["restored"], json!(1));
+        }
     }
 }
 
