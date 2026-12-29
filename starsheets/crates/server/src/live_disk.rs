@@ -206,6 +206,7 @@ impl Room {
         // Of the file that was read: another one may have come since the look above.
         let how = self.app.rooms.replacements.how(&self.file, Some(&fresh.version));
         let Ok(kept) = self.keep_typing(how) else { return };
+        let kept = kept.or(self.kept.take());
         self.show(fresh);
         self.tell(how, Now::Opened, kept.as_ref());
     }
@@ -235,7 +236,8 @@ impl Room {
         if let Some(unread) = &mut self.unread {
             unread.told = Some((how, now));
         }
-        self.tell(how, now, kept.as_ref());
+        // "Saved", below, takes the note away that names a copy that followed.
+        self.tell(how, now, kept.as_ref().or(self.kept.as_ref()));
         if told.is_none() {
             // What was unsaved is in the copy, and nobody types from here on.
             self.all(&ToClient::Saved { at: self.saved_at });
@@ -277,6 +279,9 @@ impl Room {
         self.copy_fails = 0;
         self.copy_failed_at = None;
         self.dirty_since = None;
+        if let Some(kept) = &kept {
+            self.owe(how.said(), kept);
+        }
         Ok(kept)
     }
 

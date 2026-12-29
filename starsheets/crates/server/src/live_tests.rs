@@ -88,6 +88,7 @@ pub(crate) fn next_but_saved(t: &mut Tab) -> ToClient {
     }
 }
 
+#[track_caller]
 pub(crate) fn next(t: &mut Tab) -> ToClient {
     // Card 185: a generous cap (only a real hang hits it); a busy machine is just slower.
     let end = Instant::now() + Duration::from_secs(60);
