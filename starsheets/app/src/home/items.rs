@@ -1226,6 +1226,7 @@ impl Home {
     pub(super) fn commit_rename(&mut self, ctx: &egui::Context, ritem: &Item, text: &str, naming: bool) {
         // Undoable (undo.rs); naming a folder just made joins its New folder's undo.
         let group = if naming { self.undo.start_naming() } else { self.undo.start("Renamed".into(), 1, false) };
+        self.list_flight.renames.insert(group);
         let (url, then): (String, super::undo::Then) = match ritem {
             Item::File(id) => {
                 let (id, was) = (id.clone(), self.file(id).map(|f| join(&f.folder, &f.name)).unwrap_or_default());

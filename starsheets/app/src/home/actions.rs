@@ -10,17 +10,6 @@ use starbase_design::ui::version_client as vc;
 pub(super) type DetailRows = (String, Vec<(&'static str, String)>, Vec<String>);
 
 impl Home {
-    /// Stars (`on`) or unstars files and folders: the card menu and the folder tree's menu (card 229).
-    pub(super) fn star(&self, ctx: &egui::Context, targets: &[Item], on: bool) {
-        for t in targets {
-            let url = match t {
-                Item::File(id) => format!("api/files/{id}/star"),
-                Item::Folder(p) => format!("api/folders/star?path={}", enc(p)),
-            };
-            call(&self.store, &self.inbox, ctx, Method::Post, url, Some(format!("{{\"on\":{on}}}").into_bytes()), refresh_after);
-        }
-    }
-
     /// Photos' folder-tree row menu (card 229): Star / Remove star and Rename, the same rows
     /// and calls as Drive's folder menu; Rename edits the name in the row itself.
     pub(super) fn photo_tree_menu(&mut self, ui: &mut Ui, id: &str) {
