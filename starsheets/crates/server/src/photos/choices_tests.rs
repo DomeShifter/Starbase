@@ -3,7 +3,7 @@
 
 use super::decisions_move_tests::{Lib, sql};
 use super::http::{get, send};
-use super::index_start_tests::{Ph, as_restored, config, copy_tree, enabled, first_minute, goes_on, in_use, start_at, store};
+use super::index_start_tests::{Ph, as_restored, config, copy_tree, enabled, first_minute, in_use, start_at, store};
 use super::people_merge_tests::post;
 use super::*;
 use crate::Shared;
