@@ -52,11 +52,11 @@ fn fill(n: &mut Notes) {
     notes.extend((0..more).map(|i| Note { id: format!("old{i}"), ..one.clone() }));
 }
 
-/// `e` is open and has more than a note holds: said once while it is typed, and again at each way of closing it.
+/// `e` is open and has more than a note holds: said once while it is typed, and again at Done and Archive.
 fn stays_whole(n: &mut Notes, s: &mut Server, why: &str) {
     let (before, stood) = (all(s), (open(n).title.clone(), open(n).lines(), open(n).new_item.clone()));
     let stands = |n: &mut Notes| (open(n).title.clone(), open(n).lines(), open(n).new_item.clone()) == stood;
-    for how in [Closing::Done, Closing::Archive, Closing::Delete] {
+    for how in [Closing::Done, Closing::Archive] {
         assert!(!n.close_note(how), "{why} {how:?}");
         assert!(said(n).contains(why) && stands(n), "{why} {how:?}");
     }
@@ -100,6 +100,40 @@ fn notes_limits_too_long_a_title_stays_whole() {
     open_note(&mut n, "a");
     open(&mut n).title = "t".repeat(MAX_TEXT + 1);
     stays_whole(&mut n, &mut s, "100,000");
+}
+
+/// Whoever presses Delete wants the note gone: it goes to the Bin with all there is room for.
+#[test]
+fn notes_limits_delete_is_never_refused() {
+    let fits = "w".repeat(MAX_ITEM);
+    let cases = [
+        (vec!["é".repeat(MAX_TEXT + 1)], "", false),
+        (vec!["one".into(), format!("{fits}w")], "", true),
+        (vec!["one".into()], "last", true),
+        (vec!["w".into(); MAX_ITEMS], "eggs", true),
+    ];
+    for (lines, item, list) in cases {
+        let (mut n, mut s) = page();
+        open_note(&mut n, "a");
+        let e = open(&mut n);
+        if list {
+            (e.list, e.text, e.items) = (true, String::new(), lines.iter().map(|l| (false, l.clone())).collect());
+        } else {
+            e.text = lines[0].clone();
+        }
+        e.new_item = item.into();
+        assert!(n.close_note(Closing::Delete) && n.editor.is_none());
+        settle(&mut n, &mut s);
+        assert!(s.binned("a") && !n.unsaved_work());
+        let note = n.book.as_ref().unwrap().get("a").unwrap().clone();
+        if list {
+            let more = [item.to_string()].into_iter().filter(|i| !i.is_empty());
+            let kept: Vec<String> = lines.iter().map(|l| l.chars().take(MAX_ITEM).collect()).chain(more).take(MAX_ITEMS).collect();
+            assert_eq!(note.items.into_iter().map(|i| i.1).collect::<Vec<_>>(), kept);
+        } else {
+            assert_eq!(note.text, "é".repeat(MAX_TEXT));
+        }
+    }
 }
 
 /// A note that another program made too long is only cut if somebody writes in it: never here.
@@ -224,6 +258,39 @@ fn notes_limits_checklist_and_back_never_brings_back_old_words() {
     assert_eq!(e.text, "two\nthree\nfour\nfive");
 }
 
+/// "Checklist" after somebody else turned the note back: their words are on screen, and stay.
+#[test]
+fn notes_limits_checklist_after_somebody_else_turned_it_keeps_the_words() {
+    for list in [false, true] {
+        let (mut n, mut s) = page();
+        open_note(&mut n, "a");
+        let e = open(&mut n);
+        if list {
+            (e.list, e.text, e.items) = (true, String::new(), vec![(true, "one".into()), (false, "two".into())]);
+        } else {
+            e.text = "one\ntwo".into();
+        }
+        run(&mut n, &mut s, 0.0, 5);
+        open(&mut n).turn();
+        run(&mut n, &mut s, 10.0, 5);
+        s.other(|b| {
+            let a = b.notes.iter_mut().find(|x| x.id == "a").unwrap();
+            assert_eq!(a.is_list(), !list, "saved the other way round");
+            (a.text, a.items) =
+                if list { (String::new(), vec![(false, "one".into()), (false, "two".into())]) } else { ("one\ntwo".into(), Vec::new()) };
+        });
+        super::unsaved_tests::look(&mut n, &s);
+        assert_eq!((open(&mut n).list, open(&mut n).lines().as_str()), (list, "one\ntwo"), "theirs is on screen");
+        open(&mut n).turn();
+        assert_eq!((open(&mut n).list, open(&mut n).lines().as_str()), (!list, "one\ntwo"));
+        if !list {
+            open(&mut n).new_item = "three".into();
+        }
+        done(&mut n, &mut s);
+        assert!(all(&s).iter().any(|t| t.contains("one") && t.contains("two") && (list || t.contains("three"))), "{:?}", all(&s));
+    }
+}
+
 /// A text that is too long for a checklist stays a text.
 #[test]
 fn notes_limits_too_long_a_text_does_not_become_a_checklist() {
@@ -315,6 +382,32 @@ fn notes_limits_edit_labels_takes_the_new_one_at_done() {
         assert_eq!((n.book.as_ref().unwrap().labels.clone(), n.labels_ui.is_some()), (then.iter().map(|l| l.to_string()).collect(), !why.is_empty()));
         assert!(words.contains(why) && words.is_empty() == why.is_empty(), "{typed}");
         assert!(why.is_empty() || n.labels_ui.as_ref().unwrap().new == typed);
+    }
+}
+
+/// Escape and the cross take nothing that wasn't confirmed.
+#[test]
+fn notes_limits_edit_labels_closed_adds_nothing() {
+    for cross in [false, true] {
+        let mut h = labels_window(&["Home"]);
+        press(&mut h, "notes:label-new");
+        letters(&mut h, "Shop");
+        if cross {
+            // It has no name of its own: right above the field, in the title's row.
+            let field = crate::house::target_drawn(&h.ctx, "notes:label-new").unwrap();
+            let pos = field.right_top() + egui::vec2(-16.0, -34.0);
+            h.input_mut().events.push(egui::Event::PointerMoved(pos));
+            h.run_steps(2);
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                h.input_mut().events.push(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+                h.run_steps(3);
+            }
+        } else {
+            key(&mut h, egui::Key::Escape);
+        }
+        assert!(h.state().labels_ui.is_none(), "{cross}");
+        assert_eq!(h.state().book.as_ref().unwrap().labels, ["Home"], "{cross}");
     }
 }
 

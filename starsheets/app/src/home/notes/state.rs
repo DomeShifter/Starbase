@@ -278,8 +278,8 @@ struct Other {
     text: String,
     items: Vec<Item>,
     new_item: String,
-    /// The lines it was turned into.
-    made: String,
+    /// What it was turned into: a checklist or not, and its lines.
+    made: (bool, String),
 }
 
 impl Editor {
@@ -362,7 +362,7 @@ impl Editor {
     /// "Checklist" in the open note: the lines become rows, or the rows lines. Pressed again with nothing written since, it
     /// gives back what was there before, with its layout or its ticks. Not if they are too many or too long: that is said.
     pub(super) fn turn(&mut self) -> Option<&'static str> {
-        let lines = |e: &Self| if e.new_item.trim().is_empty() { e.lines() } else { format!("{}\n{}", e.lines(), e.new_item) };
+        let lines = |e: &Self| (e.list, if e.new_item.trim().is_empty() { e.lines() } else { format!("{}\n{}", e.lines(), e.new_item) });
         let back = self.other.take().filter(|o| o.made == lines(self));
         if back.is_none() && !self.list && no_checklist(&self.text) {
             return Some(NO_CHECKLIST);
@@ -535,9 +535,16 @@ impl Editor {
         no_room_for_rows(self.items.iter().map(|i| i.1.as_str()))
     }
 
-    /// Before it is closed: everything typed goes where it belongs, or why that can't be. Nothing is cut (card 700).
+    /// Before it is closed: everything typed goes where it belongs, or why that can't be. Nothing is cut (card 700), but
+    /// a delete is never refused: the Bin gets what there is room for.
     pub(super) fn ready(&mut self, listed: &[String], deletes: bool) -> Option<&'static str> {
-        let label = if deletes { None } else { self.enter_label(listed) };
+        if deletes {
+            if self.list {
+                self.items.push((false, std::mem::take(&mut self.new_item)));
+            }
+            return None;
+        }
+        let label = self.enter_label(listed);
         self.enter_row().or_else(|| self.too_much()).or(label)
     }
 
@@ -650,6 +657,7 @@ impl Editor {
             }
             self.text.clone_from(&note.text);
             self.list = note.is_list();
+            self.other = None;
             self.drag = None;
             self.fields.1 += 1;
             self.follow_body(&before);

@@ -1409,8 +1409,8 @@ impl Notes {
             finished = done.clicked();
         });
         close |= finished || starbase_design::typing::escape_pressed(ctx);
-        // Typed, and no Enter.
-        if close && can_edit && !ui_state.new.trim().is_empty() && !book.has_label(&ui_state.new) {
+        // Typed, and no Enter: only "Done" takes it.
+        if finished && can_edit && !ui_state.new.trim().is_empty() && !book.has_label(&ui_state.new) {
             if book.add_label(&ui_state.new) {
                 changed = true;
             } else {
