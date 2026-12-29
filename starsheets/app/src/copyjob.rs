@@ -13,6 +13,8 @@ use gridcraft_engine::model::Workbook;
 pub(crate) struct CopyOf {
     pub name: String,
     pub folder: String,
+    /// The folder for when that one can't be written in: the same at every try, or the token is for another file.
+    pub own: String,
     /// The file holds one sheet, and there were more.
     pub sheets: bool,
 }
@@ -107,7 +109,7 @@ mod tests {
     }
 
     fn place(sheets: bool) -> (String, CopyOf) {
-        ("Budget (copy)".into(), CopyOf { name: "Budget.xlsx".into(), folder: "Home".into(), sheets })
+        ("Budget (copy)".into(), CopyOf { name: "Budget.xlsx".into(), folder: "Home".into(), own: "Mine".into(), sheets })
     }
 
     fn waiting(s: &Session) -> usize {

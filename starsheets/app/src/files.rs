@@ -777,7 +777,7 @@ impl Files {
                 _ => copy_name(of.map(|l| l.name.as_str())),
             };
             let folder = folder.or(of.map(|l| l.folder.clone())).unwrap_or_else(|| new_folder.clone());
-            (name, CopyOf { name: of.map_or(String::new(), |l| l.name.clone()), folder, sheets })
+            (name, CopyOf { name: of.map_or(String::new(), |l| l.name.clone()), folder, own: new_folder.clone(), sheets })
         };
         let job = self.copy.next(&mut app.session, (doc, sent), place, new_token);
         // For Move to bin (to_bin.rs): what was typed goes into another file.
@@ -786,8 +786,8 @@ impl Files {
         }
         match job {
             Ok(j) => {
-                let folder = j.of.folder.clone();
-                post_new(doc, j.sent, j.bytes, j.name, &folder, &self.new_folder, Some(j.of), j.once, self.inbox.clone(), ctx.clone());
+                let (folder, own) = (j.of.folder.clone(), j.of.own.clone());
+                post_new(doc, j.sent, j.bytes, j.name, &folder, &own, Some(j.of), j.once, self.inbox.clone(), ctx.clone());
             }
             Err(e) => {
                 self.save_failed();

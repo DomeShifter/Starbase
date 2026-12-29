@@ -7,6 +7,7 @@
 //! the tab's own clipboard) travels as the finished state of the sheets it changed
 //! ([`Change::State`]).
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 use gridcraft_engine::core::CellRef;
@@ -542,43 +543,87 @@ pub fn same_cell(a: Option<&gridcraft_engine::model::Cell>, b: Option<&gridcraft
 }
 
 /// Whether two workbooks hold the same in everything a file keeps, unlike [`fingerprint`], which leaves out comments, charts,
-/// rules and more (card 518). Only the results of formulas, the sheet in view and the selection may differ, and what never
-/// travels between a tab and the server. Anything else that differs, even if nobody would see it, counts as not the same.
+/// rules and more (card 518). Only the results of formulas, the sheet in view and the selection may differ. Compared as they
+/// travel between a tab and the server, so nothing counts that one side only works out or keeps for itself (the lookup beside
+/// the styles, a parsed formula, the folder it was read from). Anything else that differs, even if nobody would see it, counts
+/// as not the same.
 pub fn same_content(a: &Workbook, b: &Workbook) -> bool {
-    let rest = |w: &Workbook| {
-        let mut w = w.clone();
-        w.sheets = Vec::new();
-        w.active_sheet = Default::default();
-        (w.preserved, w.source_dir, w.source_path, w.region) = (None, None, None, a.region);
-        w
-    };
-    a.sheets.len() == b.sheets.len() && a.sheets.iter().zip(&b.sheets).all(|(a, b)| Arc::ptr_eq(a, b) || same_sheet_content(a, b)) && rest(a) == rest(b)
+    a.sheets.len() == b.sheets.len()
+        && a.sheets.iter().zip(&b.sheets).all(|(a, b)| Arc::ptr_eq(a, b) || same_sheet_content(a, b))
+        && same_json(rest_as_sent(a), rest_as_sent(b))
+}
+
+/// What can't be written as JSON can't be compared, and is not the same.
+fn same_json(a: serde_json::Result<Json>, b: serde_json::Result<Json>) -> bool {
+    matches!((a, b), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The workbook without its sheets, as it travels.
+fn rest_as_sent(w: &Workbook) -> serde_json::Result<Json> {
+    let mut w = w.clone();
+    w.sheets = Vec::new();
+    w.active_sheet = Default::default();
+    let mut json = serde_json::to_value(&w)?;
+    // A workbook that came from the server holds its macros as they came; the others in it are this tab's own.
+    if !w.macros_read.is_empty() {
+        json["macros"] = Json::from(w.macros_read);
+    }
+    Ok(json)
 }
 
 fn same_sheet_content(a: &Sheet, b: &Sheet) -> bool {
-    if a.cells.diff(&b.cells).into_iter().any(|at| !same_cell(a.cells.get(at), b.cells.get(at))) {
-        return false;
-    }
-    let mut b = b.clone();
-    b.cells = a.cells.clone();
-    (b.spill, b.spill_ranges) = (a.spill.clone(), a.spill_ranges.clone());
-    (b.file_id, b.preserved) = (a.file_id, a.preserved.clone());
-    (b.view_active, b.view_top_left) = (a.view_active, a.view_top_left);
-    b == *a
+    let rest = |sh: &Sheet| {
+        let mut sh = sh.clone();
+        sh.cells = Default::default();
+        (sh.view_active, sh.view_top_left) = (CellRef::new(0, 0), CellRef::new(0, 0));
+        serde_json::to_value(&sh)
+    };
+    a.cells.diff(&b.cells).into_iter().all(|at| same_cell_as_sent(a.cells.get(at), b.cells.get(at))) && same_json(rest(a), rest(b))
 }
 
-/// Whether `file`, a workbook read from a file, is what this tab had as `ours`: as it is here, or as it is read back after it
-/// was saved (writing a file can settle small things, like the numbers of styles).
-pub fn same_file(ours: &Workbook, file: &Workbook) -> bool {
-    let read_back = || {
-        let mut wb = ours.clone();
-        into_host(&mut wb);
-        let bytes = gridcraft_engine::io::save_bytes(&wb, "a.xlsx").ok()?;
-        let (mut wb, _) = gridcraft_engine::io::open_bytes("a.xlsx", &bytes).ok()?;
-        from_host(&mut wb);
-        Some(wb)
-    };
-    same_content(ours, file) || read_back().is_some_and(|wb| same_content(&wb, file))
+/// [`same_cell`] by the text of a formula, not by how it was parsed.
+fn same_cell_as_sent(a: Option<&Cell>, b: Option<&Cell>) -> bool {
+    if let (Some(a), Some(b)) = (a, b)
+        && let (Some(f), Some(g)) = (&a.formula, &b.formula)
+    {
+        return a.style == b.style && a.py == b.py && (&f.text, &f.array, f.dynamic) == (&g.text, &g.array, g.dynamic);
+    }
+    same_cell(a, b)
+}
+
+/// Whether `file`, the server's copy, is what this tab had as `ours`. Either of them may have been written to a file and read
+/// again since, which settles small things (the numbers of styles, a row's height), so each is also compared as it reads back.
+/// `file_back` keeps that of `file` for the next question about it.
+pub fn same_file(ours: &Workbook, file: &Workbook, file_back: &OnceCell<Option<Workbook>>) -> bool {
+    if same_content(ours, file) {
+        return true;
+    }
+    // Reading back takes a while for a big file, and can't help where one has something in a cell and the other nothing.
+    let has = |c: Option<&Cell>| c.is_some_and(Cell::has_content);
+    let filled = |a: &Sheet, b: &Sheet| a.cells.diff(&b.cells).into_iter().all(|at| has(a.cells.get(at)) == has(b.cells.get(at)));
+    if ours.sheets.len() != file.sheets.len() || !ours.sheets.iter().zip(&file.sheets).all(|(a, b)| filled(a, b)) {
+        return false;
+    }
+    let theirs = || file_back.get_or_init(|| read_back(file)).as_ref();
+    if theirs().is_some_and(|file| same_content(ours, file)) {
+        return true;
+    }
+    read_back(ours).is_some_and(|ours| same_content(&ours, file) || theirs().is_some_and(|file| same_content(&ours, file)))
+}
+
+/// `wb` as it is after it was written to a file and read again. None: that doesn't work.
+fn read_back(wb: &Workbook) -> Option<Workbook> {
+    let mut file = wb.clone();
+    // An .xlsx holds no VBA, and a workbook from the server doesn't have its macros in place yet: both stay as they are.
+    file.vba_project = None;
+    into_host(&mut file);
+    let bytes = gridcraft_engine::io::save_bytes(&file, "a.xlsx").ok()?;
+    let (mut back, _) = gridcraft_engine::io::open_bytes("a.xlsx", &bytes).ok()?;
+    from_host(&mut back);
+    fit_grids(&mut back);
+    back.vba_project = wb.vba_project.clone();
+    (back.macros, back.macros_read) = (wb.macros.clone(), wb.macros_read.clone());
+    Some(back)
 }
 
 /// Puts back what one change (`from` → `to`) did to cells, on top of later changes by others:

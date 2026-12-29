@@ -1279,6 +1279,72 @@ fn queue_made_on_what_was_saved_whole_as_the_server_reads_it() {
     assert_eq!(a.waits(), [5], "only what came after the save");
 }
 
+/// `wb` as a tab opens it from the file it was saved in.
+fn from_file(wb: &Workbook) -> Workbook {
+    let bytes = gridcraft_engine::io::save_bytes(wb, "t.xlsx").unwrap();
+    gridcraft_engine::io::open_bytes("t.xlsx", &bytes).unwrap().0
+}
+
+/// The server's copy as a tab that has `ours` gets it when it joins.
+fn over_the_wire(server: &Workbook, ours: &Workbook) -> Workbook {
+    workbook_from_json(&workbook_json(server), Some(ours)).unwrap()
+}
+
+/// Ben has the file open, changed it, and all of it is saved. This tab opens that version and types before it joined. The server
+/// sends the workbook Ben worked in, which was never read back from the file: its row is a little lower than the saved one.
+#[test]
+fn queue_made_on_a_file_a_colleague_has_open() {
+    let mut ben = session();
+    step(&mut ben, "cell.set", typed("A1", "x"));
+    step(&mut ben, "cell.set", typed("A3", "=SUM(1, 2)*2"));
+    step(&mut ben, "home.bold", json!({"range": "A1:B1"}));
+    step(&mut ben, "home.fillColor", json!({"range": "B2:C2", "color": "#FFCC00"}));
+    step(&mut ben, "review.newComment", comment("B2"));
+    let mut room = (*wb(&ben)).clone();
+    let row = room.sheet_mut(0).unwrap().rows.entry(0).or_default();
+    (row.size, row.custom) = (Some(33.33), true);
+    let opened = Arc::new(from_file(&room));
+    let joins = |server: &Workbook| {
+        let mut a = Ada { s: session(), q: Queue::default() };
+        crate::restore_workbook(&mut a.s, &opened);
+        a.run("cell.set", typed("D1", "mine"), false);
+        a.q.made_on(&a.s, 10, &over_the_wire(server, &opened), None, None)
+    };
+    assert!(!crate::same_content(&opened, &over_the_wire(&room, &opened)), "or this doesn't show that reading back counts");
+    assert!(joins(&room), "nobody did anything since: no copy");
+    // Ben did something after that save.
+    for (id, params) in [("cell.set", typed("A1", "y")), ("cell.set", typed("C1", "ben")), ("review.newComment", comment("C1"))] {
+        let mut ben = session();
+        crate::restore_workbook(&mut ben, &Arc::new(room.clone()));
+        step(&mut ben, id, params);
+        assert!(!joins(&wb(&ben)), "{id}");
+    }
+}
+
+/// What a workbook doesn't have after a trip over the wire (the lookup of its styles, parsed formulas, macros in place) is no
+/// difference; another style or macro is.
+#[test]
+fn queue_same_content_after_a_trip_over_the_wire() {
+    let mut s = session();
+    step(&mut s, "cell.set", typed("A1", "=SUM(1, 2)*2"));
+    step(&mut s, "home.bold", json!({"range": "A1:B1"}));
+    let mut ours = (*wb(&s)).clone();
+    let named = |name: &str| vec![gridcraft_engine::model::Macro { name: name.into(), ..Default::default() }];
+    ours.macros = named("Tidy").into();
+    let same = |server: &Workbook| {
+        let file = over_the_wire(server, &ours);
+        assert_eq!(crate::same_content(&ours, &file), crate::same_content(&file, &ours));
+        crate::same_file(&ours, &file, &Default::default())
+    };
+    assert!(crate::same_content(&ours, &over_the_wire(&ours, &ours)) && same(&ours));
+    let mut other = ours.clone();
+    other.macros = named("Other").into();
+    assert!(!same(&other), "another macro");
+    crate::restore_workbook(&mut s, &Arc::new(ours.clone()));
+    step(&mut s, "home.fillColor", json!({"range": "A1:B1", "color": "#FFCC00"}));
+    assert!(!same(&wb(&s)), "another style");
+}
+
 /// The comment was undone while the save with it was on its way: the file must lose it too, though its fingerprint says nothing.
 #[test]
 fn queue_saved_whole_then_an_undone_comment_leaves_the_file() {

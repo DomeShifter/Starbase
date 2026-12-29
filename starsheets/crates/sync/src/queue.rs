@@ -5,6 +5,7 @@
 //! When a change from someone else arrives before ours are confirmed, the tab goes back to the
 //! server's copy, applies it and replays its own unconfirmed changes on top.
 
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -313,12 +314,12 @@ impl Queue {
         if self.confirmed.is_some() || !self.unsaved() {
             return true;
         }
-        // The fingerprint is quick but leaves things out (a comment, a rule): with it alone nothing counts as in the file.
-        let has = crate::fingerprint(wb);
-        let holds = |ours: &Workbook| crate::fingerprint(ours) == has && crate::same_file(ours, wb);
+        // Never by the fingerprint: it leaves things out (a comment, a rule), and differs when a save only settled a row's height.
+        let back = OnceCell::new();
+        let holds = |ours: &Workbook| crate::same_file(ours, wb, &back);
         if let Some(sent) = whole.filter(|sent| holds(sent)) {
             self.saved_whole(s, sent);
-        } else if opened != Some((seq, has.as_str())) && !self.before_ours().is_some_and(|b| holds(&b)) {
+        } else if opened != Some((seq, crate::fingerprint(wb).as_str())) && !self.before_ours().is_some_and(|b| holds(&b)) {
             return false;
         }
         self.opened_at(seq);

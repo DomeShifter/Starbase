@@ -8,6 +8,8 @@ answer) to everything under /api/ while `busy` is on. Pages themselves still loa
   live    two tabs of one spreadsheet: the server goes away just as the first tab joins; afterwards each sees what the other types.
           When somebody else changed the file meanwhile, what was typed is in a copy beside it, also when the copy first fails,
           and when it is made but the answer to that is lost twice: one copy all the same, with what was typed in between
+  open    a colleague has the spreadsheet open, and all they did is saved: what is typed before this tab got in goes into that
+          same file, not into a copy
   none    a server that answers but has no live editing: the tab stops trying and saves the usual way (as before), also what was
           typed before it stopped, and when the server keeps every question waiting without an answer
   new     a new spreadsheet gets a row put in before it joined; its page is left, the person stays; the row is there once
@@ -21,7 +23,7 @@ from starbase_browser import session, _login
 
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 FAILS = []
-CASES = sys.argv[1:] or ["drive", "public", "live", "none", "new", "lost", "typed"]
+CASES = sys.argv[1:] or ["drive", "public", "live", "open", "none", "new", "lost", "typed"]
 PAGE = re.compile(r"^/api/public/[^/]+$")  # the link itself: it only sends the browser on to the page
 
 
@@ -263,6 +265,22 @@ with session(browser=BR, verify_theme=False) as S:
             check(wait(lambda: b"typed while busy" in in_file(sheet), 40, 1), f"{n}: what was typed while busy is in the file")
             shot(a, f"live-first-{other}")
             a.close(); b.close()
+
+    # The server sends the colleague's workbook as it is there in memory, not as it reads back from the file.
+    if "open" in CASES:
+        n = "a colleague has it open"; sheet = make("sheet"); had = copies(); P = d = tab(ada, sheet, S.base)
+        setup(wait(lambda: state(d).get("live"), 60), "the colleague's tab is in", state(d))
+        types(d, "C1", "a colleague"); run(d, "home.bold", range="C1:D1"); run(d, "home.fillColor", range="B4:C4", color="#FFCC00")
+        types(d, "C2", "the last of it")
+        setup(wait(lambda: b"the last of it" in in_file(sheet), 40, 1), "the colleague's work is in the file", cells(d))
+        R.log.clear(); R.trip = 503; P = a = tab(ada, sheet, R.base)
+        setup(wait(lambda: R.times("/api/live", 503), 90), "the tab tries to join", R.log[-5:])
+        setup(cells(a).get("C2") == "the last of it", "it opened the saved version", cells(a))
+        types(a, "A3", "typed while busy"); R.busy = None
+        check(wait(lambda: R.times("/api/live", 101), 75), f"{n}: the tab joins by itself", R.times("/api/live"))
+        check(wait(lambda: cells(d).get("A3") == "typed while busy", 20), f"{n}: they see what was typed before", cells(d))
+        check(state(a).get("fileId") == sheet and copies() == had, f"{n}: no copy was made", [state(a).get("fileId"), copies() - had])
+        a.close(); d.close()
 
     # The server answers, but has no live editing. The second time it keeps the question who is signed in waiting, for
     # as long as the page likes: only the page's own time limit brings the next question, and with it the end of this.
