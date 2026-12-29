@@ -656,6 +656,8 @@ fn inotify_sees_a_new_picture() {
 mod albums_speed_tests;
 #[path = "choices_tests.rs"]
 mod choices_tests;
+#[path = "batch_lookup_tests.rs"]
+mod batch_lookup_tests;
 #[path = "content_lookup_tests.rs"]
 mod content_lookup_tests;
 #[path = "key_index_tests.rs"]
