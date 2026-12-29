@@ -126,7 +126,7 @@ const BEFORE: &[(&str, &str, &str, &str)] = &[
     ("File › Download › Word, without names", "stardocs.withoutNames", "{}", ""),
     ("File › Download › OpenDocument format (.odt)", "stardocs.downloadAs", r#"{"ext":"odt"}"#, ""),
     ("File › Download › Rich Text Format (.rtf)", "stardocs.downloadAs", r#"{"ext":"rtf"}"#, ""),
-    ("File › Download › PDF document (.pdf)", "file.exportPdf", "{}", ""),
+    ("File › Download › PDF document (.pdf)", "file.exportPdf", r#"{"markup":false}"#, ""),
     ("File › Download › PDF, without names", "stardocs.withoutNames", r#"{"ext":"pdf"}"#, ""),
     ("File › Download › Plain text (.txt)", "stardocs.downloadAs", r#"{"ext":"txt"}"#, ""),
     ("File › Download › Web page (.html)", "stardocs.downloadAs", r#"{"ext":"html"}"#, ""),

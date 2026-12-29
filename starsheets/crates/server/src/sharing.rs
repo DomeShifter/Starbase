@@ -1201,10 +1201,25 @@ impl Access {
         if self.hidden.contains(file) || self.cannot_tell(file) {
             return Role::None;
         }
-        if let Some(path) = self.file_paths.get(file).filter(|p| self.in_drive(p)) {
+        self.role_at(file, self.file_paths.get(file).map(String::as_str))
+    }
+
+    /// What I may do with `file`, which is in the Bin, if it were back at `path`: by the shares as they are
+    /// now. As [`Self::file_role`] for a file in its place. Card 586.
+    pub(crate) fn role_if_back(&self, store: &Store, file: &str, path: &str) -> Role {
+        // A share in a linked folder ends with its owner's hold of that folder ([`crate::mounts::owner_roots`]).
+        let ended = crate::mounts::private_path(path) && !self.in_given_folder(path) && !crate::mounts::live_for_owner(store, path);
+        if self.hidden.contains(file) || self.unseen_drive(path).is_some() || ended {
+            return Role::None;
+        }
+        self.role_at(file, Some(path))
+    }
+
+    fn role_at(&self, file: &str, path: Option<&str>) -> Role {
+        if let Some(path) = path.filter(|p| self.in_drive(p)) {
             return self.drive_role(path);
         }
-        if let Some(path) = self.file_paths.get(file).filter(|p| crate::mounts::private_path(p) && !self.in_given_folder(p)) {
+        if let Some(path) = path.filter(|p| crate::mounts::private_path(p) && !self.in_given_folder(p)) {
             // Someone else's linked folder (card 246): only its shares count.
             if self.user.is_none() {
                 return Role::None;
@@ -1212,10 +1227,10 @@ impl Access {
             let own = self.files.get(file).cloned().into_iter();
             return self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), false);
         }
-        if self.admin() && self.file_paths.get(file).is_none_or(|p| self.admin_at_file(file, p)) {
+        if self.admin() && path.is_none_or(|p| self.admin_at_file(file, p)) {
             return Role::Owner;
         }
-        let Some(path) = self.file_paths.get(file) else { return Role::None };
+        let Some(path) = path else { return Role::None };
         if self.user.is_none() {
             return Role::None;
         }

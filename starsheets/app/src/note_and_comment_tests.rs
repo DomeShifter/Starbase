@@ -223,6 +223,33 @@ fn note_and_comment_a_reply_goes_where_its_thread_went() {
     }
 }
 
+/// The same after a lost connection, when the server says that no cell moved: a reply goes with its thread,
+/// also when that was cut away meanwhile, never to the cell it was cut from.
+#[test]
+fn note_and_comment_a_reply_after_a_lost_connection_is_for_its_thread() {
+    use starsheets_sync::{Since, queue::Heard};
+    for cut in [false, true] {
+        let mut h = reply_to_one_of_two_alike();
+        let a = h.state_mut();
+        let was = a.app.session.active().unwrap().wb.clone();
+        if cut {
+            a.app.session.execute("edit.cut", json!({"range": "D3"})).unwrap();
+            a.app.session.execute("edit.paste", json!({"at": "F8"})).unwrap();
+        } else {
+            a.app.session.execute("cell.set", json!({"cell": "D2", "input": "ben"})).unwrap();
+        }
+        let now = a.app.session.active().unwrap().wb.clone();
+        let heard = Heard { changed: true, server: Some((was.clone(), now)), ..Default::default() }.since(Some(Since::NothingMoved));
+        assert!(heard.stays, "control");
+        a.notes.arrived(&mut a.app, Some(&was), None, &heard);
+        h.run_steps(4);
+        let at = if cut { "F8" } else { "D3" };
+        typing(&mut h, " more");
+        button(&mut h, "Reply");
+        assert_eq!((replies(&h, at), replies(&h, "D4")), (vec!["why?".to_string(), "a long thought more".into()], vec!["why?".to_string()]));
+    }
+}
+
 /// A note or a new comment being typed goes with its cell; when that is gone, the words are shown.
 #[test]
 fn note_and_comment_an_open_box_goes_with_its_cell() {

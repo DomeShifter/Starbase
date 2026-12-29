@@ -87,8 +87,9 @@ fn listen_for_history(ctx: &egui::Context) {
         let state = web_sys::window().and_then(|w| w.document()).and_then(|d| js_sys::Reflect::get(&d, &"visibilityState".into()).ok());
         if state.and_then(|s| s.as_string()).is_none_or(|s| s == "visible") {
             SHOWN.with(|s| s.set(true));
-            wake.request_repaint();
         }
+        // Hidden: what is typed is saved now (`unseen_step`).
+        wake.request_repaint();
     });
     if let Some(d) = w.document() {
         let _ = d.add_event_listener_with_callback("visibilitychange", on_show.as_ref().unchecked_ref());
@@ -280,6 +281,35 @@ impl Notes {
         });
     }
 
+    /// The tab is hidden: no frame is drawn, but typing is saved and answers are taken.
+    pub(in crate::home) fn unseen_step(&mut self, ctx: &egui::Context) {
+        // egui's own time stands still meanwhile; this is the clock it is set from.
+        let Some(now) = web_sys::window().and_then(|w| w.performance()).map(|p| p.now() / 1000.0) else { return };
+        self.signed_in(crate::account::came_back());
+        let answers: Vec<(String, Response)> = self.inbox.borrow_mut().drain(..).collect();
+        let (op, save, opened) = self.unseen(ctx, answers, now);
+        if let Some(id) = opened {
+            remember(&id);
+        }
+        self.send(ctx, op, save, now);
+    }
+
+    fn send(&mut self, ctx: &egui::Context, op: Option<super::state::ItemOp>, save: Option<Vec<u8>>, now: f64) {
+        if let Some(op) = op {
+            let mut url = format!("api/notes/{}/items/{}/{}", enc(&self.id), enc(&op.note), op.what);
+            if let Some(b) = &op.binned {
+                url.push_str(&format!("?binned={}", enc(b)));
+            }
+            self.call(ctx, "item", Method::Post, url, None);
+        }
+        if let Some(bytes) = save {
+            self.save(ctx, bytes);
+        }
+        if let Some(at) = self.again_at {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - now).max(0.05)));
+        }
+    }
+
     /// Returns where to go once the user leaves this notebook (after its last save).
     fn ui(&mut self, ui: &mut Ui, photos: bool, can_create: bool, books: &[BookRow]) -> Option<Leave> {
         let ctx = ui.ctx().clone();
@@ -352,6 +382,11 @@ impl Notes {
         self.edit_ui(&ctx);
         self.labels_ui(&ctx);
         self.new_book_ui(&ctx);
+        let now = ctx.input(|i| i.time);
+        self.write_open(now, Eyes::Here);
+        if let Some(at) = self.editor.as_ref().and_then(|e| e.writes_at()).filter(|at| *at > now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
+        }
 
         let gone = self.hold_leave(&mut exit);
         if std::mem::take(&mut self.address_back) {
@@ -360,22 +395,10 @@ impl Notes {
         if let Some(destination) = gone {
             return Some(destination);
         }
-        let (op, save) = self.sends_now(ctx.input(|i| i.time));
-        if let Some(op) = op {
-            let mut url = format!("api/notes/{}/items/{}/{}", enc(&self.id), enc(&op.note), op.what);
-            if let Some(b) = &op.binned {
-                url.push_str(&format!("?binned={}", enc(b)));
-            }
-            self.call(&ctx, "item", Method::Post, url, None);
-        }
-        if let Some(bytes) = save {
-            self.save(&ctx, bytes);
-        }
+        let (op, save) = self.sends_now(now);
+        self.send(&ctx, op, save, now);
         if !self.todo.is_empty() {
             ctx.request_repaint();
-        }
-        if let Some(at) = self.again_at {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - ctx.input(|i| i.time)).max(0.05)));
         }
         if let Some(destination) = self.confirm_close.clone() {
             let (mut close, mut keep) = (false, false);

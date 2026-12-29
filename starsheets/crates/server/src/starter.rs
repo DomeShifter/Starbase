@@ -31,7 +31,7 @@ impl No {
     fn sure(why: impl Into<String>) -> No {
         No { why: why.into(), sure: true }
     }
-    fn unread() -> No {
+    pub(crate) fn unread() -> No {
         No { why: UNREAD.into(), sure: false }
     }
 }
@@ -106,6 +106,18 @@ impl<'a> Starter<'a> {
         space_of(path) == self.who && !crate::mounts::private_path(path) && *self.here.get_or_init(here)
     }
 
+    /// The account that started this is still there (a record from before it was kept can't say).
+    pub(crate) fn same_account(&self) -> Result<(), No> {
+        let Some(account) = &self.account else { return Ok(()) };
+        let before = failed_reads::count_here_but_locks();
+        let same = *account == crate::auth::account_id(self.store, &self.who);
+        match failed_reads::count_here_but_locks() == before {
+            true if same => Ok(()),
+            true => Err(No::sure(ACCOUNT_GONE)),
+            false => Err(No::unread()),
+        }
+    }
+
     /// The starter's rights now.
     fn rights(&self) -> Result<&Access, No> {
         self.view.get_or_init(|| self.look()).as_ref().map(Arc::as_ref).map_err(No::clone)
@@ -148,6 +160,18 @@ impl<'a> Starter<'a> {
         }
         let acc = self.rights()?;
         Access::no_change(self.file_role(acc, id)?).map_or(Ok(()), |why| Err(self.no(acc, &[path], why)))
+    }
+
+    /// The file `id`, which lies at `path`: whoever bins it now could bring it back from that Bin.
+    pub(crate) fn may_bring_back(&self, id: &str, path: &str) -> Result<bool, No> {
+        if self.everything_is_theirs() {
+            return Ok(true);
+        }
+        let acc = self.rights()?;
+        if acc.cannot_tell(id) {
+            return Err(No::unread());
+        }
+        Ok(acc.role_if_back(self.store, id, path) >= Role::Edit)
     }
 
     /// The file `id`, which lies at `path`, may move into `folder`.

@@ -30,6 +30,8 @@ enum Draft {
 }
 use Draft::{Formula, Value};
 
+#[path = "back_again_tests.rs"]
+mod back_again;
 #[path = "place_tests.rs"]
 mod place;
 
