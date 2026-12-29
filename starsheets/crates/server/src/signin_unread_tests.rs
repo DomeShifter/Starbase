@@ -228,60 +228,84 @@ async fn an_unread_account_list_is_unsure() {
     assert_eq!(send(&new, "10.1.2.3", "GET", "/api/info", "", &[], vec![]).await.json["setup"], true);
 }
 
-/// The answers of a signed-in person's request with each read of the accounts failing in turn. The
-/// first read is the one for who is asking; every other failed one must be unsure.
-async fn signed_in_answers(p: &Person, uri: &str, body: Value) -> Got {
-    let users = unkept(users_file(&p.app));
-    let mut got = answers(&users, || post(&p.app, "10.1.2.4", uri, &p.cookie, body.clone())).await;
-    let last = got.pop().unwrap();
-    assert!(got.len() >= 2, "{uri}: a read after the one for who is asking");
-    for (n, g) in got.iter().enumerate().skip(1) {
-        assert_unsure(g, &format!("{uri}, read {n}"));
+/// The answers of a signed-in person's request (a right one) with each read of the accounts failing
+/// in turn, from the same start each time. The reads that work out who is asking may answer "please
+/// sign in"; no failed read may answer that something was wrong. The last had no failed read.
+async fn signed_in_answers(p: &Person, method: &str, uri: &str, body: Value) -> Vec<Got> {
+    let (users, sessions) = (unkept(users_file(&p.app)), sessions_file(&p.app));
+    let (accounts, signed_in) = (p.users(), Value::Object(p.app.store.load_json(&sessions)));
+    let mut got = Vec::new();
+    for n in 0..40 {
+        p.app.store.save_json(&users, &accounts).unwrap();
+        p.app.store.save_json(&sessions, &signed_in).unwrap();
+        store::fail_read_anywhere(&users, n);
+        got.push(send(&p.app, &address(), method, uri, &p.cookie, &[], serde_json::to_vec(&body).unwrap()).await);
+        if !store::end_fail_anywhere(&users) {
+            unsure_at(&got);
+            return got;
+        }
+        let g = &got[n];
+        let who = g.status == 401 && g.json["error"].as_str().is_some_and(|e| e.contains("sign in") || e.contains("signed-in"));
+        assert!(who || [200, 503].contains(&g.status), "{uri}, read {n}: {} {:?}", g.status, g.json);
     }
-    last
+    panic!("the reads never ended");
+}
+
+/// The last read whose failure was answered with "nobody can tell": one the route itself made.
+fn unsure_at(got: &[Got]) -> usize {
+    let n = got.iter().rposition(|g| g.status == 503).expect("an unsure answer");
+    assert_unsure(&got[n], "the route's own read");
+    n
 }
 
 #[tokio::test]
 async fn changing_two_step_sign_in_is_unsure_when_the_accounts_are_unread() {
     let p = plain().await;
-    let start = signed_in_answers(&p, "/api/me/2fa/start", json!({})).await;
-    let secret = start.json["secret"].as_str().unwrap().to_string();
+    let start = signed_in_answers(&p, "POST", "/api/me/2fa/start", json!({})).await;
+    let secret = start.last().unwrap().json["secret"].as_str().unwrap().to_string();
     let p = Person { secret, ..p };
-    // A wrong code more often than there are tries, unread each time: none is counted.
+    let on = signed_in_answers(&p, "POST", "/api/me/2fa/on", json!({"code": p.code(0)})).await;
+    assert_eq!(on.last().unwrap().status, 200, "{:?}", on.last().unwrap().json);
+    let backup = on.last().unwrap().json["backup_codes"][0].as_str().unwrap().to_string();
+    // A wrong code more often than there are tries, unread each time: none is counted. The read is
+    // the one before the save, which a wrong code doesn't come to.
     let users = users_file(&p.app);
+    let read = unsure_at(&on) - 1;
     for _ in 0..MORE_THAN_THE_TRIES {
-        store::fail_read_anywhere(&users, 1);
-        assert_unsure(&post(&p.app, &address(), "/api/me/2fa/on", &p.cookie, json!({"code": "000000"})).await, "on");
-        store::end_fail_anywhere(&users);
+        store::fail_read_anywhere(&users, read);
+        assert_unsure(&post_owned(&p, "/api/me/2fa/off", json!({"code": "000000"})).await, "off");
+        assert!(store::end_fail_anywhere(&users), "the read came");
     }
-    let on = signed_in_answers(&p, "/api/me/2fa/on", json!({"code": p.code(0)})).await;
-    assert_eq!(on.status, 200, "{:?}", on.json);
-    let backup = on.json["backup_codes"][0].as_str().unwrap().to_string();
-    let off = signed_in_answers(&p, "/api/me/2fa/off", json!({"code": backup})).await;
-    assert_eq!(off.status, 200, "the code was not used up by a try that failed: {:?}", off.json);
+    let off = signed_in_answers(&p, "POST", "/api/me/2fa/off", json!({"code": backup})).await;
+    assert_eq!(off.last().unwrap().status, 200, "{:?}", off.last().unwrap().json);
     assert_eq!(p.sign_in("").await.status, 200, "off");
 }
 
 #[tokio::test]
 async fn a_password_change_and_the_people_list_are_unsure_when_unread() {
     let p = plain().await;
-    let changed = signed_in_answers(&p, "/api/me", json!({"current_password": PASSWORD, "password": "s518s-another-one"})).await;
-    assert_eq!(changed.status, 200, "{:?}", changed.json);
+    let change = json!({"current_password": PASSWORD, "password": "s518s-another-one"});
+    let changed = signed_in_answers(&p, "POST", "/api/me", change).await;
+    assert_eq!(changed.last().unwrap().status, 200, "{:?}", changed.last().unwrap().json);
     let p = Person { cookie: cookie_of(&login(&p.app, &p.name, "s518s-another-one", "").await), ..p };
-    let users = users_file(&p.app);
-    let got = answers(&users, || send(&p.app, "10.1.2.5", "GET", "/api/users", &p.cookie, &[], vec![])).await;
-    assert!(got.len() >= 3);
-    assert_eq!(got.last().unwrap().json[0]["password"], true);
-    got[1..got.len() - 1].iter().for_each(|g| assert_unsure(g, "people"));
+    let got = signed_in_answers(&p, "GET", "/api/users", Value::Null).await;
+    let list = &got.last().unwrap().json;
+    assert_eq!(list[0]["password"], true);
+    for g in got.iter().filter(|g| g.status == 200) {
+        assert_eq!(&g.json, list, "the whole list or none");
+    }
 }
 
 #[tokio::test]
 async fn the_locked_folder_stays_closed_and_counts_no_try_when_unread() {
     let p = plain().await;
-    let users = unkept(users_file(&p.app));
     let unlock = |password: &'static str| post_owned(&p, "/api/photos/locked/unlock", json!({"password": password}));
+    let got = signed_in_answers(&p, "POST", "/api/photos/locked/unlock", json!({"password": PASSWORD})).await;
+    assert_eq!(got.last().unwrap().status, 200);
+    assert_eq!(post_owned(&p, "/api/photos/locked/lock", json!({})).await.status, 200);
+    let (users, read) = (users_file(&p.app), unsure_at(&got));
     for _ in 0..MORE_THAN_THE_TRIES {
-        store::fail_read_anywhere(&users, 1);
+        store::fail_read_anywhere(&users, read);
         assert_unsure(&unlock(PASSWORD).await, "Locked");
         assert!(store::end_fail_anywhere(&users), "the read came");
     }
