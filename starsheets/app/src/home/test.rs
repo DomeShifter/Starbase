@@ -91,11 +91,12 @@ impl Home {
             // whether the last one stopped early (a capped search).
             "extra_folders": self.lazy.extra_folders,
             // Card 184: ("search_stats": "search" is the typed text) how many folders/files the search matched before only the first SEARCH_SHOWN
-            // of each were shown, and the search last sent to the server for text matches.
+            // of each were shown, and the search last sent to the server for text matches; "inside": how far the look inside
+            // the files is ("looking", "enough", "done", "unread", "failed").
             "drive_rows_drawn": self.grid.rows_drawn,
-            "search_stats": json!({ "matches": [self.finder.search_matches.get().0, self.finder.search_matches.get().1], "shown_cap": super::SEARCH_SHOWN, "asked": self.asked, "runs": self.memo.borrow().search_runs }),
+            "search_stats": json!({ "matches": [self.finder.search_matches.get().0, self.finder.search_matches.get().1], "shown_cap": super::SEARCH_SHOWN, "asked": self.asked, "inside": self.inside().name(), "runs": self.memo.borrow().search_runs }),
             "lazy": json!({ "asked": self.lazy.asked.len(), "capped": self.lazy.capped.contains(self.finder.search.trim()) }),
-            // Which empty page was drawn ("folder", "recent", "starred", "search", "shared", "kind", "bin",
+            // Which empty page was drawn ("folder", "recent", "starred", "search", "searching", "search_failed", "shared", "kind", "bin",
             // "missing", "loading", "unreachable") or null;
             // buttons are targets "empty:Upload files" / "empty:New folder". The bin's "Delete forever?" dialog:
             // null, "all" (Empty bin) or the item's name; its buttons are targets "bin_purge:cancel" / "bin_purge:ok".
