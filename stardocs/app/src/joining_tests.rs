@@ -374,6 +374,21 @@ fn joining_leaves_a_file_with_a_password_alone() {
     assert_eq!(j.refused(&save("v2", b""), LIVE), Refused::Copy, "never over their file");
 }
 
+/// Card 542: what this browser keeps of a file with a password can't be read there without it.
+#[test]
+fn the_kept_copy_of_a_file_with_a_password_is_locked() {
+    for password in [None, Some("secret")] {
+        let mut s = Session::new(Document::from_text("One two three"));
+        s.password = password.map(wordcraft_engine::Password::new);
+        write(&mut s, "mine");
+        let bytes = page_bytes(&mut s, "t.docx").unwrap();
+        let kept = starbase_design::save::Unsent { at: 1.0, version: "v1".into(), name: "t.docx".into(), bytes, comments_only: false };
+        let back = starbase_design::save::Unsent::parse(&kept.to_text()).unwrap();
+        let read = open_bytes("t.docx", &back.bytes).ok().map(|d| body(&d).trim().to_string());
+        assert_eq!(read, password.is_none().then(|| "One two three mine".to_string()), "{password:?}");
+    }
+}
+
 /// The file with one part changed.
 fn with_part(bytes: &[u8], name: &str, change: impl Fn(&str) -> String) -> Vec<u8> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();

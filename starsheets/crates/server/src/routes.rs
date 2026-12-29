@@ -246,7 +246,7 @@ const fn photos_reads_only(path: &'static [Seg], why: &'static str) -> Route {
 
 /// Card 424: a sign-in request, answered whoever's page it comes from.
 const fn sign_in_row(path: &'static [Seg]) -> Route {
-    Route { any_page: Some("signs a person in or out"), ..row(POST, path, Owner::Session, Before, Small) }
+    Route { any_page: Some("signs a person in"), ..row(POST, path, Owner::Session, Before, Small) }
 }
 
 const GET: &[&str] = &["GET"];
@@ -275,7 +275,8 @@ pub static ROUTES: &[Route] = &[
     sign_in_row(&[Lit("way-in")]),
     sign_in_row(&[Lit("signup")]),
     sign_in_row(&[Lit("login")]),
-    sign_in_row(&[Lit("logout")]),
+    // Not from any page: signing out belongs to the person whose page it is.
+    row(POST, &[Lit("logout")], Owner::Session, Before, Small),
     row(POST, &[Lit("me")], Owner::Session, Before, Small),
     // Card 336 S4b-2: the people arms (accounts/people.rs), each as wide as its old arm; the family
     // rows below keep answering every other method and longer path as before.
