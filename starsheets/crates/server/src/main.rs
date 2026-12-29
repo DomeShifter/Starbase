@@ -46,6 +46,8 @@ mod clock;
 mod commenting;
 mod compress;
 mod contentsearch;
+#[cfg(test)]
+mod contentsearch_tests;
 mod cookies;
 #[cfg(test)]
 mod device_others_tests;
@@ -1226,7 +1228,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return error(503, "the list could not be worked out, try again in a moment");
     }
     let cache_gen = listcache::start();
-    if let Some(resp) = contentsearch::route(&app, &m, &p, &q, me.clone()).await {
+    if let Some(resp) = contentsearch::route(&app, &headers, &m, &p, &q, me.clone()).await {
         return resp;
     }
     if let Some(resp) = findpath::route(&app, &m, &p, &q, me.clone()).await {
