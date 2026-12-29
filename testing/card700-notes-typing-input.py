@@ -11,6 +11,8 @@ Real keyboard, in SBK_BROWSER (chromium or firefox), each case with new people o
  tab     the same in a browser nobody steers, with real clicks and keys: Ctrl+T right after a key hides the tab.
  box     the same in the "Take a note" box: saved at a pause and when the tab is hidden, one note after "Add note", none for an
          empty box, in the Bin if it was emptied, and there after the page ended.
+ limits  "Checklist" pressed on and off gives a text its layout back; a label typed without Enter is on the note at Done; a row
+         with a letter too many stays whole in the box, also while another note is opened from the wall.
  killed  words are typed and left, the browser is killed, and a new one on the same profile shows them.
 Args: [CASES comma].  Run by starbase-browser-kit."""
 import base64, json, os, re, secrets, shutil, signal, socket, struct, subprocess, sys, tempfile, time, urllib.request
@@ -21,7 +23,7 @@ from starbase_ui import Session, dig
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
-ALL = ("pause", "slip", "row", "hidden", "box", "tab", "killed")
+ALL = ("pause", "slip", "row", "hidden", "box", "limits", "tab", "killed")
 CASES = next((a.split(",") for a in sys.argv[1:] if set(a.split(",")) <= set(ALL)), ALL)
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 T = "2026-12-24T06:00:00.000Z"
@@ -290,6 +292,42 @@ def run(case):
             rec("shown again: the note is open, nothing unsaved", s.wait_for(lambda: idle() and nt().get("noteDialog") == "n1", 12), nt())
             s.pg.keyboard.type(" ones", delay=30)
             rec("and typing goes on there", s.wait_for(lambda: texts() == ["oat barista", "six brown ones"], 12), stored(nb))
+            return
+
+        if case == "limits":
+            layout = "web:\n\n    image: a\n        port: 1"
+            with s.setup():
+                nb = notebook("Limits", [note("n1", "Setup", layout), note("n2", "Eggs", "six")], ["Home"])
+                show(nb)
+            s.click_text("notes:card:0")
+            assert s.wait_for(lambda: nt().get("noteDialog") == "n1", 10), nt()
+            s.click_text("notes:note-list")
+            rec("saved as a checklist", s.wait_for(lambda: len(of(nb, "n1").get("items") or []) == 3, 12), stored(nb))
+            s.click_text("notes:note-list")
+            s.click_text("notes:note-label-new")
+            s.pg.keyboard.type("Work", delay=30)
+            s.pg.wait_for_timeout(300)
+            s.click_text("notes:note-done")
+            rec("back again, Done: the same layout", s.wait_for(lambda: idle() and of(nb, "n1")["text"] == layout, 12) and not of(nb, "n1").get("items"), stored(nb))
+            rec("the label without Enter is on it", of(nb, "n1").get("labels") == ["Work"] and stored(nb)["labels"] == ["Home", "Work"], stored(nb))
+            s.click_text("notes:new-list")
+            s.pg.wait_for_timeout(500)
+            s.pg.keyboard.type("w" * 1001, delay=2)
+            assert s.wait_for(lambda: nt().get("draftChars") == 1001, 30), nt()
+            s.pg.wait_for_timeout(2000)
+            s.shot(f"{BR}-limits-row")
+            rec("a letter too many: not saved", len(stored(nb)["notes"]) == 2 and nt().get("draftOpen"), stored(nb))
+            s.click_text("notes:card:0")
+            rec("a note opens all the same", s.wait_for(lambda: nt().get("noteDialog") == "n1", 10), nt())
+            s.shot(f"{BR}-limits-over")
+            s.click_text("notes:note-done")
+            rec("closed: the box has all of it", s.wait_for(lambda: nt().get("draftOpen") and nt().get("draftChars") == 1001, 10), nt())
+            s.click_text("notes:new-text")
+            s.pg.keyboard.press("Control+End")
+            s.pg.keyboard.press("Backspace")
+            s.pg.wait_for_timeout(500)
+            s.click_text("notes:add")
+            rec("one letter less: a note", s.wait_for(lambda: idle() and [len(i[1]) for n in stored(nb)["notes"] for i in n.get("items") or []] == [1000], 12), str(stored(nb))[:300])
             return
 
         if case == "box":

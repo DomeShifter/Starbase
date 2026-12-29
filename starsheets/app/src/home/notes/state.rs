@@ -258,6 +258,10 @@ pub(super) struct Editor {
     /// The note as it was when opened: what is typed here is measured against it (card 545). It moves on to somebody
     /// else's version only when everything typed here is in the notebook ([`Self::lay_over`], card 700).
     pub was: Content,
+    /// The note's other form, before "Checklist" was pressed on or off.
+    other: Option<Other>,
+    /// Why nothing of it goes into the notebook now, as it was last said at a pause.
+    told: Option<&'static str>,
     /// The most this note held in the notebook since it was opened, or since somebody else's words came on screen: what an
     /// emptied note takes to the Bin.
     fullest: Content,
@@ -267,6 +271,15 @@ pub(super) struct Editor {
     timer: starbase_savestate::SaveTimer,
     seen: Content,
     not_before: f64,
+}
+
+/// A text's layout, or a checklist's ticks: they come back with "Checklist" if nobody wrote in the note since (card 700).
+struct Other {
+    text: String,
+    items: Vec<Item>,
+    new_item: String,
+    /// The lines it was turned into.
+    made: String,
 }
 
 impl Editor {
@@ -290,6 +303,8 @@ impl Editor {
             created: Vec::new(),
             archived: note.state == State::Archived,
             was: content(note),
+            other: None,
+            told: None,
             fullest: content(note),
             written: false,
             timer: Default::default(),
@@ -331,19 +346,82 @@ impl Editor {
         self.items = new.iter().enumerate().map(|(i, line)| (ticked(i), line.to_string())).collect();
     }
 
-    /// "Checklist" in the box, on or off: the lines stay as they are typed.
-    pub(super) fn set_list(&mut self, on: bool) {
+    /// "Checklist" in the box, on or off: the lines stay as they are typed. Not if they are too many or too long for one:
+    /// then that is said.
+    pub(super) fn set_list(&mut self, on: bool) -> Option<&'static str> {
         let words = self.lines();
+        if on && no_checklist(&words) {
+            return Some(NO_CHECKLIST);
+        }
         (self.list, self.text) = (on, String::new());
         self.items.clear();
         self.set_lines(words);
+        None
     }
 
-    /// The words in the "List item" field become a row, if the note has room for them.
-    fn enter_row(&mut self) {
-        if self.list && self.items.len() < book::MAX_ITEMS && self.new_item.trim().chars().count() <= book::MAX_ITEM {
-            super::wall::keep_new_item(self);
+    /// "Checklist" in the open note: the lines become rows, or the rows lines. Pressed again with nothing written since, it
+    /// gives back what was there before, with its layout or its ticks. Not if they are too many or too long: that is said.
+    pub(super) fn turn(&mut self) -> Option<&'static str> {
+        let lines = |e: &Self| if e.new_item.trim().is_empty() { e.lines() } else { format!("{}\n{}", e.lines(), e.new_item) };
+        let back = self.other.take().filter(|o| o.made == lines(self));
+        if back.is_none() && !self.list && no_checklist(&self.text) {
+            return Some(NO_CHECKLIST);
         }
+        let take = std::mem::take::<String>;
+        let (text, items, new_item) = (take(&mut self.text), std::mem::take(&mut self.items), take(&mut self.new_item));
+        if let Some(o) = back {
+            (self.text, self.items, self.new_item) = (o.text, o.items, o.new_item);
+        } else if self.list {
+            self.text = book::to_text(&[&items[..], &[(false, new_item.clone())]].concat());
+        } else {
+            self.items = book::to_items(&text);
+        }
+        self.list = !self.list;
+        self.drag = None;
+        self.other = Some(Other { text, items, new_item, made: lines(self) });
+        None
+    }
+
+    /// The words in the "List item" field become the last row. If there is no room for them they stay there: why is said.
+    pub(super) fn enter_row(&mut self) -> Option<&'static str> {
+        if !self.list {
+            return None;
+        }
+        let words = self.new_item.trim();
+        let why = no_room_for_rows(self.items.iter().map(|i| i.1.as_str()).filter(|r| short(r.trim(), book::MAX_ITEM)).chain([words]));
+        if why.is_some() && !words.is_empty() {
+            return why;
+        }
+        let words = std::mem::take(&mut self.new_item);
+        if !words.trim().is_empty() {
+            self.items.push((false, words));
+        }
+        None
+    }
+
+    /// The label in the "New label" field goes on the note: one of `listed` or of those typed before, else a new one. If
+    /// there is no room for it, it stays in the field: why is said.
+    pub(super) fn enter_label(&mut self, listed: &[String]) -> Option<&'static str> {
+        let name = self.new_label.trim().to_string();
+        let same = listed.iter().chain(&self.created).find(|l| l.to_lowercase() == name.to_lowercase()).cloned();
+        if same.is_none() && !name.is_empty() {
+            let more = self.created.iter().filter(|l| !listed.contains(l)).count();
+            if let Some(why) = book::no_room_for_label(&name, listed.len() + more) {
+                return Some(why);
+            }
+            self.created.push(name.clone());
+        }
+        self.new_label.clear();
+        let name = same.unwrap_or(name);
+        if !name.is_empty() && !self.labels.contains(&name) {
+            self.labels.push(name);
+        }
+        None
+    }
+
+    /// `why` nothing goes into the notebook at this pause: said once, until something does.
+    fn tells(&mut self, why: &'static str) -> Option<String> {
+        (self.told.replace(why) != Some(why)).then(|| why.into())
     }
 
     /// Most of the words last written are gone, and hardly any new ones are there: perhaps a slip (everything selected, one
@@ -413,7 +491,7 @@ impl Editor {
     /// What stands here is not for the notebook yet: all or most of its words taken out (perhaps to write it anew, or a
     /// slip), or more than a note holds.
     fn halfway(&self) -> bool {
-        self.wrote() && (self.emptied() || !self.fits() || self.slipped())
+        self.wrote() && (self.emptied() || self.too_much().is_some() || self.slipped())
     }
 
     /// Somebody else's version can't come on screen yet: something here would be lost or stay behind.
@@ -446,11 +524,21 @@ impl Editor {
         self.title.trim().is_empty() && self.text.trim().is_empty() && self.rows().is_empty()
     }
 
-    /// The notebook would keep all of it.
-    fn fits(&self) -> bool {
-        let short = |s: &str, max: usize| s.chars().count() <= max;
-        let rows = self.items.len() <= book::MAX_ITEMS && self.items.iter().all(|i| short(i.1.trim(), book::MAX_ITEM));
-        short(&self.title, book::MAX_TEXT) && short(&self.text, book::MAX_TEXT) && (rows || !self.list)
+    /// Why the notebook wouldn't keep all that was written here. The words in "List item" are left out.
+    fn too_much(&self) -> Option<&'static str> {
+        if !self.wrote() {
+            return None; // as it was made elsewhere: it isn't touched
+        }
+        if !short(&self.title, book::MAX_TEXT) || !short(&self.text, book::MAX_TEXT) {
+            return Some(TOO_LONG);
+        }
+        no_room_for_rows(self.items.iter().map(|i| i.1.as_str()))
+    }
+
+    /// Before it is closed: everything typed goes where it belongs, or why that can't be. Nothing is cut (card 700).
+    pub(super) fn ready(&mut self, listed: &[String], deletes: bool) -> Option<&'static str> {
+        let label = if deletes { None } else { self.enter_label(listed) };
+        self.enter_row().or_else(|| self.too_much()).or(label)
     }
 
     /// Puts what was changed here into `book`: measured against `was`, so what somebody else changed in the note since
@@ -672,6 +760,9 @@ pub(in crate::home) struct Notes {
     pub(super) draft_focus: bool,
     /// The open note, or the "Take a note" box while it is open: never both.
     pub(super) editor: Option<Editor>,
+    /// The "Take a note" box while a note is open, if its words couldn't go into the notebook: it comes back when the note
+    /// is closed (card 700).
+    pub(super) box_waits: Option<Editor>,
     /// The note deleted last, for the "Undo" line.
     pub(super) undo: Option<String>,
     /// The note whose Undo is on the message bar now, and the words said there.
@@ -761,6 +852,24 @@ fn content(n: &Note) -> Content {
 fn content_of(title: &str, text: &str, items: &[Item], colour: &Option<String>, labels: &[String], pinned: bool) -> Content {
     let items = items.iter().filter(|i| !i.1.trim().is_empty()).map(|i| (i.0, i.1.trim().to_string())).collect();
     (title.trim().into(), text.trim_end().into(), items, colour.clone(), labels.to_vec(), pinned)
+}
+
+fn short(words: &str, max: usize) -> bool {
+    words.chars().count() <= max
+}
+
+/// Why these can't be the rows of a checklist. Blank ones are none.
+fn no_room_for_rows<'a>(rows: impl Iterator<Item = &'a str>) -> Option<&'static str> {
+    let (mut count, mut long) = (0, false);
+    for row in rows.map(str::trim).filter(|r| !r.is_empty()) {
+        count += 1;
+        long |= !short(row, book::MAX_ITEM);
+    }
+    if long { Some(LONG_ROW) } else { (count > book::MAX_ITEMS).then_some(MANY_ROWS) }
+}
+
+fn no_checklist(text: &str) -> bool {
+    no_room_for_rows(text.lines()).is_some()
 }
 
 /// The letters of the title, the text and the rows, with single spaces.
@@ -1245,7 +1354,14 @@ pub(super) const MOVING_KEEPS_OPEN: &str = "This notebook is being moved. Your n
 
 /// Card 700: a note on the wall was clicked, and the words in the "Take a note" box can't be kept now.
 pub(super) const MOVING_KEEPS_BOX: &str =
-    "This notebook is being moved, and what you typed isn't saved yet. Open the note again when the move has ended.";
+    "This notebook is being moved, and what you typed isn't saved yet. It is in the box again when the move has ended.";
+
+/// Card 700: more than a notebook keeps, so nothing is written. What was typed stays where it is.
+const TOO_LONG: &str = "This note is too long to save (100,000 characters at most). Your text is still here.";
+const LONG_ROW: &str = "A row of a checklist holds 1,000 characters at most. Your text is still here.";
+const MANY_ROWS: &str = "A checklist holds 500 rows at most. Your text is still here.";
+/// Card 700: the text stays a text.
+const NO_CHECKLIST: &str = "This text is too long for a checklist (500 rows of 1,000 characters at most).";
 
 /// Card 545: the notebook holds as many notes as it can.
 pub(super) const FULL: &str = "This notebook is full. Your text is still here: make room, or copy it to another notebook.";
@@ -1693,8 +1809,8 @@ impl Notes {
     /// stays so), or words still in the Take-a-note box or in the note that is open (card 424).
     pub(in crate::home) fn unsaved_work(&self) -> bool {
         // Not `can_edit`: words typed before the notebook's folder began to move are still only here.
-        let open = self.writable && self.editor.as_ref().is_some_and(|e| e.typed(self.book.as_ref()));
-        self.unsent() || open
+        let open = |e: &Editor| self.writable && e.typed(self.book.as_ref());
+        self.unsent() || self.editor.iter().chain(&self.box_waits).any(open)
     }
 
     /// A save goes only once every queued Bin op is answered: ops first, so a save never runs ahead
@@ -1707,7 +1823,8 @@ impl Notes {
     /// Before leaving: words in the Take-a-note box and in the open note go into the notebook, as Add note
     /// and Done do (card 545). False if they can't now: they are still where they were typed.
     fn settle_typed(&mut self) -> bool {
-        self.close_note(Closing::Done)
+        // The box may have waited behind the note.
+        self.close_note(Closing::Done) && (self.editor.is_none() || self.close_note(Closing::Done))
     }
 
     /// Leaving the app (`exit`, taken here): what was typed goes into the notebook first. At once if nothing
@@ -1837,16 +1954,24 @@ impl Notes {
             return;
         }
         e.timer.clear();
-        if e.seen == e.was || e.halfway() {
+        if e.seen == e.was {
+            return;
+        }
+        if e.halfway() {
+            self.said = e.too_much().and_then(|why| e.tells(why)).or(self.said.take());
             return;
         }
         let Some(book) = &mut self.book else { return };
         let first = e.id.is_empty();
         let gone = book.get(&e.id).is_none_or(|n| n.state == State::Binned);
-        if gone && !e.goes_on_new(book, self.filter.label.as_ref()) {
+        let added = !gone || e.goes_on_new(book, self.filter.label.as_ref());
+        let Some(laid) = added.then(|| e.lay_over(book)).flatten() else {
+            // At the next pause there may be room.
+            e.timer.touch(now);
+            self.said = e.tells(FULL).or(self.said.take());
             return;
-        }
-        let Some(laid) = e.lay_over(book) else { return };
+        };
+        e.told = None;
         if let Some(copy) = laid.copy.as_ref().and_then(|c| book.get(&c.copy)) {
             e.shows(copy, &book.labels);
         } else {
