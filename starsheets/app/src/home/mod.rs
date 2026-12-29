@@ -402,10 +402,10 @@ enum Reply {
     Moving(bigmove::BigStart, Json),
     /// One request of an undo answered.
     Undone(Result<Option<(String, Option<String>)>, String>),
+    /// One part of the look inside the files, or why it failed (search.rs).
+    Found(search::Part, Result<Json, String>),
     /// A page before the server answered one request of an undo: that step can be asked for again.
     NotUndone(undo::Step),
-    /// The files whose text matches a search: (the search, [(file id, snippet)]).
-    Found(String, Vec<(String, String)>),
     /// One folder inside an extra folder (or a search in it), read when opened.
     Lazy(u64, Json),
     Error(String),
@@ -1270,46 +1270,6 @@ impl Home {
         call(&self.store, &self.inbox, ctx, Method::Get, "api/usage".into(), None, |b| {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
             Reply::Storage((v["used"].as_u64(), v["bin"].as_u64(), v["free"].as_u64(), v["total"].as_u64()))
-        });
-    }
-
-    /// Search also looks inside files: asks the server which files' text holds the words (once
-    /// per search; an answer for an older search is dropped when it arrives).
-    fn ask_text_matches(&mut self, ctx: &egui::Context) {
-        let q = self.finder.search.trim().to_string();
-        if q == self.asked {
-            return;
-        }
-        if q.chars().count() < 2 {
-            self.asked = q;
-            self.finder.found.clear();
-            self.finder.found_for.clear();
-            self.listing_gen += 1;
-            return;
-        }
-        // Wait until the typing stops for a moment: one server search per pause, not per key.
-        let now = gridcraft_ui_egui::monotonic_ms();
-        if self.typed.0 != q {
-            self.typed = (q.clone(), now);
-        }
-        let waited = now - self.typed.1;
-        if waited < TEXT_ASK_MS {
-            ctx.request_repaint_after(std::time::Duration::from_millis((TEXT_ASK_MS - waited).ceil() as u64));
-            return;
-        }
-        self.asked = q.clone();
-        let url = format!("api/content-search?q={}", enc(&q));
-        let q2 = q.clone();
-        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| {
-            let hits = r.ok().and_then(|b| serde_json::from_slice::<Json>(&b).ok()).map(|v| {
-                v["hits"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter().filter_map(|h| Some((h["id"].as_str()?.to_string(), h["snippet"].as_str().unwrap_or("").to_string()))).collect()
-                    })
-                    .unwrap_or_default()
-            });
-            Reply::Found(q2, hits.unwrap_or_default())
         });
     }
 
@@ -2733,13 +2693,7 @@ impl Home {
                     self.take_lazy_read(stars, v);
                     self.let_go_of_replaced(ctx);
                 }
-                Reply::Found(q, hits) => {
-                    if q == self.finder.search.trim() {
-                        self.finder.found = hits.into_iter().collect();
-                        self.finder.found_for = q;
-                        self.listing_gen += 1;
-                    }
-                }
+                Reply::Found(part, answer) => self.take_found(ctx, part, answer),
                 Reply::Error(e) => self.take_error(e),
                 Reply::Refused(e) => {
                     // Not `take_error`: the list is well, also while it is being read again.
