@@ -36,7 +36,7 @@ use axum::http::{HeaderMap, Response};
 use serde_json::{Value, json};
 
 use crate::auth::User;
-use crate::photos::sidecar::{Limits, prescan};
+use crate::photolink::{XmlLimits, odd_xml};
 use crate::sharing::{Access, Role};
 use crate::store::{Store, failed_reads};
 use crate::{App, Shared, error, listcache, lockstat, send_json};
@@ -52,7 +52,7 @@ const PART: Duration = Duration::from_secs(2);
 /// Characters of context kept each side of the match.
 const AROUND: usize = 45;
 /// A document's XML has far less of each: Word nests some 30 deep, and names its namespaces again at each picture.
-const LIMITS: Limits = Limits { attrs_per_element: 1_000, attrs: 4_000_000, depth: 256, ns_per_element: 100, ns: 50_000 };
+const LIMITS: XmlLimits = XmlLimits { attrs_per_element: 1_000, attrs: 4_000_000, depth: 256, ns_per_element: 100, ns: 50_000 };
 
 /// One file is unpacked at a time, whoever searches: up to 25 MB of file and 16 MB of XML in memory. (Tokio's
 /// lock, for its order: who came first goes first.)
@@ -336,7 +336,7 @@ fn zip_text(file: impl Read + Seek, family: Family, mut budget: u64) -> Option<S
             continue;
         }
         let Ok(xml) = String::from_utf8(bytes) else { continue };
-        if prescan(xml.as_bytes(), &LIMITS).is_some() {
+        if odd_xml(xml.as_bytes(), &LIMITS) {
             continue;
         }
         let Ok(doc) = roxmltree::Document::parse(&xml) else { continue };
