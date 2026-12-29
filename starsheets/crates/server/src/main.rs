@@ -917,7 +917,13 @@ async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body>
     let me = req.extensions().get::<Me>().and_then(|m| m.0.as_ref()).map(|u| u.username.clone());
     let method = req.method().as_str().to_string();
     let id = me.as_deref().map(|u| auth::account_id(&app.store, u)).unwrap_or_default();
+    #[cfg(test)]
+    let asked = req.uri().path().to_string();
     let mut out = handle_inner(State(app), req).await;
+    #[cfg(test)]
+    {
+        out = change_answers_tests::checked(&method, &asked, out).await;
+    }
     page_person::name(&mut out, me.as_deref().map(|u| (u, id.as_str())));
     if let Some(root) = root {
         photos::lookalike_cache::changed(&root);
@@ -1592,6 +1598,8 @@ mod tests;
 
 #[cfg(test)]
 mod kanbanbin_route_tests;
+#[cfg(test)]
+mod change_answers_tests;
 #[cfg(test)]
 mod kanbanfields_route_tests;
 #[cfg(test)]

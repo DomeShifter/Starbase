@@ -14,6 +14,13 @@ use crate::unsent::Keeping;
 /// What is said (after "Not saved: ") when a sign-in page or a proxy answered instead of the server.
 pub const FOREIGN: &str = "something other than Starbase answered. Sign in on the home screen in another tab";
 
+/// Whether the server itself can have said this `body` to a request that changes something. Its "yes" (2xx) is
+/// always a JSON object or a list; a sign-in page or a gateway before the server says 200 with a page of its own.
+pub fn said_yes(status: u16, body: &[u8]) -> bool {
+    let body = body.trim_ascii();
+    !(200..=299).contains(&status) || matches!((body.first(), body.last()), (Some(b'{'), Some(b'}')) | (Some(b'['), Some(b']')))
+}
+
 /// The reply header of `GET api/files/<id>`: when the file was last saved and by whom.
 pub const HEADER: &str = "X-Last-Save";
 /// The same in the answer to a save.

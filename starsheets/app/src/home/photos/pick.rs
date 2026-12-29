@@ -14,6 +14,7 @@ use super::{Got, PhotoMode, Pic, SMALL};
 use crate::house;
 use crate::store::{Backend, Method};
 use crate::theme;
+use starbase_design::browser_file::FOREIGN;
 
 /// How long the note at the bottom stays (s).
 /// A square in the "Add photos" picker.
@@ -1319,7 +1320,7 @@ pub(super) fn share_album_name(n: usize) -> String {
 /// The server's answer to an add or a new album, as an `Added` (or the error).
 /// No word from the server itself: the change may have been made.
 pub(super) fn lost(a: &Result<(u16, Vec<u8>), String>) -> bool {
-    a.as_ref().map_or(true, |(s, _)| crate::home::undo::lost(*s))
+    a.as_ref().map_or_else(|e| e != FOREIGN, |(s, _)| crate::home::undo::lost(*s))
 }
 
 /// `c`: the album as it is known here (a new one: nothing yet); its id and name are the answer's.

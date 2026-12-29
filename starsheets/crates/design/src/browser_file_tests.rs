@@ -269,3 +269,24 @@ fn only_starbase_tells_who_is_signed_in() {
         assert!(!answer_tells_who(status, body.as_bytes()), "{status} {body}");
     }
 }
+
+/// Card 349: every request that changes something goes through this, whatever the page reads of the answer.
+#[test]
+fn s349j_a_change_is_done_only_when_the_server_says_so() {
+    let to = |code: u16, body: &str| changed(Ok((code, (), body.as_bytes().to_vec())));
+    for body in ["{}", r#"{"ok":true}"#, " {\"people\":[]}\n", "[]", r#"[{"id":"a"}]"#] {
+        for code in [200, 201, 202] {
+            assert_eq!(to(code, body), Ok((code, (), body.as_bytes().to_vec())), "{code} {body}");
+        }
+    }
+    for body in ["", " ", "<html>Sign in</html>", "\u{feff}<!doctype html>", "ok", "null", "true", "{", "[<a>", "<style>a{}</style>"] {
+        for code in [200, 201, 202, 204] {
+            assert_eq!(to(code, body), Err(FOREIGN.to_string()), "{code} {body}");
+        }
+    }
+    // What the server refuses, and a lost connection, stay what they are.
+    for code in [302, 400, 401, 403, 404, 409, 500, 502] {
+        assert_eq!(to(code, "<html>"), Ok((code, (), b"<html>".to_vec())), "{code}");
+    }
+    assert_eq!(changed::<()>(Err("cut".into())), Err("cut".to_string()));
+}

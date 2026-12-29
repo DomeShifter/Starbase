@@ -1409,6 +1409,20 @@ pub(super) fn empty_bin_url(tickets: &[String]) -> String {
     format!("api/notes/bin?ids={}", tickets.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(","))
 }
 
+/// The answer to a call named `what`. A page before the server: nothing was done, and that is known. A note's own
+/// change is sent again by itself instead, like one without an answer (0).
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code, reason = "the browser's"))]
+pub(super) fn answered(what: &'static str, answer: Result<(u16, Vec<u8>), String>) -> Response {
+    use starbase_design::browser_file::{FOREIGN, no_answer};
+    match answer {
+        Ok((status, bytes)) => Response::Reply(what, status, serde_json::from_slice(&bytes).unwrap_or_default()),
+        Err(e) if e == FOREIGN && what != "item" => {
+            Response::Reply(what, 511, serde_json::json!({ "error": no_answer("That didn't work", &e) }))
+        }
+        Err(_) => Response::Reply(what, 0, serde_json::Value::Null),
+    }
+}
+
 impl Notes {
     /// The bytes for a save; remembers them so the answer can tell whether anything changed meanwhile.
     /// A note whose delete waits for this save is in it as it was before the delete.

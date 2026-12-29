@@ -323,3 +323,53 @@ fn a_viewer_picks_no_folder_for_a_first_save() {
     assert!(take_requests().is_empty(), "a viewer's click asks for nothing");
     assert_eq!(take_moved(), None);
 }
+
+/// Card 349: a page before the server answered with a "yes": nothing was moved, made or put back.
+#[test]
+fn s349j_a_page_that_says_yes_moved_nothing() {
+    let page = || Ok((200, b"<html>Sign in</html>".to_vec()));
+    let place = Ok((200, br#"{"folder":"ada/Home","name":"Budget.xlsx"}"#.to_vec()));
+    let (id, name, from) = ("f1".to_string(), "Budget.xlsx".to_string(), "ada/Work/2026/Budget.xlsx".to_string());
+    let to = "ada/Home".to_string();
+    for n in [
+        Net::Move { id: id.clone(), to: to.clone(), from: from.clone() },
+        Net::Undo { id, to: to.clone(), from, name },
+        Net::NewFolder(to),
+    ] {
+        let words = format!("{n:?}");
+        let got = format!("{:?}", replies(n, vec![page(), place.clone(), page()]));
+        assert!(got.contains(FOREIGN) && !got.contains("Ok("), "{words}: {got}");
+    }
+}
+
+/// An Undo such a page answered: the file is still where it was moved to, and Undo is there again.
+#[test]
+fn s349j_an_undo_a_page_answered_is_offered_again() {
+    let (mut h, t, _) = app(true);
+    open_with_file(&mut h);
+    press(&mut h, target(&t, "bar:place").center());
+    take_requests();
+    apply(&h.ctx, Reply::List(Ok(files())));
+    h.run();
+    press(&mut h, target(&t, "sheets:move:back").center());
+    h.run();
+    press(&mut h, target(&t, "sheets:move:row:Home").center());
+    h.run();
+    press(&mut h, target(&t, "sheets:move:main").center());
+    apply(&h.ctx, Reply::Moved(Ok(Moved { name: "Budget.xlsx".into(), folder: "ada/Home".into(), version: None })));
+    h.run();
+    let undo = Net::Undo { id: "f1".into(), to: "ada/Work/2026".into(), from: "ada/Home/Budget.xlsx".into(), name: "Budget.xlsx".into() };
+    for _ in 0..2 {
+        take_requests();
+        press(&mut h, target(&t, "snackbar:action").center());
+        assert_eq!(take_requests(), std::slice::from_ref(&undo), "the same Undo");
+        apply(&h.ctx, Reply::Undone(Err(FOREIGN.into())));
+        h.run();
+        assert!(h.query_by_label_contains("Couldn't undo: something other than Starbase answered").is_some());
+        assert_eq!(take_requests(), vec![Net::Place("f1".into())], "asked again where it is");
+    }
+    press(&mut h, target(&t, "snackbar:action").center());
+    apply(&h.ctx, Reply::Undone(Ok(())));
+    h.run();
+    assert!(h.query_by_label("Moved back").is_some());
+}

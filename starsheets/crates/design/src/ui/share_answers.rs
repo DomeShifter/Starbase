@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value as Json;
 
+use crate::saved::FOREIGN;
+
 use super::share_dialog::{Kind, ShareDialog, ShareEvent, SharePerson};
 use super::share_wire::ShareLoaded;
 
@@ -36,7 +38,7 @@ pub enum ShareAnswer {
     NotSaved(ShareSent, String),
     /// An Undo of this item went through, or not and why.
     Undone(String),
-    NotUndone(String, String),
+    NotUndone(ShareUndo, String),
 }
 
 /// What the message bar's Undo sends, and to which item.
@@ -138,7 +140,11 @@ impl ShareOpening {
                 None => return say(format!("Sharing \"{}\": {e}", sent.name)),
             },
             ShareAnswer::Undone(name) => return say(format!("Sharing restored for \"{name}\"")),
-            ShareAnswer::NotUndone(name, e) => return say(format!("Sharing \"{name}\": {e}")),
+            ShareAnswer::NotUndone(undo, e) => {
+                let words = format!("Sharing \"{}\": {e}", undo.name);
+                // A page before the server answered: nothing was changed back, so Undo stays.
+                return Some(ShareSay { words, undo: Some(undo).filter(|_| e == FOREIGN) });
+            }
         }
         self.fill();
         None

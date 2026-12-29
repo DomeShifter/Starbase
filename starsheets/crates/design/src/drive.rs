@@ -170,6 +170,16 @@ pub fn bin_reason(status: u16, body: &str) -> String {
     }
 }
 
+/// The answer to a Move to bin. A page before the server that answers "yes" binned nothing.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
+fn binned(status: u16, body: String) -> Result<String, String> {
+    match status {
+        400.. => Err(bin_reason(status, &body)),
+        _ if !crate::saved::said_yes(status, body.as_bytes()) => Err(format!("{}.", crate::saved::FOREIGN)),
+        _ => Ok(body),
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web {
     use wasm_bindgen::JsCast as _;
@@ -216,7 +226,7 @@ mod web {
             Ok(p) => wasm_bindgen_futures::JsFuture::from(p).await.ok().and_then(|t| t.as_string()).unwrap_or_default(),
             Err(_) => String::new(),
         };
-        if status < 400 { Ok(text) } else { Err(super::bin_reason(status, &text)) }
+        if method == "GET" && status < 400 { Ok(text) } else { super::binned(status, text) }
     }
 }
 
@@ -275,6 +285,17 @@ mod tests {
     fn an_answer_that_does_not_read_still_says_so() {
         let b = Binned::from_answer("api/files/f7", "<html>");
         assert_eq!((b.bin.as_str(), b.note().as_str()), ("", "Moved to bin"));
+    }
+
+    #[test]
+    fn s349j_a_page_that_says_yes_binned_nothing() {
+        let yes = r#"{"bin":"a.docx"}"#;
+        assert_eq!(binned(200, yes.into()), Ok(yes.to_string()));
+        for body in ["<html>Sign in</html>", ""] {
+            let why = binned(200, body.into()).expect_err("nothing was binned");
+            assert!(why.contains("something other than Starbase answered"), "{why}");
+        }
+        assert_eq!(binned(403, r#"{"error":"Not yours"}"#.into()), Err(bin_reason(403, r#"{"error":"Not yours"}"#)));
     }
 
     #[test]

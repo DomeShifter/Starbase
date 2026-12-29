@@ -3,6 +3,7 @@
 
 use serde_json::{Value as Json, json};
 use starbase_design::album_adding::{MOST, left_words};
+use starbase_design::browser_file::FOREIGN;
 
 use super::albums::album_path;
 use crate::store::{Backend, Method};
@@ -58,6 +59,7 @@ impl Sending {
                     Ok((s, b)) if !crate::home::undo::lost(s) => {
                         format!("The last {n} weren't added: {}", crate::home::photos::said(&serde_json::from_slice(&b).unwrap_or_default(), s))
                     }
+                    Err(e) if e == FOREIGN => format!("The last {n} weren't added: {e}."),
                     _ => format!("There was no answer about the last {n}: some of them may be in the album."),
                 });
             }

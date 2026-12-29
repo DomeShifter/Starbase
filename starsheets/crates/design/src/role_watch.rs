@@ -7,7 +7,8 @@ pub const EVERY_MS: f64 = 10_000.0;
 /// Failed asks wait 20, 40, 80, then 160 s (no burst of asks while the server is away).
 const MAX_DOUBLINGS: u32 = 4;
 
-/// The same until the server told a role for the first time (ms): so long the page takes a viewer for an editor.
+/// The first wait until the server told a role for the first time (ms): so long the page takes a viewer for an
+/// editor. Then 8, 16 and 32 s: a network's sign-in page can stand before the server for hours.
 const SOON_MS: f64 = 4_000.0;
 
 /// The line shown once a file went read-only with typing on screen that the server never kept.
@@ -62,7 +63,7 @@ impl RoleWatch {
         self.asking = false;
         self.fails = if ok { 0 } else { (self.fails + 1).min(MAX_DOUBLINGS) };
         self.told |= ok;
-        let wait = if self.told { EVERY_MS * f64::from(1u32 << self.fails) } else { SOON_MS };
+        let wait = if self.told { EVERY_MS * f64::from(1u32 << self.fails) } else { SOON_MS * f64::from(1u32 << (self.fails.max(1) - 1)) };
         self.next = if std::mem::take(&mut self.again) { now } else { now + wait };
         self.answers += 1;
         self.answers == 1
@@ -125,19 +126,20 @@ mod tests {
     }
 
     /// Card 349: until the server told a role, a viewer's page takes typing. A sign-in page answered first:
-    /// asked again within seconds, however often. Once told, failed asks wait longer and longer again.
+    /// asked again after 4, 8, 16, then every 32 seconds. Once told, failed asks wait longer and longer again.
     #[test]
     fn s349h_asks_soon_until_a_role_was_told() {
         let mut w = RoleWatch::default();
         w.begin();
         w.answered(0.0, false);
-        for n in 1..=6 {
-            let now = f64::from(n) * SOON_MS;
+        let mut now = 0.0;
+        for (n, wait) in (1..).zip([4_000.0, 8_000.0, 16_000.0, 32_000.0, 32_000.0, 32_000.0]) {
+            now += wait;
             assert!(!w.due(now - 1.0, false), "ask {n}: not all the time");
             assert!(w.due(now, false), "ask {n}");
             w.answered(now, n == 6);
         }
-        let told = 6.0 * SOON_MS;
+        let told = now;
         assert_eq!(w.wait(told), Some(EVERY_MS));
         assert!(w.due(told + EVERY_MS, false));
         w.answered(told + EVERY_MS, false);
