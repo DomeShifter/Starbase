@@ -75,8 +75,8 @@ pub enum Next {
     /// The page's own Restore, not someone else, may be what changed the file: kept until that is
     /// known, and then put aside or tried again.
     AwaitRestore,
-    /// Someone else saved first and this person may only comment: the document is read again.
-    OpenAgain,
+    /// Someone else saved first and this person may only comment: what they wrote stays on their page, unsaved.
+    KeepHere,
     /// Kept and tried again by itself; the words say why.
     TryAgain(String),
     /// Signed out: kept and tried again.
@@ -98,7 +98,7 @@ pub fn next(answer: Result<u16, String>, why: &str, who: Who) -> Next {
         // makes a new file, so there is nothing to conflict with.
         Ok(409) if !who.first_save && why == CHANGED => {
             if who.commenter {
-                Next::OpenAgain
+                Next::KeepHere
             } else if who.restoring {
                 Next::AwaitRestore
             } else {
