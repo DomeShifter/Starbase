@@ -208,7 +208,7 @@ with session(browser=BR, verify_theme=False) as S:
     # A new spreadsheet, a row put in before it joined, the page left, and the person stays.
     if "new" in CASES:
         R.log.clear(); R.hold = True; P = e = ada.new_page(); e.on("dialog", lambda d: d.dismiss())
-        e.goto(f"{R.base}/?new=1&test", wait_until="commit"); ready(e); wait(lambda: state(e).get("documents") is not None, 5)
+        e.goto(f"{R.base}/?folder=ada&test", wait_until="commit"); ready(e); wait(lambda: state(e).get("documents") is not None, 5)
         types(e, "A1", "row one"); types(e, "A2", "row two")
         setup(wait(lambda: R.times("/api/live"), 40), "new: the new spreadsheet tries to join", R.log[-5:])
         fid = state(e).get("fileId"); setup(fid, "new: it is on the server", state(e))
