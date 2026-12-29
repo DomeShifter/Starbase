@@ -182,6 +182,8 @@ mod sidebar_lazy_tests;
 mod sort_pages_tests;
 #[cfg(test)]
 mod state_keys_tests;
+#[cfg(test)]
+mod storage_words_tests;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod test;
 pub(crate) mod textpreview;

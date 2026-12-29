@@ -838,6 +838,8 @@ mod read_steady_tests;
 #[cfg(test)]
 mod rewalk_unlocked_tests;
 mod snap;
+#[cfg(test)]
+mod storage_tests;
 mod transfer;
 #[cfg(test)]
 mod upload_cost_tests;
@@ -4366,6 +4368,8 @@ impl Store {
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "whose storage?"));
         }
+        #[cfg(test)]
+        let _watched = storage_tests::measuring(&self.root);
         let (mut files, mut folders) = (Vec::new(), Vec::new());
         self.walk_dir(&space, &mut files, &mut folders, &mut Vec::new());
         let used: u64 = files.iter().filter_map(|f| fs::symlink_metadata(self.full(f)).ok()).map(|m| m.len()).sum();
