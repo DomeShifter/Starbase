@@ -728,10 +728,11 @@ impl Link {
     #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
     pub fn retry_save(&self) {}
 
-    /// Off the browser nobody signs out.
+    /// Off the browser nobody signs out: only the tests ask.
     #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
-    pub fn for_sign_out(&self, _unsent: bool) -> starbase_design::half_written::ThisDocument {
-        Default::default()
+    pub fn for_sign_out(&self, unsent: bool) -> starbase_design::half_written::ThisDocument {
+        let sends = starbase_design::unsent::Sends { words: unsent, earlier: None };
+        starbase_design::half_written::ThisDocument { unsent, sends, ..Default::default() }
     }
 
     /// See [`Self::for_sign_out`].
