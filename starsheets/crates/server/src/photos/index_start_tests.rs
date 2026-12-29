@@ -99,7 +99,11 @@ fn chosen(ph: &Ph) -> BTreeMap<&'static str, String> {
 
 /// Says kept or lost for each kind, and fails when any is lost.
 fn all_kept(case: &str, before: &BTreeMap<&'static str, String>, ph: &Ph) {
-    first_minute(ph);
+    // Not `first_minute`: with an empty list the choices' own file is not taken over at once.
+    let mut st = SyncState::default();
+    for _ in 0..2 {
+        println!("TABLE | {case} | first rounds | {:?}", ph.decisions_sync(&mut st));
+    }
     let now = chosen(ph);
     let mut lost = Vec::new();
     for (kind, was) in before {
