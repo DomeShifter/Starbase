@@ -309,11 +309,14 @@ fn share_answers_kittest_nothing_can_be_picked_while_saving() {
     }
 }
 
+/// What somebody picks in the window.
+type Pick = fn(&mut ShareDialog);
+
 /// Card 349: a page before the server answered a Save: nothing was changed. The window stays with what was picked,
 /// says so, and Save sends the same again.
 #[test]
 fn s349j_share_answers_a_save_a_page_answered_changes_nothing() {
-    let picks: [(&str, fn(&mut ShareDialog)); 3] = [
+    let picks: [(&str, Pick); 3] = [
         ("removed", |d| d.set("bo", None)),
         ("another role", |d| d.set("bo", Some(Role::Viewer))),
         ("link off", |d| d.public.as_mut().unwrap().now.on = false),

@@ -221,10 +221,13 @@ fn kittest_an_albums_page_shows_what_the_server_says_about_its_pictures() {
     d.expect_no_text(NOTE);
 }
 
+/// What somebody picks in the window.
+type Pick = fn(&mut starbase_design::ui::share_dialog::ShareDialog);
+
 /// Card 349: a network's sign-in page answers the Save. Somebody taken out still has the album then: never "saved".
 #[test]
 fn s349j_an_album_share_a_page_answered_is_not_called_saved() {
-    let picks: [(&str, fn(&mut starbase_design::ui::share_dialog::ShareDialog)); 3] =
+    let picks: [(&str, Pick); 3] =
         [("removed", |x| x.set("bob", None)), ("another role", |x| x.set("bob", Some(Role::Editor))), ("link off", |x| x.link = None)];
     for (what, pick) in picks {
         // One home screen a thread: a second one in the same starts in the dark look Photos left, before its fonts.
