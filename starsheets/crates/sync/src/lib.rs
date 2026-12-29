@@ -10,12 +10,13 @@
 use std::sync::Arc;
 
 use gridcraft_engine::core::CellRef;
-use gridcraft_engine::formula::adjust::Edit;
-use gridcraft_engine::model::{Cell, Comment, Sheet, Workbook};
+use gridcraft_engine::model::{Cell, Sheet, Workbook};
 use gridcraft_engine::selection::Selection;
 use gridcraft_engine::{KeptComments, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
+
+pub use still::{Since, Undid, apply_noting, cell_still_there, follow, moves_known, nothing_moved, same_entries};
 
 /// Tabs and server must run the same engine. CI sets STARSHEETS_BUILD to the commit for both.
 /// How tabs and the server talk. Bump it when a message changes shape: only then must open tabs
@@ -80,6 +81,10 @@ pub enum ToServer {
         /// Card 424: the username this page was loaded for, once it knows (older tabs send none).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         page: Option<String>,
+        /// Card 706: the revision of the server's copy this tab has, when it was connected before and its
+        /// copy is right for sure (`Queue::last`): Welcome then says whether cells moved `since`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last: Option<u64>,
     },
     /// A change made on top of the server's revision `base`. `cseq`: its number, above every one
     /// the server knows of (`Done::upto`), and the same when it is sent again.
@@ -176,9 +181,22 @@ pub enum ToClient {
         /// The file is in the Bin now, as `Moved` says: a tab that was away heard nothing of it (card 640).
         #[serde(default)]
         binned: bool,
+        /// Whether cells moved since the Hello's `last` (card 706). Absent: some may have, it isn't known,
+        /// or a server from before this was sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<Since>,
     },
     /// A change everyone applies (also the sender's acknowledgement).
-    Applied { seq: u64, client: String, cseq: u64, change: Change },
+    Applied {
+        seq: u64,
+        client: String,
+        cseq: u64,
+        change: Change,
+        /// For an undo or redo, which has no `client`: whose it was and what it moved (card 706).
+        /// Absent: not one, or a server from before this was sent. Older tabs leave it unread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undo: Option<Undid>,
+    },
     /// The server couldn't apply this change; the tab drops it.
     Rejected { cseq: u64, why: String },
     /// The answer to undo or redo `cseq`, after the change it made. `why`: it was not done, and the
@@ -463,11 +481,25 @@ fn put(s: &mut Session, change: &Change) -> Result<(), String> {
     }
 }
 
+/// Which sheet of `now` is sheet `i` of `shown`: the same one or, come again as a new one, the one with
+/// its name or, renamed by the same change, the one in its place. None: it was deleted.
+pub fn same_sheet(shown: &Workbook, i: usize, now: &Workbook) -> Option<usize> {
+    let was = shown.sheet(i)?;
+    let renamed = || now.sheet(i).is_some_and(|sh| !shown.sheets.iter().any(|s| s.name == sh.name));
+    let itself = now.sheets.iter().position(|sh| sh.uid.get() == was.uid.get());
+    itself.or_else(|| now.sheets.iter().position(|sh| sh.name == was.name)).or_else(|| renamed().then_some(i))
+}
+
+/// The sheet of `wb` to show where `shown` was in view: the same one, or the one in its place.
+fn view_in(shown: &Workbook, wb: &Workbook) -> usize {
+    let view = shown.active_sheet();
+    same_sheet(shown, view, wb).unwrap_or(view).min(wb.sheets.len().saturating_sub(1))
+}
+
 /// Puts `wb` in place of the active workbook, keeping this tab's sheet and selection.
 pub fn set_workbook(s: &mut Session, wb: Workbook) {
     if let Some(d) = s.active_mut() {
-        let sheet = d.wb.active_sheet().min(wb.sheets.len().saturating_sub(1));
-        wb.set_active_sheet(sheet);
+        wb.set_active_sheet(view_in(&d.wb, &wb));
         d.wb = Arc::new(wb);
         d.calc.rebuild(&d.wb);
     }
@@ -476,8 +508,7 @@ pub fn set_workbook(s: &mut Session, wb: Workbook) {
 /// Puts an `Arc` workbook back (a copy this side already had), keeping sheet and selection.
 pub fn restore_workbook(s: &mut Session, wb: &Arc<Workbook>) {
     if let Some(d) = s.active_mut() {
-        let sheet = d.wb.active_sheet().min(wb.sheets.len().saturating_sub(1));
-        wb.set_active_sheet(sheet);
+        wb.set_active_sheet(view_in(&d.wb, wb));
         d.wb = wb.clone();
         d.calc.rebuild(&d.wb);
     }
@@ -1102,7 +1133,8 @@ pub fn could_move(change: &Change) -> bool {
     !STAY_PUT.contains(&command(change))
 }
 
-fn command(change: &Change) -> &str {
+/// The command that made `change`.
+pub fn command(change: &Change) -> &str {
     match change {
         Change::Cmd { id, .. } => id,
         Change::State { patch } => &patch.by,
@@ -1161,66 +1193,6 @@ fn emptied(before: &Workbook, after: &Workbook) -> bool {
 /// whose result changed is still the same cell.
 pub fn draft_stays(shown: Option<&gridcraft_engine::model::Cell>, now: Option<&gridcraft_engine::model::Cell>, moved: bool) -> bool {
     !moved && (now.is_none_or(|c| !c.has_content()) || same_cell(shown, now))
-}
-
-/// Card 528: whether the cell at `at`, being typed in, is still the same place after what arrived
-/// from the server. `was` and `now`: its sheet before and after; `edits`: `Heard::edits`; `change`:
-/// what arrived, None for the whole file again. The rows and columns it put in or took out tell.
-/// Without any, the rest of its row and column must hold the same as before, unless the change is
-/// known to leave every cell where it is, and its notes and comments must be where they were (card 580:
-/// somebody's Undo doesn't say that it moved rows either). Whole rows that are the same can't be told apart.
-pub fn cell_still_there(was: &Sheet, now: &Sheet, at: CellRef, change: Option<&Change>, edits: &[(String, Edit)]) -> bool {
-    if now.merge_at(at).is_some_and(|m| m.start != at) {
-        return false; // hidden under a merge
-    }
-    if !edits.is_empty() {
-        return follow(at, &was.name, edits) == Some(at);
-    }
-    let known = change.filter(|c| !could_move(c));
-    let pasted = matches!(known, Some(Change::State { .. }));
-    if known.is_some() && !pasted {
-        return true;
-    }
-    if comments_moved(was, now, at) {
-        return false;
-    }
-    let same = |a: Option<&Cell>, b: Option<&Cell>| {
-        let filled = |c: Option<&Cell>| c.is_some_and(Cell::has_content);
-        match (a, b) {
-            // A paste may write here, but a cut takes its cells along.
-            _ if pasted => filled(b) || !filled(a),
-            (Some(a), Some(b)) if filled(Some(a)) && filled(Some(b)) => {
-                a.formula == b.formula && a.py == b.py && (a.formula.is_some() || a.value == b.value)
-            }
-            _ => filled(a) == filled(b),
-        }
-    };
-    let beside = |c: &CellRef| *c != at && (c.row == at.row || c.col == at.col);
-    now.cells.diff(&was.cells).into_iter().filter(beside).all(|c| same(was.cells.get(c), now.cells.get(c)))
-}
-
-/// Whether a note or comment of `was` stands further along its row or column in `now`; the one on
-/// `own`, anywhere else (cut and pasted).
-fn comments_moved(was: &Sheet, now: &Sheet, own: CellRef) -> bool {
-    let has = |sh: &Sheet, at: &CellRef, c: &Comment| {
-        // A thread by its id; a note has none.
-        sh.comments.get(at).is_some_and(|o| o.id == c.id && (!c.id.is_empty() || (&o.author, &o.text) == (&c.author, &c.text)))
-    };
-    let mut gone = was.comments.iter().filter(|(at, c)| !has(now, at, c));
-    let come: Vec<CellRef> = now.comments.iter().filter(|(at, c)| !has(was, at, c)).map(|(at, _)| *at).collect();
-    gone.any(|(at, c)| come.iter().any(|to| (*at == own || to.row == at.row || to.col == at.col) && has(now, to, c)))
-}
-
-/// Where the cell `at` of `sheet` is after `edits`; None: it was taken out.
-pub fn follow(at: CellRef, sheet: &str, edits: &[(String, Edit)]) -> Option<CellRef> {
-    use gridcraft_engine::formula::{Anchor, Expr, RefKind, Reference, SheetSel, adjust::adjust};
-    edits.iter().filter(|(on, _)| on == sheet).try_fold(at, |at, (on, edit)| {
-        let kind = RefKind::Cell(Anchor { row: at.row, col: at.col, row_abs: false, col_abs: false });
-        match adjust(Expr::Ref(Reference { sheet: SheetSel::Current, kind }), on, on, edit) {
-            Expr::Ref(Reference { sheet: SheetSel::Current, kind: RefKind::Cell(a) }) => Some(CellRef { row: a.row, col: a.col }),
-            _ => None,
-        }
-    })
 }
 
 /// The one box a tab shows for a refused change and everything it had to undo with it. `id`: the
@@ -1397,6 +1369,7 @@ pub mod clash;
 pub mod queue;
 pub mod region;
 pub mod slowsheet;
+mod still;
 pub mod taken;
 pub mod textmerge;
 

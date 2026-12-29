@@ -4132,6 +4132,9 @@ impl Store {
                 continue;
             }
             gone.insert(relpaths[it.i].as_str());
+            if !it.was_file {
+                crate::spaces::away_binned(self, &it.src, &it.bin.join(&it.target));
+            }
             let side = sidecar_of(&it.src);
             out[it.i] = if it.was_file && fs::symlink_metadata(&side).is_ok_and(|m| m.is_file()) {
                 fs::create_dir_all(it.bin.join(".sidecars")).and_then(|()| fs::rename(&side, binned_sidecar(&it.bin, &it.target))).map(|()| it.target)
@@ -5064,7 +5067,12 @@ impl Store {
         let moved = fs::rename(self.full(path), self.full(new));
         *placed = moved.is_ok() || free_place::went(self.lstat(path), self.lstat(new));
         moved?;
-        if let Err(e) = self.moved_prefix(index, path, new).and_then(|()| crate::sharing::after_move_landed(self, path, new)) {
+        if let Err(e) = self
+            .moved_prefix(index, path, new)
+            .and_then(|()| crate::sharing::after_move_landed(self, path, new))
+            // The last: when it can't be saved, it needs no taking back.
+            .and_then(|()| crate::spaces::away_moved(self, path, new))
+        {
             let back = back_to(&self.full(new), &self.full(path));
             *placed = back.is_err();
             #[cfg(test)]
@@ -5558,6 +5566,7 @@ impl Store {
         } else {
             self.at_claimed(index, &target, put)?
         }
+        crate::spaces::away_binned(self, &src, &self.full(&target));
         let shown = match (foreign, access) {
             (true, Some(a)) => crate::hidepath::shown_for_bin(self, a.me(), &target),
             _ => target,
@@ -5798,6 +5807,7 @@ impl Store {
         let _ = fs::remove_file(&job.side);
         bins.remove(&job.key);
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        crate::spaces::away_binned(self, &job.src, &dst);
         Ok(aside)
     }
 
@@ -5979,6 +5989,30 @@ fn timed<T: Send + 'static>(key: &Path, f: impl FnOnce() -> T + Send + 'static) 
                 hung.insert(key.to_path_buf());
             }
             None
+        }
+    }
+}
+
+impl Store {
+    /// Whether the file at `path` is certainly not on the disk any more. Waits for the disk (a share that
+    /// hangs: up to [`LIST_TIMEOUT`] once, then not at all until it answers), so never call it under a lock.
+    pub(crate) fn gone_from_disk(&self, path: &str) -> bool {
+        let share = share_of(path).map_or_else(|| self.root.clone(), |s| self.full(&s));
+        let full = self.full(path);
+        #[cfg(test)]
+        let key = share.clone();
+        let is_file = move || {
+            #[cfg(test)]
+            while HANGING.lock().unwrap_or_else(|e| e.into_inner()).contains(&key) {
+                HANG_ENTERED.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            fs::symlink_metadata(full).map(|m| m.is_file())
+        };
+        match timed(&share, is_file) {
+            Some(Ok(is_file)) => !is_file,
+            Some(Err(e)) => matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+            None => false,
         }
     }
 }

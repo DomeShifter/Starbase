@@ -74,10 +74,17 @@ These never leave the machine, and happen only when you use the feature:
 
 ## What other people on the same server see
 
-Everybody who has a spreadsheet open sees who else has it open: their name, picture and whether they can
-edit it. That goes for people who may only view it too. Somebody who opens a file through a public link,
-without signing in, isn't shown to others and isn't shown who is there. On a server without sign-in,
-people are called "Guest 1", "Guest 2" and so on.
+Everybody who has a spreadsheet, document or presentation open sees who else has it open: their name, picture
+and whether they can edit it, and their username when two of them have the same name. That goes for people who
+may only view it too.
+
+- In a spreadsheet they also see which cells you have selected, with your name.
+- In a document or presentation they also see that you are editing it, while you have changes that are not saved
+  yet and for up to a minute after. They don't see where you are in it or what you type before it is saved.
+
+Somebody who opens a file through a public link, without signing in, isn't shown to others and isn't shown who
+is there. On a server without sign-in, people are called "Guest 1", "Guest 2" and so on. Nothing of this is kept:
+it is gone when you close the file.
 
 ## Checking it yourself
 

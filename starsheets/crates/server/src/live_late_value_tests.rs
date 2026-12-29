@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 use super::*;
 use sync::queue::{Heard, Queue};
 
+#[path = "live_since_tests.rs"]
+mod since;
+
 struct Person {
     s: Session,
     q: Queue,
@@ -18,6 +21,8 @@ struct Person {
     said: Vec<String>,
     /// A tab from before card 529: it doesn't say when a change was made.
     old: bool,
+    /// What its last Welcome said of the cells since it was here.
+    since: Option<sync::Since>,
 }
 
 type Steps = Vec<(&'static str, serde_json::Value)>;
@@ -63,6 +68,7 @@ impl Person {
             held: vec![],
             said: vec![],
             old: false,
+            since: None,
         };
         p.s.sync_log = Some(Vec::new());
         p.joins(app, file, name);
@@ -74,7 +80,11 @@ impl Person {
         let (out, rx) = unbounded_channel();
         self.rx = rx;
         let client = self.conn.clone();
-        app.rooms.send(app, file, RoomMsg::Join { client, tab: name.into(), user: None, can_edit: true, out, have: None, line: None });
+        app.rooms.send(
+            app,
+            file,
+            RoomMsg::Join { client, tab: name.into(), user: None, can_edit: true, out, have: None, last: self.q.last(), line: None },
+        );
         self.settle(app, file);
         assert!(self.online, "{name} got a Welcome");
     }
@@ -90,12 +100,16 @@ impl Person {
 
     fn does(&mut self, steps: &Steps) {
         for (id, p) in steps {
-            self.s.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
-            let log = self.s.sync_log.replace(Vec::new()).unwrap();
-            for st in self.q.merge_resizes(log, 0, false) {
-                let heard = self.q.step(&mut self.s, st, self.online);
-                self.hears(heard);
-            }
+            self.runs(id, p);
+        }
+    }
+
+    fn runs(&mut self, id: &str, p: &serde_json::Value) {
+        self.s.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        let log = self.s.sync_log.replace(Vec::new()).unwrap();
+        for st in self.q.merge_resizes(log, 0, false) {
+            let heard = self.q.step(&mut self.s, st, self.online);
+            self.hears(heard);
         }
     }
 
@@ -140,16 +154,18 @@ impl Person {
                 seq,
                 workbook,
                 done, // MAIN
+                since,
                 ..
             } => {
                 self.online = true;
                 let wb = Arc::new(sync::workbook_from_json(&workbook.expect("the workbook"), None).unwrap());
                 let heard = self.q.welcome(&mut self.s, seq, wb, &done);
+                self.since = since;
                 self.hears(heard);
                 // As every tab: what waited goes first, then where it is.
                 self.held.push(ToServer::Presence { sheet: 0, sel: Default::default() });
             }
-            ToClient::Applied { seq, client, cseq, change } => {
+            ToClient::Applied { seq, client, cseq, change, .. } => {
                 let heard = self.q.applied(&mut self.s, seq, client == self.conn, cseq, &change);
                 assert!(heard.problem.is_none(), "{:?}", heard.problem);
                 self.hears(heard);

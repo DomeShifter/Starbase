@@ -228,7 +228,11 @@ impl Real {
     fn joins(&mut self, app: &Shared, file: &str, conn: &str) {
         let (out, rx) = unbounded_channel();
         (self.rx, self.conn) = (rx, conn.into());
-        app.rooms.send(app, file, RoomMsg::Join { client: conn.into(), tab: "tab".into(), user: None, can_edit: true, out, have: None, line: None });
+        app.rooms.send(
+            app,
+            file,
+            RoomMsg::Join { client: conn.into(), tab: "tab".into(), user: None, can_edit: true, out, have: None, last: None, line: None },
+        );
         self.hears(app, file, |m| matches!(m, ToClient::Welcome { .. }));
     }
 
@@ -280,7 +284,7 @@ impl Real {
                     let wb = sync::workbook_from_json(&workbook.expect("whole"), None).unwrap();
                     self.queue.welcome(s, seq, Arc::new(wb), &done).send
                 }
-                ToClient::Applied { seq, client, cseq, change } => self.queue.applied(s, seq, client == self.conn, cseq, &change).send,
+                ToClient::Applied { seq, client, cseq, change, .. } => self.queue.applied(s, seq, client == self.conn, cseq, &change).send,
                 ToClient::Rejected { cseq, why } => {
                     if let Some((_, undone)) = self.queue.rejected(s, cseq) {
                         self.said += &undone.text(&why, false).unwrap_or_default();

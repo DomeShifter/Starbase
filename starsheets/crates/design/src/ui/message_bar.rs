@@ -137,7 +137,7 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
     });
     out.bar = Some(area.response.rect);
     // Whoever is writing goes on writing after a click here. Words that can be marked need the keyboard for Ctrl+C.
-    let beside = if stays { [out.action, out.second, out.close] } else { [out.bar, None, None] };
+    let beside = if stays { [out.action, out.second] } else { [out.bar, None] };
     beside.into_iter().flatten().for_each(|r| super::beside_text::leaves_the_keyboard(ctx, r));
     if area.response.contains_pointer()
         && let Some(m) = msg.as_mut()
@@ -188,6 +188,13 @@ fn action_button(ui: &mut Ui, label: &str, act: Color32) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(label).font(font).color(act)).frame(false))
 }
 
+/// The × (or Close) of every bar here: whoever is writing goes on writing after it.
+fn closing_button(ui: &mut Ui, button: egui::Button<'_>) -> egui::Response {
+    let r = ui.add(button);
+    super::beside_text::leaves_the_keyboard_where_free(ui.ctx(), ui.layer_id(), r.rect);
+    r
+}
+
 fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close: bool, inner: f32, fg: Color32, act: Color32) -> MessageBarOut {
     let mut out = MessageBarOut::default();
     let ctx = ui.ctx().clone();
@@ -218,7 +225,7 @@ fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close:
             out.second_clicked = r.clicked();
         }
         if close {
-            let x = ui.add(egui::Button::new(RichText::new("\u{00D7}").size(text::BODY).color(fg)).frame(false)).on_hover_text("Close");
+            let x = closing_button(ui, egui::Button::new(RichText::new("\u{00D7}").size(text::BODY).color(fg)).frame(false)).on_hover_text("Close");
             out.close = Some(x.rect);
             out.closed = x.clicked();
         }
@@ -237,6 +244,7 @@ pub fn is_bar_layer(id: egui::Id) -> bool {
         "starbase_reconnecting_bar",
         "starbase_updated_bar",
         "starbase_moving_bar",
+        "starbase_editing_bar",
         "starbase_notice_bar",
     ]
     .into_iter()
@@ -294,8 +302,9 @@ pub fn on_notice_bar(ctx: &egui::Context) -> bool {
 /// It never takes a key or the keyboard, has no timer, and goes only when the caller drops it
 /// (`closed`). It sits inside `inside` (a sheet's cells), on its bottom edge or, with `top`, on its
 /// top one, and takes at most half of its height: longer words scroll, so Close is always on screen.
+/// `action`: a button before Close ("Copy text"), for the mouse as Close is; it leaves the message.
 /// Menus and dialogs are drawn over it.
-pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str; 3], inside: Rect, top: bool) -> MessageBarOut {
+pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str; 3], action: Option<&str>, inside: Rect, top: bool) -> MessageBarOut {
     let (bg, fg, act) = colours(look);
     let width = message_bar_width(inside.width());
     let gap = if top { space::S } else { MESSAGE_BAR_MARGIN };
@@ -332,15 +341,25 @@ pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str;
             out.words = Some(scroll.inner_rect);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW / 2.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding = vec2(ACTION_PAD, space::XS);
-                let label = RichText::new("Close").font(crate::header::bold(ui.ctx(), text::BODY)).color(act);
                 // Clicks only: with the keyboard on it, Enter or the space bar would press it.
-                let close = ui.add(egui::Button::new(label).frame(false).sense(egui::Sense::CLICK));
+                let button = |ui: &Ui, label: &str| {
+                    let label = RichText::new(label).font(crate::header::bold(ui.ctx(), text::BODY)).color(act);
+                    egui::Button::new(label).frame(false).sense(egui::Sense::CLICK)
+                };
+                let close = button(ui, "Close");
+                let close = closing_button(ui, close);
                 out.close = Some(close.rect);
                 // The second click of a double-click would close the next message unread.
                 out.closed = close.clicked() && !close.double_clicked() && !close.triple_clicked();
                 if out.closed {
                     // The next message may have the same words: it is read from its first line.
                     egui::scroll_area::State::default().store(ui.ctx(), scroll.id);
+                }
+                if let Some(label) = action {
+                    ui.add_space(ACTION_GAP);
+                    let r = button(ui, label);
+                    let r = ui.add(r);
+                    (out.action, out.action_clicked) = (Some(r.rect), r.clicked());
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(line(RichText::new(foot).size(text::NOTE))));
             });
@@ -399,22 +418,43 @@ pub const MOVING_BAR: &str = "This file is being moved. Changes are paused until
 /// The band under the toolbar while the open file is inside a folder that is being moved (card 177
 /// B4): centred, `top` px from the window's top (the toolbar's bottom edge), as wide as its words,
 /// no × and no timer: it goes when the move ends (`moving` false). The editor is read-only meanwhile.
+/// Menus and windows are drawn over it.
 pub fn moving_bar(ctx: &egui::Context, look: &Look, moving: bool, top: f32) -> MessageBarOut {
-    if !moving {
-        return MessageBarOut::default();
-    }
+    if moving { band(ctx, look, "starbase_moving_bar", MOVING_BAR, top, false) } else { MessageBarOut::default() }
+}
+
+/// The band at the same place while somebody else is editing the open file too (card 661): with a × and no timer.
+pub fn editing_bar(ctx: &egui::Context, look: &Look, words: &str, top: f32) -> MessageBarOut {
+    band(ctx, look, "starbase_editing_bar", words, top, true)
+}
+
+fn band(ctx: &egui::Context, look: &Look, id: &str, words: &str, top: f32, close: bool) -> MessageBarOut {
     let font = egui::FontId::proportional(text::BODY);
-    let text_w = ctx.fonts_mut(|f| f.layout_no_wrap(MOVING_BAR.to_string(), font, Color32::WHITE).size().x);
-    let width = (text_w + 2.0 * space::L + space::S).min(message_bar_width(ctx.content_rect().width()));
+    let wide = |s: &str| ctx.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x);
+    let close_w = if close { wide("\u{00D7}") + 2.0 * ACTION_PAD + ACTION_GAP + space::XS } else { 0.0 };
+    let width = (wide(words) + close_w + 2.0 * space::L + space::S).min(message_bar_width(ctx.content_rect().width()));
     let mut out = MessageBarOut::default();
-    let area = egui::Area::new(egui::Id::unique("starbase_moving_bar"))
-        .order(egui::Order::Tooltip)
-        .anchor(Align2::CENTER_TOP, vec2(0.0, top + space::S))
-        .show(ctx, |ui| {
-            out = bar_body(ui, look, width, MOVING_BAR, None, None, false);
+    let area =
+        egui::Area::new(egui::Id::unique(id)).order(egui::Order::Middle).anchor(Align2::CENTER_TOP, vec2(0.0, top + space::S)).show(ctx, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            out = bar_body(ui, look, width, words, None, None, close);
         });
+    under_windows(ctx, area.response.layer_id);
+    // A press on its words doesn't take the keyboard from whoever is writing either.
+    super::beside_text::leaves_the_keyboard_where_free(ctx, area.response.layer_id, area.response.rect);
     out.bar = Some(area.response.rect);
     out
+}
+
+/// Keeps `bar` below every window on its own layer (Docs' Paper size): egui puts what is new or pressed on top.
+fn under_windows(ctx: &egui::Context, bar: egui::LayerId) {
+    ctx.memory_mut(|m| {
+        let shown: Vec<_> = m.layer_ids().filter(|l| l.order == bar.order && m.areas().is_visible(l)).collect();
+        // Only then: a layer that is moved counts as shown, so one that has just closed would never go.
+        if shown.first() != Some(&bar) {
+            shown.into_iter().filter(|l| *l != bar).for_each(|l| m.areas_mut().move_to_top(l));
+        }
+    });
 }
 
 // ------------------------------------------------------------------ the app-wide message
@@ -580,6 +620,10 @@ pub fn take_action(ctx: &egui::Context, owner: &str) -> bool {
 #[cfg(test)]
 #[path = "message_bar_stay_tests.rs"]
 mod stay_tests;
+
+#[cfg(test)]
+#[path = "message_band_tests.rs"]
+mod band_tests;
 
 #[cfg(test)]
 mod tests {

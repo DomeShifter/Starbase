@@ -81,6 +81,8 @@ pub fn handles(doc: u64) -> bool {
 enum Event {
     Open,
     Msg(ToClient),
+    /// A message that can't be read.
+    Unreadable,
     /// With the code the connection was closed with.
     Closed(u16),
 }
@@ -346,6 +348,7 @@ impl Live {
                         protocol: sync::PROTOCOL,
                         have: self.have.clone(),
                         page: starbase_design::page_person::current(),
+                        last: self.queue.last(),
                     });
                 }
                 // Card 419: only Hello goes out before the Welcome is in. A change sent earlier
@@ -375,6 +378,10 @@ impl Live {
                 false
             }
             Event::Msg(m) => self.message(app, notes, m),
+            Event::Unreadable => {
+                self.queue.doubt();
+                false
+            }
         }
     }
 
@@ -385,7 +392,8 @@ impl Live {
 
     fn message(&mut self, app: &mut SheetApp, notes: &mut crate::notes::Notes, m: ToClient) -> bool {
         match m {
-            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done, dirty, save_problem, saved_at, binned } => {
+            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done, dirty, save_problem, saved_at, binned, since } => {
+                self.queue.doubt(); // until it is taken
                 self.place.joined(binned);
                 self.have = None;
                 self.said_other = None;
@@ -433,7 +441,7 @@ impl Live {
                         }
                         let (typing_on, shown) = (typing_sheet(app), on_screen(app));
                         // Everything the server did not get goes (again) on top of what it has.
-                        let heard = self.queue.welcome(&mut app.session, seq, wb, &done);
+                        let heard = self.queue.welcome(&mut app.session, seq, wb, &done).since(since);
                         self.act(app, typing_on, &heard);
                         crate::opencell::arrived(app, shown.as_deref(), None, &heard);
                         notes.arrived(app, shown.as_deref(), None, &heard);
@@ -450,7 +458,7 @@ impl Live {
                 }
                 true
             }
-            ToClient::Applied { seq, client, cseq, change } => {
+            ToClient::Applied { seq, client, cseq, change, undo } => {
                 self.server_dirty = true;
                 // Who made it, for "Last edit … by …": you, someone here, or the server's own work.
                 let by = if client == self.you {
@@ -460,7 +468,7 @@ impl Live {
                 };
                 self.last_edit = Some(sync::LastEdit { by, at: (js_sys::Date::now() / 1000.0) as i64 });
                 let (typing_on, shown) = (typing_sheet(app), on_screen(app));
-                let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change);
+                let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change).undid(undo.as_ref(), &self.you);
                 let changed = self.act(app, typing_on, &heard);
                 crate::opencell::arrived(app, shown.as_deref(), Some(&change), &heard);
                 notes.arrived(app, shown.as_deref(), Some(&change), &heard);
@@ -487,6 +495,7 @@ impl Live {
                 self.act(app, None, &heard)
             }
             ToClient::Reset { seq, workbook, spills } => {
+                self.queue.doubt(); // until it is taken
                 let current = app.session.active().map(|d| d.wb.clone());
                 if let Ok(wb) = sync::workbook_from_parts(&workbook, &spills, current.as_deref()) {
                     self.server_dirty = true;
@@ -600,6 +609,11 @@ impl Live {
                 // A cell being typed in comes back after the reload with its text. Where that can't be
                 // kept, the page stays as it is, and also for words anywhere else.
                 let mut stays = tried || !self.queue.is_empty();
+                if !stays && arrived::unread_changes() {
+                    // What was typed is only in that message any more.
+                    stays = true;
+                    arrived::say(app, NOT_RELOADED, NOT_RELOADED_UNREAD.into(), None);
+                }
                 let half = crate::shell::half_written(app).is_some();
                 let keeps = || draft::keep_cell(&TabStore, draft_owner().as_ref(), self.file.as_ref().map_or("", |(_, id)| id.as_str()), app);
                 if !stays && (half || !keeps()) {
@@ -776,7 +790,7 @@ impl Live {
                     Ok(t) => t,
                     Err(err) => {
                         log::warn!("live editing: {err}");
-                        return None;
+                        return Some(Event::Unreadable);
                     }
                 },
             };
@@ -784,7 +798,7 @@ impl Live {
                 Ok(m) => Some(Event::Msg(m)),
                 Err(err) => {
                     log::warn!("live editing: unreadable message: {err}");
-                    None
+                    Some(Event::Unreadable)
                 }
             }
         });
@@ -897,6 +911,7 @@ pub fn draft_owner() -> Option<Owner> {
 }
 
 const NOT_RELOADED: &str = "Reload when you're ready";
+const NOT_RELOADED_UNREAD: &str = "Starbase was updated. Something you typed is not in the file and only stands in a message here, so the page did not reload by itself. Read that message and copy what you need, then reload the page.";
 const NOT_RELOADED_WHY: &str = "Starbase was updated. What you're typing could not be kept for after a reload, so the page did not reload by itself. Finish or cancel it, then reload the page.";
 
 /// Opens the kept cell again with its text, after the file has loaded.

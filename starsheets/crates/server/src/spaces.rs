@@ -41,7 +41,7 @@ pub fn ensure_space(store: &Store, username: &str) -> io::Result<()> {
 /// Who they are, whether they are an owner and whether `ask.by` still is one come from that one
 /// read of the accounts; it is never read again. Their files and notebooks go to `ask.by`
 /// (card 694); a shared drive with nobody left goes to the first owner, as drives.rs works it out.
-pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Option<String>, Refused> {
+pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Away, Refused> {
     let no = |why: String| (400, why);
     // Strict: a damaged list is an error that names it.
     let read =
@@ -62,7 +62,8 @@ pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Option<
     }
     let accounts = crate::auth::accounts(&all);
     let users: Vec<User> = accounts.iter().map(crate::auth::to_user).collect();
-    let first = users.iter().find(|u| u.owner).map(|u| u.username.as_str()).unwrap_or_default();
+    let first_owner = users.iter().find(|u| u.owner).cloned();
+    let first = first_owner.as_ref().map(|u| u.username.as_str()).unwrap_or_default();
     if !users.iter().any(|u| u.owner && u.username == ask.by) {
         return Err((403, removal::NOT_OWNER.into()));
     }
@@ -87,11 +88,11 @@ pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Option<
     ensure_space(store, ask.by).map_err(|e| no(e.to_string()))?;
     // Shared drives first (card 303 D13): the name is retired before anything else, so a
     // retired.json that can't be written stops the removal with the account still there.
-    crate::drives::retire_name(store, username, first).map_err(|e| no(e.to_string()))?;
+    let drives_left = crate::drives::retire_name(store, username, first).map_err(|e| no(e.to_string()))?;
     // Their notebooks come to the owner who removes them first; if that can't finish, the account
     // stays. Card 303 1b: a later step that fails says the drive memberships are already gone.
     let after = |e: String| no(format!("{e} Their shared drive memberships were already removed."));
-    crate::notes::hand_over(store, username, &them.name, ask.by).map_err(after)?;
+    let notebooks = crate::notes::hand_over(store, username, &them.name, ask.by).map_err(after)?;
     let after = |e: String| no(format!("{e} Their shared drive memberships were already removed, and any notebooks they had are now yours."));
     // Card 512: off the shared albums while the account is still there. If that can't be saved the
     // account stays, so removing it can be tried again, and no later account with this name is on them.
@@ -114,10 +115,13 @@ pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Option<
             }
         }));
     }
-    retire_to(store, username, ask.by, false).map(|away| away.folder).map_err(|e| {
+    // Everybody else, from that one read.
+    let left: Vec<User> = users.into_iter().filter(|u| u.username != username).collect();
+    let away = retire_among(store, &left, username, ask.by, false).map_err(|e| {
         eprintln!("account {username:?} removed, but not all they had is put away: {e}");
         no(format!("The account is removed, but their files and shares may not all be put away yet. {e}"))
-    })
+    })?;
+    Ok(Away { notebooks, drives_left, drives_to: first_owner, ..away })
 }
 
 /// Where `username`'s settings are, if there are any (kept_by_name.rs).
@@ -141,9 +145,22 @@ pub(crate) fn forget_settings(store: &Store, username: &str) -> io::Result<()> {
 /// (nothing is lost, and the owner decides what to keep). A new account with the same name then
 /// starts empty. Also for a folder that waits to be put away. `anyway`: see [`folder_away`].
 pub(crate) fn retire_to(store: &Store, username: &str, owner: &str, anyway: bool) -> io::Result<Away> {
+    let accounts = crate::auth::accounts(&crate::kept_by_name::whole(store, "users.json")?);
+    let users: Vec<User> = accounts.iter().map(crate::auth::to_user).collect();
+    retire_among(store, &users, username, owner, anyway)
+}
+
+/// [`retire_to`], with everybody who has an account.
+fn retire_among(store: &Store, users: &[User], username: &str, owner: &str, anyway: bool) -> io::Result<Away> {
     // Card 514: the account is gone, so something that can't be taken away doesn't stop the rest:
     // the folder must not wait here for a new account with this name. The first error is returned.
-    let kept = crate::kept_by_name::forget(store, username);
+    // The albums first, while it is known what was shared with them.
+    let albums = crate::photolink::hand_over_albums(store, users, username, owner);
+    if let Err(e) = &albums {
+        eprintln!("account {username:?} removed, but not its albums: {e}");
+    }
+    let kept = crate::kept_by_name::forget(store, username, albums.is_err());
+    let kept = albums.and_then(|handed| kept.map(|()| handed));
     #[cfg(test)]
     crate::store::crash_point();
     let folder = store.spaces && !username.is_empty() && !owner.is_empty() && owner != username && store.full(username).is_dir();
@@ -153,17 +170,23 @@ pub(crate) fn retire_to(store: &Store, username: &str, owner: &str, anyway: bool
     if let Err(e) = noted {
         eprintln!("{UNFINISHED} can't be saved after the removal of {username:?}: {e}");
     }
-    kept.map(|()| away)
+    kept.map(|albums| Away { albums, ..away })
 }
 
 /// Where what somebody had is now.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Away {
     pub folder: Option<String>,
     /// What couldn't leave their Bin and went along in the folder: paths, and how many locked pictures.
     pub stayed: Vec<String>,
     /// Whose Bins got the rest.
     pub bins: BTreeSet<String>,
+    pub albums: crate::photolink::Handed,
+    /// How many notebooks came with them, without those in the Bin.
+    pub notebooks: usize,
+    /// How many shared drives were left with nobody: the first owner has those now.
+    pub drives_left: usize,
+    pub drives_to: Option<crate::auth::User>,
 }
 
 /// The folder `from` and its Bin go to `owner`. After an error the folder is where it was, and doing
@@ -202,7 +225,9 @@ fn folder_away(store: &Store, from: &str, owner: &str, anyway: bool) -> io::Resu
         }
         return Err(e);
     }
-    Ok(Away { folder: Some(to), stayed, bins })
+    crate::photolink::folder_moved(store, from, &to);
+    noted_follow(store, from, &to);
+    Ok(Away { folder: Some(to), stayed, bins, ..Away::default() })
 }
 
 /// Lists as they are to be saved: (file, its whole content).
@@ -239,6 +264,53 @@ fn unfinished(store: &Store, who: &str, to: Option<&str>) -> io::Result<()> {
     if all == was { Ok(()) } else { store.save_json(&path, &Value::Object(all)) }
 }
 
+/// The folder `from` is at `to` now: a folder noted in [`UNFINISHED`] that is it, or in it, is noted there,
+/// so that putting away the rest still knows which things are theirs. A damaged list stops nobody's move:
+/// it names no folder either way.
+pub(crate) fn away_moved(store: &Store, from: &str, to: &str) -> io::Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    match crate::kept_by_name::whole(store, UNFINISHED) {
+        Ok(all) if all.is_empty() => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            eprintln!("{UNFINISHED} is damaged, so it doesn't follow a folder that moved: {e}");
+            return Ok(());
+        }
+        r => r?,
+    };
+    let (path, mut all) = store.read_whole(UNFINISHED)?;
+    let mut changed = false;
+    for at in all.values_mut() {
+        let Some(rest) = at.as_str().and_then(|p| p.strip_prefix(from)).filter(|rest| rest.is_empty() || rest.starts_with('/')) else { continue };
+        *at = json!(format!("{to}{rest}"));
+        changed = true;
+    }
+    if changed { store.save_json(&path, &Value::Object(all)) } else { Ok(()) }
+}
+
+/// [`away_moved`] where the move itself is done and stays done.
+fn noted_follow(store: &Store, from: &str, to: &str) {
+    if let Err(e) = away_moved(store, from, to) {
+        eprintln!("{UNFINISHED} doesn't say yet that a folder moved: {e}");
+    }
+}
+
+/// `was` went to `at` in a Bin, or came back from there: a folder noted in [`UNFINISHED`] is noted in the
+/// Bin meanwhile, so that another one made under its old name is never taken for it.
+pub(crate) fn away_binned(store: &Store, was: &std::path::Path, at: &std::path::Path) {
+    let rel = |p: &std::path::Path| p.strip_prefix(&store.root).ok().and_then(|p| p.to_str()).map(str::to_string);
+    if let (Some(was), Some(at)) = (rel(was), rel(at)) {
+        noted_follow(store, &was, &at);
+    }
+}
+
+/// Where the folder of `who` was moved to, while something of theirs still waits.
+pub(crate) fn moved_to(store: &Store, who: &str) -> io::Result<Option<String>> {
+    let noted = crate::kept_by_name::whole(store, UNFINISHED)?;
+    Ok(noted.get(who).and_then(Value::as_str).filter(|to| !to.is_empty()).map(str::to_string))
+}
+
 /// The names in [`UNFINISHED`] that nobody has now.
 pub(crate) fn unfinished_names(store: &Store) -> io::Result<Vec<String>> {
     let mut names: Vec<String> = crate::kept_by_name::whole(store, UNFINISHED)?.into_iter().map(|(who, _)| who).collect();
@@ -250,17 +322,37 @@ pub(crate) fn unfinished_names(store: &Store) -> io::Result<Vec<String>> {
 /// The folder of `who` moved, and a stop or an error came before the lists said so: they do now.
 /// Not moved after all, or the name is somebody's again: nothing of theirs is touched.
 fn finish_removal(store: &Store, who: &str) -> io::Result<Away> {
-    let noted = crate::kept_by_name::whole(store, UNFINISHED)?;
-    let to = noted.get(who).and_then(Value::as_str).unwrap_or_default();
-    if to.is_empty() || !store.full(to).is_dir() || somebodys(store, who)? {
+    let Some(to) = &moved_to(store, who)? else { return Ok(Away::default()) };
+    // In a Bin it can only be since the lists said where it went.
+    if !store.full(to).is_dir() || to.contains("/.bin/") || somebodys(store, who)? {
         return Ok(Away::default());
     }
     for name in ["index.json", "folders.json", "bin.json"] {
         crate::kept_by_name::whole(store, name)?;
     }
-    let (lists, stayed) = moved_lists(store, who, to)?;
+    let (lists, mut stayed) = moved_lists(store, who, to)?;
     save_rewritten(store, lists)?;
+    crate::photolink::folder_moved(store, who, to);
+    noted_follow(store, who, to);
+    if stayed.is_empty() {
+        // The lists were saved before the stop: only the folder still says that something stayed, not what.
+        stayed = hidden_in_words(&store.full(to).join(".bin"))?;
+    }
     Ok(Away { stayed, folder: Some(to.to_string()), ..Away::default() })
+}
+
+/// How many things lie in the hidden Bin `dir` that came along with a folder.
+fn hidden_in_words(dir: &std::path::Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r?,
+    };
+    let names = entries.map(|e| e.map(|e| e.file_name())).collect::<io::Result<Vec<_>>>()?;
+    Ok(match names.iter().filter(|n| *n != ".sidecars").count() {
+        0 => Vec::new(),
+        1 => vec!["1 deleted item".into()],
+        n => vec![format!("{n} deleted items")],
+    })
 }
 
 fn somebodys(store: &Store, name: &str) -> io::Result<bool> {
@@ -271,7 +363,13 @@ fn somebodys(store: &Store, name: &str) -> io::Result<bool> {
 /// done now stays noted. Call under the store lock.
 pub(crate) fn finish_removals(store: &Store) {
     let finish = |who: &str| -> io::Result<()> {
-        finish_removal(store, who)?;
+        let away = finish_removal(store, who)?;
+        if let Some(folder) = away.folder.filter(|_| !away.stayed.is_empty()) {
+            crate::log::note_once(
+                store,
+                &format!("{:?} of {who:?} couldn't be moved out of their Bin: in the hidden folder .bin in {folder:?}", away.stayed),
+            );
+        }
         if !somebodys(store, who)? && !crate::kept_by_name::left_overs(store, who).map_err(io::Error::other)?.is_empty() {
             return Ok(());
         }
@@ -544,7 +642,7 @@ pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
 #[cfg(test)]
 pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, String> {
     let by = sharing::server_owner(store);
-    remove(store, username, &Ask { by: &by, id: None, end_links: false }).map_err(|(_, why)| why)
+    remove(store, username, &Ask { by: &by, id: None, end_links: false }).map(|away| away.folder).map_err(|(_, why)| why)
 }
 
 #[cfg(test)]

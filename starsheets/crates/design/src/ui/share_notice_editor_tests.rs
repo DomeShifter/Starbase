@@ -263,3 +263,26 @@ fn the_one_button_of_a_dismiss_only_notice_is_a_dismiss_action() {
     let acts = h.state().1.clone();
     assert!(matches!(acts.as_slice(), [Action::Dismiss(n)] if n.item == "album"), "{acts:?}");
 }
+
+/// Card 340: whatever the apps open (the one table of endings) has an Open in the notice, on the page
+/// of its own app.
+#[test]
+fn every_ending_the_apps_open_has_an_open_that_goes_to_its_app() {
+    use starbase_templates::kinds::{FileKind, TABLE};
+    let mut wrong = Vec::new();
+    for (ending, kind) in TABLE {
+        let want = match kind {
+            FileKind::Sheet => "/?file=f1",
+            FileKind::Doc | FileKind::Legacy => "/docs/?file=f1",
+            FileKind::Slides => "/slides/?file=f1",
+            FileKind::Board => "/?board=f1",
+        };
+        for name in [format!("Plan{ending}"), format!("PLAN{}", ending.to_uppercase())] {
+            let got = open_url(&Notice { item: "file".into(), key: "f1".into(), name: name.clone(), by: "Ada".into() }, "/");
+            if got.as_deref() != Some(want) {
+                wrong.push(format!("{name}: {got:?}, wanted {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

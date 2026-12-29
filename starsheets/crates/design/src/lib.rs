@@ -731,6 +731,11 @@ mod half_written_tests;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
+/// Who else has the open file open, in Docs and Slides (card 661).
+#[cfg(feature = "history-client")]
+pub mod here_line;
+#[cfg(all(test, feature = "history-client"))]
+mod here_line_tests;
 /// What a typed address becomes (Docs' Link window, links in notes), pure.
 pub mod link_address;
 /// Card 319 v3 S5b: what arrives on each kept copy (rule 8 target order), pure.

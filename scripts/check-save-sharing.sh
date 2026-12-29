@@ -22,6 +22,7 @@ WATCH = {
     "reason": (r"\"error \{", f"{FILE}::reason", 'format!("error {code}");'),
     "restored": (r"was restored\. Your", f"{FILE}::restored_words", 'format!("{n} was restored. Your changes");'),
     "copy name": (r"\(conflicted copy\)", f"{RULES}::conflicted_copy", 'format!("{s} (conflicted copy).docx");'),
+    "copy": (r"\bcopy_in_own_files\b", f"{FILE}::keep_copy", "if copy_in_own_files(code, &folder) {}"),
     "save": (r"\"PUT\"", "the one save in the app's server.rs", 'let put = (\n    "PUT",\n    url);'),
     "retry": (r"Option<\(String, Vec<u8>, f64\)>", "starbase_design::save_queue", "retry: Option<(String, Vec<u8>, f64)>,"),
 }
