@@ -166,16 +166,17 @@ fn set(a: &App, owner: bool, b: &Value) -> Answer {
     if on.is_none() && model.is_none() && desc.is_none() {
         return Err(error(400, "Send {\"on\": true} or false, and/or {\"model\": \"standard\"} or \"light\"."));
     }
-    if let Some(m) = model {
-        let ok = m.as_str().map(|m| s.with_db(|ix| tags::set_model(ix, m))).transpose().map_err(|_| error(500, "couldn't save"))?;
-        if ok != Some(true) {
-            return Err(error(400, "model is \"standard\" or \"light\"."));
-        }
-    }
-    if let Some(on) = on {
-        let on = on.as_bool().ok_or_else(|| error(400, "on is true or false."))?;
-        s.with_db(|ix| tags::set_on(ix, on)).map_err(|_| error(500, "couldn't save"))?;
-    }
+    let size = |m: &Value| m.as_str().filter(|m| tags::MODELS.iter().any(|(k, _)| k == m)).map(String::from);
+    let model = model.map(|m| size(m).ok_or_else(|| error(400, "model is \"standard\" or \"light\"."))).transpose()?;
+    let on = on.map(|v| v.as_bool().ok_or_else(|| error(400, "on is true or false."))).transpose()?;
+    let desc = desc.map(|v| v.as_bool().ok_or_else(|| error(400, "describe is true or false."))).transpose()?;
+    // All of it or nothing.
+    let set = |ix: &super::index::Index| {
+        model.as_deref().map_or(Ok(true), |m| tags::set_model(ix, m))?;
+        on.map_or(Ok(()), |on| tags::set_on(ix, on))?;
+        desc.map_or(Ok(()), |d| describe::set_on(ix, d))
+    };
+    s.with_db(|ix| super::choices::change(ix, &s.meta, None, || set(ix))).map_err(|e| error(500, &e))?;
     // Card 203: switching AI tags on (with a model picked, card 110), or picking a model while
     // they are on, starts the download now, so the answer already shows its progress; the worker
     // only got to it after thumbnails, look-alikes and faces. Busy with another download: the
@@ -184,8 +185,6 @@ fn set(a: &App, owner: bool, b: &Value) -> Answer {
         let _ = s.clone().fetch_models(ml::Purpose::Tags);
     }
     if let Some(d) = desc {
-        let d = d.as_bool().ok_or_else(|| error(400, "describe is true or false."))?;
-        s.with_db(|ix| describe::set_on(ix, d)).map_err(|_| error(500, "couldn't save"))?;
         if !d {
             s.ml.describe.clear();
         } else if cfg!(feature = "ml") && s.tags_on() && !s.missing_models(ml::Purpose::Describe).is_empty() {

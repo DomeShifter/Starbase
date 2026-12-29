@@ -57,13 +57,14 @@ pub async fn route(
 ) -> Option<Response<Body>> {
     let owner = super::is_owner(app.auth, me.as_ref());
     let resp = route_inner(app, m, p, q, me, headers, body).await?;
-    if resp.status().as_u16() != 503 || !owner {
+    let ready = super::getting_ready(&app.store);
+    if resp.status().as_u16() != 503 || !owner && ready.is_none() {
         return Some(resp);
     }
     let (parts, b) = resp.into_parts();
     let Ok(bytes) = axum::body::to_bytes(b, 1 << 16).await else { return Some(error(503, super::not_set_up())) };
     let short = super::not_set_up();
-    let told = super::not_set_up_told(&app.store, true);
+    let told = ready.map_or_else(|| super::not_set_up_told(&app.store, true), String::from);
     if told != short && String::from_utf8_lossy(&bytes).contains(short) {
         return Some(error(503, &told));
     }
