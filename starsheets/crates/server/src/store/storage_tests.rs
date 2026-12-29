@@ -44,7 +44,8 @@ pub(super) fn measuring(root: &Path) -> Option<Running> {
 }
 
 /// A server with boss and vic, a store lock no other test waits for, and its measuring held.
-async fn held() -> (crate::Shared, String, String, String) {
+/// First the server they signed in to: its folder goes when it does.
+async fn held() -> (crate::Shared, crate::Shared, String, String, String) {
     let (shared, ip, boss) = owned().await;
     let vic = post(&shared, &ip, "/api/users", &boss, json!({"username": "vic", "name": "Vic", "password": "vicpassword"})).await;
     assert_eq!(vic.status, 200);
@@ -58,7 +59,7 @@ async fn held() -> (crate::Shared, String, String, String) {
     fs::create_dir_all(app.store.full("boss")).unwrap();
     fs::write(app.store.full("boss/Plan.txt"), [0u8; 100]).unwrap();
     WATCHED.lock().unwrap().push((app.store.root.clone(), Watch::default()));
-    (app, ip, boss, vic)
+    (shared, app, ip, boss, vic)
 }
 
 fn ask(app: &crate::Shared, ip: &str, who: &str, uri: &'static str) -> tokio::task::JoinHandle<crate::tests::Got> {
@@ -83,7 +84,7 @@ async fn until_measuring(root: &Path, asked: &mut tokio::task::JoinHandle<crate:
 /// While boss's storage is being measured, vic saves; the measuring goes on only afterwards.
 #[tokio::test]
 async fn another_person_saves_while_storage_is_measured() {
-    let (app, ip, boss, vic) = held().await;
+    let (_folder, app, ip, boss, vic) = held().await;
     let mut usage = ask(&app, &ip, &boss, "/api/usage");
     until_measuring(&app.store.root, &mut usage).await;
     let save = send(&app, &ip, "POST", "/api/files?name=Mine.xlsx", &vic, &[], b"one".to_vec());
@@ -98,7 +99,7 @@ async fn another_person_saves_while_storage_is_measured() {
 /// Two people, and one of them in two ways at once: one measuring at a time for the whole store.
 #[tokio::test]
 async fn storage_is_never_measured_side_by_side() {
-    let (app, ip, boss, vic) = held().await;
+    let (_folder, app, ip, boss, vic) = held().await;
     let mut asked = [ask(&app, &ip, &boss, "/api/usage"), ask(&app, &ip, &vic, "/api/usage"), ask(&app, &ip, &boss, "/api/usage?again=1")];
     until_measuring(&app.store.root, &mut asked[0]).await;
     tokio::time::sleep(Duration::from_millis(700)).await; // the others have come by now
