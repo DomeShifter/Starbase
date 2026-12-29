@@ -116,7 +116,7 @@ def run(base, testn):
                 n, line, own = cols_of(s.pg.request.get(f"{api}/{fid()}").body())[0]
                 res["own widths in the file"] = n == 2 and line and len(own) == 2 and abs(own[0] - 2268) <= 2
                 # 3
-                s.open("docs", path="/docs/?test"); time.sleep(3)
+                s.open("docs"); time.sleep(3)
                 s.click_xy(600, 420); typ("First part"); s.key("Return"); typ("The part with columns"); s.key("Return"); typ("Last part")
                 s.key("Up"); s.key("Home"); s.key("shift+End")
                 show(); res["selected text first"] = win()["choices"][0] == "Selected text only" and win()["to"] == "Selected"

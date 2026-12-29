@@ -185,6 +185,66 @@ fn columns_window_equal_and_back() {
     assert!((w[1].0 - 2.0 * w[0].0).abs() < 0.1 && (w[0].0 + w[0].1 + w[1].0 - 17.0 * CM).abs() < 0.1, "{w:?}");
 }
 
+/// A choice that was taken back is not carried along to the pages of another choice.
+#[test]
+fn what_was_put_back_does_not_go_to_other_pages() {
+    let mut h = file();
+    select(&mut h, 4, 4, 0);
+    let before = cols(&h);
+    open(&mut h);
+    click_target(&mut h, "columns:line");
+    click_target(&mut h, "columns:line");
+    pick(&mut h, "to", "Whole");
+    let s = shown(&mut h);
+    assert_eq!((&s["line"], &s["save"]), (&Value::Null, &json!(false)), "{s}");
+    click_target(&mut h, "columns:cancel");
+    assert_eq!(cols(&h), before);
+}
+
+/// The grey field says the space there is, and Mixed only where there is more than one.
+#[test]
+fn the_space_between_columns_of_their_own_widths_shows() {
+    let mut h = lines("Text");
+    open(&mut h);
+    click_target(&mut h, "columns:more");
+    click_target(&mut h, "columns:options");
+    let space = shown(&mut h)["space"].clone();
+    assert!(space.is_number());
+    pick(&mut h, "widths", "Left");
+    assert_eq!(shown(&mut h)["space"], space);
+    pick(&mut h, "widths", "Own");
+    write(&mut h, "gap:1", "2");
+    assert!((shown(&mut h)["space"].as_f64().unwrap() - f64::from(2.0 * CM)).abs() < 0.1);
+    let mut h = file();
+    select(&mut h, 2, 2, 0);
+    open(&mut h);
+    assert_eq!(shown(&mut h)["space"], Value::Null, "25 and 15 points");
+}
+
+/// Pages of more than one size: widths that go to all of them fill the shortest line of text.
+#[test]
+fn widths_for_the_whole_document_fit_its_narrowest_page() {
+    let mut doc = io::open_bytes("columns.docx", FILE).unwrap();
+    let narrow = 10.0 * CM;
+    let x = &mut doc.last_section;
+    x.page_w = narrow + x.margin_left + x.margin_right;
+    let mut h = with(doc);
+    open(&mut h);
+    pick(&mut h, "to", "Whole");
+    write(&mut h, "count", "2");
+    if !shown(&mut h)["more"].as_bool().unwrap() {
+        click_target(&mut h, "columns:options");
+    }
+    pick(&mut h, "widths", "Left");
+    let s = shown(&mut h);
+    assert_eq!((&s["note"], &s["save"]), (&Value::Null, &json!(true)), "{s}");
+    save(&mut h);
+    for c in cols(&h) {
+        let line: f32 = c.widths[0].0 + c.widths[0].1 + c.widths[1].0;
+        assert!((line - narrow).abs() < 0.1, "{c:?}");
+    }
+}
+
 #[test]
 fn columns_window_balances_own_widths() {
     let mut h = lines("Text");

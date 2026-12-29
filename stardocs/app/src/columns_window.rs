@@ -555,7 +555,14 @@ impl Open {
         let many = several().next().is_some();
         // One column has a space and a line in the file too: they show, in grey.
         let first = pieces.first().map(|p| &p.new.columns);
-        let space = if many { near(even().map(columns::space_of)) } else { first.map(columns::space_of) };
+        let gaps = || several().map(rows_of).flat_map(|r| r.into_iter().rev().skip(1).map(|(_, gap)| gap));
+        let space = if !many {
+            first.map(columns::space_of)
+        } else if even().next().is_some() {
+            near(even().map(columns::space_of))
+        } else {
+            near(gaps())
+        };
         let separator = if many { same(several().map(|x| x.columns.separator)) } else { Some(false) };
         let mut widths = if many { same(several().map(|x| kind(&x.columns))) } else { Some(Widths::Equal) };
         let mut rows = Rows::new();
