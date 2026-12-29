@@ -846,7 +846,7 @@ fn early(path: &'static str, answered: Json, act: impl FnOnce(&mut T), n: usize,
 
 #[test]
 fn kittest_card539_photos_undo_of_a_star_waits_until_every_star_is_answered() {
-    let star = |t: &mut T| t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p2".into(), "p3".into(), "p4".into()]));
+    let star = |t: &mut T| t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p2".into(), "p3".into(), "p4".into()], String::new()));
     early("api/files/*", json!({"ok": true}), star, 3, |r| r.path().ends_with("/star") && r.body.as_deref() == Some(b"{\"on\":true}"));
 }
 
@@ -939,11 +939,11 @@ fn kittest_photos_adding_to_an_album_shows_what_the_server_says_about_the_pictur
 fn kittest_card539_photos_a_delete_takes_the_older_note_away() {
     let mut t = grid(Tab::Favourites);
     t.d.server.on(Method::Post, "api/files/p2/star", json!({"ok": true}));
-    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p2".into()]));
+    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p2".into()], String::new()));
     t.d.frames(4);
     assert!(t.d.home().photos.pick.note.is_some(), "the star's note is up");
     t.d.server.on_fn(Method::Delete, "api/files/p1", |_| Reply::Hold);
-    t.d.home_mut().photos.out.push(super::photos::Out::Delete(vec!["p1".into()], 1));
+    t.d.home_mut().photos.out.push(super::photos::Out::Delete(vec!["p1".into()], 1, 0));
     t.d.frames(2);
     assert!(t.d.home().photos.pick.note.is_none());
 }
@@ -968,7 +968,7 @@ fn kittest_card539_photos_undo_in_the_note_about_a_turn_undoes_the_turn() {
     let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
     t.d.home_mut().photos.rotate(&ctx, &store, vec!["p2".into(), "p3".into()], true);
     t.d.frames(2);
-    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p4".into()]));
+    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p4".into()], String::new()));
     t.d.frames(4);
     *hold.borrow_mut() = false;
     assert_eq!(t.d.server.answer_held("api/photos/rotate", |_| Reply::Json(200, json!({"ok": true}))), 2);
@@ -988,7 +988,7 @@ fn kittest_card539_photos_undo_of_a_star_leaves_the_ones_that_were_starred_befor
     for p in t.d.home_mut().photos.pics.iter_mut().filter(|p| p.id == "p2") {
         p.starred = false;
     }
-    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p1".into(), "p2".into()]));
+    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p1".into(), "p2".into()], String::new()));
     t.d.frames(4);
     let before = t.d.server.writes().len();
     t.press(&[CTRL_Z], true);
@@ -1024,7 +1024,7 @@ fn kittest_card539_photos_note_does_not_cover_the_job_bar() {
     t.d.server.on_fn(Method::Get, "api/files/batch/j1", |_| Reply::Hold);
     t.d.server.on(Method::Post, "api/files/*", json!({"ok": true}));
     t.press(&[CTRL_A, DEL], false);
-    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p10".into()]));
+    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p10".into()], String::new()));
     t.d.frames(4);
     assert!(house::targets(&t.d.h.ctx).get("message-bar").is_some(), "the note is up");
     let drawn = |id: &str| t.d.h.ctx.memory(|m| m.area_rect(egui::Id::unique(id))).unwrap_or_else(|| panic!("{id} isn't drawn"));
@@ -1039,7 +1039,7 @@ fn answer_lost(what: &str) {
     let mut t = grid(Tab::Favourites);
     t.d.server.on(Method::Post, "api/files/*", json!({"ok": true}));
     t.d.server.on_fn(Method::Post, "api/photos/*", |_| Reply::Fail("connection lost".into()));
-    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p4".into()]));
+    t.d.home_mut().photos.out.push(super::photos::Out::Star(vec!["p4".into()], String::new()));
     t.d.frames(4);
     let (ctx, store) = (t.d.h.ctx.clone(), t.d.home().store.clone());
     let album = super::photos::albums::Card { id: "a1".into(), name: "Trip".into(), ..Default::default() };

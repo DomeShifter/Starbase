@@ -1922,6 +1922,15 @@ impl Photos {
         Ok(rows)
     }
 
+    /// [`Self::rows_of_paths`], only the path and when it was taken.
+    pub(in crate::photos) fn taken_of_paths(&self, paths: &[&str]) -> Result<Vec<(String, Option<String>)>, library::Unreadable> {
+        #[cfg(test)]
+        if library::take_fail_rows(self) {
+            return Err(library::Unreadable);
+        }
+        self.db().taken_of_paths(paths).map_err(|_| library::Unreadable)
+    }
+
     /// [`Self::rows`] for a reply that must not act on a guess: a failed read is
     /// [`library::Unreadable`] (card 364 slice 4c-1), never an empty folder.
     pub(in crate::photos) fn try_rows(&self, folder: &str, deep: bool) -> Result<Vec<index::Row>, library::Unreadable> {

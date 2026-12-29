@@ -25,16 +25,27 @@ pub(super) fn cant_play_reason() -> &'static str {
 /// a Download button. Returns true when Download was clicked. Targets for the test hook:
 /// `cant_play_card`, `cant_play_download`.
 pub(super) fn cant_play_card(ui: &mut egui::Ui, area: Rect, audio: bool) -> bool {
-    message_card(ui, area, "cant_play_card", cant_play_title(audio), cant_play_reason(), None)
+    message_card(ui, area, "cant_play_card", cant_play_title(audio), cant_play_reason(), Below::Download)
+}
+
+/// Why a video I see only through a shared album isn't played: its file isn't mine to open.
+pub(super) const ONLY_ALBUM: &str = "This video is from a shared album. Only the person it belongs to can let you play it.";
+/// The reason where nothing is known but that it didn't play, and it may not be downloaded.
+pub(super) const FROM_ALBUM: &str = "This video is from a shared album, and it can't be played from there.";
+
+/// The card where the video may not be downloaded: only why.
+pub(super) fn no_play_card(ui: &mut egui::Ui, area: Rect, reason: &str) {
+    message_card(ui, area, "cant_play_card", cant_play_title(false), reason, Below::Nothing);
 }
 
 /// What the card says when the video is over the server's limits for preparing a copy.
-pub(super) const TOO_BIG: &str = "This video is too long to prepare (over 3 hours or 4 GB). Download to watch.";
+pub(super) const TOO_BIG: &str = "This video is too long to prepare (over 3 hours or 4 GB).";
 
-/// The card for a video too long or too big to prepare: the message and Download. Targets
+/// The card for a video too long or too big to prepare: the message and, where it may be downloaded, Download. Targets
 /// `playable_too_big` (the card) and `cant_play_download`.
-pub(super) fn too_big_card(ui: &mut egui::Ui, area: Rect) -> bool {
-    message_card(ui, area, "playable_too_big", "This video can't be prepared", TOO_BIG, None)
+pub(super) fn too_big_card(ui: &mut egui::Ui, area: Rect, download: bool) -> bool {
+    let (reason, below) = if download { (format!("{TOO_BIG} Download to watch."), Below::Download) } else { (TOO_BIG.into(), Below::Nothing) };
+    message_card(ui, area, "playable_too_big", "This video can't be prepared", &reason, below)
 }
 
 /// The words on the "preparing" card for `progress` (0 to 1).
@@ -47,11 +58,18 @@ pub(super) fn preparing_title(progress: f32) -> String {
 pub(super) fn preparing_card(ui: &mut egui::Ui, area: Rect, progress: f32) {
     let reason =
         "Your browser can't play this file's format, so Starbase is making a copy it can. Close to stop waiting: the copy is kept for next time.";
-    message_card(ui, area, "playable_preparing", &preparing_title(progress), reason, Some(progress));
+    message_card(ui, area, "playable_preparing", &preparing_title(progress), reason, Below::Progress(progress));
 }
 
-/// A dark card over `area`: a title, a line of text, and a progress bar (`Some`) or Download.
-fn message_card(ui: &mut egui::Ui, area: Rect, target: &str, title: &str, reason: &str, progress: Option<f32>) -> bool {
+/// What a [`message_card`] has under its words.
+enum Below {
+    Progress(f32),
+    Download,
+    Nothing,
+}
+
+/// A dark card over `area`: a title, a line of text, and what is `below` them. True: Download was clicked.
+fn message_card(ui: &mut egui::Ui, area: Rect, target: &str, title: &str, reason: &str, below: Below) -> bool {
     let card = Rect::from_center_size(area.center(), egui::vec2(420.0, 190.0).min(area.size()));
     ui.painter().rect_filled(card, 12, egui::Color32::from_gray(48));
     crate::house::target(ui.ctx(), target, card);
@@ -60,9 +78,13 @@ fn message_card(ui: &mut egui::Ui, area: Rect, target: &str, title: &str, reason
     c.add_space(6.0);
     c.add(starbase_design::ui::copyable(egui::RichText::new(reason).size(13.0).color(egui::Color32::from_gray(210))));
     c.add_space(16.0);
-    if let Some(p) = progress {
-        c.add(egui::ProgressBar::new(p.clamp(0.0, 1.0)).desired_width(300.0));
-        return false;
+    match below {
+        Below::Progress(p) => {
+            c.add(egui::ProgressBar::new(p.clamp(0.0, 1.0)).desired_width(300.0));
+            return false;
+        }
+        Below::Nothing => return false,
+        Below::Download => {}
     }
     let r = c.add(crate::house::primary("Download"));
     crate::house::target(ui.ctx(), "cant_play_download", r.rect);
@@ -467,11 +489,11 @@ mod tests {
     #[test]
     fn the_preparing_and_too_big_cards_have_their_targets() {
         assert_eq!(preparing_title(0.427), "Preparing a playable copy… 42%");
-        assert!(TOO_BIG.contains("3 hours") && TOO_BIG.contains("4 GB") && TOO_BIG.contains("Download"));
+        assert!(TOO_BIG.contains("3 hours") && TOO_BIG.contains("4 GB"));
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).build_ui(|ui| {
             let full = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 300.0));
             preparing_card(ui, full, 0.5);
-            assert!(!too_big_card(ui, full.translate(egui::vec2(0.0, 300.0))));
+            assert!(!too_big_card(ui, full.translate(egui::vec2(0.0, 300.0)), true));
         });
         h.run();
         let ctx = h.ctx.clone();

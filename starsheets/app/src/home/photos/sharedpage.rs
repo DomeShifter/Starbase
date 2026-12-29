@@ -6,7 +6,7 @@
 //! Nothing here touches All photos, People, Places, Moments or Duplicates.
 //! Targets: `shared:folder:<name>`, `shared:photo:<i>`, `shared:retry`; the states use the Drive page's parts.
 
-use super::albums::{Card, Tab, cards};
+use super::albums::{Card, Pass, Tab, cards};
 use super::{Got, Hit, PhotoMode, Pic, justify};
 use crate::foldertree::{Scope, sources};
 use crate::house;
@@ -157,12 +157,25 @@ impl PhotoMode {
         }
     }
 
+    /// Which album each listed picture is asked with (`?album=`): the one the server names for it (mine to
+    /// open all the same when that is `ask`), else the `opened` one of somebody else. A picture I reach by itself is asked without, also after it was in an album.
+    pub(super) fn note_pass(&mut self, pics: &[Pic], opened: Option<&str>) {
+        for p in pics {
+            let by = p.album.as_deref().map(|a| (a, false)).or(p.ask.as_deref().map(|a| (a, true))).or(opened.map(|a| (a, false)));
+            match by {
+                Some((album, mine)) => self.alb.pass.insert(p.id.clone(), Pass { album: album.to_string(), mine }),
+                None => self.alb.pass.remove(&p.id),
+            };
+        }
+    }
+
     /// What a shared page's listing says beside its pictures; any other listing says nothing of it.
     /// Pictures that are ticked stay when the answer left something out: they may be among that.
     pub(super) fn take_shared_list(&mut self, v: &Json, mut pics: Vec<Pic>) -> Vec<Pic> {
         self.shared.look_only.clear();
         let viewed = std::mem::take(&mut self.shared.view);
         self.shared.incomplete = false;
+        self.note_pass(&pics, None);
         if self.shared_page().is_none() {
             return pics;
         }
@@ -171,19 +184,15 @@ impl PhotoMode {
             if p["role"].as_str().is_some_and(|r| !starbase_design::Role::parse(r).is_some_and(|r| r.can_edit())) {
                 self.shared.view.insert(id.to_string());
             }
-            // The album's pass is for what I reach through it alone.
-            if let Some(album) = p["album"].as_str() {
+            if p["album"].is_string() {
                 self.shared.look_only.insert(id.to_string());
-                self.alb.pass.insert(id.to_string(), album.to_string());
-            } else {
-                self.alb.pass.remove(id);
             }
         }
         self.shared.incomplete = v["incomplete"].as_bool() == Some(true);
         if self.shared.incomplete && !self.alb.selected.is_empty() {
             let here: HashSet<String> = pics.iter().map(|p| p.id.clone()).collect();
             for p in self.shell.full.iter().filter(|p| self.alb.selected.contains(&p.id) && !here.contains(&p.id)) {
-                if self.alb.pass.contains_key(&p.id) {
+                if self.alb.pass.get(&p.id).is_some_and(|p| !p.mine) {
                     self.shared.look_only.insert(p.id.clone());
                 }
                 if viewed.contains(&p.id) {

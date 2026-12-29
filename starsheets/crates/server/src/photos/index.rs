@@ -684,6 +684,19 @@ impl Index {
         Ok(out)
     }
 
+    /// The path of each of these pictures and when it was taken: [`Self::rows_of_paths`] for a count and an order.
+    pub fn taken_of_paths(&self, paths: &[&str]) -> rusqlite::Result<Vec<(String, Option<String>)>> {
+        let mut out = Vec::with_capacity(paths.len());
+        for chunk in paths.chunks(200) {
+            let marks = vec!["?"; chunk.len()].join(",");
+            let mut s = self.conn.prepare_cached(&format!("SELECT path, taken FROM photos WHERE path IN ({marks})"))?;
+            for r in s.query_map(rusqlite::params_from_iter(chunk.iter()), |r| Ok((r.get(0)?, r.get(1)?)))? {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Up to `limit` pictures with an id above `after`, by id: the whole index a batch at a time
     /// (card 364 S2: a 100k library's list no longer holds every row at once).
     pub fn rows_after(&self, after: i64, limit: usize) -> rusqlite::Result<Vec<Row>> {

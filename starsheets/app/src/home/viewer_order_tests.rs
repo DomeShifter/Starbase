@@ -128,8 +128,8 @@ impl T {
     /// What was asked for, in order: "bin p1", "star p2"; then the turned ones.
     fn asked(&self) -> Vec<String> {
         let out = self.h.state().0.out.iter().filter_map(|o| match o {
-            Out::Delete(ids, _) => Some(format!("bin {}", ids.join("+"))),
-            Out::Star(ids) => Some(format!("star {}", ids.join("+"))),
+            Out::Delete(ids, ..) => Some(format!("bin {}", ids.join("+"))),
+            Out::Star(ids, _) => Some(format!("star {}", ids.join("+"))),
             _ => None,
         });
         out.chain(self.rec.turned.borrow().iter().map(|id| format!("turn {id}"))).collect()
