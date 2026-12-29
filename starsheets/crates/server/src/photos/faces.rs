@@ -528,8 +528,30 @@ pub fn scoped_next(
     n: usize,
     ahead: &mut VecDeque<(String, String)>,
 ) -> rusqlite::Result<(bool, Vec<(String, String)>)> {
-    let _ = ahead;
-    scoped_jobs(ix, active, skip, n)
+    let mut done = conn(ix).prepare_cached("SELECT EXISTS(SELECT 1 FROM faces_done WHERE thumb = ?1 AND model = ?2)")?;
+    let mut out = Vec::new();
+    for asked in [false, true] {
+        if asked {
+            let (recheck, mut jobs) = scoped_jobs(ix, active, skip, AHEAD)?;
+            if recheck {
+                jobs.truncate(n);
+                return Ok((true, jobs));
+            }
+            ahead.extend(jobs);
+        }
+        while out.len() < n
+            && let Some((t, model)) = ahead.pop_front()
+        {
+            let mine = !skip.contains(&t) && active.get(&model).is_some_and(|thumbs| thumbs.contains(&t));
+            if mine && !done.query_row(params![t, model], |r| r.get::<_, bool>(0))? {
+                out.push((t, model));
+            }
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    Ok((false, out))
 }
 
 /// Every ready picture: (thumbnail key, path).

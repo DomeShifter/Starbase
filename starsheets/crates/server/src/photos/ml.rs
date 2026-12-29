@@ -448,12 +448,12 @@ impl Photos {
             if let Some(active) = active {
                 return faces::scoped_next(ix, active, &skip, AT_ONCE, &mut ahead.scoped);
             }
-            let fresh = faces::todo_next(ix, model, AT_ONCE, &skip, &mut ahead.all).unwrap_or_default();
+            let fresh = faces::todo_next(ix, model, AT_ONCE, &skip, &mut ahead.all)?;
             if !fresh.is_empty() {
                 return Ok((false, jobs(fresh)));
             }
             // Asked for as many more as may be left out, so those never hide what comes after them.
-            let older = faces::recheck_todo(ix, model, AT_ONCE + skip.len()).unwrap_or_default();
+            let older = faces::recheck_todo(ix, model, AT_ONCE + skip.len())?;
             Ok((true, jobs(older.into_iter().filter(|t| !skip.contains(t)).take(AT_ONCE).collect())))
         })
         .unwrap_or_default()
@@ -488,7 +488,7 @@ impl Photos {
                 Some((user.username, (root, model)))
             })
             .collect();
-        let old = kept.take().filter(|_| false);
+        let old = kept.take().filter(|k| k.libraries == libraries);
         if libraries.is_empty() {
             return Ok(());
         }
@@ -503,7 +503,7 @@ impl Photos {
                 *kept = Some(k);
                 return Ok(());
             }
-            (journal.now(), faces::thumb_paths(&ix).unwrap_or_default())
+            (journal.now(), faces::thumb_paths(&ix)?)
         };
         let mut thumbs = Thumbs::new();
         for (thumb, path) in paths {
