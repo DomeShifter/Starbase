@@ -6,6 +6,7 @@
 pub use web::{fetch, fetch_with, go_home, header, keep_copy, now, put_kept, query_param, set_title, sign_in_and_return, sign_out, sign_out_from};
 
 use crate::save_rules::{copy_in_own_files, copy_words};
+pub use crate::saved::FOREIGN;
 pub use crate::ui::version_client::enc;
 
 /// The server's address for `path` (`api/…`): each app sits in its own folder beside the home page.
@@ -32,7 +33,10 @@ pub fn title(name: &str, app: &str) -> String {
 /// Off the browser nobody is signed in; the tests read what was asked for.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sign_out(ctx: &egui::Context, agreed: crate::half_written::Agreed) {
-    agreed.let_through_once();
+    crate::half_written::agreed_to(agreed);
+    if let Ok(agreed) = crate::half_written::signed_out(&crate::unsent::Browser, &crate::half_written::me(), false, "") {
+        agreed.let_through_once();
+    }
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("signed out"), true));
 }
 
@@ -40,6 +44,38 @@ pub fn sign_out(ctx: &egui::Context, agreed: crate::half_written::Agreed) {
 pub fn reason(code: u16, body: &[u8]) -> String {
     let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
     v.get("error").and_then(|e| e.as_str()).map_or_else(|| format!("error {code}"), str::to_string)
+}
+
+/// Whether the answer `body` has each of the fields `needs` as text that isn't empty.
+pub fn names(body: &[u8], needs: &[&str]) -> bool {
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    needs.iter().all(|key| v[*key].as_str().is_some_and(|s| !s.is_empty()))
+}
+
+/// The answer to a request that stores something, as it came. A "yes" without what the server always says
+/// with it (`needs`: a file's `version`, a new file's `id`, the `etag` of Notes and Photos) isn't the
+/// server's: nothing was stored, and it is a failed request like any other ([`FOREIGN`]).
+pub fn ours(answer: Result<(u16, Vec<u8>), String>, needs: &[&str]) -> Result<(u16, Vec<u8>), String> {
+    match answer {
+        Ok((200..=299, body)) if !names(&body, needs) => Err(FOREIGN.to_string()),
+        answer => answer,
+    }
+}
+
+/// Whether an answer to `api/files/ID/sharing` tells what this person may do. The server always says it with
+/// a "yes" (`you`); a "yes" without it is a page of something else, and the app asks again.
+pub fn tells_role(code: u16, body: &[u8]) -> bool {
+    code != 200 || names(body, &["you"])
+}
+
+/// Whether a "yes" to reading a file is one: the server `named` it (X-File-Name), or it is an Office file.
+pub fn is_a_file(named: bool, bytes: &[u8]) -> bool {
+    named || bytes.starts_with(b"PK")
+}
+
+/// Why a save was not taken: the server's reason, or why there is no answer.
+pub fn said(answer: &Result<u16, String>, body: &[u8]) -> String {
+    answer.as_ref().map_or_else(String::clone, |code| reason(*code, body))
 }
 
 /// Said after a Restore that found unsaved work. `copy`: what to call the copy
@@ -216,22 +252,31 @@ mod web {
     /// `leaving`: called just before the page goes.
     ///
     /// A server that says nothing for 15 s counts as one that can't, so that Sign out can be chosen again. When it
-    /// does say yes after that, the person is signed out all the same, and the page goes then.
+    /// does say yes after that, the person is signed out all the same, and the page goes then, unless they chose to
+    /// stay meanwhile or a document's changes weren't sent. What was agreed to be deleted goes only after a yes in time, and the page only when it is gone.
     pub fn sign_out_from(ctx: &egui::Context, agreed: crate::half_written::Agreed, home: &'static str, leaving: fn()) {
+        use crate::half_written::{BAR, ONLY_HERE, agreed_to, me, signed_out, still_here, withdraw};
         use crate::ui::message_bar::{clear, say_until_closed};
-        const BAR: &str = "sign out";
-        thread_local!(static RUNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        use crate::unsent::Browser;
+        thread_local! {
+            static RUNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            /// The provider's sign-out page. Only the first yes tells it, and the page can stay after that.
+            static PROVIDER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+        }
+        agreed_to(agreed);
         if RUNS.replace(true) {
             return;
         }
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let could_not = || say_until_closed(&ctx, BAR, "Could not sign out. Check the connection and try again.");
+            let could_not = || say_until_closed(&ctx, BAR, &crate::half_written::could_not(&Browser, &me()));
+            let asks = AskBeforeLeaving::new();
             say_until_closed(&ctx, BAR, "Signing out…");
             let address = format!("{home}api/logout");
             let mut work = std::pin::pin!(fetch("POST", &address, None, None));
             let soon = in_time(work.as_mut(), 15_000).await;
             RUNS.set(false);
+            drop(asks);
             let late = soon.is_none();
             let answer = match soon {
                 Some(answer) => answer,
@@ -240,21 +285,41 @@ mod web {
                     work.await
                 }
             };
-            let Some(body) = answer.ok().filter(|(status, ..)| (200..300).contains(status)).map(|(.., body)| body) else {
+            // Somebody else is signed in by now, and their session is not this page's to end.
+            if let Ok((crate::page_person::STATUS, _, body)) = &answer {
+                withdraw();
+                let why = super::reason(crate::page_person::STATUS, body);
+                return say_until_closed(&ctx, BAR, &format!("{why}{}", still_here(&Browser, &me())));
+            }
+            // A Wi-Fi's own sign-in page answers 200 too: only the server's own yes counts.
+            let body = answer.ok().filter(|(status, ..)| (200..300).contains(status)).map(|(.., body)| body);
+            let yes = body.and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok()).filter(|v| v["ok"] == true);
+            let Some(yes) = yes else {
                 if !late {
                     could_not();
                 }
                 return;
             };
-            let url = serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["logout_url"].as_str().map(str::to_string));
+            if let Some(url) = yes["logout_url"].as_str() {
+                PROVIDER.set(Some(url.to_string()));
+            }
             // This browser's copy of the account's settings goes too (card 142): a shared computer.
             crate::settings_sync::forget();
             clear(&ctx, BAR);
             let Some(w) = web_sys::window() else { return };
+            let done = signed_out(&Browser, &me(), crate::page_person::somebody_else().is_some(), &crate::browser::visit_id());
+            // The browser tells only the other tabs that something was deleted.
+            if let Ok(e) = web_sys::Event::new("storage") {
+                let _ = w.dispatch_event(&e);
+            }
+            let agreed = match done {
+                Ok(agreed) => agreed,
+                Err(why) => return say_until_closed(&ctx, BAR, &why),
+            };
             leaving();
             // The browser asks when something was typed after the yes.
             agreed.let_through_once();
-            let _ = match crate::account::provider_address(url.as_deref()) {
+            let _ = match crate::account::provider_address(PROVIDER.take().as_deref()) {
                 Some(url) => w.location().set_href(url),
                 None if home.is_empty() => w.location().reload(),
                 None => w.location().set_href(home),
@@ -264,7 +329,34 @@ mod web {
             if !crate::half_written::asked_again() {
                 return;
             }
-            say_until_closed(&ctx, BAR, "You are signed out. What you typed is only on this page.");
+            say_until_closed(&ctx, BAR, ONLY_HERE);
         });
+    }
+
+    /// The browser asks before the page is left, as long as this lives and something may be deleted at the answer.
+    struct AskBeforeLeaving(wasm_bindgen::closure::Closure<dyn Fn(web_sys::Event)>);
+
+    impl AskBeforeLeaving {
+        fn new() -> Self {
+            let asks = wasm_bindgen::closure::Closure::<dyn Fn(web_sys::Event)>::new(|e: web_sys::Event| {
+                if crate::half_written::deletes() {
+                    e.prevent_default();
+                    // Older browsers look at this.
+                    let _ = js_sys::Reflect::set(&e, &"returnValue".into(), &"leave?".into());
+                }
+            });
+            if let Some(w) = web_sys::window() {
+                let _ = w.add_event_listener_with_callback("beforeunload", asks.as_ref().unchecked_ref());
+            }
+            Self(asks)
+        }
+    }
+
+    impl Drop for AskBeforeLeaving {
+        fn drop(&mut self) {
+            if let Some(w) = web_sys::window() {
+                let _ = w.remove_event_listener_with_callback("beforeunload", self.0.as_ref().unchecked_ref());
+            }
+        }
     }
 }

@@ -85,7 +85,7 @@ const READS: usize = 4;
 /// A file's bytes and their version. Another program may write it at that moment: then it is read again.
 /// One that doesn't stop changing gets the version from before the read: a save over that is refused,
 /// where the newer version would let old bytes go over the other program's.
-fn read_steady(version: impl Fn() -> R<String>, read: impl Fn() -> R<Vec<u8>>) -> R<(Vec<u8>, String)> {
+pub(crate) fn read_steady(version: impl Fn() -> R<String>, read: impl Fn() -> R<Vec<u8>>) -> R<(Vec<u8>, String)> {
     let mut left = READS;
     loop {
         left -= 1;

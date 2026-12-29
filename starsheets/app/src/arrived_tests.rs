@@ -837,6 +837,30 @@ fn a_dropped_cell_leaves_the_box_that_waits() {
     }
 }
 
+/// Card 682: the spreadsheet became view only (its file can't be opened, or the sharing changed) while she was typing.
+#[test]
+fn a_cell_being_typed_in_when_it_becomes_view_only_leaves_its_words_in_the_bar() {
+    let mut h = page();
+    select(&mut h, "B2");
+    type_text(&mut h, "half a wo");
+    let app = &mut h.state_mut().app;
+    app.session.read_only = true;
+    crate::opencell::view_only(app);
+    let text = "This spreadsheet became view only while you were typing, so this was not entered:\n\nhalf a wo";
+    assert_eq!(arrived::texts(), [text]);
+    press(&mut h, Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().app.editor.is_none() && h.state().app.message.is_none(), "nothing more is said");
+    assert!(foot(&h).starts_with("B2 \u{00B7} "), "{}", foot(&h));
+    // Nothing typed: nothing said.
+    let app = &mut h.state_mut().app;
+    app.session.read_only = false;
+    app.begin_edit(None, false);
+    crate::opencell::view_only(app);
+    assert!(app.editor.is_none());
+    assert_eq!(arrived::texts().len(), 1);
+}
+
 // ---- several, and (e) ones that are over ----
 
 #[test]

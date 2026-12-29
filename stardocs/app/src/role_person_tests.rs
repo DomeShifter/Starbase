@@ -15,6 +15,19 @@ fn another_persons_role_never_reaches_the_page() {
     assert!(asked < guard && guard < used, "{asked} {guard} {used}");
 }
 
+/// Card 349: a sign-in page before the server answers 200 as well. It tells no role: asked again, and the
+/// page keeps the role it had (testing/card349-login-page-input.py, its `every` cases).
+#[test]
+#[allow(clippy::expect_used)]
+fn a_page_that_tells_no_role_never_reaches_the_page() {
+    let source = include_str!("server.rs");
+    let ask = &source[source.find("fn ask_role(").expect("ask_role")..];
+    let ask = &ask[..ask.find("\n    }\n").expect("its end")];
+    let guard = ask.find("!tells_role(r.0, &r.2) => Err(").expect("such an answer is a failed ask");
+    let used = ask.find("matches!(got").expect("the first use");
+    assert!(guard < used, "{guard} {used}");
+}
+
 /// The file read again while somebody else, without access, is signed in: their "no access" must not
 /// turn this page read-only.
 #[test]
