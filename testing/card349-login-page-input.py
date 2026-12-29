@@ -13,7 +13,7 @@ saves for real once the server answers again.
   nodocs, noslides, noblocked : the same, and the page says no (403) instead of yes. WANTED: the same; she isn't made a viewer.
   copyto : Sheets > a tab's menu > Copy to > New spreadsheet. WANTED: told that it wasn't copied and why, never "was copied"; then it is.
   restoredocs, restoreslides, restoresheets : Version history > Restore. WANTED: told why not, never "was restored"; the file and the page keep
-           the newest words, the next edit is saved in the same file; then Restore works.
+           the newest words, the next edit is saved in the same file; then Restore works; in Sheets its Undo puts the newest words back.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import base64, html, io, json, os, re, secrets, sys, time, traceback, zipfile
 from pathlib import Path
@@ -399,10 +399,20 @@ def restore(s, res, case):
     f.typing("ADATHREE")
     res["what she types next is saved, with the words before"] = bool(s.wait_for(lambda: "ADATHREE" in f.there() and (f.app == "sheets" or "ADATWO" in f.there()) and f.saved(), 60, 1))
     res["one file"] = f.files() == [f"{f.stem}.{f.ext}"]
+    latest = f.there()
     older()
     s.click_text("history:restore")
     res["then it is restored"] = bool(s.wait_for(lambda: "ADAONE" in f.there() and "ADATWO" not in f.there() and "ADATHREE" not in f.there(), 30))
     res["and it says so"] = bool(s.wait_for(done, 15))
+    if f.app != "sheets":
+        return
+    s.need(f.there() != latest, "the older version is what the server has")
+    s.click_text("history:undo")
+    res["Undo puts the newest words back"] = bool(s.wait_for(lambda: f.there() == latest, 30))
+    res["and takes its message away"] = bool(s.wait_for(lambda: f.now() and f.saved() and not done(), 30, 0.5))
+    f.typing("ADAFOUR")
+    res["what she types after Undo is saved"] = bool(s.wait_for(lambda: "ADAFOUR" in f.there() and f.saved(), 60, 1))
+    s.shot(f"{case}-undone")
 
 
 def main():
