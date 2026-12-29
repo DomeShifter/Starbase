@@ -86,9 +86,10 @@ impl Kind {
     /// file, so a missing folder is not a missing file.
     pub fn trouble(answer: &Result<u16, String>, step: &Next, first: bool) -> Option<Kind> {
         match step {
-            Next::Saved | Next::KeepCopy | Next::AwaitRestore | Next::OpenAgain => None,
+            Next::Saved | Next::KeepCopy | Next::AwaitRestore => None,
             Next::SignedOut => Some(Kind::SignedOut),
             Next::NotAllowed => Some(Kind::Refused),
+            Next::KeepHere => Some(Kind::Problem),
             // Something answered, only not the server: the words say what to do.
             Next::Offline(_) | Next::TryAgain(_) if matches!(answer, Err(why) if why == FOREIGN) => Some(Kind::Problem),
             Next::Offline(_) => Some(Kind::Offline),
