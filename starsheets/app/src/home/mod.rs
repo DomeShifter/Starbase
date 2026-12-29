@@ -2550,7 +2550,7 @@ impl Home {
                     if seq == self.list_flight.seq && self.list_flight.out {
                         #[cfg(target_arch = "wasm32")]
                         let why = e.clone();
-                        self.take_error(e);
+                        self.take_error(self.with_unknown_stars(e));
                         self.list_flight_done(ctx);
                         #[cfg(target_arch = "wasm32")]
                         self.open_pending_board(ctx, Some(&why));

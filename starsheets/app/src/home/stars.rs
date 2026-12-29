@@ -6,7 +6,7 @@
 //! - A list that was asked for before the answer came may be older than the star: the star is put
 //!   back over it ([`Home::stars_over`]).
 //! - A refused star goes back, unless the person clicked again since. No answer at all is not a no:
-//!   the list is asked for once, and it decides.
+//!   the star goes back too, but the list is asked for once, and it decides.
 
 use super::*;
 
@@ -40,6 +40,8 @@ pub(super) struct Stars {
     /// one message, when no request is out any more.
     refused: Vec<(String, String, String)>,
     unknown: Vec<(String, String)>,
+    /// The message about those without an answer, for [`Home::with_unknown_stars`].
+    said: Option<String>,
 }
 
 fn file_key(id: &str) -> String {
@@ -136,6 +138,9 @@ impl Home {
                 self.send_star(ctx, key);
             }
         } else if unknown {
+            // Shown as before until the list says otherwise: it may not come either.
+            s.on = saved;
+            self.show_star(&item, saved);
             let name = self.label_of(&item);
             self.stars.unknown.push((key, name));
         } else if let Err((_, why)) = r {
@@ -160,7 +165,17 @@ impl Home {
         if let Some((_, _, why)) = refused.iter().find(|(_, _, why)| !why.is_empty()) {
             self.error = Some(format!("Couldn't change the star of {}: {why}", whose(refused.iter().map(|(_, name, _)| name))));
         } else if !unknown.is_empty() {
-            self.error = Some(format!("It isn't known whether the star of {} was saved.", whose(unknown.iter().map(|(_, name)| name))));
+            let said = format!("It isn't known whether the star of {} was saved.", whose(unknown.iter().map(|(_, name)| name)));
+            self.stars.said = Some(said.clone());
+            self.error = Some(said);
+        }
+    }
+
+    /// The list that was to tell failed too (`e`): added to the message about the stars, not put in its place.
+    pub(super) fn with_unknown_stars(&self, e: String) -> String {
+        match &self.stars.said {
+            Some(said) if !e.is_empty() && self.error.as_ref().is_some_and(|now| now.starts_with(said)) => format!("{said} {e}"),
+            _ => e,
         }
     }
 
