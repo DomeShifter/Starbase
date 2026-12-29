@@ -1,6 +1,7 @@
 //! Card 682, step 2: the file of an open spreadsheet is replaced by one Starbase can't open. What is on the disk stays
 //! as it is, whatever is typed or arrives, until a version that opens is there. Every test reads the bytes on the disk.
 use super::*;
+use crate::live::disk::READ_FAILS;
 
 pub(super) const DAMAGED: &str = "but Starbase can't open it: it may have a password or be damaged. You're seeing the file as it was before, to view only, until a version that opens is restored or uploaded";
 const OUTSIDE: &str = "This file was changed outside Starbase (for example in Excel)";
@@ -237,4 +238,44 @@ async fn a_second_sheet_and_a_restored_version_are_both_told() {
     let copy = format!("All sheets that were here, with everything typed, are kept in \u{201c}{name}\u{201d} in the same folder");
     assert_eq!(words, format!("{RESTORED}. You're now seeing that version. {copy}: this kind of file holds one sheet, so go on in the copy."));
     assert_eq!(d.on_disk(), FIRST);
+}
+
+/// The share drops for a moment while the file there is another one: nobody is told it can't be opened, and what is
+/// typed meanwhile is not lost.
+#[tokio::test]
+async fn a_read_that_fails_for_a_moment_is_not_a_file_that_does_not_open() {
+    let d = xlsx().await;
+    let mut boss = d.open("boss");
+    d.typed(&mut boss, "C1", "from boss");
+    wait_until(|| d.shown().contains("from boss"));
+    READ_FAILS.lock().unwrap().push(d.full.clone());
+    std::fs::write(&d.full, sheet("from Excel")).unwrap();
+    std::thread::sleep(DISK_CHECK * 3);
+    assert_eq!(messages(&mut boss), Vec::<String>::new());
+    assert!(d.on_disk() == sheet("from Excel") && d.shown().contains("from boss"));
+    READ_FAILS.lock().unwrap().retain(|f| f != &d.full);
+    let (reset, words) = told(&mut boss);
+    let (name, cells) = d.copy();
+    assert!(reset && cells.contains("from boss"), "{cells}");
+    assert_eq!(words, kept_words(OUTSIDE, &name));
+    assert_eq!(d.shown(), "from Excel");
+}
+
+#[tokio::test]
+async fn a_file_that_stays_unreadable_is_told_once_in_its_own_words_and_comes_back_by_itself() {
+    let d = xlsx().await;
+    let mut boss = d.open("boss");
+    READ_FAILS.lock().unwrap().push(d.full.clone());
+    assert_eq!(d.upload("boss", &sheet("third")).await.status, 200);
+    let (reset, words) = told(&mut boss);
+    assert!(!reset);
+    let away = "but it can't be read right now. You're seeing the file as it was before, to view only, until it can be read again.";
+    assert_eq!(words, format!("{UPLOADED}, {away}"));
+    assert!(refused(&d, &mut boss, "C1").is_some());
+    past_a_save();
+    assert_eq!(messages(&mut boss), Vec::<String>::new(), "said once, not at every look");
+    assert!(d.on_disk() == sheet("third"));
+    READ_FAILS.lock().unwrap().retain(|f| f != &d.full);
+    assert_eq!(told(&mut boss), (true, format!("{UPLOADED}, so it was opened again.")));
+    assert_eq!((d.shown().as_str(), d.copies().len()), ("third", 0));
 }

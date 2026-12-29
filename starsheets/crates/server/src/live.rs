@@ -25,6 +25,8 @@ use crate::store::now;
 
 #[path = "live_away.rs"]
 mod away;
+#[path = "live_disk.rs"]
+mod disk;
 #[path = "live_points.rs"]
 mod points;
 #[path = "live_replaced.rs"]
@@ -877,6 +879,8 @@ struct Room {
     /// Failed safety-copy attempts in a row, and when the last one was (back-off, card 315).
     copy_fails: u32,
     copy_failed_at: Option<Instant>,
+    /// The file on the disk could not be opened (card 682): nothing is saved into it.
+    unread: Option<disk::Unread>,
     /// `seq` right after the file was read: while it's still that, the room's workbook is
     /// exactly what opening the file gives, so a tab that opened that version needn't get it.
     pristine_seq: Option<u64>,
@@ -1006,6 +1010,7 @@ impl Room {
             copy_told: None,
             copy_fails: 0,
             copy_failed_at: None,
+            unread: None,
             pristine_seq: None,
             read_sha: String::new(),
             same: (Vec::new(), 0),
@@ -1086,46 +1091,6 @@ impl Room {
         map.remove(&self.file);
         self.app.rooms.replacements.closes(&self.file);
         true
-    }
-
-    fn open(&mut self) -> Result<(), String> {
-        let (path, bytes, written) = {
-            let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
-            crate::listcache::changed();
-            let path = self
-                .app
-                .store
-                .path_of(&self.file)
-                .map_err(|e| format!("Can't read the file list: {e}"))?
-                .ok_or("This file isn't on the server any more.")?;
-            let full = self.app.store.full(&path);
-            self.path = Some(path.clone());
-            self.seen_at(&path);
-            let bytes = std::fs::read(&full).map_err(|e| format!("Can't read the file: {e}"))?;
-            self.disk = self.app.store.version_of(&full).ok();
-            self.disk_checked = Instant::now();
-            // After the bytes: replaced in between, it is too new rather than too old.
-            let written = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
-            (path, bytes, written)
-        };
-        // Not "now": a file nobody has changed since last week was saved last week (card 640). Whoever
-        // changed it here before that is named only if the file is still as they left it.
-        self.saved_at = written.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(|| now() as i64, |d| d.as_secs() as i64);
-        self.last_edit = None;
-        self.read_sha = points::hash(&bytes);
-        let region = crate::text_region::of_file(&self.app.store, &path);
-        let mut s = crate::text_region::open(&crate::store::base_of(&path), &bytes, &region).map_err(|e| format!("Can't open the file: {e}"))?;
-        // StarSheets' section of the file: Google Sheets' Clip back onto the cells, and the
-        // imports the file last showed (the room may have closed since; nothing is fetched).
-        let taken = s.active_mut().and_then(|d| sync::taken::take(Arc::make_mut(&mut d.wb)));
-        self.marks = taken::Marks::of(taken, written);
-        sync::from_host_recalc(&mut s);
-        self.session = s;
-        self.file_several = self.wb().is_some_and(|wb| wb.sheets.len() > 1);
-        self.several = self.file_several;
-        self.kept = None;
-        self.pristine_seq = Some(self.seq);
-        Ok(())
     }
 
     fn wb(&self) -> Option<Arc<Workbook>> {
@@ -1269,6 +1234,9 @@ impl Room {
     fn handle(&mut self, msg: RoomMsg) {
         let Some(msg) = self.hold(msg) else { return };
         match msg {
+            // Read again when a file that opens is there.
+            RoomMsg::Imports { .. } | RoomMsg::RefreshImports { .. } | RoomMsg::SourceChanged { .. } | RoomMsg::RereadImports
+                if self.cannot_open() => {}
             RoomMsg::Join { client, tab, user, can_edit, out, have, last, line } => {
                 let can_edit = can_edit && !self.is_cut();
                 let out = Out { to: out, line, waits: RefCell::default() };
@@ -1332,6 +1300,7 @@ impl Room {
                 }
                 self.empty_since = None;
                 self.people();
+                self.tell_unread(&name);
             }
             RoomMsg::Leave { client } => {
                 if let Some(c) = self.clients.get(&client) {
@@ -2125,6 +2094,10 @@ impl Room {
     /// the server's file lock is held only while the file is written.
     fn save_if_due(&mut self, now_please: bool) {
         let Some(since) = self.dirty_since else { return };
+        // `check_disk` puts it in a copy.
+        if self.unread.is_some() {
+            return;
+        }
         if self.saving.is_some() || self.save_failed_at.is_some_and(|t| t.elapsed() < self.save_wait()) {
             return;
         }
@@ -2231,79 +2204,6 @@ impl Room {
         self.app.store.version_of(&self.app.store.full(&path)).ok()
     }
 
-    /// Someone may have changed the file outside this room (in Excel, over a file share, or by restoring or
-    /// uploading a version: `replaced::How`). If so, their version wins the file: changes made here that
-    /// weren't saved yet go into a copy next to it, and every tab is shown the file as it is on disk now.
-    /// Nothing is written over.
-    fn check_disk(&mut self) {
-        self.disk_checked = Instant::now();
-        self.look_now = false;
-        self.check_place();
-        // Not there: `check_place` looked, and looking again would list the whole folder tree.
-        let now_on_disk = self.path.is_some().then(|| self.disk_now()).flatten();
-        if now_on_disk.is_none() || now_on_disk == self.disk {
-            return;
-        }
-        // While the copy keeps failing, don't serialise the whole workbook under the global lock
-        // at every check: wait longer after each failure.
-        if self.dirty_since.is_some() && self.copy_failed_at.is_some_and(|t| !copy_retry_due(self.copy_fails, t.elapsed())) {
-            return;
-        }
-        let kept = if self.dirty_since.is_some() { self.wb().map(|wb| self.keep_copy(&wb)) } else { None };
-        // The copy couldn't be written: the changes made here are NOT dropped. Nothing is reloaded,
-        // every tab keeps what it shows, and the copy is tried again on the next check (the folder
-        // may be writable again). Told once per reason, not at every check.
-        if let Some(Err(why)) = &kept {
-            let what = self.app.rooms.replacements.how(&self.file, now_on_disk.as_deref()).said();
-            self.save_failed_at = Some(Instant::now());
-            self.copy_fails = self.copy_fails.saturating_add(1);
-            self.copy_failed_at = Some(Instant::now());
-            let Why { said, detail } = why;
-            if self.copy_told.as_ref() != Some(said) {
-                crate::log::note(
-                    &self.app.store,
-                    &format!("{}: {what}; unsaved changes could NOT be kept ({detail}) and are still open", self.path.clone().unwrap_or_default()),
-                );
-                self.all_each(|c| ToClient::Message {
-                    text: format!(
-                        "{what}. Your changes couldn't be saved as a copy: {}. They're still here; use File > Download to keep them.",
-                        self.not_saved_for(c.user.as_ref(), said)
-                    ),
-                });
-                self.copy_told = Some(said.clone());
-            }
-            return;
-        }
-        self.copy_told = None;
-        self.copy_fails = 0;
-        self.copy_failed_at = None;
-        if matches!(kept, Some(Ok(_))) {
-            self.dirty_since = None; // kept: don't make a second copy if reading fails below
-        }
-        let opened = self.reload();
-        // Of the file that was read: another one may have come since the look above.
-        let how = self.app.rooms.replacements.how(&self.file, if opened { self.disk.as_deref() } else { now_on_disk.as_deref() });
-        crate::log::note(
-            &self.app.store,
-            &format!(
-                "{}: {}; {}",
-                self.path.clone().unwrap_or_default(),
-                how.said(),
-                match &kept {
-                    Some(Ok(kept)) => format!("unsaved changes kept in {}", crate::store::join(&kept.folder, &kept.name)),
-                    _ => "nothing was unsaved".into(),
-                }
-            ),
-        );
-        for c in self.clients.values() {
-            let user = c.user.as_ref();
-            let kept = kept.as_ref().and_then(|kept| kept.as_ref().ok()).map(|kept| kept.said_to(user));
-            if let Some(said) = how.told(opened, kept.as_deref()) {
-                c.out.send(text(&ToClient::Message { text: crate::hidepath::shown_text(&self.app.store, user, &said) }));
-            }
-        }
-    }
-
     /// Notices the file being renamed, moved (here or in another tab, by anyone) or put in the bin,
     /// and tells every tab: they show the new name and place; in the bin, nothing saves until
     /// it's restored (then saving carries on by itself).
@@ -2356,6 +2256,9 @@ impl Room {
     /// Copies the sheets of another spreadsheet file to the end of this one, as a change made by
     /// the server (every tab gets it at once; undo history isn't touched).
     fn add_sheets(&mut self, name: &str, bytes: &[u8], by: &str) -> Result<Vec<String>, String> {
+        if self.cannot_open() {
+            return Err("The file of that spreadsheet can't be opened now, so nothing can be added to it.".into());
+        }
         let region = crate::text_region::of(&self.app.store, by);
         let s = crate::text_region::open(name, bytes, &region).map_err(|e| format!("Can't read that sheet: {e}"))?;
         let src = s.active().map(|d| d.wb.clone()).ok_or("nothing to copy")?;
@@ -2443,35 +2346,10 @@ impl Room {
         Ok((name, version))
     }
 
-    /// Reads the file again and gives every tab the new state (history starts again). False: it can't be opened, and
-    /// everything is as it was.
-    fn reload(&mut self) -> bool {
-        let was_cut = self.is_cut();
-        let opened = self.open().is_ok();
-        if opened {
-            self.history.clear();
-            self.undone.clear();
-            self.dirty_since = None;
-            self.told = None;
-            self.revision(String::new(), String::new(), Made::Server, Moves::Cells);
-            self.pristine_seq = Some(self.seq);
-            self.note_opened();
-            let (workbook, spills) = self.snapshot();
-            self.all(&ToClient::Reset { seq: self.seq, workbook, spills });
-            // Nothing is unsaved now: neither "Saving" nor an earlier "Not saved" may stay.
-            self.all(&ToClient::Saved { at: self.saved_at });
-            // Who may type depends on the file as well (card 668): looked at again at once.
-            if was_cut != self.is_cut() {
-                self.recheck();
-            }
-        }
-        opened
-    }
-
-    /// Whether the file held more than a sheet can (card 668). Only a part of it is here, so nobody types in it and
-    /// nothing is written over it.
+    /// Whether the room shows something else than the file: only a part of it, as it held more than a sheet can (card
+    /// 668), or an older one, as it can't be opened (card 682). Nobody types in it and nothing is written over the file.
     fn is_cut(&self) -> bool {
-        self.session.active().is_some_and(|d| d.wb.csv_cut)
+        self.cannot_open() || self.session.active().is_some_and(|d| d.wb.csv_cut)
     }
 }
 
