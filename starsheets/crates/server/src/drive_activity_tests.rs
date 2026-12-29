@@ -426,3 +426,54 @@ async fn a_removed_then_re_added_member_sees_only_the_newest_join() {
     assert_eq!(r.json["activity"][0]["role"], json!("viewer"));
     assert_eq!(r.json["more"], json!(false));
 }
+
+/// The storage is away for one read while a file in a shared drive is renamed: the rename goes on,
+/// and what the drive's activity said before is still there.
+#[tokio::test]
+async fn a_drives_activity_stays_when_the_storage_is_away_for_a_moment() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let id = create(&app, &ip, &ann, "Team").await;
+    let file = upload(&app, &ip, &ann, &format!("+{id}"), "Plan.csv").await;
+    assert_eq!(send(&app, &ip, "POST", &format!("/api/files/{file}/rename?name=One"), &ann, &[], vec![]).await.status, 200);
+    let before = feed(&app, &id);
+    assert!(before.len() >= 2, "{before:?}");
+    let log = app.store.meta().join("drive-activity").join(format!("{id}.jsonl"));
+    crate::store::fail_read_anywhere(&log, 0);
+    let renamed = send(&app, &ip, "POST", &format!("/api/files/{file}/rename?name=Two"), &ann, &[], vec![]).await;
+    assert!(crate::store::end_fail_anywhere(&log), "the read came and failed");
+    assert_eq!(renamed.status, 200, "the rename itself goes on: {:?}", renamed.json);
+    assert_eq!(feed(&app, &id), before, "the old lines stay");
+    assert_eq!(send(&app, &ip, "POST", &format!("/api/files/{file}/rename?name=Three"), &ann, &[], vec![]).await.status, 200);
+    let after = feed(&app, &id);
+    assert_eq!((after.len(), &after[..before.len()]), (before.len() + 1, &before[..]));
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
+/// One bad byte in the middle and a last line that was cut off: the rest is read, a new line is
+/// added with the next number, and the damaged ones stay in the file as they are.
+#[test]
+fn a_damaged_line_in_a_drives_feed_stops_nothing() {
+    let root = crate::testapp::temp_folder("drive-activity");
+    std::fs::create_dir_all(&root).unwrap();
+    let store = Store { root, keep: 3, spaces: true };
+    let (id, now) = ("abc125", drives::now_ms());
+    for _ in 0..3 {
+        drive_activity::note_at(&store, id, now, json!({"by": "ann", "kind": "left"}));
+    }
+    let log = store.meta().join("drive-activity").join(format!("{id}.jsonl"));
+    let mut bytes = std::fs::read(&log).unwrap();
+    let second = bytes.iter().position(|b| *b == b'\n').unwrap() + 1;
+    bytes[second + 3] = 0xff;
+    bytes.truncate(bytes.len() - 5);
+    std::fs::write(&log, &bytes).unwrap();
+    assert_eq!(drive_activity::read(&store, id).len(), 1);
+    drive_activity::note_at(&store, id, now, json!({"by": "bob", "kind": "left"}));
+    let by: Vec<Value> = drive_activity::read(&store, id).iter().map(|l| json!([l["n"], l["by"]])).collect();
+    assert_eq!(by, [json!([1, "ann"]), json!([2, "bob"])]);
+    let after = std::fs::read(&log).unwrap();
+    assert!(after.starts_with(&bytes), "the old lines are as they were");
+    let names: Vec<_> = std::fs::read_dir(log.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names.len(), 1, "nothing is left beside it: {names:?}");
+    let _ = std::fs::remove_dir_all(&store.root);
+}

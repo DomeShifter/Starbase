@@ -23,7 +23,8 @@ fn path(store: &Store, file: &str) -> PathBuf {
 }
 
 fn read(store: &Store, file: &str) -> Vec<Value> {
-    fs::read_to_string(path(store, file)).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    let text = crate::store::read_file(&path(store, file)).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 /// Whether the file's log says `kind` already.

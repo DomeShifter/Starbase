@@ -48,7 +48,8 @@ pub(crate) fn clean_item(name: &str) -> String {
 /// Every line of drive `id`'s feed, oldest first. A line that can't be read is skipped.
 pub(crate) fn read(store: &Store, id: &str) -> Vec<Value> {
     let Some(p) = path(store, id) else { return Vec::new() };
-    fs::read_to_string(p).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    let text = crate::store::read_file(&p).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 /// Lines per page of `GET api/drives/<id>/activity`.
