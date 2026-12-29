@@ -329,6 +329,7 @@ pub(crate) async fn serve() {
         tmp: None,
     });
     rewalk_in_background(app.clone());
+    store::change_line::start(app.clone());
     println!("Starbase server {}: {} on :{port}, keeping {} versions", env!("CARGO_PKG_VERSION"), app.store.root.display(), app.store.keep);
     if !auth {
         println!("Sign-in is OFF (STARBASE_AUTH=off): anyone who can reach this port can read and change every file.");

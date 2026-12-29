@@ -200,3 +200,13 @@ fn s349h_a_page_that_says_yes_tells_no_role() {
         assert!(tells_role(code, br#"{"error":"You can't open that."}"#), "taken away: {code}");
     }
 }
+
+/// Who is signed in is told by Starbase's own answer only: a Wi-Fi's sign-in page answers 200 too.
+#[test]
+fn only_starbase_tells_who_is_signed_in() {
+    use crate::browser_file::tells_who;
+    assert!(tells_who(200, br#"{"auth":true,"signed_in":false,"user":null}"#) && tells_who(200, br#"{"signed_in":true}"#));
+    for (status, body) in [(200, "<html>Sign in to the Wi-Fi</html>"), (200, "{}"), (200, ""), (502, r#"{"signed_in":true}"#), (401, "")] {
+        assert!(!tells_who(status, body.as_bytes()), "{status} {body}");
+    }
+}
