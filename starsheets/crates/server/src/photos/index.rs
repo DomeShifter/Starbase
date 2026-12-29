@@ -215,12 +215,19 @@ pub fn is_newer(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::ToSqlConversionFailure(b) if b.downcast_ref::<NewerIndex>().is_some())
 }
 
+/// Whether `e` is about the disk or the rights there, not about what the file holds: such a file
+/// may be good, so it is never moved aside or replaced.
+fn is_place(e: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(e.sqlite_error_code(), Some(SystemIoFailure | DiskFull | CannotOpen | PermissionDenied | ReadOnly | DatabaseBusy | DatabaseLocked))
+}
+
 /// The schema version stored in the file's header (bytes 60..64), read without opening it as a
 /// database, so that looking never writes. When a write-ahead log sits beside it, the newest
 /// page-1 frame of that log (made with the log's own salt) says what the version really is: a
 /// newer build that was killed before its last checkpoint leaves its version only there.
 /// None: no file, or not a database header.
-fn file_version(path: &Path) -> Option<i32> {
+pub(super) fn file_version(path: &Path) -> Option<i32> {
     use std::io::Read;
     let mut head = [0u8; 100];
     std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
@@ -494,7 +501,7 @@ impl Index {
     pub fn open_or_rebuild(path: &Path, copies: &[std::path::PathBuf]) -> rusqlite::Result<(Index, Opened)> {
         match Index::open(path) {
             Ok(ix) => Ok((ix, Opened::default())),
-            Err(e) if is_newer(&e) => Err(e),
+            Err(e) if is_newer(&e) || is_place(&e) => Err(e),
             Err(e) => {
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let aside = path.with_extension(format!("sqlite.broken-{stamp}"));
@@ -510,9 +517,20 @@ impl Index {
                 };
                 sides();
                 super::index_copy::prune_broken(path);
-                for c in copies.iter().filter(|c| c.is_file()) {
+                let mut unread = None;
+                for c in copies {
+                    match std::fs::metadata(c) {
+                        Ok(m) if m.is_file() => {}
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                            unread = Some(format!("{}: {e}", c.display()));
+                            continue;
+                        }
+                        _ => continue,
+                    }
                     let age = std::fs::metadata(c).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
-                    if std::fs::copy(c, path).is_ok() {
+                    if let Err(e) = std::fs::copy(c, path) {
+                        unread = Some(format!("{}: {e}", c.display()));
+                    } else {
                         match Index::open(path) {
                             Ok(ix) => return Ok((ix, Opened { aside: Some(aside), restored: Some((c.clone(), age)) })),
                             Err(e) if is_newer(&e) => {
@@ -522,11 +540,17 @@ impl Index {
                                 let _ = std::fs::rename(&aside, path);
                                 return Err(e);
                             }
+                            Err(e) if is_place(&e) => unread = Some(format!("{}: {e}", c.display())),
                             Err(_) => {}
                         }
                     }
                     let _ = std::fs::remove_file(path);
                     sides();
+                }
+                // Card 702: a copy that is there but can't be read now may be a good one.
+                if let Some(why) = unread {
+                    let _ = std::fs::rename(&aside, path);
+                    return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), Some(why)));
                 }
                 Ok((Index::open(path)?, Opened { aside: Some(aside), restored: None }))
             }
@@ -539,6 +563,7 @@ impl Index {
             "INSERT INTO folders(path, enabled_by, enabled_at) VALUES (?1, ?2, strftime('%s','now')) ON CONFLICT(path) DO NOTHING",
             params![folder, by],
         )?;
+        super::faces::set_setting(self, super::index_start::FILLED, "1")?;
         // A real switch takes over one made only for a share (card 292): it then stays on when
         // the share goes, and the owner's library shows it.
         if by != SHARE_ON {

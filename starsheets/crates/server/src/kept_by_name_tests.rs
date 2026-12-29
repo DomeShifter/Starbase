@@ -52,6 +52,8 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("photos/decisions_move.rs", "n", Not("a copy from before the lines")),
     ("photos/decisions_sync.rs", "\"index.json\"", K("file ids")),
     ("photos/decisions_sync.rs", "FILE", K("names in Photos")),
+    ("photos/index_start.rs", "\"photos-cache\"", Not("only read, to find the index used last")),
+    ("photos/index_start.rs", "super::decisions_move::FILE", Not("only read here; decisions_sync.rs has it")),
     ("photos/index_copy.rs", "META_COPY", Not("a copy of the index, for when that is damaged")),
     ("photos/keep_moves.rs", "format!(\"keep-undo-{hex}.json\")", K("Keep's Undo")),
     ("photos/locked.rs", "\"locked.json\"", K("Locked")),

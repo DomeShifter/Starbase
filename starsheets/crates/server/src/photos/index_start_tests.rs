@@ -408,3 +408,31 @@ fn with_nothing_to_take_photos_starts_new_as_before() {
     assert!(enabled(&ph).is_empty() && ph.repair_note().is_none());
     ph.stop();
 }
+
+/// A list of several GB takes minutes: the server starts meanwhile, Photos tells everybody what it
+/// is doing, and it works when the list is there.
+#[tokio::test]
+async fn a_large_list_is_got_ready_while_the_server_answers() {
+    let l = in_use("ixs-large").await;
+    let data = as_restored(&l.app.store.root, "ixs-large-data");
+    let hold = Arc::new(std::sync::Mutex::new(()));
+    index_start::tests::HELD.lock().unwrap().insert(store(&data).meta(), hold.clone());
+    let held = hold.lock().unwrap();
+    let app: Shared = Arc::new(crate::App::for_test(store(&data)).build());
+    assert!(service(&app.store).is_none(), "the start doesn't wait for it");
+    for who in ["ada", "boss"] {
+        let r = get(&app, "/api/photos?folder=ada/Pics", Some(who), &[]).await;
+        assert_eq!(r.status, 503, "{}", r.json);
+        assert!(r.json["error"].as_str().unwrap().contains("getting its list of pictures ready"), "{who}: {}", r.json);
+    }
+    assert_eq!(get(&app, "/api/files", Some("ada"), &[]).await.status, 200, "the rest works");
+    drop(held);
+    let ph = loop {
+        match service(&app.store) {
+            Some(p) => break p,
+            None => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    };
+    assert!(enabled(&ph).contains(&"ada/Pics".to_string()));
+    assert_eq!(get(&app, "/api/photos?folder=ada/Pics", Some("ada"), &[]).await.status, 200);
+}

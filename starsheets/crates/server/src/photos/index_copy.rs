@@ -117,7 +117,7 @@ pub(super) fn sync_file(p: &Path) -> std::io::Result<()> {
     File::open(p)?.sync_all()
 }
 
-fn sync_dir(d: &Path) {
+pub(super) fn sync_dir(d: &Path) {
     if let Ok(f) = File::open(d) {
         let _ = f.sync_all();
     }

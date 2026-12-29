@@ -234,9 +234,15 @@ Workers × child memory is kept within half of the server's memory limit (the co
 `memory.max`). The child's memory is lowered first (to 512 MB), then the number of workers (to 1).
 The log says what was chosen.
 
-The cache is never inside anyone's folder and is left out of backups. Deleting it is safe: every
-picture is read again. The same goes for a damaged index: it is moved aside
-(`index.sqlite.broken-<time>`) and rebuilt. Thumbnails of deleted pictures, or of folders where
+The cache is never inside anyone's folder and is left out of backups. The index in it holds choices that
+exist nowhere else (the folders Photos is on for, AI tags taken off, its settings), so a checked copy goes
+to the settings folder about once a day (`photos-index-copy.sqlite`), and backups carry that one. When the
+index is missing, or isn't the one used last (the cache folder was changed), Photos takes the newest good
+copy at its start, from the settings folder, the old cache folder inside the storage folder, or the two
+copies beside the index; one that was replaced is kept as `index.sqlite.moved`. Pictures changed since are
+read again, and choices made since the copy are lost. With copies there and none usable, Photos doesn't
+start and tells the owner why. A damaged index is moved aside (`index.sqlite.broken-<time>`) and repaired
+from a copy in the same way; only when every copy is damaged too, a new one is made. Thumbnails of deleted pictures, or of folders where
 Photos was turned off, are deleted straight away.
 
 ## Photos and NAS storage
