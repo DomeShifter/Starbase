@@ -135,6 +135,24 @@ fn a_failed_save_becomes_one_state() {
     let again = Next::TryAgain(String::new());
     assert_eq!(Kind::trouble(&Ok(404), &again, true), Some(Kind::Problem), "a new file's folder is missing, not the file");
     assert_eq!(Kind::trouble(&offline, &again, false), Some(Kind::Offline), "as Slides words it");
+    // A sign-in page answered: not "Offline", so that the words are read.
+    let foreign: Result<u16, String> = Err(crate::saved::FOREIGN.into());
+    for step in [Next::Offline(crate::saved::FOREIGN.into()), again] {
+        assert_eq!(Kind::trouble(&foreign, &step, false), Some(Kind::Problem), "{step:?}");
+    }
+}
+
+#[test]
+fn s349h_only_a_foreign_answer_takes_the_offline_bar_away() {
+    let mut f = Facts::default();
+    assert!(!f.foreign(), "nothing was saved yet");
+    for (said, foreign) in [("TypeError: Failed to fetch", false), (crate::saved::FOREIGN, true), ("no answer", false)] {
+        f.answered(&Err(said.into()), &Next::Offline(said.into()), said, false);
+        assert_eq!(f.foreign(), foreign, "{said}");
+    }
+    f.answered(&Err(crate::saved::FOREIGN.into()), &Next::Offline(crate::saved::FOREIGN.into()), crate::saved::FOREIGN, false);
+    f.answered(&Ok(200), &Next::Saved, "", false);
+    assert!(!f.foreign(), "saved");
 }
 
 #[test]

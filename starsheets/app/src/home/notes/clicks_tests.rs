@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 type H = Harness<'static, Notes>;
 
 /// The notebook as the app draws it (app.rs is the browser's).
-fn draw(n: Notes) -> H {
+pub(super) fn draw(n: Notes) -> H {
     let mut h = Harness::builder().with_size(egui::vec2(900.0, 1400.0)).with_accessibility_check(false).build_ui_state(
         |ui, n: &mut Notes| {
             let books = n.shelf.mine();
@@ -26,11 +26,11 @@ fn draw(n: Notes) -> H {
     h
 }
 
-fn drawn(h: &H, target: &str) -> bool {
+pub(super) fn drawn(h: &H, target: &str) -> bool {
     house::target_drawn(&h.ctx, target).is_some()
 }
 
-fn press(h: &mut H, target: &str) {
+pub(super) fn press(h: &mut H, target: &str) {
     let pos = house::target_drawn(&h.ctx, target).unwrap_or_else(|| panic!("{target} is not on the page")).center();
     h.input_mut().events.push(egui::Event::PointerMoved(pos));
     h.run_steps(2);
@@ -300,9 +300,12 @@ fn notes_clicks_a_made_notebook_takes_the_old_ones_place_at_once() {
     for what in ["create", "restore"] {
         let (mut n, mut s) = page();
         list(&mut n, &[row("f1", "owner")]);
-        n.draft_text = "typed before".into();
+        super::box_tests::type_box(&mut n, "typed before");
         n.reply(what, if what == "create" { 201 } else { 200 }, &json!({ "id": "f2" }));
-        assert!(n.draft_text.is_empty() && n.book.as_ref().unwrap().notes[0].text == "typed before", "{what}: kept where it was typed");
+        assert!(
+            super::box_tests::box_says(&n).is_none() && n.book.as_ref().unwrap().notes[0].text == "typed before",
+            "{what}: kept where it was typed"
+        );
         let mut h = draw(n);
         let away = |h: &H| h.query_by_label(OPENING).is_some() && !drawn(h, "notes:new-text") && !drawn(h, "notes:card:0");
         assert!(away(&h), "{what}: while the list is asked for");
@@ -348,7 +351,7 @@ fn notes_clicks_the_old_notebook_is_back_if_the_new_one_cannot_open() {
         let (mut n, mut s) = page();
         let rows = [row("f1", "owner"), row("f2", "owner")];
         list(&mut n, &rows[..1]);
-        n.draft_text = "typed before".into();
+        super::box_tests::type_box(&mut n, "typed before");
         n.reply("create", 201, &json!({ "id": "f2" }));
         n.todo.clear();
         if case == "list" {
@@ -385,9 +388,9 @@ fn notes_clicks_words_that_fit_nowhere_keep_their_notebook() {
     list(&mut n, &[row("f1", "owner")]);
     let one = n.book.as_ref().unwrap().notes[0].clone();
     n.book.as_mut().unwrap().notes = (0..MAX_NOTES).map(|i| super::book::Note { id: format!("n{i}"), ..one.clone() }).collect();
-    n.draft_text = "typed before".into();
+    super::box_tests::type_box(&mut n, "typed before");
     n.reply("create", 201, &json!({ "id": "f2" }));
-    assert!(n.said.is_some() && n.draft_text == "typed before");
+    assert!(n.said.is_some() && super::box_tests::box_says(&n).as_deref() == Some("typed before"));
     assert!(n.todo.contains(&Todo::List), "the new one is in the side menu");
     list(&mut n, &[row("f1", "owner"), row("f2", "owner")]);
     assert!(!n.todo.iter().any(|t| matches!(t, Todo::Open(_))), "and this one stays");

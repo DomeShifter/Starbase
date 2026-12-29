@@ -728,6 +728,17 @@ impl Link {
     #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
     pub fn retry_save(&self) {}
 
+    /// Off the browser nobody signs out: only the tests ask.
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn for_sign_out(&self, unsent: bool) -> starbase_design::half_written::ThisDocument {
+        let sends = starbase_design::unsent::Sends { words: unsent, earlier: None };
+        starbase_design::half_written::ThisDocument { unsent, sends, ..Default::default() }
+    }
+
+    /// See [`Self::for_sign_out`].
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn send_or_say_why(&self, _earlier: bool) {}
+
     /// File › Download › Word: save, and save a copy where the person chooses.
     pub fn download_next(&self) {
         self.state.borrow_mut().download_next = true;

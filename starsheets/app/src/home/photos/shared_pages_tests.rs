@@ -228,7 +228,10 @@ fn kittest_card586_a_look_only_picture_is_never_downloaded() {
     let (s, mut d) = all_shared(&["a", "b", "inalbum", "inalbum2"], false);
     act(&mut d, Act::SelectAll, &[]);
     let sel = d.home().head_shown["selection"].clone();
-    assert_eq!(sel, json!({"count": 4, "actions": [{"name": "copy-to-mine", "enabled": true}, {"name": "download", "enabled": true}]}));
+    assert_eq!(
+        sel,
+        json!({"count": 4, "actions": [{"name": "copy-to-mine", "enabled": true}, {"name": "download", "enabled": true}, {"name": "bin", "enabled": false}]})
+    );
     d.expect_text("4 selected \u{b7} 2 only to look at");
     assert!(d.home().photos.offers(Act::Download));
     hit(&mut d, "photos:head:sel:download");
@@ -239,7 +242,7 @@ fn kittest_card586_a_look_only_picture_is_never_downloaded() {
     d.frames(3);
     assert_eq!(
         d.home().head_shown["selection"]["actions"],
-        json!([{"name": "copy-to-mine", "enabled": false}, {"name": "download", "enabled": false}])
+        json!([{"name": "copy-to-mine", "enabled": false}, {"name": "download", "enabled": false}, {"name": "bin", "enabled": false}])
     );
     assert!(!d.home().photos.offers(Act::Download), "the right-click menu");
     act(&mut d, Act::Download, &["inalbum", "inalbum2"]);
@@ -257,7 +260,11 @@ fn kittest_card586_nothing_here_changes_a_picture() {
         d.h.key_press_modifiers(egui::Modifiers::COMMAND, key);
         d.frames(2);
     }
-    for a in [Act::Delete, Act::Copy, Act::Favourite, Act::Share, Act::RotateLeft, Act::AddTo, Act::Lock] {
+    // Move to bin is there for what I may change (photo_bin_tests.rs): none of these.
+    act(&mut d, Act::Delete, &["a"]);
+    d.home_mut().photos.alb.selected = ["a".to_string()].into();
+    assert!(!d.home().photos.offers(Act::Delete));
+    for a in [Act::Copy, Act::Favourite, Act::Share, Act::RotateLeft, Act::AddTo, Act::Lock] {
         assert!(!d.home().photos.may(a), "{a:?}");
         act(&mut d, a, &["a"]);
     }

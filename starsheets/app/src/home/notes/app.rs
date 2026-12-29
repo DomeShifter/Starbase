@@ -437,9 +437,9 @@ impl Notes {
 
     /// For the test hook: which notebook is open, what the wall holds and what saving is doing.
     pub(in crate::home) fn test_state(&self) -> serde_json::Value {
-        let notes = self.book.as_ref().map(|b| {
+        let notes = self.book.as_ref().map(|_| {
             // As shown now (the view, the search and the filters; pinned first), so `notes[i]` is the card labelled `notes:card:<i>`.
-            b.shown(self.view, &self.filter)
+            self.shown()
                 .into_iter()
                 .map(|n| {
                     serde_json::json!({
@@ -450,15 +450,16 @@ impl Notes {
                 })
                 .collect::<Vec<_>>()
         });
+        let dialog = self.editor.as_ref().filter(|e| !e.boxed);
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding, "notHere": self.not_here.as_ref().map(|n| format!("{:?}", n.1)),
             "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "waiting": self.waiting, "waitsForSignIn": self.waits_for_sign_in,
             "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
-            "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.new_book.is_some(),
-            "draftOpen": self.draft_open, "draftList": self.draft_list,
-            "draftFocus": self.draft_focused,
-            "draftChars": self.draft_title.chars().count() + self.draft_text.chars().count(),
-            "noteList": self.editor.as_ref().map(|e| e.list), "noteItems": self.editor.as_ref().map(|e| e.items.clone()), "undo": self.undo, "confirm": self.confirm.as_ref().map(Sure::name), "urlNotes": query_notes(), "notes": notes,
+            "noteDialog": dialog.map(|e| e.id.clone()), "newNotebookDialog": self.new_book.is_some(),
+            "draftOpen": self.note_box().is_some(), "draftList": self.note_box().is_some_and(|e| e.list), "draftNote": self.note_box().map(|e| e.id.clone()),
+            "draftFocus": self.draft_focused, "boxHint": self.box_hint(self.note_box().is_some_and(|e| e.list)),
+            "draftChars": self.note_box().map_or(0, |e| e.title.chars().count() + e.lines().chars().count()),
+            "noteList": dialog.map(|e| e.list), "noteItems": dialog.map(|e| e.items.clone()), "undo": self.undo, "confirm": self.confirm.as_ref().map(Sure::name), "urlNotes": query_notes(), "notes": notes,
             "shelfReach": format!("{:?}", self.shelf.reach), "shelf": self.shelf.rows.iter().map(|r| serde_json::json!({ "id": r.id, "name": r.name, "role": r.role, "owner": r.owner, "state": r.state })).collect::<Vec<_>>(),
             "notebookBin": self.shelf.bin.iter().map(|b| serde_json::json!({ "key": b.key, "name": b.name, "days": b.days_left })).collect::<Vec<_>>(), "binOpen": self.shelf.bin_open, "bookUndo": self.book_undo, "shareOpen": self.share.is_some(),
             "binned": self.book.as_ref().map(|b| b.count(State::Binned)),
@@ -469,7 +470,7 @@ impl Notes {
             "listMode": self.list_mode, "labelsDialog": self.labels_ui.is_some(),
             "drawer": self.drawer, "wallScroll": self.wall_scroll,
             "side": self.side_box.map(|r| [r.left(), r.top(), r.width(), r.height()]),
-            "notebooks": self.side_books.iter().map(|(id, name, count)| serde_json::json!({ "id": id, "name": book::title_of(name), "open": *id == self.id, "count": if *id == self.id { self.book.as_ref().map(|b| b.count(book::State::Active)) } else { *count } })).collect::<Vec<_>>(),
+            "notebooks": self.side_books.iter().map(|(id, name, count)| serde_json::json!({ "id": id, "name": book::title_of(name), "open": *id == self.id, "count": if *id == self.id { self.book.as_ref().map(|_| self.active_count()) } else { *count } })).collect::<Vec<_>>(),
             "top": self.top.map(|t| serde_json::json!({
                 "app": t.app,
                 "search": t.search.map(|r| [r.left(), r.top(), r.width(), r.height()]),

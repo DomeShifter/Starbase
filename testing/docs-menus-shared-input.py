@@ -175,7 +175,7 @@ def run(base, testn):
                     s.click_text("menu:File"); time.sleep(1)
                     t = s.snapshot("targets") or {}
                     ys = {k: t[k][1] for k in ("Version history", "Move to bin", "Settings", "Page setup") if k in t}
-                    res["file-order"] = len(ys) == 4 and ys["Version history"] < ys["Move to bin"] < ys["Settings"] < ys["Page setup"]
+                    res["file-order"] = len(ys) == 4 and ys["Move to bin"] < ys["Version history"] < ys["Settings"] < ys["Page setup"]
                     if not res["file-order"]: print(f"  [{tag}] file rows: {ys}", flush=True)
                     s.shot(f"{tag}-docs-file"); s.key("Escape")
                     # Sheets cell menu for the stacked crop

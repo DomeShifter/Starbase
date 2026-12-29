@@ -437,14 +437,20 @@ fn every_body_id_read_is_counted() {
         // 3: card 407 part 2, batch_shown reads the `["id"]` of a failed item in the server's OWN record
         // of a job, after that job was matched to the caller (`who`). It only decides whether a drive's
         // name is hidden from the job's result; nothing is opened or allowed by it.
-        ("store/batch.rs", 3),
+        // 4: and `row["id"] = …`, the id as the job's answer names it (written, not read).
+        ("store/batch.rs", 4),
         ("store/batch_move.rs", 3),
-        // 1: card 701, the `["id"]` of an answer the SERVER kept for this same person and request, never a
-        // request body. It only decides whether that answer is still true (the file is there); if not, the
-        // request runs as a new one, with all its checks. Nothing is opened or given out by the id.
+        // 2: card 586, `["files"]` of the server's OWN Bin records. An id a request names is only compared with
+        // them, and given a place by `already_back`, which asks sharing::Access.
+        ("store/batch_restore.rs", 2),
         // 1: card 694 reads `["files"]` of the server's own Bin record, never a body; it opens nothing, and
         // only decides under which name a locked picture is listed.
         ("store/bin_handover.rs", 1),
+        // 1: card 586, `["files"]` of a Bin record: whose rights on that file `deleter_may` then asks.
+        ("store/binroles.rs", 1),
+        // 1: card 701, the `["id"]` of an answer the SERVER kept for this same person and request, never a
+        // request body. It only decides whether that answer is still true (the file is there); if not, the
+        // request runs as a new one, with all its checks. Nothing is opened or given out by the id.
         ("store/once.rs", 1),
         ("store/transfer.rs", 2),
     ];

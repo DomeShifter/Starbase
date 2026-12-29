@@ -13,6 +13,7 @@ use wordcraft_geom::{Unit, paper_by_name, paper_name, parse_measure};
 use wordcraft_ui_egui::{WordApp, dialogs::Dialog};
 
 use crate::borders_window::{field, keep_keys, label};
+use crate::own_windows::OwnWindow;
 use crate::shell::target;
 
 pub const COMMAND: &str = "layout.applyPage";
@@ -140,6 +141,18 @@ enum Act {
 pub fn allowed(app: &WordApp) -> bool {
     app.session.why_disabled(COMMAND).is_none()
 }
+
+/// File › Page setup.
+pub(crate) const WINDOW: OwnWindow = OwnWindow {
+    command: "stardocs.pageSetup",
+    grey: |app| !allowed(app),
+    file: |_, _| false,
+    open: |shell, app, _, _, _| {
+        if allowed(app) {
+            shell.page_setup.open(app);
+        }
+    },
+};
 
 impl PageSetup {
     pub fn is_open(&self) -> bool {

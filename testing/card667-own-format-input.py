@@ -11,6 +11,8 @@ Cases (each reads the BYTES the server has afterwards):
   ods      : live editing blocked: nothing is sent, the file is the same, the page says that it isn't saved and why.
   refused  : the server refuses every save (422): says so and why all the time, each wait between two tries is longer, typing
              tries again within seconds; once the server takes it, all of it is saved.
+  loginpage: (card 349) live editing blocked, and something before the server answers each save with its own page (200): the page
+             says that it isn't saved and why; once the server answers again, all of it is saved.
   oldpage  : a page from before the repair (its save, and its copy, carry an .xlsx for the .csv): refused once (409), then what
              was typed is in one .xlsx copy, the .csv is the same, and nothing more is sent.
   plus     : + in a .csv: no sheet, a message; "Make an .xlsx copy" opens a copy with what was typed, beside the file, where + works.
@@ -40,7 +42,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session, SetupError  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-CASES = ["csv", "tsv", "xlsx", "close", "conflict", "ods", "refused", "oldpage", "plus", "pluslive", "oldsheet", "several", "severallive", "undosheet", "blankleft", "live", "dates", "dateslive", "cut", "cutblocked", "numbers", "numberslive", "manyodd"]
+CASES = ["csv", "tsv", "xlsx", "close", "conflict", "ods", "refused", "loginpage", "oldpage", "plus", "pluslive", "oldsheet", "several", "severallive", "undosheet", "blankleft", "live", "dates", "dateslive", "cut", "cutblocked", "numbers", "numberslive", "manyodd"]
 J = {"content-type": "application/json"}
 # Every line to the server fails, as behind a proxy that doesn't let WebSockets through.
 BLOCK = "(()=>{const W=WebSocket;window.__tries=0;window.WebSocket=class extends W{constructor(u,...a){window.__tries++;super('ws://127.0.0.1:9/none',...a)}}})()"
@@ -299,6 +301,34 @@ def refused(s, res):
     b = f.saved(CSV)
     res["saved in the end"] = b[:2] != b"PK" and w.encode() in b and w2.encode() in b
     res["says Saved"] = bool(s.wait_for(lambda: f.chip().startswith("Saved"), 10))
+
+
+def loginpage(s, res):
+    f = File(s, "csv", CSV).open()
+    at = []
+
+    def page(r):
+        if r.request.method != "PUT":
+            return r.continue_()
+        at.append(time.monotonic())
+        r.fulfill(status=200, body="<html>Sign in</html>", content_type="text/html")
+    s.pg.route(f"**/api/files/{f.id}*", page)
+    w = word()
+    f.type(w)
+    s.need(s.wait_for(lambda: at, 30, 0.2), "the save was answered with a page")
+    says = lambda: f.chip() == "Can't save" and "something other than Starbase answered. Sign in on the home screen in another tab" in f.more()
+    res["says why"] = bool(s.wait_for(says, 10, 0.2))
+    print(f"    the page says {f.chip()!r} ({f.more()})", flush=True)
+    s.shot(f"{s.br}-loginpage")
+    res["never says Saved"] = True
+    for _ in range(12):
+        s.pg.wait_for_timeout(500)
+        res["never says Saved"] &= not f.chip().startswith("Saved")
+    res["tried again"] = len(at) >= 2
+    res["the file is the same"] = f.bytes() == CSV
+    s.pg.unroute(f"**/api/files/{f.id}*")
+    res["then saved by itself"] = bool(s.wait_for(lambda: w.encode() in f.bytes_quiet() and f.chip().startswith("Saved"), 45, 1))
+    res["no copy"] = f.copies() == []
 
 
 def oldpage(s, res):

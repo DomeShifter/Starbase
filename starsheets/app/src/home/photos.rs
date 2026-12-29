@@ -603,6 +603,10 @@ pub(super) struct PhotoMode {
     pub drive_viewer: bool,
     /// "Copy to my files" is offered: the pictures here are others' (Home says so each frame).
     pub copy_offer: bool,
+    /// What is shown here is others': "Move to bin" asks first, and offers it on the shared pages (card 586).
+    pub bin_asks: bool,
+    /// Files of others I may only look at, from Home's list.
+    pub view_files: std::collections::HashSet<String>,
     booted: bool,
     /// The one-time "how to hide pictures" note: Got it was pressed (a setting, kept).
     hint_dismissed: bool,
@@ -1828,7 +1832,7 @@ impl PhotoMode {
             Some(body),
             Some(etag),
             Box::new(move |a| {
-                let r = match a {
+                let r = match starbase_design::browser_file::ours(a, &["etag"]) {
                     Ok((200, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                         Ok((v["etag"].as_str().unwrap_or("none").to_string(), info))

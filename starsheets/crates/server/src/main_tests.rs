@@ -897,7 +897,8 @@ async fn a_viewer_cannot_rename_or_bin() {
 }
 
 /// Card 639: File › Rename and Move to bin are grey in Sheets for who may only view or comment; a request made
-/// without the menu is refused here. An editor of only the file can't take it back out of the owner's Bin.
+/// without the menu is refused here. An editor of only the file takes their own delete back while they have Edit
+/// on it (card 586), nobody else's, and deletes nothing for good.
 #[tokio::test]
 async fn only_an_editor_of_a_shared_spreadsheet_renames_or_bins_it() {
     let (app, ip, boss) = owned().await;
@@ -925,9 +926,20 @@ async fn only_an_editor_of_a_shared_spreadsheet_renames_or_bins_it() {
     let undo = format!("/api/bin/restore?name={}&expect={}&exact=1&space={}", of("bin"), of("original"), of("space"));
     let r = send(&app, &ip, "POST", &undo, &cookies[0], &[], vec![]).await;
     assert!([403, 404].contains(&r.status), "not by the viewer: {}", r.status);
-    // Eve may write in the file, not in the boss's folder. The answer names whose Bin it is: Drive offers an Undo
-    // only for a person's own (home/undo.rs).
+    let forget = format!("/api/bin?name={}&space={}", of("bin"), of("space"));
+    assert_eq!(send(&app, &ip, "DELETE", &forget, &cookies[2], &[], vec![]).await.status, 403, "not for good");
+    // The answer names whose Bin it is: Drive offers an Undo only for a person's own (home/undo.rs).
     assert_ne!(gone.json["space"], "eve");
+    assert_eq!(send(&app, &ip, "POST", &undo, &cookies[2], &[], vec![]).await.status, 200, "her own delete");
+    // Deleted by the boss: not hers to put back.
+    assert_eq!(send(&app, &ip, "DELETE", &file, &boss, &[], vec![]).await.status, 200);
+    assert_eq!(send(&app, &ip, "POST", &undo, &cookies[2], &[], vec![]).await.status, 404);
+    let own = format!("/api/bin/restore?name={}", of("bin"));
+    assert_eq!(send(&app, &ip, "POST", &own, &boss, &[], vec![]).await.status, 200);
+    // Hers again, and her Edit ended meanwhile.
+    assert_eq!(send(&app, &ip, "DELETE", &file, &cookies[2], &[], vec![]).await.status, 200);
+    let id = crate::sharing::Item::File(&id);
+    crate::sharing::set(&app.store, id, &crate::sharing::Share::default()).unwrap();
     assert_eq!(send(&app, &ip, "POST", &undo, &cookies[2], &[], vec![]).await.status, 403);
 }
 

@@ -71,11 +71,17 @@ fn read_rows(b: &[u8]) -> Result<Vec<BinRow>, String> {
             original: x["original"].as_str().unwrap_or("").into(),
             deleted: x["deleted"].as_i64().unwrap_or(0),
             folder: x["folder"].as_bool().unwrap_or(false),
+            by: x["deleted_by"].as_str().unwrap_or("").into(),
         })
         .collect())
 }
 
 impl Home {
+    /// "deleted", or "deleted by Ann" when somebody else put it there.
+    fn binned_by(&self, b: &BinRow) -> String {
+        if b.by.is_empty() || b.by == self.space { "deleted".into() } else { format!("deleted by {}", self.person(&b.by)) }
+    }
+
     /// The Bin the page shows now, as its `bin_query()`; `None` on any other page.
     fn bin_shown(&self) -> Option<String> {
         self.bin_view().then(|| self.bin_query())
@@ -394,7 +400,7 @@ impl Home {
                 p.text(
                     r.left_center() + vec2(44.0, 10.0),
                     Align2::LEFT_CENTER,
-                    format!("from {from} · deleted {}", ago(b.deleted)),
+                    format!("from {from} · {} {}", self.binned_by(&b), ago(b.deleted)),
                     FontId::proportional(12.0),
                     theme::text_dim(),
                 );

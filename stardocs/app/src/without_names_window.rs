@@ -11,6 +11,7 @@ use wordcraft_engine::cmd::review;
 use wordcraft_engine::layout::emoji::document_has_emoji;
 use wordcraft_ui_egui::{PdfAsk, WordApp};
 
+use crate::own_windows::OwnWindow;
 use crate::server::Link;
 use crate::shell::target;
 
@@ -96,6 +97,15 @@ struct Counted {
 pub fn ready(link: Option<&Link>) -> bool {
     link.is_none_or(|l| matches!(l.page_word(), "live" | "older"))
 }
+
+/// File › Download › Word, without names, and PDF, without names.
+pub(crate) const WINDOW: OwnWindow = OwnWindow {
+    command: "stardocs.withoutNames",
+    grey: |_| false,
+    // No document on the page yet.
+    file: |link, _| !ready(link),
+    open: |shell, app, _, _, params| shell.without_names.open(app, Format::of(params)),
+};
 
 impl WithoutNames {
     pub fn is_open(&self) -> bool {

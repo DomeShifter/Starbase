@@ -3,7 +3,12 @@
 
 use starbase_design::ui::{Look, Shortcut, ShortcutGroup, ShortcutsWindow};
 
+use crate::own_windows::OwnWindow;
 use crate::shell::Item;
+
+/// Help › Keyboard shortcuts, and Ctrl+/.
+pub(crate) const WINDOW: OwnWindow =
+    OwnWindow { command: "stardocs.shortcuts", grey: |_| false, file: |_, _| false, open: |shell, _, _, _, _| shell.shortcuts.open = true };
 
 /// Keys that work while typing but have no menu entry.
 const TEXT_EDITING: &[(&str, &str)] = &[
