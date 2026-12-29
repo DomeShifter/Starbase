@@ -21,6 +21,44 @@ pub(crate) fn back_again(can_edit: bool) -> &'static str {
     if can_edit { "This spreadsheet is back, so your changes are being saved again." } else { "This spreadsheet is back." }
 }
 
+/// Whether the server has live editing at all, while this tab has never got in. A refused connection doesn't say why, so
+/// after each one the server is asked something every Starbase answers. Only one that answers and still lets nobody in,
+/// [`JOINS`] times in a row, has none; one that is starting or busy is tried again (card 518).
+#[derive(Default)]
+pub(crate) struct FirstJoin {
+    /// A connection failed and the server has not been asked since; and: asked, no answer yet.
+    due: bool,
+    asking: bool,
+    answered: u32,
+}
+
+const JOINS: u32 = 3;
+
+impl FirstJoin {
+    pub(crate) fn failed(&mut self) {
+        self.due = true;
+    }
+
+    /// Whether to ask the server now (once for each failure, one question at a time).
+    pub(crate) fn ask(&mut self) -> bool {
+        let now = self.due && !self.asking;
+        if now {
+            (self.due, self.asking) = (false, true);
+        }
+        now
+    }
+
+    /// `answered`: the server itself did, not a proxy before it.
+    pub(crate) fn heard(&mut self, answered: bool) {
+        self.asking = false;
+        self.answered = if answered { self.answered + 1 } else { 0 };
+    }
+
+    pub(crate) fn none_here(&self) -> bool {
+        self.answered >= JOINS
+    }
+}
+
 /// What the title row says of a file this tab saves by itself: one that was `cut` on opening is never saved, so it is to
 /// view only, not "Saved". An error, or a file still being opened, is said as it is.
 pub(crate) fn own_line(cut: bool, status: Option<crate::shell::SaveStatus>) -> Option<crate::shell::SaveStatus> {
@@ -296,5 +334,42 @@ mod tests {
         assert_eq!(line(false, true, true).0, SaveState::Offline);
         assert_eq!(line(true, false, false).0, SaveState::Saved);
         assert_eq!(save_line(true, false, true, true, false, None, Some("disk full")).0, SaveState::ViewOnly);
+    }
+
+    /// Plays failed first connections: after each one `answered` is what `api/info` gave.
+    fn gives_up(answered: &[bool]) -> bool {
+        let mut first = FirstJoin::default();
+        for a in answered {
+            assert!(!first.ask(), "nothing to ask before a connection failed");
+            first.failed();
+            assert!(first.ask() && !first.ask(), "asked once for each failure");
+            first.heard(*a);
+        }
+        first.none_here()
+    }
+
+    #[test]
+    fn live_stays_wanted_while_the_server_is_busy() {
+        assert!(!gives_up(&[false; 50]), "however long it takes");
+        assert!(!gives_up(&[false, false, false, true]), "it is back: the next connection may get in");
+        assert!(!gives_up(&[true, true, false, true, true]), "a restart in between");
+        assert!(!gives_up(&[true, true]));
+    }
+
+    #[test]
+    fn a_server_without_live_editing_is_found_out_after_three_tries() {
+        assert!(gives_up(&[true; 3]));
+        assert!(gives_up(&[false, false, true, true, true]));
+    }
+
+    #[test]
+    fn a_connection_that_fails_during_the_question_is_asked_about_afterwards() {
+        let mut first = FirstJoin::default();
+        first.failed();
+        assert!(first.ask());
+        first.failed();
+        assert!(!first.ask(), "one question at a time");
+        first.heard(true);
+        assert!(first.ask());
     }
 }

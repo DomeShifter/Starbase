@@ -55,6 +55,9 @@ pub struct PublicDocs {
     /// Every address this mode ever asked for (the privacy test reads it).
     pub asked: Vec<String>,
     started: bool,
+    /// Asked and not answered yet: not asked again meanwhile.
+    meta_out: bool,
+    content_asked: bool,
     /// The document was handed to the app and is waiting to be put in Viewing mode.
     opening: bool,
     cleared: bool,
@@ -77,6 +80,8 @@ impl PublicDocs {
             pending: Vec::new(),
             asked: Vec::new(),
             started: false,
+            meta_out: false,
+            content_asked: false,
             opening: false,
             cleared: false,
             shell: crate::shell::Shell::default(),
@@ -100,9 +105,17 @@ impl PublicDocs {
     pub fn due(&mut self, now: f64, became_visible: bool) -> Vec<Req> {
         if !self.started {
             self.started = true;
+            (self.meta_out, self.content_asked) = (true, true);
             self.pending.extend([Req::Meta, Req::Content]);
-        } else if self.view.recheck_due(now, became_visible) && !self.pending.contains(&Req::Meta) {
-            self.pending.push(Req::Meta);
+        } else {
+            if self.view.recheck_due(now, became_visible) && !self.meta_out {
+                self.meta_out = true;
+                self.pending.push(Req::Meta);
+            }
+            if self.view.content_due() && !self.content_asked {
+                self.content_asked = true;
+                self.pending.push(Req::Content);
+            }
         }
         let out = std::mem::take(&mut self.pending);
         for r in &out {
@@ -111,7 +124,15 @@ impl PublicDocs {
         out
     }
 
+    /// In how many seconds the page must be drawn again, also when nothing else wakes it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn wake_in(&self, now: f64) -> f64 {
+        self.view.wake_in(now, 5.0)
+    }
+
     pub fn reply(&mut self, reply: Reply, now: f64) {
+        let content = matches!(reply, Reply::Content(..));
+        self.meta_out &= content;
         match reply {
             Reply::Meta(status, body) => self.view.meta_reply(status, &body, now),
             Reply::Content(200, bytes) if !matches!(self.view.state(), State::Gone(_)) => {
@@ -121,6 +142,10 @@ impl PublicDocs {
                 self.view.content_reply(200, Some(()));
             }
             Reply::Content(status, _) => self.view.content_reply(status, None),
+        }
+        if content {
+            // Still opening: the server gave no answer, so it is asked again.
+            self.content_asked = self.view.state() != State::Loading;
         }
         if matches!(self.view.state(), State::Gone(_) | State::TooBig) && !self.cleared {
             // The document leaves memory: a turned-off link ends open tabs.
@@ -164,7 +189,7 @@ impl PublicDocs {
         let look = *starbase_design::ui::Look::pick(false);
         match self.view.state() {
             State::Loading => {
-                ui.centered_and_justified(|ui| ui.label("Opening the shared file"));
+                ui.centered_and_justified(|ui| ui.label(self.view.opening("Opening the shared file")));
                 false
             }
             State::Shown => {
@@ -334,7 +359,7 @@ mod browser {
             for req in self.docs.due(now, self.visible.replace(false)) {
                 self.fetch(req, ctx);
             }
-            ctx.request_repaint_after(std::time::Duration::from_secs(5));
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.docs.wake_in(now)));
             self.docs.logic(ctx);
             crate::bundled_fonts::fetch_emoji_if_met(ctx);
             if !self.copy_bridge && self.docs.download_allowed() {

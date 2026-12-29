@@ -85,6 +85,8 @@ enum Event {
     Unreadable,
     /// With the code the connection was closed with.
     Closed(u16),
+    /// After a connection that failed: whether the server answers at all.
+    Answers(bool),
 }
 
 pub struct Live {
@@ -116,6 +118,8 @@ pub struct Live {
     failures: u32,
     /// This server has no live editing (or runs another build): the tab saves as before.
     unsupported: bool,
+    /// Before this tab ever got in: whether the server has live editing.
+    first: crate::liveline::FirstJoin,
     server_dirty: bool,
     /// Why the server couldn't save the file, until it could.
     save_problem: Option<String>,
@@ -164,6 +168,7 @@ impl Default for Live {
             retry_at: 0.0,
             failures: 0,
             unsupported: false,
+            first: Default::default(),
             server_dirty: false,
             save_problem: None,
             saved_at: None,
@@ -221,6 +226,11 @@ impl Live {
             HANDLED.with(|h| *h.borrow_mut() = None);
             return;
         };
+        if !self.joined && self.ws.is_none() && self.first.none_here() && !self.unsupported {
+            // An older server, or a plain web host. Save as before.
+            log::warn!("live editing: the server has none; saving the usual way");
+            self.unsupported = true;
+        }
         if self.unsupported {
             app.session.sync_log = None;
             STATUS.with(|s| *s.borrow_mut() = None);
@@ -263,6 +273,9 @@ impl Live {
         let events: Vec<Event> = std::mem::take(&mut *self.inbox.borrow_mut());
         for ev in events {
             changed |= self.handle(app, notes, ev);
+        }
+        if self.first.ask() {
+            self.ask_whether_it_answers(ctx);
         }
         // At once as a rule; whose page it is may come a moment later.
         // A box that is open comes first.
@@ -369,12 +382,14 @@ impl Live {
                 if self.failures >= 2 {
                     crate::account::check_session();
                 }
-                if !self.joined && self.failures >= 3 {
-                    // Never got in: an older server, or a plain web host. Save as before.
-                    log::warn!("live editing: no connection to the server; saving the usual way");
-                    self.unsupported = true;
+                if !self.joined {
+                    self.first.failed();
                 }
-                self.retry_at = now_ms() + (500.0 * f64::from(self.failures.min(20))).min(10_000.0);
+                self.retry_at = now_ms() + starbase_design::reconnect::spread((500.0 * f64::from(self.failures.min(20))).min(10_000.0));
+                false
+            }
+            Event::Answers(yes) => {
+                self.first.heard(yes);
                 false
             }
             Event::Msg(m) => self.message(app, notes, m),
@@ -747,6 +762,16 @@ impl Live {
         if let Some(ms) = self.watch.wait(now_ms()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(ms.max(500.0) as u64));
         }
+    }
+
+    /// After a connection that failed: does the server answer anything? Another file on the page has another inbox.
+    fn ask_whether_it_answers(&self, ctx: &egui::Context) {
+        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let answers = crate::files::server_info().await.is_some();
+            inbox.borrow_mut().push(Event::Answers(answers));
+            ctx.request_repaint();
+        });
     }
 
     fn disconnect(&mut self) {

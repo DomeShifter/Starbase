@@ -252,11 +252,13 @@ impl Files {
             {
                 let _ = w.location().replace(&format!("{}{q}", page_url("")));
             }
-            send(Method::Get, "api/info".into(), None, None, self.inbox.clone(), ctx.clone(), |_, _, body| {
-                let v: Json = serde_json::from_slice(&body).unwrap_or_default();
+            let (inbox, woken) = (self.inbox.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let v = starbase_design::reconnect::until_answered(server_info).await;
                 let locked = v["auth"].as_bool().unwrap_or(false) && !v["signed_in"].as_bool().unwrap_or(true);
                 let user = v["user"]["username"].as_str().unwrap_or("").to_string();
-                Reply::Info(v["location"].as_str().unwrap_or("the server").to_string(), locked, user)
+                inbox.borrow_mut().push(Reply::Info(v["location"].as_str().unwrap_or("the server").to_string(), locked, user));
+                woken.request_repaint();
             });
             if let Some(id) = query_file() {
                 self.absent = Some(Absent::opening());
@@ -1522,6 +1524,12 @@ pub(crate) async fn fetch(
     if_match: Option<String>,
 ) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     fetch_with_timeout(method, url, body, if_match, None).await
+}
+
+/// The server's own answer to `api/info`; `None` when it is starting or busy, or something else answered.
+pub(crate) async fn server_info() -> Option<Json> {
+    let (status, _, body) = fetch(Method::Get, "api/info", None, None).await.ok()?;
+    crate::account_start::info(status, &body)
 }
 
 /// What a request that ran out of time fails with (see [`fetch_with_timeout`]).

@@ -21,6 +21,10 @@ mod account_backups;
 mod account_had_accounts;
 #[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[path = "account/start.rs"]
+mod account_start;
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[path = "account/paths.rs"]
 mod account_paths;
 #[cfg(any(target_arch = "wasm32", test))]

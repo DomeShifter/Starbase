@@ -126,11 +126,11 @@ fn a_recheck_can_turn_the_download_button_on_or_off() {
 
 #[test]
 fn the_recheck_comes_every_minute_and_when_the_tab_returns() {
-    let v = shown();
+    let mut v = shown();
     assert!(!v.recheck_due(59.0, false), "not before 60 s");
     assert!(v.recheck_due(60.0, false), "at 60 s");
     assert!(v.recheck_due(10.0, true), "tab visible again");
-    let fresh: PublicView<String> = PublicView::new();
+    let mut fresh: PublicView<String> = PublicView::new();
     assert!(fresh.recheck_due(0.0, false), "never asked: ask");
 }
 
@@ -139,4 +139,68 @@ fn a_gone_link_is_not_asked_again() {
     let mut v = shown();
     v.meta_reply(404, "", 61.0);
     assert!(!v.recheck_due(1000.0, true));
+}
+
+#[test]
+fn busy_at_first_is_asked_again() {
+    for busy in [0, 502, 503, 504] {
+        let mut v: PublicView<String> = PublicView::new();
+        assert!(v.recheck_due(0.0, false));
+        v.meta_reply(busy, "", 0.0);
+        assert_eq!((v.state(), v.opening("Opening")), (State::Loading, "Opening"), "{busy}: one failure says nothing");
+        assert!(!v.recheck_due(0.0, false) && !v.recheck_due(0.9, false), "{busy}: not before the wait is over");
+        assert!((v.wake_in(0.9, 5.0) - 0.1).abs() < 1e-9, "the page is drawn in time");
+        assert!(v.recheck_due(1.0, false), "{busy}: asked again after a second");
+        v.meta_reply(200, META, 1.1);
+        assert!(v.content_due());
+        v.content_reply(busy, None);
+        assert_eq!((v.state(), v.opening("Opening")), (State::Loading, NOT_NOW), "{busy}: the second failure is told");
+        assert!(!v.content_due() && !v.recheck_due(1.2, false) && !v.recheck_due(3.1, false), "{busy}: the content waits too, longer");
+        assert!(v.recheck_due(3.2, false) && v.content_due(), "{busy}: both again");
+        v.content_reply(200, Some("the workbook".into()));
+        assert_eq!(v.state(), State::Shown, "{busy}");
+    }
+}
+
+#[test]
+fn two_answers_of_one_round_count_once_and_a_tab_shown_again_does_not_wait() {
+    let mut v: PublicView<String> = PublicView::new();
+    v.meta_reply(503, "", 0.0);
+    v.content_reply(503, None);
+    assert_eq!(v.opening("Opening"), "Opening");
+    assert!(!v.recheck_due(0.1, false));
+    assert!(v.recheck_due(0.2, true));
+}
+
+#[test]
+fn a_file_that_came_before_its_name_asks_for_the_name_again() {
+    let mut v = PublicView::new();
+    v.meta_reply(503, "", 0.0);
+    v.content_reply(200, Some("the document".to_string()));
+    assert_eq!(v.state(), State::Shown);
+    assert!(!v.recheck_due(0.1, false) && v.recheck_due(1.1, false), "not a minute later");
+    v.meta_reply(200, META, 1.2);
+    assert!(v.meta().is_some() && !v.recheck_due(20.0, false));
+}
+
+#[test]
+fn gone_stays_gone() {
+    for (status, state) in [
+        (404, State::Gone(Gone::Off)),
+        (410, State::Gone(Gone::Expired)),
+        (401, State::Gone(Gone::Password)),
+        (500, State::Gone(Gone::Broken)),
+        (413, State::TooBig),
+    ] {
+        for first in [status, 503] {
+            let mut v: PublicView<String> = PublicView::new();
+            v.meta_reply(first, "", 0.0);
+            v.meta_reply(status, "", 2.0);
+            assert_eq!(v.state(), state, "{status}");
+            // A late "busy" of the other question changes nothing.
+            v.content_reply(503, None);
+            assert_eq!(v.state(), state, "{status}");
+            assert!(state == State::TooBig || !v.recheck_due(500.0, true), "{status}: not asked again");
+        }
+    }
 }

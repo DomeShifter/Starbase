@@ -157,12 +157,16 @@ impl Page {
                     self.meta_inflight = false;
                     self.view.meta_reply(r.status, &String::from_utf8_lossy(&r.body), now);
                     self.view_only.set(!self.view.meta().is_some_and(|m| m.download));
-                    if self.view.state() == State::Loading && !self.content_asked {
+                    if self.view.content_due() && !self.content_asked {
                         self.content_asked = true;
                         self.net.get(Route::Content);
                     }
                 }
-                Route::Content => self.opened(r.status, &r.body),
+                Route::Content => {
+                    self.opened(r.status, &r.body);
+                    // Still opening: the server gave no answer, so it is asked again.
+                    self.content_asked = self.view.state() != State::Loading;
+                }
                 Route::Download => {
                     self.download_asked = false;
                     // Only what the link allows: a View only link never has a Download button, and a
@@ -185,7 +189,7 @@ impl Page {
             self.net.get(Route::Meta);
         }
         // A repaint when the next minute is due, even with no input.
-        ctx.request_repaint_after(std::time::Duration::from_secs(5));
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.view.wake_in(now, 5.0)));
     }
 
     fn opened(&mut self, status: u16, bytes: &[u8]) {
@@ -225,7 +229,7 @@ impl Page {
                 ui.centered_and_justified(|ui| {
                     drop(
                         ui.label(
-                            RichText::new(OPENING)
+                            RichText::new(self.view.opening(OPENING))
                                 .size(starbase_design::current::text::HEADING)
                                 .color(crate::theme::rgb(starbase_design::deep_space::LIGHT.muted)),
                         ),

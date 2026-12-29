@@ -349,3 +349,26 @@ fn edit_keys_are_taken_out_of_the_input_and_arrows_stay() {
     refuse_edit_keys(&mut raw);
     assert_eq!(raw.events, vec![key(egui::Key::ArrowDown)], "moving around is still allowed");
 }
+
+#[test]
+fn a_busy_server_is_asked_again_until_the_file_shows() {
+    let mut v = Viewer::new(TOKEN.to_string());
+    assert_eq!(v.due(0.0), vec![Route::Meta]);
+    v.meta_reply(503, "", 0.0);
+    assert!(v.due(0.1).is_empty() && v.wake_in(0.1) <= 1.0, "a short wait, and the page wakes for it");
+    assert_eq!(v.due(1.2), vec![Route::Meta]);
+    v.meta_reply(200, &meta(false), 1.3);
+    assert_eq!(v.due(1.4), vec![Route::Content]);
+    v.content_reply(0, b"");
+    assert!(v.due(1.5).is_empty());
+    let mut h = harness(v);
+    h.run_steps(3);
+    assert!(h.query_by_label("This can't be shown right now. Trying again.").is_some());
+    let v = h.state_mut();
+    assert_eq!(v.due(3.6), vec![Route::Meta, Route::Content]);
+    assert!(v.due(3.7).is_empty(), "once each");
+    v.content_reply(200, &xlsx());
+    v.meta_reply(200, &meta(false), 3.8);
+    assert_eq!(v.state(), State::Shown);
+    assert!(v.due(30.0).is_empty());
+}
