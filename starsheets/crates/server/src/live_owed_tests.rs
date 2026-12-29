@@ -154,7 +154,7 @@ const THIRD: &[u8] = b"a,b\nthird,3\n";
 async fn a_new_name_keeps_the_ending() {
     let d = Desk::csv().await;
     let mut boss = d.open("boss");
-    std::fs::write(&d.full, b"a,b\nthird,3\n\0").unwrap();
+    std::fs::write(&d.full, b"a,b\nthird,3\n\0\0\0\0\0\0").unwrap();
     assert_eq!(told(&mut boss), (false, format!("{OUTSIDE}, {DAMAGED}.")));
     rename(&d, "Plan 2.xlsx").await;
     assert_eq!(quiet(&mut boss), Vec::<String>::new(), "nothing new to say");
