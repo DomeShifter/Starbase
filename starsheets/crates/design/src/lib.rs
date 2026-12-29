@@ -793,6 +793,8 @@ pub mod vscroll;
 #[cfg(test)]
 mod blocks_check;
 
+/// Adding pictures to an album: how many one holds, and why some stay out; no egui.
+pub mod album_adding;
 pub mod browser;
 /// Card 349: the browser helpers around one open file, for Docs and Slides.
 #[cfg(feature = "history-client")]
