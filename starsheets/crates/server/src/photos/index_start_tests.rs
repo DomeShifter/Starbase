@@ -417,9 +417,9 @@ fn with_nothing_to_take_photos_starts_new_as_before() {
 async fn a_large_list_is_got_ready_while_the_server_answers() {
     let l = in_use("ixs-large").await;
     let data = as_restored(&l.app.store.root, "ixs-large-data");
-    let hold = Arc::new(std::sync::Mutex::new(()));
+    let hold = Arc::new(tokio::sync::Mutex::new(()));
     index_start::tests::HELD.lock().unwrap().insert(store(&data).meta(), hold.clone());
-    let held = hold.lock().unwrap();
+    let held = hold.lock().await;
     let app: Shared = Arc::new(crate::App::for_test(store(&data)).build());
     assert!(service(&app.store).is_none(), "the start doesn't wait for it");
     for who in ["ada", "boss"] {

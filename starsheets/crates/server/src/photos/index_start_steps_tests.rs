@@ -9,12 +9,12 @@ use std::sync::{Arc, LazyLock, Mutex};
 use super::*;
 
 /// Settings folders whose list counts as a large one, and is not got ready before the lock is free.
-pub(in crate::photos) static HELD: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
+pub(in crate::photos) static HELD: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
 
 pub(super) fn wait_if_held(meta: &Path) {
     let held = HELD.lock().unwrap().get(meta).cloned();
     if let Some(h) = held {
-        drop(h.lock().unwrap());
+        drop(h.blocking_lock());
     }
 }
 
