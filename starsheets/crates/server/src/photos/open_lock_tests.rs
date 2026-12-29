@@ -99,6 +99,8 @@ async fn a_share_removed_counts_on_the_next_answer_even_mid_build() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_lock_log_names_the_photos_route_and_the_code_that_held_it() {
+    // What another test's request for a picture of a shared album writes.
+    crate::lockstat::emit("req GET /api/photos/faces takes=1 at=photos/shared_albums.rs:1 total_ms=1".into());
     let (app, _) = server("s2b-label").await;
     assert_eq!(get(&app, "/api/photos/faces", Some("ann"), &[]).await.status, 200);
     let lines = crate::lockstat::TEST_LINES.lock().unwrap().clone();
