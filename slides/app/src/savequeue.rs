@@ -5,6 +5,7 @@
 pub use starbase_design::save_queue::{Answer, Saves};
 pub use starbase_design::save_rules::{Copied, Next, Page, Save, Step, copied, next_step, typed_too_early};
 
+use starbase_design::browser_file::FOREIGN;
 use starbase_design::save_rules::{self, Who};
 
 /// A presentation's saves: a failed one is tried again every 15 seconds.
@@ -36,6 +37,7 @@ pub fn next(answer: Result<u16, String>, why: &str, restoring: bool) -> Next {
     let answered = answer.is_ok();
     match save_rules::next(answer, why, Who { restoring, ..Who::default() }) {
         Next::Offline(why) if answered => Next::TryAgain(format!("Not saved ({why})")),
+        Next::Offline(why) if why == FOREIGN => Next::TryAgain(format!("Not saved: {why}")),
         Next::Offline(why) => Next::TryAgain(format!("Not saved: couldn't reach the server ({why})")),
         next => next,
     }

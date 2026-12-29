@@ -1832,7 +1832,7 @@ impl PhotoMode {
             Some(body),
             Some(etag),
             Box::new(move |a| {
-                let r = match a {
+                let r = match starbase_design::browser_file::ours(a, &["etag"]) {
                     Ok((200, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                         Ok((v["etag"].as_str().unwrap_or("none").to_string(), info))

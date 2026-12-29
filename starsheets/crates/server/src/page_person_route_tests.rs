@@ -15,8 +15,8 @@ const PERSON: &str = "x-starbase-person";
 const ACCOUNT: &str = "x-starbase-account";
 /// Not 401, 403, 404, 409 or 502-504: no app takes it for signed out, no access, a conflict or offline.
 const REFUSED: u16 = 422;
-/// Requests that sign a person in or out: they must work from anybody's page.
-const ANY_PAGE: &[&str] = &["setup", "way-in", "signup", "login", "logout"];
+/// Requests that sign a person in: they must work from anybody's page.
+const ANY_PAGE: &[&str] = &["setup", "way-in", "signup", "login"];
 
 struct World {
     app: Shared,
@@ -184,11 +184,25 @@ async fn page_person_a_new_notebook_is_not_made_as_ben() {
 }
 
 #[tokio::test]
-async fn page_person_signing_in_and_out_works_from_any_page() {
+async fn page_person_signing_in_works_from_any_page_and_out_from_their_own() {
     let w = world("s424a").await;
     let body = br#"{"username":"s424aann","password":"s424password"}"#;
     let g = w.ask("POST", "/api/login", &w.ben, Some("s424aann"), &[("content-type", "application/json")], body).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
+    // Signing out belongs to the person whose page it is: Ann's page doesn't end Ben's session, by name or by account.
+    let signed_in = async |who: &str| w.ask("GET", "/api/users", who, None, &[], b"").await.status == 200;
+    let ann = auth::account_id(&w.app.store, "s424aann");
+    let by_account = w.ask("POST", "/api/logout", &w.ben, Some("s424aben"), &[("x-starbase-page-account", &ann)], b"{}").await;
+    let by_name = w.ask("POST", "/api/logout", &w.ben, Some("s424aann"), &[], b"{}").await;
+    for g in [by_account, by_name] {
+        assert_eq!((g.status, &g.json["other_person"]), (REFUSED, &json!(true)), "{:?}", g.json);
+    }
+    assert!(signed_in(&w.ben).await);
+    // Their own page, and one that doesn't say whose it is (an old tab, a script).
+    assert_eq!(w.ask("POST", "/api/logout", &w.ben, Some("s424aben"), &[], b"{}").await.status, 200);
+    assert_eq!(w.ask("POST", "/api/logout", &w.ann, None, &[], b"{}").await.status, 200);
+    assert!(!signed_in(&w.ben).await && !signed_in(&w.ann).await);
+    // Nobody is signed in any more: there is no one to protect.
     assert_eq!(w.ask("POST", "/api/logout", &w.ben, Some("s424aann"), &[], b"{}").await.status, 200);
     // Signed out: the ordinary "please sign in", so the page knows it must ask.
     assert_eq!(w.ask("POST", "/api/folders?name=X", &w.ben, Some("s424aann"), &[], b"").await.status, 401);
