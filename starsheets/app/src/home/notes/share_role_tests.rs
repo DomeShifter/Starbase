@@ -58,7 +58,10 @@ fn s349j_a_share_of_a_notebook_a_page_answered_is_not_called_saved() {
 
 #[test]
 fn s349j_a_notebook_a_page_deleted_forever_is_asked_for_again() {
-    use super::{state::Todo, unsaved_tests::{answer, page}};
+    use super::{
+        state::Todo,
+        unsaved_tests::{answer, page},
+    };
     for what in ["forever", "delete", "rename", "restore"] {
         let (mut n, _) = page();
         answer(&mut n, a_page(what));

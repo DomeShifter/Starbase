@@ -1597,9 +1597,9 @@ fn main() {
 mod tests;
 
 #[cfg(test)]
-mod kanbanbin_route_tests;
-#[cfg(test)]
 mod change_answers_tests;
+#[cfg(test)]
+mod kanbanbin_route_tests;
 #[cfg(test)]
 mod kanbanfields_route_tests;
 #[cfg(test)]

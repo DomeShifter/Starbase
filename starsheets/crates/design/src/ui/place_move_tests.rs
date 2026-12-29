@@ -331,11 +331,7 @@ fn s349j_a_page_that_says_yes_moved_nothing() {
     let place = Ok((200, br#"{"folder":"ada/Home","name":"Budget.xlsx"}"#.to_vec()));
     let (id, name, from) = ("f1".to_string(), "Budget.xlsx".to_string(), "ada/Work/2026/Budget.xlsx".to_string());
     let to = "ada/Home".to_string();
-    for n in [
-        Net::Move { id: id.clone(), to: to.clone(), from: from.clone() },
-        Net::Undo { id, to: to.clone(), from, name },
-        Net::NewFolder(to),
-    ] {
+    for n in [Net::Move { id: id.clone(), to: to.clone(), from: from.clone() }, Net::Undo { id, to: to.clone(), from, name }, Net::NewFolder(to)] {
         let words = format!("{n:?}");
         let got = format!("{:?}", replies(n, vec![page(), place.clone(), page()]));
         assert!(got.contains(FOREIGN) && !got.contains("Ok("), "{words}: {got}");

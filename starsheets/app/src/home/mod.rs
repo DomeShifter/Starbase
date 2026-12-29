@@ -56,12 +56,12 @@ mod drives;
 mod drives_tests;
 #[cfg(test)]
 mod error_line_tests;
-#[cfg(test)]
-mod foreign_answer_tests;
 mod filepreview;
 mod filters;
 mod folder_upload;
 mod folderwatch;
+#[cfg(test)]
+mod foreign_answer_tests;
 #[cfg(test)]
 mod grid_order_tests;
 #[cfg(test)]

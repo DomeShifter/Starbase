@@ -1416,9 +1416,7 @@ pub(super) fn answered(what: &'static str, answer: Result<(u16, Vec<u8>), String
     use starbase_design::browser_file::{FOREIGN, no_answer};
     match answer {
         Ok((status, bytes)) => Response::Reply(what, status, serde_json::from_slice(&bytes).unwrap_or_default()),
-        Err(e) if e == FOREIGN && what != "item" => {
-            Response::Reply(what, 511, serde_json::json!({ "error": no_answer("That didn't work", &e) }))
-        }
+        Err(e) if e == FOREIGN && what != "item" => Response::Reply(what, 511, serde_json::json!({ "error": no_answer("That didn't work", &e) })),
         Err(_) => Response::Reply(what, 0, serde_json::Value::Null),
     }
 }
