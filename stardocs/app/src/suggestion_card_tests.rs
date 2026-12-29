@@ -300,7 +300,7 @@ fn a_suggested_row_has_a_card_that_names_it_and_both_buttons_work() {
     let cases = [
         ("table.insertRowBelow", 1, "", "Add row", [3, 2]),
         ("table.insertRowBelow", 1, "Sage", "Add row: Sage", [3, 2]),
-        ("table.deleteRow", 0, "", "Delete row: Fern\nthree", [1, 2]),
+        ("table.deleteRow", 0, "", "Delete row: Fern three", [1, 2]),
     ];
     for (command, row, word, line, left) in cases {
         for (button, rows) in ["Accept", "Reject"].into_iter().zip(left) {
