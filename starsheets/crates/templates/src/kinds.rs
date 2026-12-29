@@ -158,6 +158,30 @@ pub fn holds_one_sheet(path: &str) -> bool {
     matches!(ext.as_str(), "csv" | "tsv" | "tab" | "txt" | "html" | "htm" | "slk")
 }
 
+/// Card 682: why the file `path` is not opened: `bytes` are clearly no text and no workbook either (a file only half
+/// written). The engine would show them as text, and the next cell typed would be saved over them. Every real text file
+/// passes, also in Windows-1252 or in UTF-16 with its mark. What starts as a workbook is the engine's to judge: a whole one
+/// opens as what it is, whatever its name (card 667), half of one doesn't.
+pub fn not_text(path: &str, bytes: &[u8]) -> Option<&'static str> {
+    const PASS: [&[u8]; 4] = [b"PK", b"\xD0\xCF\x11\xE0", &[0xFF, 0xFE], &[0xFE, 0xFF]];
+    let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let ours = holds_one_sheet(path) || matches!(ext.as_str(), "xlsx" | "xlsm" | "ods");
+    (ours && bytes.contains(&0) && !PASS.iter().any(|head| bytes.starts_with(head)))
+        .then_some("it holds no text and no workbook. It may be damaged or only half written")
+}
+
+/// Card 682: `bytes` without the half letter at the end of a UTF-8 text that was cut there. With it, the whole text would be
+/// read as Windows-1252, every accented letter wrong. A text with no other such letter may well be Windows-1252: left alone.
+pub fn whole_letters<'a>(path: &str, bytes: &'a [u8]) -> &'a [u8] {
+    if !holds_one_sheet(path) || bytes.is_ascii() {
+        return bytes;
+    }
+    match std::str::from_utf8(bytes) {
+        Err(e) if e.error_len().is_none() && !bytes[..e.valid_up_to()].is_ascii() => &bytes[..e.valid_up_to()],
+        _ => bytes,
+    }
+}
+
 /// The line after a legacy file's first Save when the copy is NOT beside the original: put where
 /// the person chose with the folder icon, or in their own folder because they can't add files to
 /// the original's folder (card 340 S2d).

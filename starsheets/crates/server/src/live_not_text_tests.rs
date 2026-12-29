@@ -18,7 +18,6 @@ async fn a_whole_workbook_opens_as_what_it_is() {
     assert_eq!(d.shown(), "words");
     assert_eq!(refused(&d, &mut boss, "C1"), None);
     past_a_save();
-    println!("after typing it is a workbook: {}", d.on_disk().starts_with(b"PK"));
 }
 
 #[tokio::test]
@@ -26,13 +25,13 @@ async fn it_is_not_typed_over_when_it_arrives() {
     for (what, bytes) in not_text() {
         let d = Desk::csv().await;
         let mut boss = d.open("boss");
-        assert_eq!(d.upload("boss", &bytes).await.status, 200);
+        std::fs::write(&d.full, &bytes).unwrap();
         let (_, words) = told(&mut boss);
         let why = refused(&d, &mut boss, "C1");
         past_a_save();
         assert!(d.on_disk() == bytes, "{what}: typed over");
         assert!(why.is_some(), "{what}");
-        assert_eq!(words, format!("{UPLOADED}, {DAMAGED}."), "{what}");
+        assert_eq!(words, format!("{OUTSIDE}, {DAMAGED}."), "{what}");
     }
 }
 

@@ -113,15 +113,18 @@ fn undo_says_what_its_tab_has_heard() {
     let (app, file, _) = app();
     let mut a = join_as(&app, &file, "c1", "tab", None, true);
     let mut b = join(&app, &file, "b");
-    typed(&app, &file, &mut a, "C1", "one");
-    typed(&app, &file, &mut b, "C1", "ben");
+    // An undo that is refused is over: the next one is for the change before it.
+    for cell in ["C1", "C2"] {
+        typed(&app, &file, &mut a, cell, "one");
+        typed(&app, &file, &mut b, cell, "ben");
+    }
     press(&app, &file, &mut a, false);
     assert_eq!(answer(&mut a).as_deref(), Some(sync::UNDO_CHANGED));
     typed(&app, &file, &mut b, "C3", "ben");
     take_applied(&mut a);
     press(&app, &file, &mut a, false);
     let again = join_as(&app, &file, "c2", "tab", None, true);
-    assert_eq!(again.done.refused, [(3, sync::UNDO_CHANGED.to_string())]);
+    assert_eq!(again.done.refused, [(4, sync::UNDO_CHANGED.to_string())]);
 }
 
 /// Ctrl+Z on its way while the server waits for the finished state of the change before it: it is

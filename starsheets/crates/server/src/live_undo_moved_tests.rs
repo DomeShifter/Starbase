@@ -184,6 +184,20 @@ fn undo_still_works_when_her_cell_did_not_move() {
     }
 }
 
+/// Cut from beside her cell, or from above it: what stands there belongs elsewhere now.
+#[test]
+fn a_cut_beside_her_cell_is_a_move() {
+    for from in ["D5", "B3"] {
+        let mut two = Two::new();
+        two.types(Ben, "D5", "1");
+        two.types(Ada, "B5", "x");
+        two.ben.session.execute("edit.cut", json!({"range": from})).unwrap();
+        two.ben.session.sync_log = Some(Vec::new());
+        two.does(Ben, "edit.paste", json!({"at": "D9"}));
+        two.refused(MOVED, from);
+    }
+}
+
 /// Moved there and back: her own row, undone first; and Ben's, which he undid.
 #[test]
 fn a_move_that_was_undone_does_not_count() {
