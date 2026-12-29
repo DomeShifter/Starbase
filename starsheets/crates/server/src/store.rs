@@ -1345,6 +1345,31 @@ fn refused_write(path: &Path) -> io::Error {
     io::Error::other(format!("{} is damaged with journal lines beside it; refusing to overwrite it", path.display()))
 }
 
+/// Tests (card 518): missing files somebody puts back between the look for them and the read of
+/// them, with what they hold: that read finds them empty, the next one whole.
+#[cfg(test)]
+static PUT_BACK: std::sync::Mutex<BTreeMap<PathBuf, Vec<u8>>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Tests: `path`, missing now, is put back during the next read of it.
+#[cfg(test)]
+pub(crate) fn put_back_during_read(path: &Path, whole: Vec<u8>) {
+    PUT_BACK.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), whole);
+}
+
+/// Tests: whether that read came.
+#[cfg(test)]
+pub(crate) fn was_put_back(path: &Path) -> bool {
+    !PUT_BACK.lock().unwrap_or_else(|e| e.into_inner()).contains_key(path)
+}
+
+/// Tests: makes the file that is being put back, still empty; what it will hold.
+#[cfg(test)]
+fn being_put_back(path: &Path) -> Option<Vec<u8>> {
+    let whole = PUT_BACK.lock().unwrap_or_else(|e| e.into_inner()).remove(path)?;
+    fs::write(path, "").expect("the empty file is written");
+    Some(whole)
+}
+
 /// Tests: the copy of `path` kept in memory goes, so the next reader reads the disk.
 #[cfg(test)]
 pub(crate) fn forget_kept(path: &Path) {
@@ -1973,7 +1998,14 @@ impl Store {
             snap::changed(path);
             Loaded { map: Map::new(), bytes: Vec::new(), trusted: false, upper: 0, refused: true }
         };
-        let (mut bytes, missing) = match read_file(path) {
+        #[cfg(test)]
+        let coming = if exists { None } else { being_put_back(path) };
+        let read = read_file(path);
+        #[cfg(test)]
+        if let Some(whole) = coming {
+            fs::write(path, whole).expect("the whole file is written");
+        }
+        let (mut bytes, missing) = match read {
             Ok(b) => (b, None),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), Some(e)),
             Err(e) => return failed(&e),

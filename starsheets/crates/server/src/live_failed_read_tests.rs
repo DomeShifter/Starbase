@@ -16,7 +16,7 @@ use tokio::net::TcpStream;
 use super::*;
 use crate::live::tests::{Tab, edit, join_as, leave};
 use crate::sharing::{Item, Role, Share};
-use crate::store::{UNKEPT, end_fail_anywhere, fail_read_anywhere};
+use crate::store::{UNKEPT, end_fail_anywhere, fail_read_anywhere, put_back_during_read, was_put_back};
 use crate::tests::{cookie_of, owned, post, read_frame, send};
 
 /// The server's owner, a shared drive's member, a person with a share, one with only the link.
@@ -592,6 +592,34 @@ async fn while_nobody_can_tell_nothing_is_taken_or_sent_and_then_everything_goes
             assert_eq!(answered(who, t), Ok(()), "{name} {how}");
             assert_eq!(w.cell(who), "meanwhile", "{name} {how}: {}", PEOPLE[who]);
             typed(&w, who, t, "after").unwrap();
+        }
+    }
+}
+
+/// The look that finds the file just being put back, still empty, tells nobody they have no access.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_that_is_being_put_back_ends_nobodys_access() {
+    for name in ["users.json", "sharing.json"] {
+        let w = World::new().await;
+        let mut tabs: Vec<Tab> =
+            (0..PEOPLE.len()).map(|who| join_as(&w.app, w.file(who), PEOPLE[who], PEOPLE[who], Some(w.user(who)), true)).collect();
+        for (who, t) in tabs.iter_mut().enumerate() {
+            typed(&w, who, t, "before").unwrap();
+        }
+        let away = Away::new(w.record(name), "gone");
+        put_back_during_read(&away.record, away.was.clone());
+        w.app.rooms.recheck_access();
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        while !was_put_back(&away.record) {
+            assert!(std::time::Instant::now() < end, "{name}: a look comes");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(A_FEW_LOOKS).await;
+        for (who, t) in tabs.iter_mut().enumerate() {
+            let got = all_heard(who, t);
+            assert!(!got.iter().any(|m| m.contains("no_access")), "{name}: {}: {got:?}", PEOPLE[who]);
+            typed(&w, who, t, "after").unwrap();
+            assert_eq!(w.cell(who), "after", "{name}: {}", PEOPLE[who]);
         }
     }
 }

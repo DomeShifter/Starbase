@@ -319,3 +319,24 @@ async fn the_locked_folder_stays_closed_and_counts_no_try_when_unread() {
 async fn post_owned(p: &Person, uri: &str, body: Value) -> Got {
     post(&p.app, &address(), uri, &p.cookie, body).await
 }
+
+/// The accounts file was away and is just being put back: found, and still empty.
+#[tokio::test]
+async fn an_accounts_file_that_is_being_put_back_is_not_an_empty_one() {
+    let p = plain().await;
+    let users = users_file(&p.app);
+    let away = || {
+        let whole = std::fs::read(&users).unwrap();
+        std::fs::remove_file(&users).unwrap();
+        store::put_back_during_read(&users, whole);
+    };
+    away();
+    let g = p.sign_in("").await;
+    assert!(store::was_put_back(&users), "the read came");
+    assert_unsure(&g, "signing in");
+    assert_eq!(p.sign_in("").await.status, 200, "it is back");
+    // A change is not built on an empty list either.
+    away();
+    assert!(p.app.store.try_load_json(&users).is_err());
+    assert_eq!(p.app.store.try_load_json(&users).unwrap()["users"].as_array().unwrap().len(), 1);
+}
