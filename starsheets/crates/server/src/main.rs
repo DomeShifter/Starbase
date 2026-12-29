@@ -1347,6 +1347,11 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             let snap = app2.store.list_snapshot_unlocked(app2.lock);
             return snap.map(|s| Reply::List(Box::new(app2.store.list_rows(s)), 200));
         }
+        // Card 693: the storage total looks at every file and only shows a number: no store lock.
+        if m == "GET" && p.len() == 1 && p[0] == "usage" {
+            let _one = listcache::storage_turn(&app2.store.root);
+            return app2.store.storage(&by);
+        }
         // The Bin page: its bins (server folders may be slow shares) are listed before the store
         // lock, with a time limit per share, so a hung share never holds up everyone's files.
         if m == "GET"
