@@ -6,9 +6,10 @@ saves for real once the server answers again.
   export : Photos' editor, Save a copy
   info   : a title typed in the Info panel
   upload : Drive > Version history > Upload new version
-  everydocs, everyslides, everysheets : the usual case. The page answers EVERY request for more than 30 s (saves, what this person
+  everydocs, everyslides, everysheets, everyblocked : the usual case. The page answers EVERY request for more than 30 s (saves, what this person
            may do, all of it) and the live line is cut. WANTED: she is told, once and with the reason; when the server answers again
-           the words are saved without a click, there is one file, and what she types next is saved too.
+           the words are saved without a click, there is one file, and what she types next is saved too. Sheets with its live line (everysheets)
+           sends no saves of its own: it says Offline, and that the changes are only in this tab; everyblocked never has that line.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import base64, html, io, json, os, re, secrets, sys, time, traceback, zipfile
 from pathlib import Path
@@ -17,7 +18,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session, context_menu, drive_search  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-CASES = ["edits", "export", "info", "upload", "everydocs", "everyslides", "everysheets"]
+CASES = ["edits", "export", "info", "upload", "everydocs", "everyslides", "everysheets", "everyblocked"]
 LONG = 45  # s: the role is asked every 10 s, a failed ask again after 20 s
 FOREIGN = "something other than Starbase answered. Sign in on the home screen in another tab"
 # As in photos_editor_savecopy_input.py: 96 x 64, one colour.
@@ -180,7 +181,8 @@ def with_a_box(b):
 
 
 def every(s, res, case):
-    app, stem = case[5:], "c349-" + secrets.token_hex(4)
+    blocked = case == "everyblocked"
+    app, stem = "sheets" if blocked else case[5:], "c349-" + secrets.token_hex(4)
     ext, address = {"docs": ("docx", "/docs/"), "slides": ("pptx", "/slides/"), "sheets": ("csv", "/")}[app]
     # Read by a session of her own: nothing answers in its place.
     me = s.pw.request.new_context()
@@ -202,7 +204,7 @@ def every(s, res, case):
         fid = ask(s, "POST", f"/api/files?folder=ada&name={stem}.{ext}&as_is=1", data=data).json()["id"]
         there = lambda: text_in(get(f"/api/files/{fid}").body())  # noqa: E731
         p = Page(s)
-        s.pg.add_init_script(LINES)
+        s.pg.add_init_script(LINES + ("; window.__down = true" if blocked else ""))
         s.open("drive" if app == "sheets" else app, path=f"{address}?file={fid}&test")
 
     def shell():
@@ -249,23 +251,30 @@ def every(s, res, case):
         s.need(lines or app != "sheets", "there was a live line to cut", lines)
         start = time.monotonic()
         typing("ADATWO")
-    never, bar, told = True, False, False
+    puts = lambda: sum(m == "PUT" and a.endswith(f"/api/files/{fid}") for m, a in p.asked)  # noqa: E731
+    # Until the first save is answered the page may still say "saved" of the words before.
+    why = "Offline (Your changes are only in this tab" if case == "everysheets" else FOREIGN
+    early, late, bar, told, first = [], [], False, False, None
     while time.monotonic() - start < LONG:
         s.pg.wait_for_timeout(500)
-        now = says()
-        never &= not saved()
+        now, at = says(), round(time.monotonic() - start, 1)
+        if first is None and (puts() or told):
+            first = at
+        if saved():
+            (early if first is None else late).append(at)
         bar |= bool(shell().get("offlineBar")) or "save:offline-bar" in (s.snapshot("targets") or {})
-        if FOREIGN in now and not told:
+        if why in now and not told:
             told = True
             print(f"  told after {time.monotonic() - start:.0f} s:", now, flush=True)
             s.shot(f"{case}-told")
     roles = sum(a.endswith("/sharing") for _, a in p.asked)
-    puts = sum(m == "PUT" and a.endswith(f"/api/files/{fid}") for m, a in p.asked)
-    print(f"  the page answered {len(p.asked)} requests: {puts} saves, {roles} times what she may do", flush=True)
+    print(f"  called saved at {early} s, first answered or told at {first} s, called saved after that at {late} s", flush=True)
+    print(f"  the page answered {len(p.asked)} requests: {puts()} saves, {roles} times what she may do", flush=True)
     s.need(roles or app == "sheets", "what she may do was asked meanwhile")
-    res["the page answered saves"] = puts >= 2
+    if case != "everysheets":
+        res["the page answered saves"] = puts() >= 2
     res["says that it isn't saved, and why"] = told
-    res["never called saved"] = never
+    res["never called saved after that, and soon"] = first is not None and first <= 15 and not late
     if app == "docs":
         res["not Offline as well"] = not bar
     s.need(there() == before, "nothing on the server meanwhile")
