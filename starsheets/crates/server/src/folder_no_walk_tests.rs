@@ -13,8 +13,10 @@ async fn ok(w: &World, method: &str, uri: &str, body: Value) -> Value {
     r.json
 }
 
-/// Whether bob's list has a folder of this name.
+/// Whether bob's list has a folder of this name, read now: a kept list knows nothing of what these
+/// tests change on the disk by hand.
 async fn bob_has(w: &World, name: &str) -> bool {
+    crate::listcache::changed();
     let v = w.ask(&w.bob, "GET", "/api/files", json!(null)).await.json;
     v["folders"].as_array().unwrap().iter().filter_map(Value::as_str).any(|p| p.rsplit('/').next() == Some(name))
 }
@@ -161,7 +163,6 @@ async fn a_folder_in_a_shared_drive() {
         assert!(w.disk(&at).join("a.csv").is_file(), "{name}: back");
         ok(&w, "GET", "/api/files", json!(null)).await;
         assert_eq!(id_at(&w, &at), id, "{name}: the same id after all of it, and a list");
-        let seen = w.ask(&w.bob, "GET", &format!("/api/files?folder={}", enc(&top)), json!(null)).await;
-        assert!(seen.status == 200 && seen.json["folders"].to_string().contains(name), "{name}: a member sees it: {}", seen.json);
+        assert!(bob_has(&w, name).await, "{name}: a member sees it");
     }
 }
