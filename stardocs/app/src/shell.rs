@@ -705,6 +705,7 @@ pub struct Shell {
     pub(crate) settings: crate::settings_window::SettingsWindow,
     pub(crate) borders: crate::borders_window::BordersWindow,
     pub(crate) page_setup: crate::page_setup::PageSetup,
+    pub(crate) columns: crate::columns_window::ColumnsWindow,
     pub(crate) link_window: crate::link_window::LinkWindow,
     pub(crate) details: crate::details::Details,
     pub(crate) without_names: crate::without_names_window::WithoutNames,
@@ -712,7 +713,7 @@ pub struct Shell {
     pub(crate) region: crate::account_region::Waiting,
     /// Alt+/: the shared command search (crates/cmdsearch).
     palette: starbase_cmdsearch::Palette,
-    word_count: crate::wordcount::WordCount,
+    pub(crate) word_count: crate::wordcount::WordCount,
     /// The colour being mixed in the Custom colour dialog, while it is open.
     custom: Option<Color32>,
     /// File › Version history's panel and naming dialog (`versions.rs`).
@@ -1057,11 +1058,10 @@ fn behind(id: &str) -> Option<&'static str> {
     Some(match id {
         "ui.dialog:pageSetup" => "layout.pageSetup",
         "ui.dialog:insertTable" => "insert.table",
-        "ui.dialog:link" => "insert.link",
         "ui.dialog:pageNumbers" => "layout.pageNumberFormat",
         "ui.dialog:bookmark" => "insert.bookmark",
         "ui.dialog:paragraph" => "para.lineSpacing",
-        "ui.dialog:columns" | "stardocs.columns1" | "stardocs.columns2" | "stardocs.columns3" => "layout.columns",
+        "stardocs.columns1" | "stardocs.columns2" | "stardocs.columns3" => "layout.columns",
         "stardocs.emoji" => "text.insert",
         "stardocs.useMyStyles" | "stardocs.resetStyles" => "styles.updateToMatch",
         _ => return None,
@@ -1118,6 +1118,9 @@ pub(crate) const SHARE_WINDOW: OwnWindow = OwnWindow {
     command: "stardocs.share",
     grey: |_| false,
     file: |link, sharing| may_share(link, sharing) != Some(true),
+    is_open: |shell, _| shell.share.is_open(),
+    covers: false,
+    takes: None,
     open: |shell, app, ctx, link, _| match link {
         Some(l) if may_share(link, shell.share.waiting()) == Some(true) => shell.share.ask(app, l, ctx),
         Some(_) => {}
@@ -1130,9 +1133,25 @@ pub(crate) const RESTART_WINDOW: OwnWindow = OwnWindow {
     command: "stardocs.restartNumbering",
     grey: |app| app.session.why_disabled("para.numbering").is_some() || !in_numbered_list(app),
     file: |_, _| false,
+    is_open: |shell, _| shell.restart.is_some(),
+    covers: false,
+    takes: None,
     open: |shell, _, _, _, _| {
         shell.restart = Some("1".into());
         shell.restart_focus = true;
+    },
+};
+
+/// Help › About Starbase. WordCraft's own (its File page links to it, and so do its key tips) is never shown.
+pub(crate) const ABOUT_WINDOW: OwnWindow = OwnWindow {
+    command: "stardocs.about",
+    grey: |_| false,
+    file: |_, _| false,
+    is_open: |_, ctx| starbase_design::about::is_open(ctx),
+    covers: true,
+    takes: Some(|d| matches!(d, wordcraft_ui_egui::dialogs::Dialog::About { .. }).then(|| json!({ "over": true }))),
+    open: |_, _, ctx, _, p| {
+        if p.get("over").is_some() { starbase_design::about::take_over(ctx) } else { starbase_design::about::open(ctx) }
     },
 };
 
@@ -1221,15 +1240,6 @@ pub(crate) fn is_own(id: &str) -> bool {
     id.starts_with("stardocs.") && MENUS.iter().any(|(_, items)| has(items, id))
 }
 
-/// WordCraft's own About (its File page links to it, and so do its key tips) is never shown: ours is.
-/// Called before and after WordCraft draws.
-pub(crate) fn own_about(app: &mut WordApp, ctx: &egui::Context) {
-    if matches!(app.dialog, Some(wordcraft_ui_egui::dialogs::Dialog::About { .. })) {
-        app.dialog = None;
-        starbase_design::about::take_over(ctx);
-    }
-}
-
 /// Menu commands: a few mean something else when the Starbase server keeps the document.
 fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Option<&Link>, id: &str, p: Value) {
     if let Some(window) = own_windows::of(id) {
@@ -1248,7 +1258,6 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         (id, _) if Comments::from_id(id).is_some() => flags.comments = Comments::from_id(id).unwrap_or_default(),
         // WordCraft's own opens its search in the title bar, which Docs hasn't got.
         ("tools.search", _) => flags.search = true,
-        ("stardocs.about", _) => starbase_design::about::open(ctx),
         (crate::characters::EMOJI_COMMAND, _) => flags.characters = Some(Half::Emoji),
         (id, _) if crate::columns::count_of(id).is_some() => match crate::columns::count_of(id).and_then(|n| crate::columns::pick(app, n)) {
             Some(p) => run(app, "layout.columns", p),
@@ -1762,6 +1771,7 @@ impl Shell {
         });
         // On its own: json! can take no more lines above.
         state["dialogs"]["wordCount"] = json!(self.word_count.is_open());
+        state["dialogs"]["columns"] = self.columns.state();
         state["filePage"] = json!(app.ui.backstage.then(|| app.ui.backstage_page.clone()));
         state["find"] = find;
         // Card 418: "live" (the file), "older", "returning" or "not opened".
@@ -1911,7 +1921,7 @@ impl Shell {
         crate::own_word_menu::before(app, ui.ctx());
         crate::words::from_text(ui.ctx());
         crate::borders::install(&mut app.session);
-        own_about(app, ui.ctx());
+        self.take_dialogs(app, ui.ctx(), link);
         // Special characters goes when a dialog or the version history opens.
         let busy = self.window_over(ui.ctx());
         self.characters.follow(app, ui.ctx(), busy || self.palette.is_open(), self.spelling.has_keyboard());
@@ -2019,11 +2029,12 @@ impl Shell {
         self.settings.ui(app, ui.ctx());
         // Chosen this very frame.
         crate::theme::page_colour(app);
-        self.borders.instead_of_wordcrafts(app);
+        // What a button or the command search asked for just now.
+        self.take_dialogs(app, ui.ctx(), link);
         self.borders.ui(app, ui.ctx());
-        self.page_setup.instead_of_wordcrafts(app);
         self.page_setup.ui(app, ui.ctx());
-        self.link_window.instead_of_wordcrafts(app, ui.ctx());
+        self.columns.ui(app, ui.ctx(), self.history.open);
+        self.link_window.wait(ui.ctx());
         self.link_window.ui(app, ui.ctx(), self.history.open);
         self.details.ui(app, ui.ctx(), crate::details::may_change(link));
         self.without_names.ui(app, ui.ctx(), link);
@@ -2047,7 +2058,7 @@ impl Shell {
             target(ui.ctx(), &name, rect);
         }
         let over = self.window_over(ui.ctx());
-        let closed = self.link_window.just_closed() || self.details.just_closed() || self.without_names.just_closed();
+        let closed = self.columns.just_closed() || self.link_window.just_closed() || self.details.just_closed() || self.without_names.just_closed();
         self.after_window.end(app, ui.ctx(), over, closed);
         self.flags.sync(&before);
     }
@@ -2064,6 +2075,16 @@ impl Shell {
         } else {
             self.flags.compact = false;
         }
+    }
+
+    /// WordCraft's own window, by any way that leads to one Docs has too: ours opens instead. Called before and
+    /// after WordCraft draws.
+    pub(crate) fn take_dialogs(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>) {
+        let Some((window, params)) = own_windows::take(app) else { return };
+        if !(window.is_open)(self, ctx) && !row_greyed(app, link, self.flags.sharing, window.command) {
+            (window.open)(self, app, ctx, link, &params);
+        }
+        ctx.request_repaint();
     }
 
     /// Opens the window that was asked for, if one was.
@@ -2431,31 +2452,21 @@ impl Shell {
         }
     }
 
-    /// Settings, Borders and shading, Page setup, Link, Document details, Without names, Keyboard shortcuts or About
-    /// is open: a window that covers the document.
+    /// A window that covers the document is open.
     fn covered(&self, ctx: &egui::Context) -> bool {
-        self.settings.is_open()
+        own_windows::WINDOWS.iter().any(|w| w.covers && (w.is_open)(self, ctx))
             || self.bin_open
             || self.sign_out.is_open()
-            || self.borders.is_open()
-            || self.page_setup.is_open()
-            || self.link_window.is_open()
-            || self.details.is_open()
-            || self.without_names.is_open()
-            || self.shortcuts.open
             || crate::words::dictionary_open()
-            || starbase_design::about::is_open(ctx)
     }
 
     /// Whether any window of Docs' own, or the version history, is open.
     fn window_over(&self, ctx: &egui::Context) -> bool {
         self.covered(ctx)
-            || self.word_count.is_open()
+            || own_windows::WINDOWS.iter().any(|w| (w.is_open)(self, ctx))
             || self.history.open
             || self.history.naming()
             || self.new_popup.is_some()
-            || self.share.is_open()
-            || self.restart.is_some()
             || self.custom.is_some()
     }
 

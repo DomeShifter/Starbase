@@ -66,3 +66,17 @@ fn a_switch_with_nothing_chosen_takes_the_arrow_keys() {
         assert_eq!(picked, Some(want), "{key:?}");
     }
 }
+
+#[test]
+fn columns_stand_in_the_text_with_the_line_in_the_middle_of_the_space() {
+    let text = Rect::from_min_size(pos2(10.0, 0.0), vec2(100.0, 50.0));
+    let (places, lines) = column_places(text, &[(0.25, 0.1), (0.65, 0.0)]);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    assert!(near(places[0].left(), 10.0) && near(places[0].right(), 35.0), "{places:?}");
+    assert!(near(places[1].left(), 45.0) && near(places[1].right(), 110.0), "{places:?}");
+    assert!(lines.len() == 1 && near(lines[0], 40.0), "{lines:?}");
+    // One column is the whole text, and columns wider than it stay inside.
+    assert_eq!(column_places(text, &[]), (vec![text], vec![]));
+    assert_eq!(column_places(text, &[(1.0, 0.0)]), (vec![text], vec![]));
+    assert!(column_places(text, &[(0.8, 0.1), (0.8, 0.0)]).0.iter().all(|r| text.contains_rect(*r)));
+}
