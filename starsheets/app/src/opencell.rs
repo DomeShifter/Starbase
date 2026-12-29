@@ -174,9 +174,24 @@ pub fn lost(app: &SheetApp) -> Option<String> {
     if e.doc == d.uid && e.sheet_in(&d.wb).is_none() { words(e) } else { None }
 }
 
+/// From now on this person may only view the spreadsheet: Enter would say so and drop what was being typed. The cell
+/// is closed, and the bar has the words.
+pub fn view_only(app: &mut SheetApp) {
+    let Some(doc) = app.session.active().map(|d| d.uid) else { return };
+    let open = [app.editor.take_if(|e| e.doc == doc), app.held_editor.take_if(|e| e.doc == doc)];
+    for e in open.into_iter().flatten().filter(typed) {
+        let text = format!("This spreadsheet became view only while you were typing, so this was not entered:\n\n{}", e.text);
+        crate::arrived::say(app, NOT_ENTERED, text, Some(e.cell.a1()));
+    }
+}
+
+fn typed(e: &EditState) -> bool {
+    e.original.as_ref() != Some(&e.text) && !e.text.is_empty()
+}
+
 /// None: nothing was typed.
 fn words(e: &EditState) -> Option<String> {
-    if e.original.as_ref() == Some(&e.text) || e.text.is_empty() {
+    if !typed(e) {
         return None;
     }
     let why = if e.sheet_uid == 0 {

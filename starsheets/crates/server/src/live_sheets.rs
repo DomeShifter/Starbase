@@ -40,12 +40,27 @@ impl Room {
             return;
         }
         let Some(kept) = self.kept.take() else { return };
-        self.reload();
+        let before = self.disk.clone();
+        if self.reload().is_err() {
+            // The page stays as it is, so from here on it is as with a workbook under such a name: the copy follows.
+            self.file_several = true;
+            self.all_each(|c| ToClient::NotSaved { why: self.kept_for(&kept, c.user.as_ref()) });
+            self.kept = Some(kept);
+            return;
+        }
+        // Restored or uploaded while the save ran (card 682): `check_disk` has nothing to tell any more.
+        let how = (self.disk != before).then(|| self.app.rooms.replacements.how(&self.file, self.disk.as_deref()));
         self.all_each(|c| {
-            let text = format!(
-                "This kind of file holds one sheet, so a second one can't be saved in it. All sheets, with everything typed here, are {}. You're now seeing the file as it was last saved: go on in the copy.",
-                kept.said_to(c.user.as_ref())
-            );
+            let kept = kept.said_to(c.user.as_ref());
+            let text = match how {
+                None => format!(
+                    "This kind of file holds one sheet, so a second one can't be saved in it. All sheets, with everything typed here, are {kept}. You're now seeing the file as it was last saved: go on in the copy."
+                ),
+                Some(how) => format!(
+                    "{}. You're now seeing that version. All sheets that were here, with everything typed, are {kept}: this kind of file holds one sheet, so go on in the copy.",
+                    how.said()
+                ),
+            };
             ToClient::Message { text: crate::hidepath::shown_text(&self.app.store, c.user.as_ref(), &text) }
         });
     }

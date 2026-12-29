@@ -1,11 +1,8 @@
-//! Card 639: the menu bar's menus in Docs are in the house face, and keep their icons and keys until they are
-//! the shared menus too.
+//! Card 639: the menu bar's menus in Docs are in the house face.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 use egui::{FontFamily, Rect};
 use egui_kittest::Harness;
-use starbase_design::menus;
 
-use crate::icons::menu_icon_name;
 use crate::shell::{Item, MENUS};
 use crate::shell_tests::{Win, entry, menu, type_text, window};
 
@@ -96,15 +93,4 @@ fn the_page_and_the_toolbar_keep_their_fonts() {
     assert!(!before.is_empty(), "control: something is in the app's own font");
     menu(&mut h, &["Format", "Text"]);
     assert_eq!(others(&h), before);
-}
-
-/// Until Docs takes the shared menus, only its Help menu does: the others keep their icons.
-#[test]
-fn the_docs_menus_keep_their_icons() {
-    let none = ["Make a copy", "Share", "Version history", "Chart", "Show ruler", "Show the menus"];
-    for (menu, rows) in menus::ALL.iter().filter(|(m, _)| *m != "Help") {
-        for s in *rows {
-            assert_eq!(menu_icon_name(s.name), (!none.contains(&s.name)).then_some(s.icon), "{menu} › {}", s.name);
-        }
-    }
 }

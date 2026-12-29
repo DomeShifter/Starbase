@@ -17,7 +17,7 @@ from notes_common import open_session
 
 def check(browser):
     with open_session(browser) as s:
-        s.open("drive")
+        s.open("drive", path="/?test&app=notes")
         nt = lambda: s.snapshot("home.notes") or {}
         titles = lambda: [n["title"] for n in nt().get("notes") or []]
         saved = lambda: nt().get("open") and not nt().get("dirty") and not nt().get("pending") and not nt().get("error")
@@ -25,12 +25,17 @@ def check(browser):
         tag = s.unique("n")
         first, second = f"Frame {tag}", f"Other {tag}"
 
-        # 0. A notebook from Drive's New menu (the way in before Notes is open).
-        s.click_text("New")
-        s.click_text("New notebook")
-        type_in("notes:notebook-name", first)
-        s.click_text("notes:create")
-        assert s.wait_for(lambda: saved() and nt().get("name") == f"{first}.notes"), f"first notebook: {nt()}"
+        def new_book(name):
+            s.click_text("notes:new-notebook")
+            s.click_text("new:name")
+            s.pg.keyboard.press("Control+a")
+            s.pg.keyboard.type(name)
+            s.click_text("new:create")
+            assert s.wait_for(lambda: saved() and nt().get("name") == name), f"new notebook: {nt()}"
+
+        # 0. A notebook of its own, made in Notes.
+        assert s.wait_for(lambda: "notes:new-notebook" in (s.snapshot("targets") or {}), 20), nt()
+        new_book(first)
         first_id = nt()["id"]
 
         # 1. The shared top bar: search pill at the content panel's edge, the bar is the "notes" one.
@@ -86,10 +91,7 @@ def check(browser):
         s.shot(f"wall-1280-{browser}")
 
         # 5. A second notebook from the "+" beside Notebooks, then back to the first from the list.
-        s.click_text("notes:new-notebook")
-        type_in("notes:notebook-name", second)
-        s.click_text("notes:create")
-        assert s.wait_for(lambda: saved() and nt().get("name") == f"{second}.notes"), f"second notebook: {nt()}"
+        new_book(second)
         assert s.wait_for(lambda: any(b["id"] == first_id for b in nt().get("notebooks") or [])), f"listed: {nt().get('notebooks')}"
         i = [b["id"] for b in nt()["notebooks"]].index(first_id)
         s.click_text(f"notes:notebook:{i}")

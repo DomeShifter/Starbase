@@ -106,6 +106,8 @@ pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Away, R
     };
     // Card 694: the links last, just before the account goes; it stays, so do they.
     let ended = crate::publiclink::end(store, linked).map_err(|e| after(e.to_string()))?;
+    // They stay ended whatever goes wrong after this, so an error says so.
+    let stopped = if ended.is_some() { format!("Public links to {}'s files have stopped. ", removal::called(them)) } else { String::new() };
     if let Err(e) = crate::auth::remove_from(store, all, username) {
         let back = ended.map_or(Ok(()), |before| crate::publiclink::put_back(store, before));
         return Err(after(match back {
@@ -120,7 +122,7 @@ pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Away, R
     let left: Vec<User> = users.into_iter().filter(|u| u.username != username).collect();
     let away = retire_among(store, &left, username, ask.by, false).map_err(|e| {
         eprintln!("account {username:?} removed, but not all they had is put away: {e}");
-        no(format!("The account is removed, but their files and shares may not all be put away yet. {e}"))
+        no(format!("The account is removed, but their files and shares may not all be put away yet. {stopped}{e}"))
     })?;
     Ok(Away { notebooks, drives_left, drives_to: first_owner, ..away })
 }
@@ -144,11 +146,21 @@ pub(crate) fn forget_settings(store: &Store, username: &str) -> io::Result<()> {
 /// After `username`'s account is removed: everything kept under their name goes (kept_by_name.rs),
 /// and their folder goes into the folder of `owner` (who removed it) as "Removed – <username>"
 /// (nothing is lost, and the owner decides what to keep). A new account with the same name then
-/// starts empty. Also for a folder that waits to be put away. `anyway`: see [`folder_away`].
+/// starts empty. Also for a folder that waits to be put away: when another owner has it already
+/// ([`has_folder`]), the rest goes there too. `anyway`: see [`folder_away`].
 pub(crate) fn retire_to(store: &Store, username: &str, owner: &str, anyway: bool) -> io::Result<Away> {
     let accounts = crate::auth::accounts(&crate::kept_by_name::whole(store, "users.json")?);
     let users: Vec<User> = accounts.iter().map(crate::auth::to_user).collect();
-    retire_among(store, &users, username, owner, anyway)
+    let to = has_folder(store, &users, username)?.map_or(owner, |u| u.username.as_str());
+    let away = retire_among(store, &users, username, to, anyway)?;
+    Ok(Away { to: users.iter().find(|u| u.username == to).cloned(), ..away })
+}
+
+/// The owner in whose files, or Bin, the folder of `who` is since an earlier try. The rest goes to the same
+/// one: albums that are somebody else's than their pictures show nothing.
+fn has_folder<'a>(store: &Store, users: &'a [User], who: &str) -> io::Result<Option<&'a User>> {
+    let noted = moved_to(store, who)?.filter(|at| store.full(at).is_dir());
+    Ok(noted.and_then(|at| users.iter().find(|u| u.owner && u.username == crate::store::space_of(&at))))
 }
 
 /// [`retire_to`], with everybody who has an account.
@@ -177,6 +189,8 @@ fn retire_among(store: &Store, users: &[User], username: &str, owner: &str, anyw
 /// Where what somebody had is now.
 #[derive(Debug, Default)]
 pub(crate) struct Away {
+    /// Who has it after "Put away": not always the one who asked.
+    pub to: Option<User>,
     pub folder: Option<String>,
     /// What couldn't leave their Bin and went along in the folder: paths, and how many locked pictures.
     pub stayed: Vec<String>,
@@ -343,7 +357,7 @@ fn finish_removal(store: &Store, who: &str) -> io::Result<Away> {
 }
 
 /// How many things lie in the hidden Bin `dir` that came along with a folder.
-fn hidden_in_words(dir: &std::path::Path) -> io::Result<Vec<String>> {
+pub(crate) fn hidden_in_words(dir: &std::path::Path) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         r => r?,

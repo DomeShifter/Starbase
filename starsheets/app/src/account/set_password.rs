@@ -7,6 +7,7 @@ use egui::{RichText, Ui};
 use serde_json::{Value as Json, json};
 use starbase_design::half_written::WindowField;
 
+use crate::account_removal_words::shown;
 use crate::{house, theme};
 
 /// Where the new password goes: in the body, never in the address.
@@ -56,26 +57,6 @@ pub(crate) fn more(ui: &mut Ui, username: &str, name: &str, password: bool, remo
         });
     });
     pick
-}
-
-/// The question before somebody is removed (it can't be undone).
-pub(crate) fn ask_remove(ctx: &egui::Context, username: &str, name: &str) -> starbase_design::ui::Confirm {
-    let name = shown(name, username);
-    house::confirm(ctx, "people:remove", &format!("Remove {name}?"), &what_remove_does(username), "Remove")
-}
-
-/// What the server does with what they had (`spaces::remove`): it goes to the owner who removes them.
-fn what_remove_does(username: &str) -> String {
-    format!(
-        "Their files go to you, in a folder called \u{201c}Removed – {username}\u{201d}. Their notebooks, their albums and what is in \
-         their Bin go to you too. Pictures that other people only shared with them may drop out of those albums. \
-         The names they gave in Photos and their settings can't be brought back. \
-         Pictures in their Locked folder stay hidden from everybody, you too: ask them to take out first what should be kept."
-    )
-}
-
-fn shown<'a>(name: &'a str, username: &'a str) -> &'a str {
-    if name.trim().is_empty() { username } else { name.trim() }
 }
 
 /// Whose password it is, and what of theirs a new one changes.
