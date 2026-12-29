@@ -46,6 +46,8 @@ pub(super) struct Back {
     pub id: String,
     /// The RAW file of a picture: the [`Back::key`] of that picture, with which it counts as one ("" = its own).
     pub part_of: String,
+    /// The job that put it there ("" = not known): what is in the Bin by a later delete isn't for this Undo.
+    pub job: String,
 }
 
 impl Back {
@@ -272,7 +274,7 @@ impl Job {
                 let raw = r["id"].as_str().and_then(|i| self.with.get(i));
                 let of = raw.and_then(|main| results.iter().find(|m| m["id"] == main.as_str()));
                 let part_of = of.and_then(|m| Some(bin_key(&space, m["bin"].as_str()?))).unwrap_or_default();
-                Some(Back { bin: s("bin")?, original: s("original")?, space, id, part_of })
+                Some(Back { bin: s("bin")?, original: s("original")?, space, id, part_of, job: String::new() })
             })
             .collect();
         self.back_move =
@@ -700,10 +702,19 @@ mod tests {
         assert_eq!(bar.detail.as_deref(), Some("1 couldn't be moved: you can only view it"));
         assert_eq!(bar.refused, vec![("Receipts 2026.pdf".to_string(), "You can only view it".to_string())]);
         // Someone else's file went to their own Bin: the Undo says whose, and which file (card 586).
-        let anns = Back { bin: "b.jpg".into(), original: "ann/b.jpg".into(), space: "ann".into(), id: "f2".into(), ..Default::default() };
-        assert_eq!(j.back, vec![Back::mine("a.jpg", "me/A/a.jpg"), anns, Back::mine("c.jpg", "me/A/c.jpg")]);
+        let anns = Back {
+            bin: "b.jpg".into(),
+            original: "ann/b.jpg".into(),
+            space: "ann".into(),
+            id: "f2".into(),
+            job: "ab12".into(),
+            ..Default::default()
+        };
+        let own = |bin, was| Back { job: "ab12".into(), ..Back::mine(bin, was) };
+        assert_eq!(j.back, vec![own("a.jpg", "me/A/a.jpg"), anns, own("c.jpg", "me/A/c.jpg")]);
         let sent: Json = serde_json::from_slice(&restore_body(&j.back)).unwrap();
-        assert_eq!(sent["items"][1], serde_json::json!({"bin": "b.jpg", "original": "ann/b.jpg", "space": "ann", "id": "f2"}));
+        assert_eq!(sent["items"][1], serde_json::json!({"bin": "b.jpg", "original": "ann/b.jpg", "space": "ann", "id": "f2", "job": "ab12"}));
+        assert_eq!(sent["items"][0], serde_json::json!({"bin": "a.jpg", "original": "me/A/a.jpg", "job": "ab12"}));
         assert_eq!(bar.action.as_deref(), Some("Undo"));
     }
 

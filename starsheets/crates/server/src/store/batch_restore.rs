@@ -18,13 +18,14 @@ const BIN_UNREAD: &str = "Starbase couldn't look into that Bin. Try again.";
 const NOT_FOUND_AGAIN: &str =
     "Starbase stopped while this went back, and it was moved or changed since. Look for it in its folder, and check who it is shared with.";
 
-/// One thing to put back. `original` (where it was) and `id` as far as the page knows them.
+/// One thing to put back. `original` (where it was), `id` and the `job` that deleted it as far as the page knows them.
 #[derive(Clone, Default)]
 pub(crate) struct BackItem {
     pub space: String,
     pub name: String,
     pub original: String,
     pub id: String,
+    pub job: String,
 }
 
 /// An item that is at its target again. `known`: what is known of it when the Bin has no record of it any more.
@@ -106,8 +107,12 @@ impl Store {
     /// Tests: [`Self::create_restore_of`] for things all in `space`'s Bin; `items` = (name there, where it was).
     #[cfg(test)]
     pub(crate) fn create_restore(&self, who: &str, space: &str, items: &[(String, String)]) -> io::Result<String> {
-        let item =
-            |(name, original): &(String, String)| BackItem { space: space.into(), name: name.clone(), original: original.clone(), id: String::new() };
+        let item = |(name, original): &(String, String)| BackItem {
+            space: space.into(),
+            name: name.clone(),
+            original: original.clone(),
+            ..Default::default()
+        };
         self.create_restore_of(who, space, &items.iter().map(item).collect::<Vec<_>>())
     }
 
@@ -159,7 +164,8 @@ impl Store {
             .filter_map(|i| {
                 let (name, space) = (i.as_str().or(i["bin"].as_str())?.to_string(), s(i, "space"));
                 let space = if self.spaces && !space.is_empty() { space } else { home };
-                Some(BackItem { space: space.to_string(), name, original: s(i, "original").to_string(), id: s(i, "id").to_string() })
+                let f = |k: &str| s(i, k).to_string();
+                Some(BackItem { space: space.to_string(), name, original: f("original"), id: f("id"), job: f("job") })
             })
             .collect();
         if items.is_empty() {
