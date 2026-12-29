@@ -4,10 +4,13 @@ The page reaches the test server through a small relay in this script, which ans
 answer) to everything under /api/ while `busy` is on. Pages themselves still load, as from a proxy or the browser's own copy.
   drive   Drive is opened while the server is busy: a quiet line, then the files, without a reload
   public  a public link of a spreadsheet, a document and a presentation in a private window: the file comes by itself
-  live    two tabs of one spreadsheet: the server goes away just as the first tab joins; afterwards each sees what the other types
+  live    two tabs of one spreadsheet: the server goes away just as the first tab joins; afterwards each sees what the other types.
+          When somebody else changed the file meanwhile, what was typed is in a copy beside it, also when the copy first fails
   none    a server that answers but has no live editing: the tab stops trying and saves the usual way (as before), also what was
-          typed before it stopped, and when the server first keeps the question waiting without an answer
+          typed before it stopped, and when the server keeps every question waiting without an answer
   new     a new spreadsheet gets a row put in before it joined; its page is left, the person stays; the row is there once
+  lost    the same, but the answer to that save is lost, somebody else changes the file and more is typed: all of it is in a copy
+  typed   a spreadsheet is opened and three cells are typed at once, 20 times: all of them are in the file
 Run: SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card518-server-busy-input.py
 With the words "live new" after it only those run. Exit 1 on any FAIL, 3 when the set-up fails."""
 import io, json, os, re, secrets, socket, sys, threading, time, zipfile
@@ -16,7 +19,7 @@ from starbase_browser import session, _login
 
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 FAILS = []
-CASES = sys.argv[1:] or ["drive", "public", "live", "none", "new"]
+CASES = sys.argv[1:] or ["drive", "public", "live", "none", "new", "lost", "typed"]
 PAGE = re.compile(r"^/api/public/[^/]+$")  # the link itself: it only sends the browser on to the page
 
 
@@ -33,12 +36,13 @@ def setup(ok, what, d=""):
 class Relay:
     """One request for each connection. `busy`: None, 503, or 0 (closed without an answer). `trip`: the server becomes busy at
     the first request for live editing. `no_live`: only that address is refused.
-    `hold`: connections for live editing are kept waiting. `mute`: api/info is kept waiting without an answer until the page gives up."""
+    `hold`: connections for live editing are kept waiting. `mute`: api/info is kept waiting without an answer for as long as the
+    page waits. `lose_put`: a save reaches the server, its answer does not reach the page (504). `no_post`: no new file is made."""
 
     def __init__(self, base):
         u = urlparse(base); self.target = (u.hostname, u.port or 80)
         self.busy, self.trip, self.no_live, self.log, self.t0 = None, None, False, [], time.time()
-        self.hold = self.mute = False
+        self.hold = self.mute = self.lose_put = self.no_post = False
         self.ls = socket.create_server(("127.0.0.1", 0), backlog=128)
         self.base = f"http://{u.hostname}:{self.ls.getsockname()[1]}"
         threading.Thread(target=self.accept, daemon=True).start()
@@ -65,13 +69,14 @@ class Relay:
                 while self.hold: time.sleep(0.05)
                 return
             if self.mute and path.startswith("/api/info"):
-                self.log.append((time.time() - self.t0, path, -1)); c.settimeout(40)
+                self.log.append((time.time() - self.t0, path, -1)); c.settimeout(None)  # only the page ends this
                 try: c.recv(1)
                 except OSError: pass
                 return
-            if api and (self.busy is not None or live and self.no_live):
+            post = self.no_post and head.startswith(b"POST /api/files?"); lose = self.lose_put and head.startswith(b"PUT /api/files/")
+            if post or api and (self.busy is not None or live and self.no_live):
                 say = 503 if self.busy is None else self.busy
-                self.log.append((time.time() - self.t0, path, say))
+                self.log.append((time.time() - self.t0, "new file" if post else path, say))
                 if say: c.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy")
                 return
             up = socket.create_connection(self.target, timeout=10); up.settimeout(None)
@@ -83,6 +88,9 @@ class Relay:
                     while (x := c.recv(65536)): up.sendall(x)
                 except OSError: pass
             threading.Thread(target=on, daemon=True).start(); first = True
+            if lose:
+                got = up.recv(65536); self.log.append((time.time() - self.t0, "lost save", int(got.split(b" ", 2)[1])))
+                c.sendall(b"HTTP/1.1 504 Gateway Timeout\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow"); return
             while (x := up.recv(65536)):
                 if first: self.log.append((time.time() - self.t0, path, int(x.split(b" ", 2)[1]))); first = False
                 c.sendall(x)
@@ -95,12 +103,12 @@ class Relay:
                     s.close()
 
 
-def wait(fn, secs, every=0.3):
+def wait(fn, secs, every=0.3, page=None):
     end = time.time() + secs
     while time.time() < end:
         v = fn()
         if v: return v
-        P.wait_for_timeout(int(every * 1000))
+        (page or P).wait_for_timeout(int(every * 1000))
     return None
 
 
@@ -132,6 +140,37 @@ def types(p, cell, text):
 
 def in_file(fid):
     z = zipfile.ZipFile(io.BytesIO(own.get(f"{S.base}/api/files/{fid}").body())); return b"".join(z.read(x) for x in z.namelist())
+
+
+def tab(ctx, fid, base):
+    """The page of a file, with the file on it: before that the keys go nowhere, or into another cell."""
+    p = ctx.new_page(); p.goto(f"{base}/?file={fid}&test", wait_until="commit"); ready(p)
+    setup(wait(lambda: state(p).get("fileId") == fid, 60, page=p), "the file is open", state(p).get("fileId")); return p
+
+
+def copies():
+    return {f["id"] for f in own.get(f"{S.base}/api/files").json()["files"] if "(conflicted copy)" in f["name"]}
+
+
+def leaving_asks(p): return p.evaluate("() => !window.dispatchEvent(new Event('beforeunload', {cancelable: true}))")
+
+
+def in_a_copy(a, fid, before, mine, theirs, say):
+    """Tab `a` goes on in one new copy of `fid`, which has all of `mine`; the file itself has `theirs`. Nothing is there twice."""
+    new = wait(lambda: (i := state(a).get("fileId")) != fid and i, 90, page=a)
+    check(new, f"{say}: the tab goes on in a copy", [state(a).get("fileId"), R.times("/api/live"), R.times("new file")])
+    if not new: return
+    said = wait(lambda: (m := state(a).get("message")) and m["title"] == "Saved as a copy" and m, 10, page=a)
+    check(said and "conflicted copy" in said["text"], f"{say}: and says so", state(a).get("message")); shot(a, "copy-" + re.sub(r"\W+", "-", say))
+    a.bring_to_front(); a.keyboard.press("Escape")
+    setup(wait(lambda: not state(a).get("message"), 10, page=a), "the message is closed", state(a).get("message"))
+    check(wait(lambda: state(a).get("live"), 40, page=a), f"{say}: live editing goes on in the copy")
+    types(a, "B5", "typed in the copy"); mine = {**mine, "B5": "typed in the copy"}
+    check(wait(lambda: b"typed in the copy" in in_file(new), 40, 1, a), f"{say}: what is typed next is in the copy")
+    c, f = tab(ada, new, S.base), tab(ada, fid, S.base)
+    check(wait(lambda: cells(c) == mine and cells(a) == mine, 20, page=a), f"{say}: the copy has everything typed here, once", [cells(c), cells(a)])
+    check(wait(lambda: cells(f) == theirs, 20, page=f), f"{say}: the file has the other's change, and nothing twice", cells(f))
+    check(copies() - before == {new}, f"{say}: one copy", copies() - before); c.close(); f.close()
 
 
 def ready(p): p.wait_for_function("!!window.starsheets", timeout=180_000)
@@ -175,44 +214,51 @@ with session(browser=BR, verify_theme=False) as S:
 
     # Two tabs of one spreadsheet; the server goes away as the first one joins.
     if "live" in CASES:
-        def tab(ctx, base=R.base):
-            p = ctx.new_page(); p.goto(f"{base}/?file={sheet}&test", wait_until="commit"); ready(p); return p
-        for other in (None, "visited", "changed"):  # by somebody else, before this tab got in
-            sheet = make("sheet"); n = f"live, {other} meanwhile" if other else "live"; R.log.clear(); R.trip = 503; P = a = tab(ada)
+        for other in (None, "visited", "changed", "changed, and the copy fails first"):  # by somebody else, before this tab got in
+            sheet = make("sheet"); n = f"live, {other} meanwhile" if other else "live"; R.log.clear(); R.trip = 503; P = a = tab(ada, sheet, R.base)
+            changed = (other or "").startswith("changed"); had = copies()
             setup(wait(lambda: len(R.times("/api/live", 503)) >= 1, 90), "the first tab tries to join", R.log[-5:])
-            setup(state(a).get("fileId") == sheet, "the file is open")
             wait(lambda: len(R.times("/api/live")) >= 4, 25); P.wait_for_timeout(2500)
             check(state(a).get("live"), f"{n}: still wanted while the server is busy", R.times("/api/live"))
             types(a, "A3", "typed while busy")
             if other:
-                P = d = tab(ada, S.base); setup(wait(lambda: state(d).get("fileId") == sheet, 20), "the other tab has the file", state(d).get("fileId"))
+                P = d = tab(ada, sheet, S.base)
                 wait(lambda: state(d).get("others") is not None and state(d).get("live"), 20); d.wait_for_timeout(2000)
-                if other == "changed":
+                if changed:
                     types(d, "C1", "somebody else"); saved = wait(lambda: b"somebody else" in in_file(sheet), 40, 1)
                     setup(saved, "somebody else's change is in the file", [cells(d), state(d).get("bar"), state(d).get("arrived")])
                 d.close(); P = a
-            R.busy = None
+            R.no_post = other == "changed, and the copy fails first"; R.busy = None
             check(wait(lambda: R.times("/api/live", 101), 75), f"{n}: the tab joins by itself", R.times("/api/live"))
-            b = tab(ada); wait(lambda: len(R.times("/api/live", 101)) >= 2, 60); P.wait_for_timeout(1500)
+            if changed:
+                mine = {"A3": "typed while busy"}
+                if R.no_post:
+                    check(wait(lambda: len(R.times("new file", 503)) >= 2, 40), f"{n}: the copy is tried again", R.times("new file"))
+                    st = state(a); check("Not saved" in str(st.get("saveStatus")), f"{n}: it is said", st.get("saveStatus"))
+                    check(leaving_asks(a), f"{n}: leaving the page asks"); shot(a, "copy-fails")
+                    types(a, "B1", "typed since"); mine["B1"] = "typed since"
+                    check(cells(a) == mine and st.get("fileId") == sheet and copies() == had, f"{n}: the words stay in the tab", cells(a)); R.no_post = False
+                in_a_copy(a, sheet, had, mine, {"C1": "somebody else"}, n); a.close(); continue
+            b = tab(ada, sheet, R.base); wait(lambda: len(R.times("/api/live", 101)) >= 2, 60); P.wait_for_timeout(1500)
             types(a, "A1", "from the first"); types(b, "B2", "from the second")
-            # Somebody else changed the file before this tab ever got in: the server can't tell whether cells moved, so what
-            # was typed is not put in, and the tab says what it was (as after other breaks).
-            if other == "changed": check("typed while busy" in ((state(a).get("arrived") or {}).get("text") or ""), f"{n}: what is not put in is told", state(a).get("arrived"))
-            want = {"A1": "from the first", "B2": "from the second", **({"C1": "somebody else"} if other == "changed" else {"A3": "typed while busy"})}
+            want = {"A1": "from the first", "B2": "from the second", "A3": "typed while busy"}
             def both(): return all({k: cells(p).get(k) for k in want} == want for p in (a, b))
             check(wait(both, 15), f"{n}: each tab shows what the other typed", [cells(a), cells(b)])
-            if other != "changed": check(wait(lambda: b"typed while busy" in in_file(sheet), 40, 1), f"{n}: what was typed while busy is in the file")
+            check(wait(lambda: b"typed while busy" in in_file(sheet), 40, 1), f"{n}: what was typed while busy is in the file")
             shot(a, f"live-first-{other}")
             a.close(); b.close()
 
-    # The server answers, but has no live editing. The second time it first keeps the question who is signed in waiting.
+    # The server answers, but has no live editing. The second time it keeps the question who is signed in waiting, for
+    # as long as the page likes: only the page's own time limit brings the next question, and with it the end of this.
     if "none" in CASES:
         for mute in (False, True):
             say = "none, slow answers" if mute else "none"
-            sheet = make("sheet"); R.log.clear(); R.no_live = R.hold = True; P = c = tab(ada)
+            sheet = make("sheet"); R.log.clear(); R.no_live = R.hold = True; P = c = tab(ada, sheet, R.base)
             setup(wait(lambda: R.times("/api/live"), 90), "the tab tries to join")
             types(c, "A2", "typed early"); R.mute = mute; R.hold = False
-            if mute: wait(lambda: R.times("/api/info", -1), 10); c.wait_for_timeout(3000); R.mute = False
+            if mute:
+                def again(): t = R.times("/api/info", -1); return t and t[-1] - t[0] >= 8
+                check(wait(again, 30), f"{say}: a question without an answer is given up and asked again", R.times("/api/info", -1)); R.mute = False
             check(wait(lambda: state(c).get("fileId") == sheet and state(c).get("live") is False, 60), f"{say}: the tab gives up on live editing", R.times("/api/live"))
             n = len(R.times("/api/live")); c.wait_for_timeout(6000)
             check(len(R.times("/api/live")) == n, f"{say}: and does not try again", n)
@@ -221,20 +267,39 @@ with session(browser=BR, verify_theme=False) as S:
             c.close()
         R.no_live = False
 
-    # A new spreadsheet, a row put in before it joined, the page left, and the person stays.
-    if "new" in CASES:
-        R.log.clear(); R.hold = True; P = e = ada.new_page(); e.on("dialog", lambda d: d.dismiss())
+    # A new spreadsheet, a row put in before it joined, the page left, and the person stays. The second time the answer to the
+    # save is lost and somebody else changes the file before this tab gets in.
+    for lost in (False, True):
+        if ("lost" if lost else "new") not in CASES: continue
+        n = "lost" if lost else "new"; had = copies()
+        R.log.clear(); R.hold = True; R.lose_put = lost; P = e = ada.new_page(); e.on("dialog", lambda d: d.dismiss())
         e.goto(f"{R.base}/?folder=ada&test", wait_until="commit"); ready(e); wait(lambda: state(e).get("documents") is not None, 5)
         types(e, "A1", "row one"); types(e, "A2", "row two")
         setup(wait(lambda: R.times("/api/live"), 40), "new: the new spreadsheet tries to join", R.log[-5:])
         fid = state(e).get("fileId"); setup(fid, "new: it is on the server", state(e))
         run(e, "home.insertRows", rows="2:2"); e.wait_for_timeout(700)
-        e.evaluate("() => { window.dispatchEvent(new Event('beforeunload', {cancelable: true})) }")
-        check(wait(lambda: b"row two" in in_file(fid), 15, 0.5), "new: saved whole as the page is left")
+        leaving_asks(e)
+        check(wait(lambda: b"row two" in in_file(fid), 15, 0.5), f"{n}: saved whole as the page is left")
+        if lost:
+            setup(wait(lambda: R.times("lost save", 200), 10), "lost: the answer is lost", R.log[-5:]); R.lose_put = False
+            P = d = tab(ada, fid, S.base); d.wait_for_timeout(2000); types(d, "C1", "somebody else")
+            setup(wait(lambda: b"somebody else" in in_file(fid), 40, 1), "lost: somebody else's change is in the file", cells(d)); d.close(); P = e
+            types(e, "B1", "after it"); R.hold = False; mine = {"A1": "row one", "A3": "row two"}
+            in_a_copy(e, fid, had, {**mine, "B1": "after it"}, {**mine, "C1": "somebody else"}, n); e.close(); continue
         types(e, "B1", "after it"); R.hold = False
         check(wait(lambda: R.times("/api/live", 101), 75), "new: the tab joins", R.times("/api/live"))
-        e.wait_for_timeout(3000); f = ada.new_page(); f.goto(f"{S.base}/?file={fid}&test", wait_until="commit"); ready(f)
+        e.wait_for_timeout(3000); f = tab(ada, fid, S.base)
         want = {"A1": "row one", "A3": "row two", "B1": "after it"}
         check(wait(lambda: cells(e) == want and cells(f) == want, 30), "new: the row is there once, and what was typed after the save too", [cells(e), cells(f)]); shot(e, "new-row")
+
+    # Typed as soon as the file is on the page, as somebody quick does.
+    if "typed" in CASES:
+        short = []
+        for i in range(20):
+            sheet = make("sheet"); P = a = tab(ada, sheet, S.base); want = {"A1": f"one {i}", "B2": f"two {i}", "C3": f"three {i}"}
+            for at, text in want.items(): types(a, at, text)
+            if not wait(lambda: all(t.encode() in (f := in_file(sheet)) for t in want.values()), 40, 1): short.append([i, cells(a)])
+            a.close()
+        check(not short, "typed: every cell is in the file, 20 times", short)
 print("DONE fails:", FAILS, flush=True)
 sys.exit(1 if FAILS else 0)

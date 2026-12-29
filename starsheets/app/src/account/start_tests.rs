@@ -77,3 +77,17 @@ fn the_line_has_the_servers_own_words() {
     h.run();
     h.get_by_label("Starbase is starting. Trying again.");
 }
+
+/// Asked again like the others, but nobody is told that the server is busy.
+#[test]
+fn the_line_is_true_when_something_else_answers() {
+    for (status, body) in [(403, "<html>Forbidden</html>"), (404, "404 page not found"), (200, "<html>Sign in to the Wi-Fi</html>")] {
+        let (_, waits, lines) = open(vec![said(status, body), said(status, body)]);
+        assert_eq!(waits, [1.0, 2.0], "{status}");
+        let line = lines[1].as_deref().unwrap_or_default();
+        assert!(line.starts_with("Something other than Starbase answers") && line.ends_with("network. Trying again."), "{status}: {line}");
+    }
+    let refused = r#"{"error":"This address is not allowed"}"#;
+    let (_, _, lines) = open(vec![said(403, refused), said(403, refused)]);
+    assert_eq!(lines[1].as_deref(), Some("This address is not allowed. Trying again."));
+}

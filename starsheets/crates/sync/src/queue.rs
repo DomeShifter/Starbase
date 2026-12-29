@@ -306,6 +306,23 @@ impl Queue {
         }
     }
 
+    /// This tab never joined, and the server's copy is `wb` at `seq`: whether what waits here was made on that file, and can go
+    /// out. `opened`: the fingerprint the server gave of the version this tab opened. `whole`: the file as this tab last sent it
+    /// whole. False: somebody else changed the file, and what waits belongs in a copy of it.
+    pub fn made_on(&mut self, s: &Session, seq: u64, wb: &Workbook, opened: Option<&str>, whole: Option<&Arc<Workbook>>) -> bool {
+        if self.confirmed.is_some() || !self.unsaved() {
+            return true;
+        }
+        let has = crate::fingerprint(wb);
+        if let Some(sent) = whole.filter(|sent| crate::fingerprint(sent) == has) {
+            self.saved_whole(s, sent);
+        } else if opened != Some(has.as_str()) && self.before_ours().is_none_or(|b| crate::fingerprint(&b) != has) {
+            return false;
+        }
+        self.opened_at(seq);
+        true
+    }
+
     /// Drag-resizing a column or row runs the width command every frame. Those steps are held and
     /// merged (first `before`, latest width and `after`) while the button is down, then go as one.
     /// Each step comes back with the revision it was made on, for `step`.

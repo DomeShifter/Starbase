@@ -8,6 +8,18 @@ use egui::Ui;
 use serde_json::Value as Json;
 
 const NOT_REACHED: &str = "The server can't be reached right now.";
+/// Something answers, and will go on doing so until somebody does something about it.
+const NOT_STARBASE: &str = "Something other than Starbase answers at this address. If this stays, check the address or your network.";
+
+/// Why there is no answer, in words that are true for it: `status` 0 is no answer at all.
+fn why(status: u16, body: &[u8]) -> String {
+    let v: Json = serde_json::from_slice(body).unwrap_or_default();
+    match (status, v["error"].as_str()) {
+        (400.., Some(words)) => words.to_string(),
+        (0 | 500..=599, _) => NOT_REACHED.to_string(),
+        _ => NOT_STARBASE.to_string(),
+    }
+}
 
 /// The answer, when it is the server's own. Anything else counts as none: an error, a proxy's words, the sign-in page of
 /// a network.
@@ -28,8 +40,7 @@ impl Start {
         let told = info(status, &body);
         if told.is_none() {
             self.failures += 1;
-            let v: Json = serde_json::from_slice(&body).unwrap_or_default();
-            self.why = v["error"].as_str().filter(|_| status >= 400).unwrap_or(NOT_REACHED).to_string();
+            self.why = why(status, &body);
         }
         told
     }

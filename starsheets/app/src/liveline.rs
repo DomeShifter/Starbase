@@ -3,6 +3,9 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use std::sync::Arc;
+
+use gridcraft_engine::model::Workbook;
 use starbase_design::saved::Facts;
 use starbase_design::to_bin::Saves;
 
@@ -61,6 +64,45 @@ impl FirstJoin {
 
     pub(crate) fn none_here(&self) -> bool {
         self.answered >= JOINS
+    }
+}
+
+/// The workbook this tab last sent as the whole of an open file, and what the answer to that very request was. A tab that
+/// has not joined live editing yet must know which version has what in it (card 518).
+#[derive(Default)]
+pub(crate) struct WholeSave {
+    /// With its document.
+    sent: Option<(u64, Arc<Workbook>)>,
+    out: bool,
+    version: Option<String>,
+}
+
+impl WholeSave {
+    pub(crate) fn send(&mut self, doc: u64, sent: Arc<Workbook>) {
+        *self = WholeSave { sent: Some((doc, sent)), out: true, version: None };
+    }
+
+    /// The answer to the save of `sent`: the version it made, or none (it failed, or the answer was lost: the file may have
+    /// it or not, and only the file itself can tell).
+    pub(crate) fn heard(&mut self, sent: &Arc<Workbook>, version: Option<String>) {
+        if self.sent.as_ref().is_some_and(|(_, wb)| Arc::ptr_eq(wb, sent)) {
+            (self.out, self.version) = (false, version);
+        }
+    }
+
+    /// Its answer is still to come.
+    pub(crate) fn out(&self) -> bool {
+        self.out
+    }
+
+    /// What was sent for `doc`, whatever came of it.
+    pub(crate) fn sent(&self, doc: u64) -> Option<&Arc<Workbook>> {
+        self.sent.as_ref().filter(|(d, _)| *d == doc).map(|(_, wb)| wb)
+    }
+
+    /// What is in `version` of the file of `doc`, when that save made it.
+    pub(crate) fn made(&self, doc: u64, version: &str) -> Option<&Arc<Workbook>> {
+        self.sent(doc).filter(|_| self.version.as_deref() == Some(version))
     }
 }
 
@@ -365,6 +407,25 @@ mod tests {
     fn a_server_without_live_editing_is_found_out_after_three_tries() {
         assert!(gives_up(&[true; 3]));
         assert!(gives_up(&[false, false, true, true, true]));
+    }
+
+    /// Card 518: a later version, or one that another request brought, is not what this save made.
+    #[test]
+    fn a_whole_save_counts_only_with_its_own_answer() {
+        let (one, two) = (Arc::new(Workbook::new()), Arc::new(Workbook::new()));
+        let mut whole = WholeSave::default();
+        whole.send(7, one.clone());
+        assert!(whole.out() && whole.made(7, "v1").is_none(), "no answer yet");
+        whole.heard(&two, Some("v1".into()));
+        assert!(whole.out() && whole.made(7, "v1").is_none(), "the answer of another save");
+        whole.heard(&one, Some("v2".into()));
+        assert!(!whole.out() && whole.made(7, "v2").is_some_and(|wb| Arc::ptr_eq(wb, &one)));
+        assert!(whole.made(7, "v3").is_none() && whole.made(8, "v2").is_none());
+        // The next one fails: neither its own version nor the one before counts, but what was sent is still known.
+        whole.send(7, two.clone());
+        whole.heard(&two, None);
+        assert!(!whole.out() && whole.made(7, "v2").is_none());
+        assert!(whole.sent(7).is_some_and(|wb| Arc::ptr_eq(wb, &two)) && whole.sent(8).is_none());
     }
 
     #[test]

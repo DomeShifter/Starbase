@@ -1159,6 +1159,70 @@ fn queue_saved_whole_keeps_what_was_done_after_it() {
     }
 }
 
+/// The spreadsheet as this tab opened it, with "x" in A1, and "mine" typed in B1 before it ever joined.
+fn typed_before_joining() -> (Ada, Arc<Workbook>) {
+    let mut a = Ada { s: session(), q: Queue::default() };
+    step(&mut a.s, "cell.set", typed("A1", "x"));
+    let opened = wb(&a.s);
+    a.run("cell.set", typed("B1", "mine"), false);
+    (a, opened)
+}
+
+/// `file` after somebody else typed in it.
+fn changed_by_ben(file: &Arc<Workbook>) -> Arc<Workbook> {
+    let mut ben = session();
+    crate::restore_workbook(&mut ben, file);
+    step(&mut ben, "cell.set", typed("C1", "ben"));
+    wb(&ben)
+}
+
+#[test]
+fn queue_made_on_the_file_as_it_was_opened() {
+    let (mut a, opened) = typed_before_joining();
+    assert!(a.q.made_on(&a.s, 10, &opened, None, None), "saved again, with the same in it");
+    let h = a.q.welcome(&mut a.s, 10, opened, &Done::default());
+    assert!(matches!(h.send[..], [ToServer::Change { base: 10, .. }]), "{:?}", h.send);
+    // This tab reads the file a little differently than the server, which gave its fingerprint for the version opened here.
+    let (mut a, opened) = typed_before_joining();
+    let theirs = changed_by_ben(&opened);
+    assert!(a.q.made_on(&a.s, 10, &theirs, Some(&crate::fingerprint(&theirs)), None));
+}
+
+/// Before this the server refused what was typed, and it was only in a message on the screen.
+#[test]
+fn queue_made_on_another_version_than_the_servers() {
+    let (mut a, opened) = typed_before_joining();
+    let theirs = changed_by_ben(&opened);
+    assert!(!a.q.made_on(&a.s, 10, &theirs, None, None));
+    assert!(!a.q.made_on(&a.s, 10, &theirs, Some(&crate::fingerprint(&opened)), None), "changed since its fingerprint was given");
+    assert!(a.q.unsaved(), "nothing is dropped here");
+    assert_eq!([cell(&a.s, "A1"), cell(&a.s, "B1")], ["x", "mine"]);
+    // Nothing waits: whatever the server has is taken.
+    let mut idle = Ada { s: session(), q: Queue::default() };
+    assert!(idle.q.made_on(&idle.s, 10, &theirs, None, None));
+}
+
+#[test]
+fn queue_made_on_what_was_saved_whole_though_the_answer_was_lost() {
+    let (mut a, sent) = saved_before_joining();
+    a.run("cell.set", typed("B1", "later"), false);
+    assert!(a.q.made_on(&a.s, 10, &sent, None, Some(&sent)));
+    let server = joins_saved(&mut a, &sent);
+    for s in [&server.s, &a.s] {
+        assert_eq!([cell(s, "A2"), cell(s, "A3"), cell(s, "B1")], ["x", "", "later"], "one row, not two");
+    }
+}
+
+/// The answer was lost, somebody else changed the file after that save, and more was typed here.
+#[test]
+fn queue_made_on_a_lost_save_that_somebody_else_changed() {
+    let (mut a, sent) = saved_before_joining();
+    let theirs = changed_by_ben(&sent);
+    a.run("cell.set", typed("B1", "later"), false);
+    assert!(!a.q.made_on(&a.s, 10, &theirs, None, Some(&sent)));
+    assert_eq!([cell(&a.s, "A2"), cell(&a.s, "B1")], ["x", "later"], "all of it goes into the copy");
+}
+
 /// An undo while the save was on its way took back what is in the file by now: the file must lose it too.
 #[test]
 fn queue_saved_whole_then_an_undo_is_done_in_the_file() {
