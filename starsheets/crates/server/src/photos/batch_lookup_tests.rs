@@ -231,7 +231,8 @@ async fn what_is_kept_for_chosen_folders_follows_every_change() {
         spaces::replace_prefs(s, who, &p).unwrap();
     };
     let sql = |q: &str| assert_eq!(ph.with_db(|ix| ix.conn().execute(q, [])).unwrap(), 1, "{q}");
-    let changes: Vec<(&str, Box<dyn Fn() + '_>)> = vec![
+    type Change<'a> = (&'a str, Box<dyn Fn() + 'a>);
+    let changes: Vec<Change> = vec![
         ("the face model of an account", Box::new(|| prefs("bob", &["bob/Pics"], "b"))),
         ("a second account chooses", Box::new(|| prefs("ada", &["ada/Pics"], "a"))),
         ("a folder more", Box::new(|| prefs("bob", &["bob/Pics", "bob/More"], "b"))),
