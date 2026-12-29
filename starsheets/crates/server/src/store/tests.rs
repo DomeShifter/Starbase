@@ -1090,6 +1090,10 @@ thread_local! {
     /// Runs once inside [`Store::held_keys`], after its read and before the cache insert
     /// (review r3 MUST 2: another thread's good read lands there).
     pub(super) static AFTER_MISSING_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Runs once inside `save_missing`, after the `.bak` and before missing.json itself (card 598).
+    pub(super) static BETWEEN_MISSING_WRITES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Runs once inside `load_missing`, before a repair writes the record (card 598).
+    pub(super) static BEFORE_MISSING_REPAIR_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// The time [`super::clock`] gives in this test thread (None = the real clock).
     pub(crate) static CLOCK: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
@@ -1607,6 +1611,82 @@ fn a_start_up_all_held_map_is_never_cached_after_a_racing_good_read() {
     assert!(!read_failed(&main), "B's good read cleared the mark before A stores its map");
     assert!(!store.held('f', &top), "A's all-held map was not cached: Top.txt is released");
     assert!(store.held('f', &a), "the real held id stays held");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Card 598: the first save ever of missing.json has a moment with its `.bak` there and the
+/// file itself not yet. A permission check in that moment (no store lock) is not a deletion to
+/// repair: the id keeps its real missing-since, the save succeeds, and the file that comes
+/// back has its id again.
+#[test]
+fn a_look_during_the_first_save_of_the_missing_list_is_no_repair() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let dir = crate::testapp::temp_folder("starsheets-firstsave");
+    fs::create_dir_all(dir.join("Solo")).unwrap();
+    fs::write(dir.join("Solo/a.txt"), b"old").unwrap();
+    fs::write(dir.join("Top.txt"), b"t").unwrap();
+    let store = Store { root: dir.clone(), keep: 3, spaces: false };
+    let a = id_at(&store.synced_index().unwrap(), "Solo/a.txt").unwrap();
+    assert!(!store.missing_path().exists() && !store.missing_bak_path().exists(), "never saved before");
+    fs::rename(dir.join("Solo/a.txt"), dir.join(".away")).unwrap();
+
+    let (saved, after_save) = channel::<()>();
+    let (looked, look) = channel::<bool>();
+    let (other, id) = (Store { root: dir.clone(), keep: 3, spaces: false }, a.clone());
+    BETWEEN_MISSING_WRITES.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move || {
+            assert!(other.missing_bak_path().exists() && !other.missing_path().exists(), "the moment meant here");
+            let (repairs, repairing) = channel::<()>();
+            let (starts, started) = channel::<()>();
+            std::thread::spawn(move || {
+                // Would the look repair, its write comes after the save's.
+                BEFORE_MISSING_REPAIR_SAVE.with(|f| {
+                    *f.borrow_mut() = Some(Box::new(move || {
+                        let _ = repairs.send(());
+                        let _ = after_save.recv_timeout(Duration::from_secs(20));
+                    }))
+                });
+                let _ = starts.send(());
+                let _ = looked.send(other.held('f', &id));
+            });
+            started.recv_timeout(Duration::from_secs(60)).expect("the look starts");
+            // A look that waits for this save never says it repairs: go on without it.
+            let _ = repairing.recv_timeout(Duration::from_millis(500));
+        }))
+    });
+    // "Seen missing in an hour": the rename back then counts as before it (see `remount_work`).
+    let at = now() + 3600.0;
+    CLOCK.with(|c| c.set(Some(at)));
+    let walked = store.synced_index();
+    CLOCK.with(|c| c.set(None));
+    let _ = saved.send(());
+    let held = look.recv_timeout(Duration::from_secs(60)).expect("the look ends");
+
+    assert!(walked.is_ok(), "the save succeeds: {:?}", walked.err());
+    assert!(held, "the look sees the id as held");
+    let key = format!("f:{a}");
+    for path in [store.missing_path(), store.missing_bak_path()] {
+        assert_eq!(store.load_json(&path).get(&key), Some(&json!(at)), "the real missing-since stays in {}", path.display());
+    }
+    fs::rename(dir.join(".away"), dir.join("Solo/a.txt")).unwrap();
+    assert_eq!(id_at(&store.synced_index().unwrap(), "Solo/a.txt"), Some(a), "back with its own id");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A missing.json really deleted, its `.bak` there, is still repaired: held with an unknown
+/// missing-since, both files written, and the file at its path gets a new id.
+#[test]
+fn a_deleted_missing_list_is_repaired_from_its_bak() {
+    let (dir, store, a, token) = held_solo();
+    fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
+    fs::remove_file(store.missing_path()).unwrap();
+    reaches_nothing(&store, &a, &token);
+    for path in [store.missing_path(), store.missing_bak_path()] {
+        assert_eq!(store.load_json(&path).get(&format!("f:{a}")), Some(&json!(MISSING_UNKNOWN)), "{}", path.display());
+    }
+    let new = id_at(&store.synced_index().unwrap(), "Solo/a.txt");
+    assert!(new.is_some() && new.as_deref() != Some(a.as_str()), "new file, new id: {new:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
