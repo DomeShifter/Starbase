@@ -512,25 +512,6 @@ fn s546_a_copy_discarded_elsewhere_is_not_called_kept() {
     assert_eq!(a.keeping(false, false), Keeping::Nothing);
 }
 
-/// A commenter's document is opened again without the words that could not be saved: they stay kept.
-#[test]
-fn s546_words_dropped_from_the_page_stay_kept() {
-    let store = Fake::new();
-    let mut p = opens(&store, T);
-    fails(&mut p, &store, "a comment", T);
-    p.let_go();
-    let made = fails(&mut p, &store, "another", T + MINUTE);
-    p.confirmed(&store, made.turn);
-    assert_eq!(store.words(), ["a comment"]);
-    let mut p = opens(&store, T);
-    p.take(&store);
-    p.on_page();
-    p.let_go();
-    let made = p.made(T + MINUTE);
-    p.confirmed(&store, made.turn);
-    assert_eq!(store.words(), ["a comment"], "nor one that was sent");
-}
-
 /// The page goes on with another file (a copy, a new `.docx`): one copy still, under that file, and
 /// what waited for the first file is offered there.
 #[test]

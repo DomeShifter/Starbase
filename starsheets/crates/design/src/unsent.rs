@@ -450,14 +450,6 @@ impl Kept {
         }
     }
 
-    /// The page's own words were dropped without being saved: what is kept of them is offered next time.
-    pub fn let_go(&mut self) {
-        self.sent = None;
-        if self.own.take().is_some() {
-            self.visit = crate::browser::visit_id();
-        }
-    }
-
     /// The save of `turn` is to become a copy beside the file: what is kept of it stays until that is
     /// made, and what is typed from now on is kept beside it.
     pub fn put_aside(&mut self, turn: u64) {

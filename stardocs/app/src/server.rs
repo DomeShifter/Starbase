@@ -16,7 +16,9 @@
 //! - A commenter's new comments get the server's ids: the save reply's `ids` are kept and sent
 //!   with every later save (`X-Comment-Ids`, comment_ids.rs), so the editor's ids never change
 //!   and a save already waiting goes out right. The document is opened again only when the ids
-//!   can't be kept or it changed elsewhere ([`Link::reopen`]: waiting saves are dropped first).
+//!   can't be kept, and then not before all they wrote is saved ([`Link::reopen_when_free`]).
+//! - Changed elsewhere while a commenter wrote: their words stay on the page, unsaved, and are kept in
+//!   this browser; they are told to copy them (`save_answer::not_taken`, card 683).
 //! - A save goes over the version its content was made on, whatever was read since, and only the file
 //!   itself is ever saved, never an older version or the blank page of a file that did not open
 //!   (card 418: the rules are in `saves.rs`).
@@ -55,7 +57,9 @@ use crate::joining::{Hands, Joins, Newer, Refused, Turn as Join, joined, may_wai
 use crate::opening::{self, Got};
 use crate::own_format;
 use crate::save_answer::{Mode, Told, not_taken, refused, told};
-use crate::saves::{Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
+use crate::saves::{
+    Absent, Answer, Copied, Page, Save, Saves, SendStep, Step, copied, may_send_unsent, next_step, no_download, send_step, typed_too_early,
+};
 use crate::template::Want;
 use crate::versions::Req;
 use starbase_design::browser_file::{
@@ -239,6 +243,8 @@ struct State {
     /// A commenter's comment ids the server gave other ids (ours → the server's, comment_ids.rs),
     /// sent with every save; emptied when the document is read again.
     alias: std::collections::BTreeMap<u32, u32>,
+    /// They can't be kept: [`Link::reopen_when_free`].
+    reopen: bool,
     /// Counts the times the document was (or is being) read again: a save reply whose comment ids
     /// are for an earlier one is not taken.
     generation: u64,
@@ -840,6 +846,7 @@ impl Link {
                     s.name = copy.unwrap_or(a.name);
                     // The document as the server has it: its ids are the server's.
                     s.alias.clear();
+                    s.reopen = false;
                     s.mode = Mode::Unknown;
                     s.generation += 1;
                     if matches!(s.saved, Saved::Failed(_)) && !s.saves.unsaved() {
@@ -995,15 +1002,16 @@ impl Link {
         self.state.borrow().page
     }
 
-    /// A commenter's document read again (changed elsewhere, or comment ids that can't be kept):
-    /// the saves waiting or failed are of the document on screen, which is replaced, so they are
-    /// dropped (sent, they would name comments by ids the new copy doesn't use), and nothing more
-    /// is saved until it is read.
-    fn reopen(&self) {
+    /// A commenter's document is read again when their comment ids can't be kept: once all they wrote is
+    /// saved and no reply is half typed. Until then saves go on with the ids there are.
+    fn reopen_when_free(&self, app: &WordApp) {
         {
             let mut s = self.state.borrow_mut();
-            s.saves.drop_pending();
-            s.kept.let_go();
+            let typing = app.session.dirty || crate::shell::half_written(app).is_some();
+            if !s.reopen || !may_send_unsent(s.page, typing, s.saves.unsaved()) {
+                return;
+            }
+            s.reopen = false;
             s.generation += 1;
         }
         self.set_page(Page::Returning { restored: false });
@@ -1329,6 +1337,7 @@ impl Link {
         let t = now();
         app.session.random_comment_ids = true;
         self.join(app, ctx, t / 1000.0);
+        self.reopen_when_free(app);
         self.come_back(app);
         let (again, aside) = {
             let mut s = self.state.borrow_mut();
@@ -2266,7 +2275,8 @@ impl Link {
                         }
                     }
                     if !kept {
-                        self.reopen();
+                        self.state.borrow_mut().reopen = true;
+                        self.ctx.request_repaint();
                     }
                 }
                 {
@@ -2277,11 +2287,15 @@ impl Link {
                 return Some(Answer::Stored(stored));
             }
             // A commenter can't keep a copy beside it (it isn't their folder), and their comments
-            // are matched to the version they were made on: the document is opened again.
+            // are matched to the version they were made on: they stay here (card 683).
             Next::KeepHere => {
-                let (words, answer) = not_taken(false, false);
-                self.news(words);
-                self.reopen();
+                let (words, answer) = {
+                    let mut s = self.state.borrow_mut();
+                    let sent = s.kept.sending();
+                    let newest = s.saves.waiting().cloned();
+                    not_taken(sent, s.keep(newest.as_ref().unwrap_or(save)))
+                };
+                self.say_not_saved(&words);
                 return Some(answer);
             }
             // Kept until the Restore has its answer ([`Self::come_back`]): then it becomes a copy, or

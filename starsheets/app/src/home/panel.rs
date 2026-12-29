@@ -339,7 +339,7 @@ impl Home {
                     }
                     ui.add_space(house::M);
                     if !shared {
-                        house::note(ui, "Only you can open this. Share… adds people or makes a link.");
+                        house::note(ui, &format!("Nobody is added to this {kind} itself. Share… adds people or makes a link."));
                         return;
                     }
                     if share.link != "none" || share.public {
