@@ -1,8 +1,7 @@
 //! Card 639: the menu rows that Docs, Sheets and Slides share, written once: name, icon, keys and the
 //! sentence that explains it. Each app keeps its own table of rows and its own commands; a shared row in
 //! it is named from here (`Cmd(menus::SEARCH.name, …, menus::SEARCH.keys)`), and the app's icon lookup
-//! asks [`icon`] first. [`check`] is what each app's test runs over its own menus: Help in all three, the
-//! other menus in Slides and Sheets (Docs follows).
+//! asks [`icon`] first. [`check`] is what each app's test runs over its own menus.
 
 /// One menu row that means the same in every app.
 #[derive(Debug, PartialEq, Eq)]
@@ -94,6 +93,14 @@ pub const ALL: &[(&str, &[&Shared])] = &[
 
 /// Where an app shows other keys for a shared row than the others do: app, menu, row, its keys, and why.
 pub const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
+    ("Docs", "View", ZOOM_IN.name, "", "with that key the browser zooms the whole page"),
+    ("Docs", "View", ZOOM_OUT.name, "", "with that key the browser zooms the whole page"),
+    ("Docs", "Format › Align and indent", LEFT.name, "Ctrl+L", "its engine's key, and Word's"),
+    ("Docs", "Format › Align and indent", CENTRE.name, "Ctrl+E", "its engine's key, and Word's"),
+    ("Docs", "Format › Align and indent", RIGHT.name, "Ctrl+R", "its engine's key, and Word's"),
+    ("Docs", "Format › Align and indent", JUSTIFIED.name, "Ctrl+J", "its engine's key, and Word's"),
+    ("Docs", "Format › Bullets and numbering", BULLETS.name, "Ctrl+Shift+8", "its own key; Sheets and Slides have none"),
+    ("Docs", "Format › Bullets and numbering", NUMBERS.name, "Ctrl+Shift+7", "its own key; Sheets and Slides have none"),
     ("Sheets", "Format › Text", STRIKETHROUGH.name, "Alt+Shift+5", "its own key, as in Google Sheets"),
     ("Slides", "Format", CLEAR_FORMATTING.name, "Ctrl+Space", "its engine's key, and PowerPoint's"),
     ("Slides", "Format › Text", SUPERSCRIPT.name, "", "its engine has another key, which is also the browser's zoom"),
