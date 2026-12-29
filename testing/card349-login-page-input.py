@@ -287,7 +287,7 @@ def every(s, res, case):
             first = at
         if saved():
             (early if first is None else late).append(at)
-        bar |= bool(shell().get("offlineBar")) or "save:offline-bar" in (s.snapshot("targets") or {})
+        bar |= bool(f.shell().get("offlineBar")) or "save:offline-bar" in (s.snapshot("targets") or {})
         if why in now and not told:
             told = True
             print(f"  told after {time.monotonic() - start:.0f} s:", now, flush=True)
@@ -309,9 +309,9 @@ def every(s, res, case):
     res["then saved without a click"] = bool(s.wait_for(lambda: "ADATWO" in there() and saved(), 90, 1))
     print("  then:", says(), flush=True)
     s.shot(f"{case}-back")
-    typing("ADATHREE")
+    f.typing("ADATHREE")
     res["what she types next is saved too"] = bool(s.wait_for(lambda: "ADATHREE" in there() and saved(), 60, 1))
-    res["one file"] = files() == [f"{stem}.{ext}"]
+    res["one file"] = f.files() == [f"{f.stem}.{f.ext}"]
 
 
 def copyto(s, res, _):
@@ -335,7 +335,7 @@ def copyto(s, res, _):
     res["never called copied"] = "was copied" not in told()
     s.need(f.files(new) == [], "nothing on the server")
     p.at = None
-    s.pg.keyboard.press("Escape")
+    s.click_text("Close")
     s.need(s.wait_for(lambda: not told(), 10), "the message is closed")
     copy()
     res["then there is a copy"] = bool(s.wait_for(lambda: len(f.files(new)) == 1, 20))
@@ -352,8 +352,7 @@ def restore(s, res, case):
         rows = lambda: sorted((t for t in (s.snapshot("targets") or {}) if re.fullmatch(r"history:row-[1-9]\d*", t)), key=lambda t: int(t[12:]))  # noqa: E731
         s.need(s.wait_for(rows, 20, 0.2), "an older version in the panel")
         kept = [v["v"] for v in f.get(f"/api/files/{f.fid}/history").json()["versions"]]
-        # Sheets numbers its rows from the top, the others by the version.
-        want = f"history:row-{next(i for i, v in enumerate(kept, 1) if v == first) if f.app == 'sheets' else first}"
+        want = f"history:row-{kept.index(first) + 1}"
         s.need(want in rows(), "the version with the first words is there", (want, rows()))
         s.click_text(want)
         s.need(s.wait_for(lambda: "history:restore" in (s.snapshot("targets") or {}), 20), "Restore is there")
