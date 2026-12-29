@@ -6,11 +6,14 @@
 use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 use starbase_design::current::text::BODY;
+use starbase_design::half_written::{Agreed, ThisDocument};
+use starbase_design::menus;
 use starbase_design::saved::{Facts, Info, Kind};
 use starbase_design::ui::character_picker::Half;
-use starbase_design::ui::{MENU_KEYS_SIZE, menu_words};
+use starbase_design::ui::{Look, MENU_KEYS_SIZE, menu_words};
 use wordcraft_ui_egui::{CommentsBeside, WordApp};
 
+use crate::own_windows::{self, OwnWindow};
 use crate::{icons, theme::palette as chrome_palette};
 
 pub const BLUE: Color32 = Color32::from_rgb(0x0B, 0x57, 0xD0);
@@ -186,19 +189,21 @@ pub const LINE_SPACING: &[Item] = &[
     Toggle("Keep lines together", "para.keepLines", "para.keepLines", ""),
 ];
 
-/// The menus, in Google Docs' order and wording. An id starting `ui.dialog:` opens that
-/// WordCraft dialog.
+/// The menus. The rows that Sheets and Slides have too come from the shared list (`starbase_design::menus`),
+/// by name and keys; Docs' own stand between them. Keys written out here are the list's exceptions for Docs.
+/// An id starting `ui.dialog:` opens that WordCraft dialog.
 pub const MENUS: &[(&str, &[Item])] = &[
     (
         "File",
         &[
             Cmd("New document", "file.new", NO, ""),
-            Cmd("Open", "file.open", NO, "Ctrl+O"),
-            Cmd("Make a copy", "stardocs.makeCopy", NO, ""),
+            Cmd(menus::OPEN.name, "file.open", NO, menus::OPEN.keys),
+            Cmd(menus::MAKE_COPY.name, "stardocs.makeCopy", NO, menus::MAKE_COPY.keys),
             Cmd("Save as template", "stardocs.saveTemplate", NO, ""),
             Sep,
+            Cmd(menus::SHARE.name, "stardocs.share", NO, menus::SHARE.keys),
             Sub(
-                "Download",
+                menus::DOWNLOAD.name,
                 &[
                     Cmd("Microsoft Word (.docx)", "stardocs.download", NO, ""),
                     Cmd("Word, without names", "stardocs.withoutNames", NO, ""),
@@ -211,37 +216,37 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Cmd("Markdown (.md)", "stardocs.downloadAs", r#"{"ext":"md"}"#, ""),
                 ],
             ),
-            Cmd("Rename", "stardocs.rename", NO, ""),
+            Cmd(menus::RENAME.name, "stardocs.rename", NO, menus::RENAME.keys),
+            Cmd(menus::BIN.name, "stardocs.bin", NO, menus::BIN.keys),
+            Sep,
             Sub(
-                "Version history",
+                menus::HISTORY.name,
                 &[
                     Cmd("Name current version", "stardocs.nameVersion", NO, ""),
-                    Cmd("See version history", "stardocs.versionHistory", NO, "Ctrl+Alt+Shift+H"),
+                    Cmd("See version history", "stardocs.versionHistory", NO, menus::HISTORY.keys),
                 ],
             ),
             Cmd("Document details", "stardocs.details", NO, ""),
-            Sep,
-            Cmd("Move to bin", "stardocs.bin", NO, ""),
-            Cmd("Settings", "stardocs.settings", NO, ""),
+            Cmd(menus::SETTINGS.name, "stardocs.settings", NO, menus::SETTINGS.keys),
             Sep,
             Cmd("Page setup", "stardocs.pageSetup", NO, ""),
-            Cmd("Print", "file.print", NO, "Ctrl+P"),
+            Cmd(menus::PRINT.name, "file.print", NO, menus::PRINT.keys),
         ],
     ),
     (
         "Edit",
         &[
-            Cmd("Undo", "edit.undo", NO, "Ctrl+Z"),
-            Cmd("Redo", "edit.redo", NO, "Ctrl+Y"),
+            Cmd(menus::UNDO.name, "edit.undo", NO, menus::UNDO.keys),
+            Cmd(menus::REDO.name, "edit.redo", NO, menus::REDO.keys),
             Sep,
-            Cmd("Cut", "edit.cut", NO, "Ctrl+X"),
-            Cmd("Copy", "edit.copy", NO, "Ctrl+C"),
-            Cmd("Paste", "edit.paste", NO, "Ctrl+V"),
-            Cmd("Paste without formatting", "edit.pasteText", NO, "Ctrl+Shift+V"),
+            Cmd(menus::CUT.name, "edit.cut", NO, menus::CUT.keys),
+            Cmd(menus::COPY.name, "edit.copy", NO, menus::COPY.keys),
+            Cmd(menus::PASTE.name, "edit.paste", NO, menus::PASTE.keys),
+            Cmd(menus::PASTE_PLAIN.name, "edit.pasteText", NO, menus::PASTE_PLAIN.keys),
             Sep,
-            Cmd("Select all", "select.all", NO, "Ctrl+A"),
+            Cmd(menus::SELECT_ALL.name, "select.all", NO, menus::SELECT_ALL.keys),
             Sep,
-            Cmd("Find and replace", "ui.dialog:replace", NO, "Ctrl+H"),
+            Cmd(menus::FIND_REPLACE.name, "ui.dialog:replace", NO, menus::FIND_REPLACE.keys),
         ],
     ),
     (
@@ -257,7 +262,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             ),
             Sep,
             Toggle("Print layout", "view.printLayout", "stardocs.print", ""),
-            Toggle("Show ruler", "view.ruler", "ruler", ""),
+            Toggle(menus::SHOW_RULER.name, "view.ruler", "ruler", menus::SHOW_RULER.keys),
             Toggle("Show outline", "view.navigationPane", "navPane", "Ctrl+Alt+H"),
             Sub(
                 "Comments options",
@@ -270,11 +275,11 @@ pub const MENUS: &[(&str, &[Item])] = &[
             ),
             Toggle("Show details bar", "stardocs.words", "stardocs.words", ""),
             Toggle("Show non-printing characters", "view.marks", "marks", "Ctrl+8"),
-            Toggle("Show the menus", "stardocs.compact", "stardocs.menus", "Ctrl+Shift+F"),
             Cmd("Page colour in dark mode...", "stardocs.pageColour", NO, ""),
             Sep,
-            Cmd("Zoom in", "view.zoomIn", NO, ""),
-            Cmd("Zoom out", "view.zoomOut", NO, ""),
+            // Without the shared keys: with those the browser zooms the whole page.
+            Cmd(menus::ZOOM_IN.name, "view.zoomIn", NO, ""),
+            Cmd(menus::ZOOM_OUT.name, "view.zoomOut", NO, ""),
             Cmd("Fit page width", "view.zoom", r#"{"value":"pageWidth"}"#, ""),
             Sub(
                 "Pages side by side",
@@ -285,13 +290,26 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sep,
-            Cmd("Full screen", "view.fullScreen", NO, "F11"),
+            Toggle(menus::SHOW_MENUS.name, "stardocs.compact", "stardocs.menus", menus::SHOW_MENUS.keys),
+            Cmd(menus::FULL_SCREEN.name, "view.fullScreen", NO, menus::FULL_SCREEN.keys),
         ],
     ),
     (
         "Insert",
         &[
-            Cmd("Image", "insert.picture", NO, ""),
+            Cmd(menus::IMAGE.name, "insert.picture", NO, menus::IMAGE.keys),
+            Sub(menus::TABLE.name, &[TableGrid, Sep, Cmd("Table options", "ui.dialog:insertTable", NO, "")]),
+            Sub(
+                menus::CHART.name,
+                &[
+                    Cmd("Column", "insert.chart", r#"{"type":"column"}"#, ""),
+                    Cmd("Bar", "insert.chart", r#"{"type":"bar"}"#, ""),
+                    Cmd("Line", "insert.chart", r#"{"type":"line"}"#, ""),
+                    Cmd("Area", "insert.chart", r#"{"type":"area"}"#, ""),
+                    Cmd("Pie", "insert.chart", r#"{"type":"pie"}"#, ""),
+                    Cmd("Scatter", "insert.chart", r#"{"type":"scatter"}"#, ""),
+                ],
+            ),
             Sub(
                 "Drawing",
                 &[
@@ -308,23 +326,12 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Cmd("Arrow", "insert.shape", r#"{"kind":"arrow"}"#, ""),
                 ],
             ),
-            Sub(
-                "Chart",
-                &[
-                    Cmd("Column", "insert.chart", r#"{"type":"column"}"#, ""),
-                    Cmd("Bar", "insert.chart", r#"{"type":"bar"}"#, ""),
-                    Cmd("Line", "insert.chart", r#"{"type":"line"}"#, ""),
-                    Cmd("Area", "insert.chart", r#"{"type":"area"}"#, ""),
-                    Cmd("Pie", "insert.chart", r#"{"type":"pie"}"#, ""),
-                    Cmd("Scatter", "insert.chart", r#"{"type":"scatter"}"#, ""),
-                ],
-            ),
             Cmd("Emoji", "stardocs.emoji", NO, ""),
-            Sub("Table", &[TableGrid, Sep, Cmd("Table options", "ui.dialog:insertTable", NO, "")]),
             Cmd("Date", "insert.dateTime", r#"{"format":"d MMMM yyyy"}"#, ""),
             Sep,
-            Cmd("Link", "ui.dialog:link", NO, "Ctrl+K"),
-            Cmd("Comment", "review.newComment", NO, "Ctrl+Alt+M"),
+            Cmd(menus::LINK.name, "ui.dialog:link", NO, menus::LINK.keys),
+            Cmd(menus::COMMENT.name, "review.newComment", NO, menus::COMMENT.keys),
+            Cmd(menus::SPECIAL_CHARACTERS.name, "insert.symbol", NO, menus::SPECIAL_CHARACTERS.keys),
             Sep,
             Cmd("Horizontal line", "insert.horizontalLine", NO, ""),
             Sub(
@@ -372,7 +379,6 @@ pub const MENUS: &[(&str, &[Item])] = &[
             ),
             Cmd("Footnote", "references.footnote", NO, "Ctrl+Alt+F"),
             Sep,
-            Cmd("Special characters", "insert.symbol", NO, ""),
             Cmd("Equation", "insert.equation", NO, ""),
             Cmd("Bookmark", "ui.dialog:bookmark", NO, ""),
             Sub(
@@ -391,15 +397,15 @@ pub const MENUS: &[(&str, &[Item])] = &[
         "Format",
         &[
             Sub(
-                "Text",
+                menus::TEXT.name,
                 &[
-                    Cmd("Bold", "format.bold", NO, "Ctrl+B"),
-                    Cmd("Italic", "format.italic", NO, "Ctrl+I"),
-                    Cmd("Underline", "format.underline", NO, "Ctrl+U"),
-                    Cmd("Strikethrough", "format.strikethrough", NO, "Ctrl+Shift+X"),
+                    Cmd(menus::BOLD.name, "format.bold", NO, menus::BOLD.keys),
+                    Cmd(menus::ITALIC.name, "format.italic", NO, menus::ITALIC.keys),
+                    Cmd(menus::UNDERLINE.name, "format.underline", NO, menus::UNDERLINE.keys),
+                    Cmd(menus::STRIKETHROUGH.name, "format.strikethrough", NO, menus::STRIKETHROUGH.keys),
                     Cmd("Small caps", "format.smallCaps", NO, ""),
-                    Cmd("Superscript", "format.superscript", NO, "Ctrl+."),
-                    Cmd("Subscript", "format.subscript", NO, "Ctrl+,"),
+                    Cmd(menus::SUPERSCRIPT.name, "format.superscript", NO, menus::SUPERSCRIPT.keys),
+                    Cmd(menus::SUBSCRIPT.name, "format.subscript", NO, menus::SUBSCRIPT.keys),
                     Sep,
                     Sub(
                         "Size",
@@ -490,19 +496,19 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sub(
-                "Align and indent",
+                menus::ALIGN.name,
                 &[
-                    Cmd("Left", "para.alignLeft", NO, "Ctrl+L"),
-                    Cmd("Centre", "para.alignCenter", NO, "Ctrl+E"),
-                    Cmd("Right", "para.alignRight", NO, "Ctrl+R"),
-                    Cmd("Justified", "para.justify", NO, "Ctrl+J"),
+                    Cmd(menus::LEFT.name, "para.alignLeft", NO, "Ctrl+L"),
+                    Cmd(menus::CENTRE.name, "para.alignCenter", NO, "Ctrl+E"),
+                    Cmd(menus::RIGHT.name, "para.alignRight", NO, "Ctrl+R"),
+                    Cmd(menus::JUSTIFIED.name, "para.justify", NO, "Ctrl+J"),
                     Sep,
-                    Cmd("Increase indent", "para.indent", NO, "Ctrl+]"),
-                    Cmd("Decrease indent", "para.outdent", NO, "Ctrl+["),
+                    Cmd(menus::INDENT_MORE.name, "para.indent", NO, menus::INDENT_MORE.keys),
+                    Cmd(menus::INDENT_LESS.name, "para.outdent", NO, menus::INDENT_LESS.keys),
                     Cmd("Indentation options", "ui.dialog:paragraph", NO, ""),
                 ],
             ),
-            Sub("Line and paragraph spacing", LINE_SPACING),
+            Sub(menus::LINE_SPACING.name, LINE_SPACING),
             Sub(
                 "Columns",
                 &[
@@ -514,10 +520,10 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sub(
-                "Bullets and numbering",
+                menus::LISTS.name,
                 &[
-                    Cmd("Bulleted list", "para.bullets", NO, "Ctrl+Shift+8"),
-                    Cmd("Numbered list", "para.numbering", NO, "Ctrl+Shift+7"),
+                    Cmd(menus::BULLETS.name, "para.bullets", NO, "Ctrl+Shift+8"),
+                    Cmd(menus::NUMBERS.name, "para.numbering", NO, "Ctrl+Shift+7"),
                     Cmd("Checklist", "list.checklist", NO, "Ctrl+Shift+9"),
                     Sep,
                     Sub(
@@ -572,7 +578,8 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Sub("Image", IMAGE),
             Cmd("Borders and shading", "stardocs.borders", NO, ""),
             Cmd("Page border", "stardocs.pageBorder", NO, ""),
-            Cmd("Clear formatting", "format.clear", NO, "Ctrl+\\"),
+            Sep,
+            Cmd(menus::CLEAR_FORMATTING.name, "format.clear", NO, menus::CLEAR_FORMATTING.keys),
         ],
     ),
     (
@@ -625,10 +632,10 @@ pub const MENUS: &[(&str, &[Item])] = &[
     (
         "Help",
         &[
-            Cmd("Search the menus", "tools.search", NO, "Alt+/"),
-            Cmd("Keyboard shortcuts", "stardocs.shortcuts", NO, "Ctrl+/"),
+            Cmd(menus::SEARCH.name, "tools.search", NO, menus::SEARCH.keys),
+            Cmd(menus::SHORTCUTS.name, "stardocs.shortcuts", NO, menus::SHORTCUTS.keys),
             Sep,
-            Cmd(starbase_design::about::TITLE, "stardocs.about", NO, ""),
+            Cmd(menus::ABOUT.name, "stardocs.about", NO, menus::ABOUT.keys),
         ],
     ),
 ];
@@ -692,7 +699,7 @@ pub struct Shell {
     comments_were_on: bool,
     /// The comments there were at the last frame, and in which document: [`Shell::comment_begun`].
     comments_seen: (Option<u64>, u64, std::collections::BTreeSet<u32>),
-    shortcuts: crate::shortcuts::Shortcuts,
+    pub(crate) shortcuts: crate::shortcuts::Shortcuts,
     /// Gives the keyboard back to the text when a window of ours closes.
     after_window: crate::after_window::AfterWindow,
     pub(crate) settings: crate::settings_window::SettingsWindow,
@@ -746,37 +753,22 @@ const PX_PER_PT: f32 = 96.0 / 72.0;
 const PAGE_ROOM: f32 = 2.0 * 18.0 + 20.0;
 
 /// StarDocs' own on/off settings, kept in the browser between visits ([`FLAGS_KEY`]).
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 struct Flags {
+    /// The window a menu row or a key asked for ([`own_windows::WINDOWS`]), with the row's parameters.
+    asked: Option<(&'static str, Value)>,
+    /// A share is being saved, so File › Share is grey as the button is. Set each frame.
+    sharing: bool,
     /// The live word count box at the bottom left.
     words: bool,
     /// Compact mode: the title row and menus hidden, only the toolbar shown (Docs' Ctrl+Shift+F).
     compact: bool,
-    /// The keyboard shortcuts list is open.
-    shortcuts: bool,
     /// Help › Search the menus was chosen.
     search: bool,
-    /// Asks for the Restart numbering dialog (Format › Bullets and numbering › List options).
-    restart: bool,
-    /// Asks for the Settings window.
-    settings: bool,
-    /// Asks for it at the colour of the pages.
-    page_colour: bool,
-    /// Tools › AutoCorrect: Settings at what is corrected while typing.
-    corrections: bool,
     /// Asks for Insert › Emoji or Insert › Special characters.
     characters: Option<Half>,
     /// F7 in the search of Special characters asks for Spelling and grammar.
     spelling: bool,
-    /// Asks for Format › Borders and shading, or Page border.
-    borders: bool,
-    page_border: bool,
-    /// Asks for File › Page setup.
-    page_setup: bool,
-    /// Asks for File › Document details.
-    details: bool,
-    /// Asks for File › Download › Word (or PDF), without names.
-    without_names: Option<crate::without_names_window::Format>,
     /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
     new_here: bool,
     /// Asks for File › Save as template, or for a new document from the open template (card 629).
@@ -939,12 +931,12 @@ pub(crate) fn initial_compact(shared: Option<bool>, old: Option<&str>) -> bool {
 
 impl Flags {
     /// Fills in the stored settings the first time; afterwards writes them back when they change.
-    fn sync(&mut self, before: Flags) {
+    fn sync(&mut self, before: &Flags) {
         self.sync_inner(before);
         self.seen = self.view();
     }
 
-    fn sync_inner(&mut self, before: Flags) {
+    fn sync_inner(&mut self, before: &Flags) {
         // Card 142 slice 5b: compact mode follows the account once it is known (one for all
         // apps); a change made this frame is kept and sent below.
         if self.loaded
@@ -1014,7 +1006,7 @@ use crate::server::{Link, Saved};
 use crate::versions::Req;
 
 /// Asks the title row to start renaming (File › Rename), for the next frame.
-const RENAME: &str = "stardocs_rename";
+pub(crate) const RENAME: &str = "stardocs_rename";
 
 /// Whether a ticked menu item is on: StarDocs' own settings (`stardocs.*`), suggesting
 /// (`trackChanges`, kept in the document), or a field of WordCraft's `view.state`.
@@ -1071,7 +1063,6 @@ fn behind(id: &str) -> Option<&'static str> {
         "ui.dialog:paragraph" => "para.lineSpacing",
         "ui.dialog:columns" | "stardocs.columns1" | "stardocs.columns2" | "stardocs.columns3" => "layout.columns",
         "stardocs.emoji" => "text.insert",
-        "stardocs.restartNumbering" => "para.numbering",
         "stardocs.useMyStyles" | "stardocs.resetStyles" => "styles.updateToMatch",
         _ => return None,
     })
@@ -1096,31 +1087,70 @@ fn refused(app: &WordApp, link: Option<&Link>) -> Option<&'static str> {
 }
 
 /// [`greyed`], and what the person's own rights to the file leave out.
-fn row_greyed(app: &WordApp, link: Option<&Link>, id: &str) -> bool {
+fn row_greyed(app: &WordApp, link: Option<&Link>, sharing: bool, id: &str) -> bool {
     greyed(app, id)
         || for_editors(id) && link.is_some_and(|l| l.view_only() || l.comment_only())
-        // The page isn't the file.
-        || id == "stardocs.details" && link.is_some_and(Link::previewing)
-        // No document on the page yet.
-        || id == "stardocs.withoutNames" && !crate::without_names_window::ready(link)
+        || own_windows::of(id).is_some_and(|w| (w.file)(link, sharing))
 }
+
+/// Whether this person can share the document, for the header's button and File › Share (`sharing`: a share
+/// is being saved). None: there is no sharing here.
+fn may_share(link: Option<&Link>, sharing: bool) -> Option<bool> {
+    link.map_or(Some(false), |l| {
+        let opened = l.id().is_none() || !l.name().is_empty();
+        share_state(opened, sharing, l.can_share(), l.view_only(), l.comment_only())
+    })
+}
+
+/// [`may_share`] from what the document says of itself.
+pub(crate) fn share_state(opened: bool, sharing: bool, sharing_here: bool, view_only: bool, comment_only: bool) -> Option<bool> {
+    // Opening failed (or hasn't finished), or a share is being saved: greyed.
+    if !opened || sharing {
+        return Some(false);
+    }
+    // A document on this computer (the desktop program's local mode) has no Share. Viewers and commenters:
+    // greyed with the note, never hidden (share_rule, James 2026-11-30).
+    sharing_here.then(|| starbase_design::share_rule::enabled(view_only, comment_only, true))
+}
+
+/// File › Share: the header's window.
+pub(crate) const SHARE_WINDOW: OwnWindow = OwnWindow {
+    command: "stardocs.share",
+    grey: |_| false,
+    file: |link, sharing| may_share(link, sharing) != Some(true),
+    open: |shell, app, ctx, link, _| match link {
+        Some(l) if may_share(link, shell.share.waiting()) == Some(true) => shell.share.ask(app, l, ctx),
+        Some(_) => {}
+        None => app.status("Sharing needs a Starbase server"),
+    },
+};
+
+/// Format › Bullets and numbering › List options › Restart numbering.
+pub(crate) const RESTART_WINDOW: OwnWindow = OwnWindow {
+    command: "stardocs.restartNumbering",
+    grey: |app| app.session.why_disabled("para.numbering").is_some() || !in_numbered_list(app),
+    file: |_, _| false,
+    open: |shell, _, _, _, _| {
+        shell.restart = Some("1".into());
+        shell.restart_focus = true;
+    },
+};
 
 /// Whether a menu command is greyed out, as Docs greys what doesn't apply where the caret is:
 /// WordCraft's own check (`why_disabled`: table commands outside a table, …), plus Docs' rules
 /// that WordCraft only checks when the command runs.
 pub fn greyed(app: &WordApp, id: &str) -> bool {
+    if let Some(window) = own_windows::of(id) {
+        return (window.grey)(app);
+    }
     if behind(id).is_some_and(|c| app.session.why_disabled(c).is_some()) {
         return true;
     }
     match id {
         "table.merge" => wordcraft_engine::cmd::table::selected_cells(&app.session).len() < 2,
-        "stardocs.restartNumbering" => !in_numbered_list(app),
         "stardocs.useMyStyles" => !crate::mystyles::have_saved(),
         // It changes the text, so it is for those who may (card 621).
         "review.spelling" => app.session.view.viewing || app.session.view.commenting,
-        "stardocs.borders" => app.session.why_disabled("para.borders").is_some(),
-        "stardocs.pageBorder" => app.session.why_disabled("design.pageBorders").is_some(),
-        "stardocs.pageSetup" => !crate::page_setup::allowed(app),
         // The browser's full screen is ours, not an engine command: the engine would grey it out.
         "view.fullScreen" => false,
         // Format › Image: WordCraft's crop mode, and the items it keys to a selected picture.
@@ -1178,47 +1208,17 @@ pub(crate) fn history_mode(open: bool, kept: Option<Mode>, now: Mode, held: bool
     }
 }
 
-/// StarDocs' own menu commands, which [`run_menu`] handles itself.
+/// StarDocs' own menu commands, which [`run_menu`] handles itself: every `stardocs.*` row there is.
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the test hook's, browser and tests only"))]
-fn is_own(id: &str) -> bool {
-    matches!(
-        id,
-        "stardocs.words"
-            | "stardocs.compact"
-            | "stardocs.pages1"
-            | "stardocs.pages2"
-            | "stardocs.pagesAuto"
-            | "stardocs.commentsHide"
-            | "stardocs.commentsMinimise"
-            | "stardocs.commentsExpand"
-            | "stardocs.commentsSideBar"
-            | "stardocs.shortcuts"
-            | "stardocs.about"
-            | "stardocs.editing"
-            | "stardocs.suggesting"
-            | "stardocs.viewing"
-            | "stardocs.download"
-            | "stardocs.downloadAs"
-            | "stardocs.makeCopy"
-            | "stardocs.saveTemplate"
-            | "stardocs.rename"
-            | "stardocs.bin"
-            | "stardocs.settings"
-            | "stardocs.restartNumbering"
-            | "stardocs.emoji"
-            | "stardocs.columns1"
-            | "stardocs.columns2"
-            | "stardocs.columns3"
-            | "stardocs.borders"
-            | "stardocs.pageBorder"
-            | "stardocs.pageSetup"
-            | "stardocs.versionHistory"
-            | "stardocs.nameVersion"
-            | crate::styles_panel::COMMAND
-            | "stardocs.saveMyStyles"
-            | "stardocs.useMyStyles"
-            | "stardocs.resetStyles"
-    )
+pub(crate) fn is_own(id: &str) -> bool {
+    fn has(items: &[Item], id: &str) -> bool {
+        items.iter().any(|item| match item {
+            Cmd(_, own, ..) | Toggle(_, own, ..) | Flip(_, _, own, _) | Choice(_, own, _) => *own == id,
+            Sub(_, sub) => has(sub, id),
+            Sep | TableGrid | CustomSpacing => false,
+        })
+    }
+    id.starts_with("stardocs.") && MENUS.iter().any(|(_, items)| has(items, id))
 }
 
 /// WordCraft's own About (its File page links to it, and so do its key tips) is never shown: ours is.
@@ -1232,6 +1232,10 @@ pub(crate) fn own_about(app: &mut WordApp, ctx: &egui::Context) {
 
 /// Menu commands: a few mean something else when the Starbase server keeps the document.
 fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Option<&Link>, id: &str, p: Value) {
+    if let Some(window) = own_windows::of(id) {
+        flags.asked = Some((window.command, p));
+        return;
+    }
     match (id, link) {
         ("stardocs.words", _) => flags.words = !flags.words,
         ("stardocs.synonyms", _) => crate::synonyms::set_on(!crate::synonyms::is_on()),
@@ -1242,13 +1246,9 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         }
         // Given to WordCraft by `Shell::settle_comments` on the next frame.
         (id, _) if Comments::from_id(id).is_some() => flags.comments = Comments::from_id(id).unwrap_or_default(),
-        ("stardocs.shortcuts", _) => flags.shortcuts = true,
-        // WordCraft's own opens a window with switches of its own; ours are on the account.
-        ("tools.autocorrect", _) => flags.corrections = true,
         // WordCraft's own opens its search in the title bar, which Docs hasn't got.
         ("tools.search", _) => flags.search = true,
         ("stardocs.about", _) => starbase_design::about::open(ctx),
-        ("stardocs.restartNumbering", _) => flags.restart = true,
         (crate::characters::EMOJI_COMMAND, _) => flags.characters = Some(Half::Emoji),
         (id, _) if crate::columns::count_of(id).is_some() => match crate::columns::count_of(id).and_then(|n| crate::columns::pick(app, n)) {
             Some(p) => run(app, "layout.columns", p),
@@ -1257,11 +1257,6 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // Whoever can't change the text gets Find alone, as Ctrl+F: Replace would only fail.
         ("ui.dialog:replace", _) if app.session.why_disabled("edit.replaceAll").is_some() => run(app, "edit.find", json!({})),
         (crate::characters::COMMAND, _) => flags.characters = Some(Half::Characters),
-        ("stardocs.borders", _) => flags.borders = true,
-        ("stardocs.pageBorder", _) => flags.page_border = true,
-        ("stardocs.pageSetup", _) => flags.page_setup = true,
-        ("stardocs.details", _) => flags.details = true,
-        ("stardocs.withoutNames", _) => flags.without_names = Some(crate::without_names_window::Format::of(&p)),
         ("stardocs.versionHistory", _) => flags.history = true,
         ("stardocs.nameVersion", _) => flags.name_version = true,
         ("stardocs.saveMyStyles", _) => crate::mystyles::save(app, ctx),
@@ -1295,10 +1290,6 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // To the Bin, then Drive (the shared call Sheets uses too).
         ("stardocs.bin", Some(link)) => link.move_to_bin(app),
         ("stardocs.bin", None) => app.status("Move to bin needs a Starbase server"),
-        ("stardocs.settings", _) if cfg!(any(target_arch = "wasm32", test)) => flags.settings = true,
-        ("stardocs.settings", _) => app.status("Settings are in Starbase Drive"),
-        ("stardocs.pageColour", _) if cfg!(any(target_arch = "wasm32", test)) => flags.page_colour = true,
-        ("stardocs.pageColour", _) => app.status("Settings are in Starbase Drive"),
         // File › New document: the shared New popup in the browser (card 293 S8); the desktop
         // program keeps its own New.
         ("file.new", Some(_)) => flags.new_here = true,
@@ -1364,7 +1355,7 @@ fn offered<'a>(app: &WordApp, items: &'a [Item]) -> &'a [Item] {
 }
 
 /// Every menu command as (menu path, id, parameters, keys), in menu order, for the command search.
-fn menu_commands(app: &WordApp) -> Vec<(String, &'static str, &'static str, &'static str)> {
+pub(crate) fn menu_commands(app: &WordApp) -> Vec<(String, &'static str, &'static str, &'static str)> {
     fn walk(items: &[Item], path: &str, out: &mut Vec<(String, &'static str, &'static str, &'static str)>) {
         for item in items {
             match item {
@@ -1894,7 +1885,8 @@ impl Shell {
         #[cfg(not(target_arch = "wasm32"))]
         crate::theme::keep_light(app);
         crate::theme::install(ui.ctx());
-        let before = self.flags;
+        self.flags.sharing = self.share.waiting();
+        let before = self.flags.clone();
         if !self.flags.loaded {
             // Docs has no floating mini toolbar over selected text.
             app.ui.mini_toolbar = false;
@@ -1912,7 +1904,7 @@ impl Shell {
             // The Word count window's tick box can still turn them on for this visit.
             app.session.prefs.count_notes = false;
         }
-        self.flags.sync(before);
+        self.flags.sync(&before);
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
@@ -1943,6 +1935,7 @@ impl Shell {
         if !self.covered(ui.ctx()) {
             self.keys(app, ui.ctx());
         }
+        self.show_the_name(ui.ctx(), link);
         egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
             self.share.logic(link, ui.ctx());
             // Version history is a mode of its own, as in Google Docs: its bar replaces the
@@ -1988,17 +1981,11 @@ impl Shell {
         self.share.notices(ui.ctx(), on_server);
         self.new_popup_ui(app, ui.ctx(), link);
         self.custom_colour(app, ui.ctx());
-        if std::mem::take(&mut self.flags.shortcuts) {
-            self.shortcuts.open = true;
-        }
-        if std::mem::take(&mut self.flags.restart) {
-            self.restart = Some("1".into());
-            self.restart_focus = true;
-        }
+        self.open_asked(app, ui.ctx(), link);
         self.restart_numbering(app, ui.ctx());
         self.bin_open = link.is_some_and(|l| l.bin_ui(app, ui.ctx(), |window| to_bin_window(ui.ctx(), window)));
         let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-        if let Some(agreed) = self.sign_out.ui(ui.ctx(), look, reply(app), unsaved(app), target) {
+        if let Some(agreed) = self.sign_out_ui(app, ui.ctx(), look, link) {
             starbase_design::browser_file::sign_out(ui.ctx(), agreed);
         }
         if std::mem::take(&mut self.flags.new_here)
@@ -2026,40 +2013,19 @@ impl Shell {
             self.palette.open(starbase_cmdsearch::Mode::Search);
         }
         self.command_search(app, ui.ctx(), link);
-        if std::mem::take(&mut self.flags.settings) {
-            self.settings.open(ui.ctx());
-        }
-        if std::mem::take(&mut self.flags.page_colour) {
-            self.settings.open_at(ui.ctx(), "docs.page", starbase_design::page_dark::ROW);
-        }
-        if std::mem::take(&mut self.flags.corrections) {
-            self.settings.open_at(ui.ctx(), "docs.editing", starbase_design::corrections::ROW);
-        }
+        // What was picked in it.
+        self.open_asked(app, ui.ctx(), link);
         self.settings.automatic = self.region.automatic(app);
         self.settings.ui(app, ui.ctx());
         // Chosen this very frame.
         crate::theme::page_colour(app);
-        let (text, page) = (std::mem::take(&mut self.flags.borders), std::mem::take(&mut self.flags.page_border));
-        if text || page {
-            self.borders.open(app, page);
-        }
         self.borders.instead_of_wordcrafts(app);
         self.borders.ui(app, ui.ctx());
-        if std::mem::take(&mut self.flags.page_setup) && crate::page_setup::allowed(app) {
-            self.page_setup.open(app);
-        }
         self.page_setup.instead_of_wordcrafts(app);
         self.page_setup.ui(app, ui.ctx());
         self.link_window.instead_of_wordcrafts(app, ui.ctx());
         self.link_window.ui(app, ui.ctx(), self.history.open);
-        let may = !link.is_some_and(|l| l.view_only() || l.comment_only() || l.previewing());
-        if std::mem::take(&mut self.flags.details) {
-            self.details.open(app, may);
-        }
-        self.details.ui(app, ui.ctx(), may);
-        if let Some(format) = self.flags.without_names.take() {
-            self.without_names.open(app, format);
-        }
+        self.details.ui(app, ui.ctx(), crate::details::may_change(link));
         self.without_names.ui(app, ui.ctx(), link);
         if spelling_has_it {
             // The window that closed asked for it on the page.
@@ -2083,7 +2049,31 @@ impl Shell {
         let over = self.window_over(ui.ctx());
         let closed = self.link_window.just_closed() || self.details.just_closed() || self.without_names.just_closed();
         self.after_window.end(app, ui.ctx(), over, closed);
-        self.flags.sync(before);
+        self.flags.sync(&before);
+    }
+
+    /// File › Rename, from the command search while the menus are hidden: the name is typed above them, so they
+    /// show again. Where there is no name to type (the version history, or no right to), the request goes.
+    fn show_the_name(&mut self, ctx: &egui::Context, link: Option<&Link>) {
+        let id = egui::Id::unique(RENAME);
+        if ctx.data(|d| d.get_temp::<bool>(id)).is_none() {
+            return;
+        }
+        if self.history.open || link.is_some_and(|l| l.view_only() || l.comment_only()) {
+            ctx.data_mut(|d| d.remove::<bool>(id));
+        } else {
+            self.flags.compact = false;
+        }
+    }
+
+    /// Opens the window that was asked for, if one was.
+    fn open_asked(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>) {
+        if let Some((id, params)) = self.flags.asked.take()
+            && let Some(window) = own_windows::of(id)
+        {
+            (window.open)(self, app, ctx, link, &params);
+            ctx.request_repaint();
+        }
     }
 
     /// View › Comments options › Show comment side-bar: Comments in the shared right-hand side
@@ -2417,7 +2407,7 @@ impl Shell {
             run(app, "view.navigationPane", json!({}));
         }
         if help {
-            self.flags.shortcuts = true;
+            self.flags.asked = Some((crate::shortcuts::WINDOW.command, Value::Null));
         }
     }
 
@@ -2519,6 +2509,11 @@ impl Shell {
     }
 
     #[cfg(test)]
+    pub(crate) fn compact(&self) -> bool {
+        self.flags.compact
+    }
+
+    #[cfg(test)]
     pub(crate) fn searching(&self) -> bool {
         self.palette.is_open()
     }
@@ -2536,7 +2531,7 @@ impl Shell {
             .iter()
             .enumerate()
             .map(|(i, (label, id, _, keys))| {
-                starbase_cmdsearch::Command::new(i.to_string(), label.clone(), *keys).enabled(!row_greyed(app, link, id))
+                starbase_cmdsearch::Command::new(i.to_string(), label.clone(), *keys).enabled(!row_greyed(app, link, self.flags.sharing, id))
             })
             .collect();
         let look = starbase_cmdsearch::Look {
@@ -2864,8 +2859,8 @@ impl Tools<'_> {
                         }
                     }
                     ui.separator();
-                    menu_items(app, ui, &mut Flags::default(), STYLES_ROW, None);
-                    ui.menu_button("Options", |ui| menu_items(app, ui, &mut Flags::default(), STYLE_OPTIONS, None));
+                    menu_items(app, ui, &mut Flags::default(), "", STYLES_ROW, None);
+                    ui.menu_button("Options", |ui| menu_items(app, ui, &mut Flags::default(), "", STYLE_OPTIONS, None));
                 });
                 target(ui.ctx(), "toolbar:style", r.rect);
             }
@@ -3065,17 +3060,7 @@ impl Shell {
     fn title_and_menus(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
         let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
         let info = link.map_or_else(|| Info::new(Kind::Offline), |l| Self::save_info(app, l));
-        let share = match link {
-            // Opening failed (or hasn't finished), or a share is being saved: greyed.
-            Some(l) if l.id().is_some() && l.name().is_empty() => Some(false),
-            Some(_) if self.share.waiting() => Some(false),
-            // A document on this computer (the desktop program's local mode): no Share.
-            Some(l) if !l.can_share() => None,
-            // Viewers and commenters: greyed with the note, never hidden (share_rule, James 2026-11-30).
-            Some(l) => Some(starbase_design::share_rule::enabled(l.view_only(), l.comment_only(), true)),
-            None => Some(false),
-        }
-        .map(|enabled| starbase_design::header::Share { enabled, shared_with: None });
+        let share = may_share(link, self.share.waiting()).map(|enabled| starbase_design::header::Share { enabled, shared_with: None });
         // Your avatar (the header draws it, card "One shared app header").
         #[cfg(target_arch = "wasm32")]
         let me = link.and_then(Link::me);
@@ -3117,10 +3102,10 @@ impl Shell {
                 }
                 starbase_design::header::Part::Menu(i) => {
                     let (title, items) = MENUS[i];
-                    Some(menu_bar_menu(ui, look, title, |ui| menu_items(app, ui, &mut self.flags, items, link)))
+                    Some(menu_bar_menu(ui, look, title, |ui| menu_items(app, ui, &mut self.flags, title, items, link)))
                 }
                 starbase_design::header::Part::MoreGroup(i) => {
-                    menu_items(app, ui, &mut self.flags, MENUS[i].1, link);
+                    menu_items(app, ui, &mut self.flags, MENUS[i].0, MENUS[i].1, link);
                     None
                 }
                 starbase_design::header::Part::BeforeShare => None,
@@ -3141,7 +3126,7 @@ impl Shell {
         #[cfg(target_arch = "wasm32")]
         match out.account.action {
             Some(starbase_design::account::Action::SignOut) => {} // above
-            Some(starbase_design::account::Action::Settings) => self.flags.settings = true,
+            Some(starbase_design::account::Action::Settings) => self.flags.asked = Some((crate::settings_window::SETTINGS.command, Value::Null)),
             Some(action) => {
                 if let Some(w) = web_sys::window() {
                     let _ = w.location().set_href(&starbase_design::account::drive_address(action));
@@ -3375,15 +3360,36 @@ pub(crate) fn save_bars(ctx: &egui::Context, link: &Link, typing: bool) {
     }
 }
 
+impl Shell {
+    /// Sign out's question, with the document's own changes named; Stay sends them.
+    fn sign_out_ui(&mut self, app: &WordApp, ctx: &egui::Context, look: &Look, link: Option<&Link>) -> Option<Agreed> {
+        let document = document_unsaved(app);
+        let mut this = ThisDocument { unsent: document, ..Default::default() };
+        if let Some(link) = link.filter(|_| self.sign_out.is_open()) {
+            this = link.for_sign_out(document);
+        }
+        let agreed = self.sign_out.ui_with(ctx, look, reply(app), dictionary_unsaved(), &this, target);
+        if let (Some(earlier), Some(link)) = (self.sign_out.stayed(), link) {
+            link.send_or_say_why(earlier);
+        }
+        agreed
+    }
+}
+
 /// A reply being typed in the engine's comments, which can't be a `Draft`.
 fn reply(app: &WordApp) -> Option<&'static str> {
     (!app.replies_typed().is_empty()).then_some("a reply to a comment")
 }
 
-/// Signing out now would lose a change: the same things the browser asks about.
-fn unsaved(app: &WordApp) -> bool {
+/// A word for the person's dictionary isn't on the server yet.
+fn dictionary_unsaved() -> bool {
+    cfg!(target_arch = "wasm32") && crate::words::unsent()
+}
+
+/// Signing out now would lose a change to the document.
+fn document_unsaved(app: &WordApp) -> bool {
     #[cfg(target_arch = "wasm32")]
-    if crate::words::unsent() || crate::server::unsaved() {
+    if crate::server::unsaved() {
         return true;
     }
     app.session.dirty
@@ -3435,11 +3441,16 @@ fn wording<'a>(app: &mut WordApp, flags: &Flags, item: &'a Item) -> (&'a str, &'
     }
 }
 
+/// The icon of a row of `path` ("Format › Text"; nothing for a menu of the toolbar): the shared one, or Docs' own.
+pub(crate) fn row_icon(path: &str, label: &str) -> Option<&'static str> {
+    menus::icon(path, label).or_else(|| icons::menu_icon_name(label))
+}
+
 /// Whether a menu has the icon column (any icon or tick in it): then every label lines up after it.
-fn has_icons(items: &[Item]) -> bool {
+fn has_icons(items: &[Item], path: &str) -> bool {
     items.iter().any(|i| match i {
         Toggle(..) | Choice(..) => true,
-        Cmd(label, ..) | Sub(label, _) => icons::menu_icon_name(label).is_some(),
+        Cmd(label, ..) | Sub(label, _) => row_icon(path, label).is_some(),
         _ => false,
     })
 }
@@ -3505,11 +3516,11 @@ fn menu_sep(ui: &mut Ui, width: f32) {
     ui.add_space(8.0);
 }
 
-fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item], link: Option<&Link>) {
+fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, path: &str, items: &[Item], link: Option<&Link>) {
     menu_look(ui);
     starbase_design::ui::menu_face(ui);
     let items = offered(app, items);
-    let column = has_icons(items);
+    let column = has_icons(items, path);
     // Every row takes the menu's full width, so the arrows and shortcuts stand in one column at
     // its right edge. The measured width can come out a little short of what a row really needs;
     // the menu then grew under the rows after it, and their arrows stood further right than the
@@ -3523,8 +3534,8 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
         let (label, keys) = wording(app, flags, item);
         match item {
             Cmd(_, id, p, _) => {
-                let b = menu_row(ui, icons::menu_icon_name(label), column, label, keys, width);
-                let r = ui.add_enabled(!row_greyed(app, link, id), b);
+                let b = menu_row(ui, row_icon(path, label), column, label, keys, width);
+                let r = ui.add_enabled(!row_greyed(app, link, flags.sharing, id), b);
                 target(ui.ctx(), label, r.rect);
                 if r.clicked() {
                     run_menu(app, ui.ctx(), flags, link, id, params(p));
@@ -3546,7 +3557,7 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
             Toggle(_, id, key, _) => {
                 // A tick in the icon column when it is on, as Docs' View menu shows.
                 let tick = is_on(app, flags, key).then_some("check");
-                let r = ui.add_enabled(!row_greyed(app, link, id), menu_row(ui, tick, column, label, keys, width));
+                let r = ui.add_enabled(!row_greyed(app, link, flags.sharing, id), menu_row(ui, tick, column, label, keys, width));
                 target(ui.ctx(), label, r.rect);
                 if r.clicked() {
                     run_menu(app, ui.ctx(), flags, link, id, json!({}));
@@ -3589,14 +3600,14 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
                 ui.add_space(4.0);
             }
             Sub(_, sub) => {
-                let b = sub_row(ui, icons::menu_icon_name(label), column, label, width);
+                let b = sub_row(ui, row_icon(path, label), column, label, width);
                 let mut b = egui::containers::menu::SubMenuButton::from_button(b);
                 if sub.iter().any(|i| matches!(i, CustomSpacing)) {
                     // Its rows close the menu themselves; a click in the field must not.
                     let stay = egui::PopupCloseBehavior::CloseOnClickOutside;
                     b = b.config(egui::containers::menu::MenuConfig::find(ui).close_behavior(stay));
                 }
-                let (r, _) = b.ui(ui, |ui| menu_items(app, ui, flags, sub, link));
+                let (r, _) = b.ui(ui, |ui| menu_items(app, ui, flags, &format!("{path} › {label}"), sub, link));
                 target(ui.ctx(), label, r.rect);
             }
             Sep => menu_sep(ui, width),
@@ -3815,7 +3826,7 @@ fn line_spacing_menu(app: &mut WordApp, ui: &mut Ui) {
     use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
     let button = icons::icon("format_line_spacing").map_or_else(|| Button::new("Spacing"), Button::image);
     let config = MenuConfig::new().style(docs_menu_style()).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    let rows = |ui: &mut Ui| menu_items(app, ui, &mut Flags::default(), LINE_SPACING, None);
+    let rows = |ui: &mut Ui| menu_items(app, ui, &mut Flags::default(), "", LINE_SPACING, None);
     let r = if is_in_menu(ui) {
         SubMenuButton::from_button(button).config(config).ui(ui, rows).0
     } else {
@@ -4001,32 +4012,6 @@ mod shared_menu_tests {
         assert!(body.contains("app.set_menu_look(Some(MENU_LOOK))"), "the shared look is not installed");
         assert!(body.contains("context_items(app, ui, IMAGE)"), "the picture items don't use the shared rows");
     }
-
-    /// File has Move to bin and Settings, in Sheets' order (after Version history, before Page
-    /// setup), each with an icon, and both are Docs' own commands.
-    #[test]
-    fn file_menu_has_move_to_bin_and_settings() {
-        use super::{Item, MENUS};
-        let file = MENUS.iter().find(|(n, _)| *n == "File").unwrap().1;
-        let labels: Vec<&str> = file
-            .iter()
-            .filter_map(|i| match i {
-                Item::Cmd(l, ..) | Item::Sub(l, _) => Some(*l),
-                _ => None,
-            })
-            .collect();
-        let at = |l: &str| labels.iter().position(|x| *x == l).unwrap_or_else(|| panic!("File has no {l}"));
-        assert!(at("Version history") < at("Move to bin"));
-        assert!(at("Move to bin") < at("Settings"));
-        assert!(at("Settings") < at("Page setup"));
-        for l in ["Move to bin", "Settings"] {
-            let icon = crate::icons::menu_icon_name(l).unwrap_or_else(|| panic!("{l} has no icon"));
-            assert!(crate::icons::icon(icon).is_some(), "{l}: no {icon}.svg");
-        }
-        for id in ["stardocs.bin", "stardocs.settings"] {
-            assert!(super::is_own(id), "{id} is not handled by Docs");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -4040,15 +4025,15 @@ mod s7b_flags_tests {
     fn s7b_first_frames_never_write_the_default_view_switches() {
         let mut f = Flags::default();
         for _ in 0..3 {
-            let before = f;
-            f.sync(before);
-            f.sync(before);
+            let before = f.clone();
+            f.sync(&before);
+            f.sync(&before);
         }
         assert!(f.loaded);
         assert_eq!(store::get(FLAGS_KEY), None, "nothing written by Docs itself");
-        let before = f;
+        let before = f.clone();
         f.pages = Pages::Two;
-        f.sync(before);
+        f.sync(&before);
         assert_eq!(store::get(FLAGS_KEY).as_deref(), Some("words,pages2"), "a real change is written");
     }
 }

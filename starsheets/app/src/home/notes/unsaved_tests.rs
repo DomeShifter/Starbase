@@ -22,14 +22,14 @@ fn edit(n: &mut Notes) {
 fn notes_unsaved_asks_while_anything_typed_is_not_on_the_server() {
     let mut n = open();
     assert!(!n.unsaved_work(), "nothing typed");
-    n.draft_text = "  ".into();
+    super::box_tests::type_box(&mut n, "  ");
     assert!(!n.unsaved_work(), "an empty box");
-    n.draft_text = "eggs".into();
+    super::box_tests::type_box(&mut n, "eggs");
     assert!(n.unsaved_work(), "words in the Take-a-note box");
-    n.draft_text.clear();
-    n.draft_title = "Shop".into();
+    super::box_tests::type_box(&mut n, "");
+    super::box_tests::title_box(&mut n, "Shop");
     assert!(n.unsaved_work(), "a title in the box");
-    n.draft_title.clear();
+    n.editor = None;
     let note = n.book.as_ref().unwrap().get("a").cloned().unwrap();
     n.editor = Some(Editor::of(&note));
     assert!(!n.unsaved_work(), "a note only opened");

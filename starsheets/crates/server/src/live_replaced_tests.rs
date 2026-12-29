@@ -3,6 +3,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
+#[path = "live_unread_tests.rs"]
+mod unread;
+
 use super::*;
 use crate::live::replaced as replaced_by;
 use crate::tests::{Got, cookie_of, owned, post, send};
@@ -399,6 +402,6 @@ async fn an_uploaded_file_that_cannot_be_opened_is_not_called_the_one_on_screen(
     let (name, cells) = d.copy();
     assert!(!reset && cells.contains("from boss"), "{cells}");
     let copy = format!("the changes made here that weren't saved yet are kept in \u{201c}{name}\u{201d} in the same folder.");
-    assert_eq!(words, format!("{UPLOADED}, but Starbase can't open it. You still see the file as it was before; {copy}"));
+    assert_eq!(words, format!("{UPLOADED}, {}; {copy}", unread::DAMAGED));
     assert!(d.shown().contains("second"));
 }

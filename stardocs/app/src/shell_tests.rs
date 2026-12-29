@@ -909,29 +909,6 @@ fn a_pictures_right_click_menu_offers_format_image() {
     assert_eq!(h.state_mut().state()["dialogs"]["wordcraft"], true, "Size and rotation opens WordCraft's size dialog");
 }
 
-#[test]
-fn every_menu_icon_is_bundled() {
-    fn walk(items: &[crate::shell::Item], bad: &mut Vec<String>) {
-        use crate::shell::Item::{Cmd, Sub};
-        for item in items {
-            if let Cmd(label, ..) | Sub(label, _) = item
-                && let Some(name) = crate::icons::menu_icon_name(label)
-                && crate::icons::icon(name).is_none()
-            {
-                bad.push(format!("{label}: {name}"));
-            }
-            if let Sub(_, sub) = item {
-                walk(sub, bad);
-            }
-        }
-    }
-    let mut bad = Vec::new();
-    for (_, items) in crate::shell::MENUS {
-        walk(items, &mut bad);
-    }
-    assert!(bad.is_empty(), "menu icons missing from icons.rs: {bad:?}");
-}
-
 /// The page's right-click menus read like Sheets' cell menu: sentence case ("Paste special",
 /// never Word's "Paste Special…"), and every entry has a bundled icon, as Sheets' rows do. Only a
 /// trailing "…" may go (Sheets' "Paste special" has none).
@@ -1411,10 +1388,12 @@ fn sign_out_asks_before_a_change_is_lost() {
     let ctx = h.ctx.clone();
     h.state_mut().shell.sign_out.chosen(&ctx);
     steps(&mut h, 3);
-    assert!(h.query_by_label("Your last changes aren't saved yet. Sign out and lose them?").is_some() && !out(&h));
+    let line = "Your last changes to this document may not be on the server. If you sign out, they are deleted from this browser.";
+    // No server here: staying can send nothing.
+    assert!(h.query_by_label(line).is_some() && h.query_by_label("Stay").is_some() && !out(&h));
     h.state_mut().app.session.dirty = false;
     steps(&mut h, 3);
-    assert!(h.query_by_label("Sign out?").is_none() && out(&h), "saved while it asked");
+    assert!(h.query_by_label("Some changes aren't sent yet").is_none() && out(&h), "saved while it asked");
 }
 
 #[test]

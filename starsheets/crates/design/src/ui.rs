@@ -332,7 +332,7 @@ pub fn sentence(ui: &mut Ui, look: &Look, words: &str) -> Response {
 }
 
 /// [`sentence`] in the dim colour, under a dialog's title.
-fn dim_sentence(ui: &mut Ui, look: &Look, words: &str) -> Response {
+pub(crate) fn dim_sentence(ui: &mut Ui, look: &Look, words: &str) -> Response {
     ui.add(copyable(RichText::new(words).size(text::BODY).color(look.dim)))
 }
 
@@ -2171,12 +2171,25 @@ fn question_dialog_parts(
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
     let shown = egui::Modal::new(egui::Id::unique(("starbase_question", id))).frame(frame).show(ctx, |ui| {
-        ui.set_width(width);
+        // Not wider than a phone.
+        ui.set_width(width.min(ctx.content_rect().width() - 2.0 * space::XL - space::L));
         ui.label(RichText::new(title).size(text::TITLE).color(look.text));
         ui.add_space(space::M);
         dim_sentence(ui, look, line);
         extra(ui);
-        dialog_footer(ui, look, &[keep, action], true)
+        let buttons = [secondary_button(look, keep), primary_button(look, action)];
+        if buttons.iter().map(|b| b.width(ui)).sum::<f32>() + space::S <= ui.available_width() {
+            return dialog_footer(ui, look, &[keep, action], true);
+        }
+        // One under the other, the main one first.
+        ui.add_space(space::XL - space::S);
+        let [keep, action] = buttons;
+        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+            ui.spacing_mut().item_spacing.y = space::S;
+            let action = ui.add(action);
+            vec![ui.add(keep), action]
+        })
+        .inner
     });
     let rects = shown.inner.iter().map(|r| r.rect).collect();
     let picked = shown.inner.iter().position(Response::clicked);
@@ -2194,13 +2207,32 @@ pub enum Confirm {
     Yes,
 }
 
+/// What a [`confirm_dialog_with`] asks, and how wide it is.
+#[derive(Clone, Copy, Debug)]
+pub struct Question<'a> {
+    pub title: &'a str,
+    /// Shown when the pointer rests on the title; empty: nothing.
+    pub hover: &'a str,
+    pub line: &'a str,
+    /// The red button's word.
+    pub action: &'a str,
+    /// Whether the red button can be pressed: not before what it does is on the screen.
+    pub ready: bool,
+    pub width: f32,
+}
+
+impl<'a> Question<'a> {
+    pub fn new(title: &'a str, line: &'a str, action: &'a str) -> Self {
+        Question { title, hover: "", line, action, ready: true, width: 360.0 }
+    }
+}
+
 /// The window of [`confirm_dialog_with`] and [`wait_dialog_at`]: a title, one line, then what `rest` draws.
 fn confirm_window(
     ctx: &egui::Context,
     look: &Look,
     id: &str,
-    title: &str,
-    line: &str,
+    q: &Question<'_>,
     rest: impl FnOnce(&mut Ui) -> Vec<Response>,
 ) -> egui::ModalResponse<Vec<Response>> {
     let frame = Frame::new()
@@ -2209,10 +2241,13 @@ fn confirm_window(
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
     egui::Modal::new(egui::Id::unique(("starbase_confirm", id))).frame(frame).backdrop_color(scrim()).show(ctx, |ui| {
-        ui.set_width(360.0);
-        ui.label(RichText::new(title).size(text::TITLE).color(look.text));
+        ui.set_width(q.width);
+        let title = ui.label(RichText::new(q.title).size(text::TITLE).color(look.text));
+        if !q.hover.is_empty() {
+            title.on_hover_text(q.hover);
+        }
         ui.add_space(space::M);
-        dim_sentence(ui, look, line);
+        dim_sentence(ui, look, q.line);
         rest(ui)
     })
 }
@@ -2220,7 +2255,7 @@ fn confirm_window(
 /// A window over the page while something runs that the page must wait for, with a Cancel (also Esc) if `cancel`.
 /// A click beside it does nothing. Also says where the button is (for test hooks).
 pub fn wait_dialog_at(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, cancel: bool) -> (Confirm, Vec<egui::Rect>) {
-    let shown = confirm_window(ctx, look, id, title, line, |ui| {
+    let shown = confirm_window(ctx, look, id, &Question::new(title, line, ""), |ui| {
         if cancel { footer(ui, &["Cancel"], |_, l| (secondary_button(look, l), true)) } else { Vec::new() }
     });
     let rects = shown.inner.iter().map(|r| r.rect).collect();
@@ -2236,23 +2271,16 @@ pub fn confirm_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, l
 
 /// [`confirm_dialog`] that also says where its Cancel and action buttons are (for test hooks).
 pub fn confirm_dialog_at(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, action: &str) -> (Confirm, Vec<egui::Rect>) {
-    confirm_dialog_with(ctx, look, id, title, line, action, |_| {})
+    confirm_dialog_with(ctx, look, id, &Question::new(title, line, action), |_| {})
 }
 
-/// [`confirm_dialog_at`] with `extra` drawn under the line (a checkbox such as "for everyone").
-pub fn confirm_dialog_with(
-    ctx: &egui::Context,
-    look: &Look,
-    id: &str,
-    title: &str,
-    line: &str,
-    action: &str,
-    extra: impl FnOnce(&mut Ui),
-) -> (Confirm, Vec<egui::Rect>) {
-    let shown = confirm_window(ctx, look, id, title, line, |ui| {
+/// [`confirm_dialog_at`] with `extra` drawn under the line (a checkbox such as "for everyone"; what is long
+/// goes in a [`window_scroll`], so that the buttons stay in view).
+pub fn confirm_dialog_with(ctx: &egui::Context, look: &Look, id: &str, q: &Question<'_>, extra: impl FnOnce(&mut Ui)) -> (Confirm, Vec<egui::Rect>) {
+    let shown = confirm_window(ctx, look, id, q, |ui| {
         extra(ui);
-        let labels = ["Cancel", action];
-        footer(ui, &labels, |i, l| if i == 1 { (danger_button(look, l), true) } else { (secondary_button(look, l), true) })
+        let labels = ["Cancel", q.action];
+        footer(ui, &labels, |i, l| if i == 1 { (danger_button(look, l), q.ready) } else { (secondary_button(look, l), true) })
     });
     let rects = shown.inner.iter().map(|r| r.rect).collect();
     let answer = if shown.inner.get(1).is_some_and(Response::clicked) {

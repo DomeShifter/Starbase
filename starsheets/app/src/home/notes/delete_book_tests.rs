@@ -8,8 +8,15 @@ use super::unsaved_tests::{Line, Server, frame, page, settle, type_in};
 
 fn mine() -> (Notes, Server) {
     let (mut n, s) = page();
-    n.shelf.rows =
-        vec![ShelfRow { id: "f1".into(), name: "Work".into(), count: None, role: "owner".into(), owner: String::new(), state: String::new() }];
+    n.shelf.rows = vec![ShelfRow {
+        id: "f1".into(),
+        name: "Work".into(),
+        count: None,
+        role: "owner".into(),
+        owner: String::new(),
+        shared_with: 0,
+        state: String::new(),
+    }];
     (n, s)
 }
 
@@ -47,7 +54,7 @@ fn notes_delete_notebook_waits_for_what_was_typed() {
         let mut out = None;
         match case {
             0 => type_in(&mut n, "a", "typed"),
-            1 => n.draft_text = "typed".into(),
+            1 => super::box_tests::type_box(&mut n, "typed"),
             _ => {
                 type_in(&mut n, "a", "typed");
                 out = Some((n.version.clone(), n.sends_now(1.0).1.unwrap()));
@@ -192,11 +199,11 @@ fn notes_delete_notebook_that_is_full_says_it_was_not_deleted() {
     for i in book.notes.len()..super::book::MAX_NOTES {
         assert!(book.add(&format!("x{i}"), "x", "", "t1"));
     }
-    n.draft_text = "typed".into();
+    super::box_tests::type_box(&mut n, "typed");
     n.delete_book();
     let said = n.said.clone().unwrap();
     assert!(said.contains("full") && said.contains("wasn't deleted"), "{said}");
-    assert!(!asked(&n) && n.draft_text == "typed");
+    assert!(!asked(&n) && super::box_tests::box_says(&n).as_deref() == Some("typed"));
 }
 
 /// A rename got no answer a while ago: the words are still tried first, and then the notebook is deleted.

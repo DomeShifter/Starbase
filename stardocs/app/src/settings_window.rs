@@ -11,6 +11,7 @@ use starbase_spell::Language;
 use starbase_spell::word_sync::Kept;
 use wordcraft_ui_egui::WordApp;
 
+use crate::own_windows::OwnWindow;
 use crate::{shell::target, words};
 
 const SPELLING: Extra = Extra { id: "spelling", title: "Spelling", after: "appearance", words: SPELLING_WORDS };
@@ -36,6 +37,48 @@ pub struct SettingsWindow {
     form: SpellingForm,
     /// More corrections is open.
     more: bool,
+}
+
+/// File › Settings.
+pub(crate) const SETTINGS: OwnWindow = OwnWindow {
+    command: "stardocs.settings",
+    grey: |_| false,
+    file: |_, _| false,
+    open: |shell, app, ctx, _, _| {
+        if here(app) {
+            shell.settings.open(ctx);
+        }
+    },
+};
+
+/// View › Page colour in dark mode: at that row.
+pub(crate) const PAGE_COLOUR: OwnWindow = OwnWindow {
+    command: "stardocs.pageColour",
+    grey: |_| false,
+    file: |_, _| false,
+    open: |shell, app, ctx, _, _| {
+        if here(app) {
+            shell.settings.open_at(ctx, "docs.page", starbase_design::page_dark::ROW);
+        }
+    },
+};
+
+/// Tools › AutoCorrect: at what is corrected while typing. WordCraft's own opens a window with switches of its
+/// own; ours are on the account.
+pub(crate) const CORRECTIONS: OwnWindow = OwnWindow {
+    command: "tools.autocorrect",
+    grey: |app| app.session.why_disabled("tools.autocorrect").is_some(),
+    file: |_, _| false,
+    open: |shell, _, ctx, _, _| shell.settings.open_at(ctx, "docs.editing", starbase_design::corrections::ROW),
+};
+
+/// The desktop program has no settings of its own yet.
+fn here(app: &mut WordApp) -> bool {
+    let here = cfg!(any(target_arch = "wasm32", test));
+    if !here {
+        app.status("Settings are in Starbase Drive");
+    }
+    here
 }
 
 impl SettingsWindow {

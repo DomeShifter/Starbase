@@ -10,6 +10,8 @@
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod book;
+#[cfg(test)]
+mod box_tests;
 
 // `state` and `wall` also build natively for tests, so wall.rs's screen tests run in ci-local and CI;
 // `app` is the browser side.
