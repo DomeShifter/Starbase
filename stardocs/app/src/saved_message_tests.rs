@@ -47,3 +47,16 @@ fn a_failed_save_says_why_in_the_servers_words() {
     facts.asked(true, false);
     assert_eq!(kind(&failed, &facts, PageIs { view_only: true, ..PageIs::default() }), Kind::ViewOnly);
 }
+
+/// Card 349: a page of something else answered the last save. The next one may hang: until it is answered the
+/// title row goes on saying so, not only "Saving…".
+#[test]
+fn s349h_the_reason_stays_while_the_next_save_is_on_its_way() {
+    use starbase_design::saved::FOREIGN;
+    let mut facts = Facts::default();
+    facts.answered(&Err(FOREIGN.into()), &Next::TryAgain(String::new()), FOREIGN, false);
+    let (kind, said) = save_kind(&Saved::Saving, &facts, PageIs { dirty: true, ..PageIs::default() });
+    assert_eq!((kind, said.as_str()), (Kind::Problem, FOREIGN));
+    facts.answered(&Ok(200), &Next::Saved, "", false);
+    assert_eq!(save_kind(&Saved::Saving, &facts, PageIs::default()).0, Kind::Saving);
+}

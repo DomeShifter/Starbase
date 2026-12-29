@@ -1878,7 +1878,7 @@ impl PhotoMode {
                 Some(super::undo::rotate_body(left)),
                 Box::new(move |a| {
                     let gone = pick::lost(&a);
-                    let r = match a {
+                    let r = match starbase_design::browser_file::ours(a, &["etag"]) {
                         Ok((200, b)) => Ok(serde_json::from_slice::<Json>(&b).ok().and_then(|v| v["thumb_v"].as_str().map(str::to_string))),
                         Ok((s, b)) => {
                             let v: Json = serde_json::from_slice(&b).unwrap_or_default();

@@ -160,6 +160,16 @@ pub fn request(api: &str, id: &str, req: &Req) -> Option<(Method, String)> {
     })
 }
 
+/// What the server always says with its "yes" to `req` ([`crate::browser_file::is_ours`]). A version's own bytes
+/// ([`Req::Show`], [`Req::Copy`]) can be anything.
+pub fn needs(req: &Req) -> &'static [&'static str] {
+    match req {
+        Req::Load | Req::More(_) | Req::Undo => &["versions"],
+        Req::Restore(_) => &["version"],
+        Req::Show(_) | Req::Copy(_) | Req::Name(..) | Req::Close => &[],
+    }
+}
+
 /// The words for a failed call, when the server gave no reason of its own ("restore failed (500)").
 pub fn failure_word(req: &Req) -> &'static str {
     match req {

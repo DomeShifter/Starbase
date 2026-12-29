@@ -122,8 +122,7 @@ pub fn ask_whether_there(ctx: &egui::Context, id: &str, out: Rc<RefCell<Option<O
     wasm_bindgen_futures::spawn_local(async move {
         let there = match fetch(Method::Get, &url, None, None).await {
             Ok((_, headers, _)) if starbase_design::page_person::answered_other(&headers) => None,
-            Ok((200, _, body)) => tells_role(200, &body).then_some(true),
-            Ok((403 | 404, ..)) => Some(false),
+            Ok((code @ (200 | 403 | 404), _, body)) => tells_role(code, &body).then_some(code == 200),
             _ => None,
         };
         *out.borrow_mut() = Some(there);

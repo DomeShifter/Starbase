@@ -9,6 +9,7 @@ pub use web::{fetch, fetch_with, go_home, header, keep_copy, now, put_kept, quer
 
 use crate::save_rules::{copy_in_own_files, copy_words};
 pub use crate::saved::FOREIGN;
+pub use crate::settings_sync::tells_who;
 pub use crate::ui::version_client::enc;
 
 /// The server's address for `path` (`api/…`): each app sits in its own folder beside the home page.
@@ -48,31 +49,66 @@ pub fn reason(code: u16, body: &[u8]) -> String {
     v.get("error").and_then(|e| e.as_str()).map_or_else(|| format!("error {code}"), str::to_string)
 }
 
-/// Whether the answer `body` has each of the fields `needs` as text that isn't empty.
+/// Whether the answer `body` has each of the fields `needs`: text that isn't empty, or a list.
 pub fn names(body: &[u8], needs: &[&str]) -> bool {
     let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
-    needs.iter().all(|key| v[*key].as_str().is_some_and(|s| !s.is_empty()))
+    needs.iter().all(|key| v[*key].is_array() || v[*key].as_str().is_some_and(|s| !s.is_empty()))
 }
 
-/// The answer to a request that stores something, as it came. A "yes" without what the server always says
-/// with it (`needs`: a file's `version`, a new file's `id`, the `etag` of Notes and Photos) isn't the
-/// server's: nothing was stored, and it is a failed request like any other ([`FOREIGN`]).
-pub fn ours(answer: Result<(u16, Vec<u8>), String>, needs: &[&str]) -> Result<(u16, Vec<u8>), String> {
-    match answer {
-        Ok((200..=299, body)) if !names(&body, needs) => Err(FOREIGN.to_string()),
-        answer => answer,
+/// Whether the server itself gave this answer. Its "yes" always has the fields `needs`, its "not allowed" and
+/// "not there" always the reason (`error`), since 0.1. A sign-in page or a gateway before the server has neither.
+pub fn is_ours(code: u16, body: &[u8], needs: &[&str]) -> bool {
+    match code {
+        200..=299 => names(body, needs),
+        403 | 404 => names(body, &["error"]),
+        _ => true,
     }
 }
 
-/// Whether an answer to `api/files/ID/sharing` tells what this person may do. The server always says it with
-/// a "yes" (`you`); a "yes" without it is a page of something else, and the app asks again.
+/// An answer that is not the server's ([`is_ours`]) is a failed request like any other ([`FOREIGN`]):
+/// nothing was stored, and nothing was refused for good.
+pub fn checked<H>(answer: Result<(u16, H, Vec<u8>), String>, needs: &[&str]) -> Result<(u16, H, Vec<u8>), String> {
+    answer.and_then(|r| if is_ours(r.0, &r.2, needs) { Ok(r) } else { Err(FOREIGN.to_string()) })
+}
+
+/// [`checked`] without the headers. `needs`: a file's `version`, a new file's `id`, the `etag` of Notes and Photos.
+pub fn ours(answer: Result<(u16, Vec<u8>), String>, needs: &[&str]) -> Result<(u16, Vec<u8>), String> {
+    checked(answer.map(|(code, body)| (code, (), body)), needs).map(|(code, (), body)| (code, body))
+}
+
+/// Whether an answer to `api/files/ID/sharing` tells what this person may do (`you`). Else the app asks again.
 pub fn tells_role(code: u16, body: &[u8]) -> bool {
-    code != 200 || names(body, &["you"])
+    is_ours(code, body, &["you"])
+}
+
+/// What to say of a request the server gave no answer to; `what`: what did not happen.
+pub fn no_answer(what: &str, why: &str) -> String {
+    if why == FOREIGN { format!("{what}: {why}.") } else { format!("Couldn't reach the server: {why}") }
+}
+
+/// What `api/new` answered to the New popup: the new file's id and name, or the popup's words (`offline`: when
+/// nothing answered).
+pub fn new_file<H>(answer: Result<(u16, H, Vec<u8>), String>, offline: &str) -> Result<(String, String), String> {
+    let (code, _, body) =
+        checked(answer, &["id"]).map_err(|why| if why == FOREIGN { no_answer("No file made", &why) } else { offline.to_string() })?;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let text = |key: &str| v[key].as_str().map(str::to_string);
+    match text("id") {
+        Some(id) if code < 300 => Ok((id, text("name").unwrap_or_default())),
+        _ => Err(text("error").unwrap_or_else(|| format!("server said {code}"))),
+    }
 }
 
 /// Whether a "yes" to reading a file is one: the server `named` it (X-File-Name), or it is an Office file.
 pub fn is_a_file(named: bool, bytes: &[u8]) -> bool {
     named || bytes.starts_with(b"PK")
+}
+
+/// The answer to reading the file of the page's address, as it came: a "yes" that is no file ([`is_a_file`];
+/// `named`: whether its headers name one) isn't the server's either.
+pub fn read_answer<H>(answer: Result<(u16, H, Vec<u8>), String>, named: impl Fn(&H) -> bool) -> Result<(u16, H, Vec<u8>), String> {
+    let answer = checked(answer, &[])?;
+    if answer.0 == 200 && !is_a_file(named(&answer.1), &answer.2) { Err(FOREIGN.to_string()) } else { Ok(answer) }
 }
 
 /// Why a save was not taken: the server's reason, or why there is no answer.
@@ -118,8 +154,8 @@ pub async fn kept(folder: &str, name: &str, post: impl AsyncFn(&str) -> Result<(
 
 /// Whether this is Starbase's own answer to who is signed in (`api/info`), not a Wi-Fi's sign-in page.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
-pub(crate) fn tells_who(status: u16, body: &[u8]) -> bool {
-    status == 200 && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| v["signed_in"].is_boolean())
+pub(crate) fn answer_tells_who(status: u16, body: &[u8]) -> bool {
+    status == 200 && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| tells_who(&v))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -256,7 +292,7 @@ mod web {
         let (ctx, address) = (ctx.clone(), format!("{home}api/info"));
         wasm_bindgen_futures::spawn_local(async move {
             let who = match in_time(fetch("GET", &address, None, None), 15_000).await {
-                Some(Ok((status, said, body))) if super::tells_who(status, &body) => {
+                Some(Ok((status, said, body))) if super::answer_tells_who(status, &body) => {
                     crate::page_person::other(&said).map_or(SignedIn::Own, SignedIn::Other)
                 }
                 _ => SignedIn::Unknown,
