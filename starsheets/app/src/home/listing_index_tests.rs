@@ -268,7 +268,8 @@ fn search_late_answer_is_dropped_and_an_empty_box_forgets_its_hits() {
     let ctx = egui::Context::default();
     let answer = |h: &mut Home, q: &str, id: &str| {
         h.listed_at = gridcraft_ui_egui::monotonic_ms();
-        h.inbox.borrow_mut().push(Reply::Found(q.into(), vec![(id.into(), "hit".into())]));
+        let part = crate::home::search::Part { words: q.into(), ..Default::default() };
+        h.inbox.borrow_mut().push(Reply::Found(part, Ok(serde_json::json!({"hits": [{"id": id, "snippet": "hit"}]}))));
         h.logic(&ctx);
     };
     home.finder.search = "zz".into();
@@ -293,7 +294,8 @@ fn index337_same_count_search_hits_replace_rows() {
     for (hit, want) in [("id3", "id3"), ("id7", "id7")] {
         // Not "time to list again" (that would ask the store, whatever the uptime): only the reply.
         home.listed_at = gridcraft_ui_egui::monotonic_ms();
-        home.inbox.borrow_mut().push(Reply::Found("zz".into(), vec![(hit.into(), "hit".into())]));
+        let part = crate::home::search::Part { words: "zz".into(), ..Default::default() };
+        home.inbox.borrow_mut().push(Reply::Found(part, Ok(serde_json::json!({"hits": [{"id": hit, "snippet": "hit"}]}))));
         home.logic(&ctx);
         assert_eq!(ids(&home), [want], "one hit swapped for another keeps the count but shows the new row");
     }
