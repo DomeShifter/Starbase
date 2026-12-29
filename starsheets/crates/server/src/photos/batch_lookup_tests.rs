@@ -217,7 +217,9 @@ async fn what_is_kept_for_chosen_folders_follows_every_change() {
     let (ph, s) = (service(&app.store).unwrap(), &app.store);
     let model = ph.face_model().to_string();
     for folder in ["bob/More", "ada/Pics", "cy/Pics"] {
-        std::fs::create_dir_all(s.full(folder)).unwrap();
+        if folder != "cy/Pics" {
+            std::fs::create_dir_all(s.full(folder)).unwrap(); // Cy has no account yet
+        }
         (0..3).for_each(|i| put(&ph, &format!("{folder}/{i}.jpg"), &format!("{folder}{i}")));
     }
     (0..60).for_each(|i| put(&ph, &format!("bob/Pics/{i}.jpg"), &format!("t{i}")));
@@ -249,6 +251,7 @@ async fn what_is_kept_for_chosen_folders_follows_every_change() {
             "an account more",
             Box::new(|| {
                 auth::add(s, "cy", "Cy", "cypassword1").unwrap();
+                std::fs::create_dir_all(s.full("cy/Pics")).unwrap();
                 prefs("cy", &["cy/Pics"], "c");
             }),
         ),
