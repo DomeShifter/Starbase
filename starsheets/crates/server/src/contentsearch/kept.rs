@@ -1,8 +1,10 @@
 //! The texts kept between searches: compressed, and at most [`MAX`] bytes of them in all.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::sync::{Arc, LazyLock, Mutex};
+
+use flate2::{Compress, Compression, FlushCompress, Status};
 
 /// file id → path, as `Store::index` gives it.
 type Index = BTreeMap<String, String>;
@@ -36,10 +38,21 @@ pub(super) fn get(id: &str, stamp: Stamp) -> Option<String> {
 /// Keeps a text while there is room. `index`: the files there are, asked for when it is full; `swept`: this
 /// search has done that already.
 pub(super) fn put(id: &str, stamp: Stamp, text: &str, swept: &mut bool, index: impl FnOnce() -> Arc<Index>) {
-    let mut out = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-    if let Ok(packed) = out.write_all(text.as_bytes()).and_then(|()| out.finish()) {
+    if let Some(packed) = squeeze(text.as_bytes()) {
         KEPT.lock().unwrap_or_else(|e| e.into_inner()).put(id, stamp, packed.into(), swept, index);
     }
+}
+
+fn squeeze(bytes: &[u8]) -> Option<Vec<u8>> {
+    /// One for all: it takes some 300 KB, much to ask for again at each small text.
+    static ONE: LazyLock<Mutex<Compress>> = LazyLock::new(|| Mutex::new(Compress::new(Compression::fast(), false)));
+    let mut one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    one.reset();
+    let mut out = Vec::with_capacity(bytes.len() / 2 + 64);
+    while one.compress_vec(&bytes[one.total_in() as usize..], &mut out, FlushCompress::Finish).ok()? != Status::StreamEnd {
+        out.reserve(out.capacity());
+    }
+    Some(out)
 }
 
 fn size(id: &str, packed: &[u8]) -> usize {
@@ -100,6 +113,23 @@ mod tests {
         assert_eq!(has(&k), ["a", "c", "d"], "b is gone");
         put(&mut k, "a", &mut false, &["a", "c", "d"]);
         assert_eq!((has(&k), k.bytes), (vec!["a", "c", "d"], k.max), "saved again: counted once");
+    }
+
+    #[test]
+    fn every_text_comes_back_as_it_was() {
+        let mut x = 7u32;
+        let mut mixed = |n: usize| -> String {
+            (0..n)
+                .map(|_| {
+                    x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    char::from_u32(0x4E00 + (x >> 18)).unwrap_or('?')
+                })
+                .collect()
+        };
+        for text in [String::new(), "a".into(), "kangaroo ".repeat(50_000), mixed(10), mixed(3_000), mixed(170_000)] {
+            super::put("kept-tests-2", AT, &text, &mut false, Default::default);
+            assert!(super::get("kept-tests-2", AT).as_deref() == Some(&text), "{} bytes", text.len());
+        }
     }
 
     #[test]
