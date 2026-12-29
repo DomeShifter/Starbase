@@ -19,3 +19,21 @@ pub(super) struct SearchState {
     /// How many folders and files the last search matched, before `SEARCH_SHOWN` cut it short.
     pub(super) search_matches: Cell<(usize, usize)>,
 }
+
+/// How far the look inside the files is, for the words in the search box.
+#[cfg(test)]
+pub(super) struct Inside;
+
+#[cfg(test)]
+impl Inside {
+    pub(super) fn name(&self) -> &'static str {
+        "done"
+    }
+}
+
+#[cfg(test)]
+impl super::Home {
+    pub(super) fn inside(&self) -> Inside {
+        Inside
+    }
+}
