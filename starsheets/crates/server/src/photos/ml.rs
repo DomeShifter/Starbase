@@ -25,6 +25,7 @@
 // which is in `--features ml` builds; the tests use them in every build.
 #![cfg_attr(not(feature = "ml"), allow(dead_code))]
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -32,6 +33,26 @@ use std::time::Duration;
 
 use super::Photos;
 use super::faces;
+
+/// Face model -> the thumbnails it covers.
+pub(super) type Thumbs = HashMap<String, HashSet<String>>;
+
+/// What [`Photos::keep_active`] worked out, and from what.
+pub(super) struct Active {
+    /// Account -> its Photos folders and its face model.
+    libraries: HashMap<String, (Vec<crate::mounts::Root>, String)>,
+    /// The index journal's number.
+    at: u64,
+    pub(super) thumbs: Thumbs,
+}
+
+/// The pictures the face worker takes next ([`faces::todo_next`], [`faces::scoped_next`]). Only in
+/// memory: a restart asks again.
+#[derive(Default)]
+pub(super) struct Ahead {
+    all: VecDeque<String>,
+    scoped: VecDeque<(String, String)>,
+}
 
 /// What a model file is for: each feature has its own on/off, "missing files" and download.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,27 +436,27 @@ impl Photos {
     }
 
     /// The next (at most 16) thumbnails to look for faces in, with their model, and whether they
-    /// are re-checks. `active`: [`Self::active_face_libraries`]. Only this choice leaves the
-    /// drives' pictures out, never the regrouping: a confirmed face whose picture was moved into a
-    /// drive still names the same person's other faces. What lies in a drive can't be read: no
-    /// work this round.
-    pub(super) fn face_jobs(
-        &self,
-        active: Option<&std::collections::HashMap<String, std::collections::HashSet<String>>>,
-        model: &str,
-    ) -> (bool, Vec<(String, String)>) {
+    /// are re-checks (so nothing new is left). `active`: [`Self::active_face_libraries`]. Only this
+    /// choice leaves the drives' pictures out, never the regrouping: a confirmed face whose picture
+    /// was moved into a drive still names the same person's other faces. The database can't be
+    /// read: no work this round, and nothing said about what is left.
+    pub(super) fn face_jobs(&self, active: Option<&Thumbs>, model: &str, ahead: &mut Ahead) -> (bool, Vec<(String, String)>) {
         const AT_ONCE: usize = 16;
         let Ok(skip) = self.faceless() else { return Default::default() };
-        if let Some(active) = active {
-            return self.with_db(|ix| faces::scoped_jobs(ix, active, &skip, AT_ONCE)).unwrap_or_default();
-        }
-        // Asked for as many more as may be left out, so those never hide what comes after them.
-        let pick = |jobs: rusqlite::Result<Vec<String>>| -> Vec<(String, String)> {
-            jobs.unwrap_or_default().into_iter().filter(|t| !skip.contains(t)).take(AT_ONCE).map(|t| (t, model.to_string())).collect()
-        };
-        let n = AT_ONCE + skip.len();
-        let fresh = pick(self.with_db(|ix| faces::todo(ix, model, n)));
-        if fresh.is_empty() { (true, pick(self.with_db(|ix| faces::recheck_todo(ix, model, n)))) } else { (false, fresh) }
+        let jobs = |thumbs: Vec<String>| thumbs.into_iter().map(|t| (t, model.to_string())).collect::<Vec<_>>();
+        self.with_db(|ix| -> rusqlite::Result<_> {
+            if let Some(active) = active {
+                return faces::scoped_next(ix, active, &skip, AT_ONCE, &mut ahead.scoped);
+            }
+            let fresh = faces::todo_next(ix, model, AT_ONCE, &skip, &mut ahead.all)?;
+            if !fresh.is_empty() {
+                return Ok((false, jobs(fresh)));
+            }
+            // Asked for as many more as may be left out, so those never hide what comes after them.
+            let older = faces::recheck_todo(ix, model, AT_ONCE + skip.len())?;
+            Ok((true, jobs(older.into_iter().filter(|t| !skip.contains(t)).take(AT_ONCE).collect())))
+        })
+        .unwrap_or_default()
     }
 
     /// (looked at, all, faces) of the whole server ([`faces::progress`]), without the pictures the
@@ -447,14 +468,19 @@ impl Photos {
         (done.min(all), all, faces)
     }
 
-    /// The face worker thread.
-    pub(super) fn active_face_libraries(&self, engine: &str) -> Option<std::collections::HashMap<String, std::collections::HashSet<String>>> {
-        use std::collections::{HashMap, HashSet};
+    /// The thumbnails each face model covers, for a server where somebody chose Photos folders.
+    pub(super) fn active_face_libraries(&self, engine: &str) -> Option<Thumbs> {
+        let mut now = None;
+        self.keep_active(engine, &mut now).ok()?;
+        now.map(|a| a.thumbs)
+    }
 
-        if !self.store.spaces {
-            return None;
-        }
-        let libraries: HashMap<_, _> = crate::auth::users(&self.store)
+    /// [`Self::active_face_libraries`], worked out again only when something it is made from changed
+    /// (card 552): the accounts with their folders and face model, read afresh each time, and the
+    /// rows of `photos`, whose every write SQLite itself reports to the index's journal. So no
+    /// writer has to remember this. An error leaves nothing kept.
+    pub(super) fn keep_active(&self, engine: &str, kept: &mut Option<Active>) -> rusqlite::Result<()> {
+        let libraries: HashMap<_, _> = if self.store.spaces { crate::auth::users(&self.store) } else { Vec::new() }
             .into_iter()
             .filter_map(|user| {
                 let root = crate::mounts::photo_scope(&self.store, &user)?;
@@ -462,22 +488,36 @@ impl Photos {
                 Some((user.username, (root, model)))
             })
             .collect();
+        let old = kept.take().filter(|k| k.libraries == libraries);
         if libraries.is_empty() {
-            return None;
+            return Ok(());
         }
-        let paths = self.with_db(faces::thumb_paths).unwrap_or_default();
-        let mut active: HashMap<String, HashSet<String>> = HashMap::new();
+        let (at, paths) = {
+            let ix = self.db();
+            let journal = ix.journal();
+            if let Some(mut k) = old
+                && let Some(new) = journal.since(k.at)
+                && new.rows.is_empty()
+            {
+                k.at = new.now;
+                *kept = Some(k);
+                return Ok(());
+            }
+            (journal.now(), faces::thumb_paths(&ix)?)
+        };
+        let mut thumbs = Thumbs::new();
         for (thumb, path) in paths {
             let library = libraries.get(crate::store::space_of(&path));
             let root = library.map(|(root, _)| root.as_slice());
             if Self::library_allows(&path, root) {
                 let model = library.map_or(engine, |(_, model)| model);
                 if !model.ends_with(":unavailable") {
-                    active.entry(model.to_string()).or_default().insert(thumb);
+                    thumbs.entry(model.to_string()).or_default().insert(thumb);
                 }
             }
         }
-        Some(active)
+        *kept = Some(Active { libraries, at, thumbs });
+        Ok(())
     }
 
     /// Notes that every photo was looked at once: no new one is left (`none_new`), nothing waits to
@@ -488,10 +528,12 @@ impl Photos {
         }
     }
 
+    /// The face worker thread.
     pub(super) fn face_worker(self: Arc<Self>) {
         super::low_priority();
         let model = self.face_model().to_string();
         let mut engine: Option<Box<dyn Engine>> = None;
+        let (mut ahead, mut kept) = (Ahead::default(), None);
         // A regroup cut short by a crash or stop is finished first (faces::REGROUP_UNFINISHED).
         if faces::regroup_unfinished(&self.db_lock().lock().unwrap_or_else(|e| e.into_inner())) {
             self.ml.dirty.store(true, Ordering::Relaxed);
@@ -515,9 +557,14 @@ impl Photos {
                 self.ml.nap(Duration::from_secs(30));
                 continue;
             }
-            let active = self.active_face_libraries(&model);
+            if let Err(e) = self.keep_active(&model, &mut kept) {
+                self.ml.say(format!("Couldn't read the list of photos: {e}"));
+                self.ml.nap(Duration::from_secs(60));
+                continue;
+            }
+            let active = kept.as_ref().map(|k| &k.thumbs);
             if self.ml.dirty.swap(false, Ordering::Relaxed) {
-                if let Some(active) = &active {
+                if let Some(active) = active {
                     for (model, thumbs) in active {
                         let _ = faces::regroup_in(self.db_lock(), model, Some(thumbs));
                     }
@@ -549,12 +596,14 @@ impl Photos {
             let (q, w) = self.queued();
             if q + w > 0 {
                 self.ml.say("Waiting for thumbnails to be made.");
+                // New pictures are coming: ask again, so that the newest still go first.
+                ahead = Ahead::default();
                 self.ml.nap(Duration::from_secs(5));
                 continue;
             }
             // New pictures first; then, once, pictures an older face finder looked at
             // (faces::DETECT_VERSION): only faces it missed are added, nothing is changed.
-            let (recheck, todo) = self.face_jobs(active.as_ref(), &model);
+            let (recheck, todo) = self.face_jobs(active, &model, &mut ahead);
             self.note_first_scan(recheck);
             if todo.is_empty() {
                 self.ml.say("Up to date.");
@@ -603,7 +652,7 @@ impl Photos {
                 changed.insert(scoped_model);
             }
             for model in changed {
-                let thumbs = active.as_ref().and_then(|active| active.get(&model));
+                let thumbs = active.and_then(|active| active.get(&model));
                 let _ = faces::regroup_in(self.db_lock(), &model, thumbs);
             }
         }

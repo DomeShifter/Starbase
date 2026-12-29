@@ -675,8 +675,13 @@ pub type SearchPair = (String, String, Turn, i64);
 /// A sketch a search step searched (its key and the sketch compared).
 pub type Searched = (String, Sketch);
 
-/// Reads the sketches for a search step (one query: quick even for a big library).
+/// Reads the sketches for a search step: all of them when one is not yet searched, else none
+/// (card 552). `searched` is on the sketch's own row, so a new sketch can't be there without it.
 pub fn search_load(ix: &Index) -> rusqlite::Result<SearchRows> {
+    let new = "SELECT EXISTS(SELECT 1 FROM lookalike_hash WHERE searched = 0 AND flat >= 0 AND version = ?1)";
+    if !ix.conn().prepare_cached(new)?.query_row([HASH_VERSION], |r| r.get::<_, bool>(0))? {
+        return Ok(Vec::new());
+    }
     let mut s = ix.conn().prepare_cached("SELECT thumb, phash, dhash, w, h, flat, searched FROM lookalike_hash WHERE flat >= 0 AND version = ?1")?;
     s.query_map([HASH_VERSION], row_sketch)?.collect()
 }

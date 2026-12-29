@@ -10,7 +10,7 @@ use crate::{Shared, auth};
 use serde_json::json;
 
 /// bob is Manager of a drive; with `picks` he looks for pictures only in bob/Pics.
-async fn world(name: &str, picks: bool, files: &[(&str, u32)]) -> (Shared, String) {
+pub(super) async fn world(name: &str, picks: bool, files: &[(&str, u32)]) -> (Shared, String) {
     let s = Store { root: tmp(&format!("drive-faces-{name}")), keep: 3, spaces: true };
     for u in ["ada", "bob"] {
         auth::add(&s, u, u, &format!("{u}password1")).unwrap();
@@ -52,7 +52,7 @@ fn thumb(ph: &Photos, path: &str) -> String {
 
 fn jobs(ph: &Photos) -> (bool, BTreeSet<String>) {
     let model = ph.face_model().to_string();
-    let (recheck, jobs) = ph.face_jobs(ph.active_face_libraries(&model).as_ref(), &model);
+    let (recheck, jobs) = ph.face_jobs(ph.active_face_libraries(&model).as_ref(), &model, &mut Default::default());
     (recheck, jobs.into_iter().map(|(t, _)| t).collect())
 }
 

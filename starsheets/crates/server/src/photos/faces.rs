@@ -24,7 +24,7 @@
 //!   [`keep`] carries the mark over to the same box when a picture is looked at again, so a
 //!   re-scan never brings a doll back.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
@@ -445,6 +445,38 @@ pub fn todo(ix: &Index, model: &str, n: usize) -> rusqlite::Result<Vec<String>> 
     st.query_map(params![model, n as i64], |r| r.get(0))?.collect()
 }
 
+/// How many thumbnails [`todo_next`] asks for at once.
+const AHEAD: usize = 256;
+
+/// The next `n` thumbnails of [`todo`], none of `skip`, in the same order. [`todo`] goes through
+/// every ready picture, so it is asked for [`AHEAD`] at once and `ahead` keeps the rest for the
+/// next calls (card 552). Each one is looked up again before it is given: what was deleted, looked
+/// at or put in `skip` since then is not. Empty only when [`todo`] itself, asked now, has none.
+pub fn todo_next(ix: &Index, model: &str, n: usize, skip: &HashSet<String>, ahead: &mut VecDeque<String>) -> rusqlite::Result<Vec<String>> {
+    let mut due = conn(ix).prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM photos WHERE COALESCE(thumb, hash) = ?1 AND +state = 1)
+            AND NOT EXISTS(SELECT 1 FROM faces_done WHERE thumb = ?1 AND model = ?2)",
+    )?;
+    let mut out = Vec::new();
+    for asked in [false, true] {
+        if asked {
+            // As many more as may be left out, so those never hide what comes after them.
+            ahead.extend(todo(ix, model, AHEAD + skip.len())?);
+        }
+        while out.len() < n
+            && let Some(t) = ahead.pop_front()
+        {
+            if !skip.contains(&t) && due.query_row(params![t, model], |r| r.get(0))? {
+                out.push(t);
+            }
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// Thumbnails of ready pictures that lie only in shared drives (card 585: nobody's faces are
 /// learned from those). A picture with a copy anywhere else is not one of them. Only for a server
 /// with spaces: elsewhere a folder named `+...` is an ordinary one.
@@ -484,6 +516,42 @@ pub fn scoped_jobs(
         }
     }
     Ok(if fresh.is_empty() { (true, older) } else { (false, fresh) })
+}
+
+/// The next `n` of [`scoped_jobs`], which looks up every picture of `active` when few are new: new
+/// ones are asked for [`AHEAD`] at once, `ahead` keeps the rest (card 552). One is only given while
+/// `active`, as it is now, has it for that model, and it was not looked at since.
+pub fn scoped_next(
+    ix: &Index,
+    active: &HashMap<String, HashSet<String>>,
+    skip: &HashSet<String>,
+    n: usize,
+    ahead: &mut VecDeque<(String, String)>,
+) -> rusqlite::Result<(bool, Vec<(String, String)>)> {
+    let mut done = conn(ix).prepare_cached("SELECT EXISTS(SELECT 1 FROM faces_done WHERE thumb = ?1 AND model = ?2)")?;
+    let mut out = Vec::new();
+    for asked in [false, true] {
+        if asked {
+            let (recheck, mut jobs) = scoped_jobs(ix, active, skip, AHEAD)?;
+            if recheck {
+                jobs.truncate(n);
+                return Ok((true, jobs));
+            }
+            ahead.extend(jobs);
+        }
+        while out.len() < n
+            && let Some((t, model)) = ahead.pop_front()
+        {
+            let mine = !skip.contains(&t) && active.get(&model).is_some_and(|thumbs| thumbs.contains(&t));
+            if mine && !done.query_row(params![t, model], |r| r.get::<_, bool>(0))? {
+                out.push((t, model));
+            }
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    Ok((false, out))
 }
 
 /// Every ready picture: (thumbnail key, path).
