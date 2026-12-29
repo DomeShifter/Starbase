@@ -21,7 +21,9 @@ requests the page sends and the browser's own question, so that it also runs aga
 27  a copy kept only under the username: Stay never sends it, alone or beside another document's; it is still offered
 28  two earlier copies of the open document: Stay sends the newest and says that the other is still here
 25  the same with new words that can't be sent yet: neither is lost, neither is written over
-26  somebody else signs in while the question is open: their session isn't ended; once they have left it asks again
+26  somebody else signs in while the question is open: their session isn't ended; from then on the server is asked who is signed
+    in before any window, no answer opens none, and once they have left it asks again
+29  the same question to the server from Docs and Slides
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--only 1,5]. Needs starbase_ui.py (~/.claude/tools)."""
 import io, json, os, sys, time, zipfile
 
@@ -653,11 +655,25 @@ def twenty_five(p, s):
     check("25 the earlier ones are in a copy beside it", any("earlier words" in words_of(s, f["id"]) for f in beside), beside)
 
 
-def asked(p):
-    """Sign out, and once more when the page still takes somebody else for the one who is signed in."""
-    p.sign_out()
-    if "signout:Sign out" not in p.targets():
-        p.sign_out()
+def log_in(s, who, password):
+    s.ctx.request.post(base + "/api/login", data=json.dumps({"username": who, "password": password}), headers={"content-type": "application/json"})
+
+
+def log_out(s):
+    s.ctx.request.post(base + "/api/logout", data="{}", headers={"content-type": "application/json"})
+
+
+def asks_who(pg):
+    """The page's own questions to the server who is signed in, as they are sent."""
+    asks = []
+    pg.on("request", lambda r: asks.append(1) if r.url.endswith("/api/info") else None)
+    return asks
+
+
+def hears_only(pg, *answers):
+    """No answer reaches the page but these: it doesn't hear by chance who is signed in."""
+    pg.unroute("**/api/**")
+    pg.route("**/api/**", lambda r: r.fallback() if r.request.url.endswith(answers) else r.abort())
 
 
 def twenty_six(p, s):
@@ -669,29 +685,68 @@ def twenty_six(p, s):
     p.sign_out()
     s.need('"Letter' in p.window(), "it asks", p.window())
     # Bob signs in while the window is open: this page doesn't know it yet.
-    s.ctx.request.post(base + "/api/login", data=json.dumps({"username": "bob", "password": "bobspassword"}), headers={"content-type": "application/json"})
+    log_in(s, "bob", "bobspassword")
     p.press("Sign out", 6)
-    who = json.dumps(s.ctx.request.get(base + "/api/info").json())
-    check("26 bob stays signed in, ada's copy is there", "bob" in who and p.copies() == ["Letter"], (who[:200], p.copies()))
-    check("26 it says whose page it is", "this page belongs to ada" in p.says().lower(), p.says())
+
+    def refused(what, says, also=True):
+        who = json.dumps(s.ctx.request.get(base + "/api/info").json())
+        windows = [t for t in p.targets() if t.startswith("signout:")]
+        check(f"26 {what}", also and "bob" in who and p.copies() == ["Letter"] and not windows and says in p.says().lower(),
+              (who[:80], p.copies(), windows, p.says()))
+        if windows:  # so that the next check sees only its own
+            p.press("Cancel")
+
+    refused("bob stays signed in, ada's copy is there, and it says whose page it is", "this page belongs to ada")
     s.shot(f"{br}-26-somebody-else-signed-in")
-    asked(p); p.press("Sign out", 6)
-    who = json.dumps(s.ctx.request.get(base + "/api/info").json())
-    check("26 trying again doesn't sign bob out either", "bob" in who and p.copies() == ["Letter"], (who[:200], p.copies()))
-    s.ctx.request.post(base + "/api/logout", data="{}", headers={"content-type": "application/json"})
-    # The page hears nothing of that: no answer reaches it but the one to its own sign-out.
-    pg.route("**/api/**", lambda r: r.fallback() if r.request.url.endswith("/api/logout") else r.abort())
-    asked(p)
-    check("26 bob has left: it asks again, at the second try at the latest", "signout:Sign out" in p.targets(), p.says())
+    s.need(pg.evaluate("fetch('/api/info').then(r => r.headers.get('x-starbase-person'))") == "bob", "the page hears of bob")
+    p.sign_out()
+    refused("the page has heard of him: no window", "this page belongs to ada")
+    hears_only(pg, "/api/logout", "/api/info")
+    asks = asks_who(pg)
+    p.sign_out()
+    refused("once more: it asks the server first, and no window opens", "this page belongs to ada", asks)
+    hears_only(pg, "/api/logout")
+    p.sign_out()
+    refused("no answer to that: no window, nothing deleted, and it says so", "could not sign out")
+    s.shot(f"{br}-26-no-answer")
+    log_out(s)
+    hears_only(pg, "/api/logout", "/api/info")
+    p.sign_out()
+    check("26 bob has left: the window opens at the first try", "signout:Sign out" in p.targets(), p.says())
     p.press("Sign out", 6)
     check("26 and ada's copy goes", p.copies() == [], (p.copies(), p.says()))
 
 
-def closed_copy(p, s, words):
-    """Words of a visit that is over, kept in the browser."""
-    p.doc("Letter")
+def twenty_nine(p, s):
+    p.make("Letter")
+    for app in ("docs", "slides"):
+        pg = p.doc("Letter") if app == "docs" else p.tab(None, app="slides")
+        hears_only(pg, "/api/logout", "/api/info")
+        log_in(s, "bob", "bobspassword")
+        p.sign_out(); p.watch(2)
+        s.need("this page belongs to ada" in p.says().lower() and p.signed_in(), "refused", p.says())
+        asks = asks_who(pg)
+        p.sign_out(); p.watch(2)
+        check(f"29 {app}: bob is still there: it asks, and says it again", asks and "this page belongs to ada" in p.says().lower() and p.signed_in(),
+              (len(asks), p.says()))
+        log_in(s, "ada", "adapassword")
+        p.seen.clear()
+        p.sign_out(); p.watch(4)
+        check(f"29 {app}: ada is back: signed out at once", p.seen == ["logout"] and not p.signed_in(), (p.seen, p.says()))
+        log_in(s, "ada", "adapassword")
+        pg.close(run_before_unload=False)
+
+
+def closed_copy(p, s, words, name="Letter"):
+    """Words of a visit that is over, kept in the browser and nowhere else."""
+    p.doc(name)
     p.offline(words)
+    # `no_files` ends while the tab closes: a retry at that moment reached the server. This lasts as long as the page.
+    s.pg.evaluate("() => { window.fetch = () => Promise.reject(new TypeError('no network')); }")
     s.pg.close(run_before_unload=False)
+    time.sleep(1)
+    now = words_of(s, p.made[name])
+    s.need("<w:document" in now and words not in now, "the words are not on the server", now[-300:])
 
 
 def twenty_seven(p, s):
@@ -706,7 +761,7 @@ def twenty_seven(p, s):
     for other in (False, True):
         how = "another document is unsent too" if other else "nothing else is unsent"
         if other:
-            p.doc("Budget-notes"); p.offline("about money"); s.pg.close(run_before_unload=False)
+            closed_copy(p, s, "about money", "Budget-notes")
         p.doc("Letter")
         s.need(there(), "it is offered", sorted(p.targets())[:60])
         p.sign_out()
@@ -736,7 +791,7 @@ def twenty_eight(p, s):
 
 CASES = (one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen,
          sixteen, seventeen, eighteen, nineteen, twenty, twenty_one, twenty_two,
-         twenty_three, twenty_four, twenty_five, twenty_six, twenty_seven, twenty_eight)
+         twenty_three, twenty_four, twenty_five, twenty_six, twenty_seven, twenty_eight, twenty_nine)
 for n, case in enumerate(CASES, 1):
     if only and str(n) not in only:
         continue

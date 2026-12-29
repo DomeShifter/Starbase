@@ -3,6 +3,8 @@
 //! fails `scripts/check-save-sharing.sh`.
 
 #[cfg(target_arch = "wasm32")]
+pub(crate) use web::ask_who;
+#[cfg(target_arch = "wasm32")]
 pub use web::{fetch, fetch_with, go_home, header, keep_copy, now, put_kept, query_param, set_title, sign_in_and_return, sign_out, sign_out_from};
 
 use crate::save_rules::{copy_in_own_files, copy_words};
@@ -150,6 +152,12 @@ pub async fn kept(folder: &str, name: &str, post: impl AsyncFn(&str) -> Result<(
     Ok(Ok(MadeCopy { id: id.to_string(), name, words, body }))
 }
 
+/// Whether this is Starbase's own answer to who is signed in (`api/info`), not a Wi-Fi's sign-in page.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's"))]
+pub(crate) fn answer_tells_who(status: u16, body: &[u8]) -> bool {
+    status == 200 && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| tells_who(&v))
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web {
     use super::{MadeCopy, api, enc, home_address, kept, sign_in_address, title};
@@ -278,6 +286,22 @@ mod web {
         .await
     }
 
+    /// Who is signed in now ([`crate::half_written::Refused`]).
+    pub(crate) fn ask_who(ctx: &egui::Context, home: &str, number: u64) {
+        use crate::half_written::{SignedIn, answered};
+        let (ctx, address) = (ctx.clone(), format!("{home}api/info"));
+        wasm_bindgen_futures::spawn_local(async move {
+            let who = match in_time(fetch("GET", &address, None, None), 15_000).await {
+                Some(Ok((status, said, body))) if super::answer_tells_who(status, &body) => {
+                    crate::page_person::other(&said).map_or(SignedIn::Own, SignedIn::Other)
+                }
+                _ => SignedIn::Unknown,
+            };
+            answered(number, who);
+            ctx.request_repaint();
+        });
+    }
+
     /// Account menu › Sign out, in place: the same server call as Drive (`POST api/logout`), then the
     /// provider's sign-out page or the sign-in form (card 155). When the server can't, the page stays and says so.
     pub fn sign_out(ctx: &egui::Context, agreed: crate::half_written::Agreed) {
@@ -291,7 +315,7 @@ mod web {
     /// does say yes after that, the person is signed out all the same, and the page goes then, unless they chose to
     /// stay meanwhile or a document's changes weren't sent. What was agreed to be deleted goes only after a yes in time, and the page only when it is gone.
     pub fn sign_out_from(ctx: &egui::Context, agreed: crate::half_written::Agreed, home: &'static str, leaving: fn()) {
-        use crate::half_written::{BAR, ONLY_HERE, agreed_to, me, signed_out, still_here, withdraw};
+        use crate::half_written::{BAR, ONLY_HERE, agreed_to, me, refused, signed_out, still_here};
         use crate::ui::message_bar::{clear, say_until_closed};
         use crate::unsent::Browser;
         thread_local! {
@@ -323,7 +347,7 @@ mod web {
             };
             // Somebody else is signed in by now, and their session is not this page's to end.
             if let Ok((crate::page_person::STATUS, _, body)) = &answer {
-                withdraw();
+                refused();
                 let why = super::reason(crate::page_person::STATUS, body);
                 return say_until_closed(&ctx, BAR, &format!("{why}{}", still_here(&Browser, &me())));
             }

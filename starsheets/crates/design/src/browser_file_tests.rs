@@ -259,3 +259,13 @@ fn s349h_why_nothing_came_is_said_in_words_that_help() {
     assert_eq!(no_answer("Not restored", "cut"), "Couldn't reach the server: cut");
     assert!(tells_who(&serde_json::json!({"signed_in": false})) && !tells_who(&serde_json::json!({"user": null})));
 }
+
+/// Who is signed in is told by Starbase's own answer only: a Wi-Fi's sign-in page answers 200 too.
+#[test]
+fn only_starbase_tells_who_is_signed_in() {
+    use crate::browser_file::answer_tells_who;
+    assert!(answer_tells_who(200, br#"{"auth":true,"signed_in":false,"user":null}"#) && answer_tells_who(200, br#"{"signed_in":true}"#));
+    for (status, body) in [(200, "<html>Sign in to the Wi-Fi</html>"), (200, "{}"), (200, ""), (502, r#"{"signed_in":true}"#), (401, "")] {
+        assert!(!answer_tells_who(status, body.as_bytes()), "{status} {body}");
+    }
+}

@@ -1030,7 +1030,7 @@ impl Shell {
         // (Settings, People…) open in Drive for now.
         let action = out.account.action;
         if action == Some(starbase_design::account::Action::SignOut) {
-            self.sign_out.chosen(ui.ctx());
+            self.sign_out.chosen(ui.ctx(), "../");
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(action) = action.filter(|a| *a != starbase_design::account::Action::SignOut)

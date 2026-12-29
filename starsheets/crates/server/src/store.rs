@@ -416,6 +416,16 @@ fn named_already(folder: &Path, meta: &Map<String, Value>, path: &Path) -> bool 
 /// happens to straddle a second boundary must not keep an older one over a newer one.
 /// `meta` is from [`Store::version_meta`]: a version without its name would be cleared away here.
 fn thin(folder: &Path, meta: &mut Map<String, Value>, keep: usize, now: i64) -> io::Result<()> {
+    let (names, gone) = too_many(folder, meta, keep, now)?;
+    for n in &gone {
+        fs::remove_file(folder.join(n))?;
+    }
+    meta.retain(|k, _| ["current", COUNTER, WROTE].contains(&k.as_str()) || names.contains(k));
+    Ok(())
+}
+
+/// The versions [`thin`] keeps and those it clears away; nothing is changed here.
+fn too_many(folder: &Path, meta: &Map<String, Value>, keep: usize, now: i64) -> io::Result<(BTreeSet<String>, Vec<String>)> {
     let mut seen = BTreeSet::new();
     let mut kept: Vec<(String, i64, bool)> = Vec::new();
     let mut gone = Vec::new();
@@ -450,12 +460,7 @@ fn thin(folder: &Path, meta: &mut Map<String, Value>, keep: usize, now: i64) -> 
         let Some((_, i)) = best else { break };
         gone.push(kept.remove(i).0);
     }
-    for n in &gone {
-        fs::remove_file(folder.join(n))?;
-    }
-    let names: BTreeSet<String> = kept.into_iter().map(|k| k.0).collect();
-    meta.retain(|k, _| ["current", COUNTER, WROTE].contains(&k.as_str()) || names.contains(k));
-    Ok(())
+    Ok((kept.into_iter().map(|k| k.0).collect(), gone))
 }
 
 /// The key in a file's `versions.json` holding the next version number: a counter that only goes
@@ -798,6 +803,9 @@ mod bin_crash_tests;
 pub(crate) mod bin_handover;
 mod binroles;
 mod caller;
+pub(crate) mod change_line;
+#[cfg(test)]
+mod change_line_tests;
 pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
@@ -3857,24 +3865,16 @@ impl Store {
         let mut meta = self.version_meta(&folder)?;
         // Numbered before the new copy exists, so older unnumbered versions come first.
         let number = take_number(&folder, &mut meta);
-        // What this save changed since the version before it ("Edited 14 cells"); none for other
-        // formats, a first version or anything too big (summary.rs).
-        let summary = existing.last().and_then(|prev| {
-            let small = |p: &Path| fs::metadata(p).is_ok_and(|m| m.len() <= SUMMARY_MAX_FILE);
-            let prev = folder.join(prev);
-            if version_ext(&prev) != ext || !small(&prev) || !small(path) {
-                return None;
-            }
-            crate::summary::summarize(&fs::read(&prev).ok()?, &fs::read(path).ok()?, &ext)
-        });
+        // What this save changed since the version before it ("Edited 14 cells") is worked out afterwards
+        // (change_line.rs); not for other formats, a first version or anything too big.
+        let small = |p: &Path| fs::metadata(p).is_ok_and(|m| m.len() <= SUMMARY_MAX_FILE);
+        let compared = existing.last().filter(|_| matches!(ext.as_str(), ".xlsx" | ".docx" | ".pptx"));
+        let compared = compared.filter(|v| version_ext(Path::new(v)) == ext && small(&folder.join(v)) && small(path));
         // Taken out at the very end: a copy that fails leaves the name for the next save.
         let current = meta.get("current").and_then(Value::as_object).cloned().unwrap_or_default();
         let mut entry = Map::new();
         entry.insert("n".into(), json!(number));
         entry.insert("saved".into(), json!(saved));
-        if let Some(s) = summary {
-            entry.insert("summary".into(), json!(s));
-        }
         entry.insert("author".into(), json!(crate::spaces::last_change(self, fid).map(|c| c.0).unwrap_or_default()));
         for key in ["name", "restored_from", "auto"] {
             if let Some(v) = current.get(key).filter(|v| !v.is_null()) {
@@ -3906,10 +3906,21 @@ impl Store {
             let _ = fs::remove_file(&half);
         }
         kept?;
-        meta.insert(file, Value::Object(entry));
+        meta.insert(file.clone(), Value::Object(entry));
         meta.remove("current");
-        thin(&folder, &mut meta, self.keep, now() as i64)?;
-        self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta))
+        let now = now() as i64;
+        let before = match compared {
+            // This save may thin out the very version it is compared with: read while it is there.
+            Some(v) if too_many(&folder, &meta, self.keep, now)?.1.contains(v) => fs::read(folder.join(v)).ok().map(change_line::Before::Gone),
+            Some(v) => Some(change_line::Before::Kept(v.clone())),
+            None => None,
+        };
+        thin(&folder, &mut meta, self.keep, now)?;
+        self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta))?;
+        if let Some(before) = before {
+            change_line::later(&folder, before, &file, &ext);
+        }
+        Ok(())
     }
 
     /// The names and all else noted of a file's versions, for a change to them. No names read = nothing deleted

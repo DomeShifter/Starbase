@@ -818,7 +818,7 @@ fn saved(h: &mut Deck) {
 
 fn sign_out(h: &mut Deck) {
     let ctx = h.ctx.clone();
-    h.state_mut().0.shell.sign_out.chosen(&ctx);
+    h.state_mut().0.shell.sign_out.chosen(&ctx, "../");
     steps(h, 3);
 }
 
