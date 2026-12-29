@@ -27,19 +27,17 @@ fn server(n: usize) -> Rc<FakeServer> {
 }
 
 #[test]
-fn starring_fifty_files_reads_the_list_at_most_twice() {
+fn starring_fifty_files_reads_no_list_and_no_storage_total() {
     let s = server(50);
     let mut d = Driver::at_folder(&s, "ada/X");
-    let before = lists(&s);
+    let before = (lists(&s), s.sent(Method::Get, "api/usage").len());
     let items: Vec<Item> = (0..50).map(|i| Item::File(format!("f{i}"))).collect();
     let ctx = d.h.ctx.clone();
-    d.home().star(&ctx, &items, true);
+    d.home_mut().star(&ctx, &items, true);
     d.frames(6);
     assert_eq!(s.sent(Method::Post, "api/files/f49/star").len(), 1, "the last star was sent");
     assert_eq!(s.sent(Method::Post, "api/files/f0/star").len(), 1);
-    let asked = lists(&s) - before;
-    assert!((1..=2).contains(&asked), "{asked} list reads for 50 stars (was 50)");
-    assert!(!s.sent(Method::Get, "api/usage").is_empty());
+    assert_eq!((lists(&s), s.sent(Method::Get, "api/usage").len()), before, "the rows changed in place (was 1 or 2 list reads)");
 }
 
 #[test]
@@ -103,7 +101,7 @@ fn failed_requests_ask_for_no_list_again() {
     let before = lists(&s);
     let items: Vec<Item> = (0..3).map(|i| Item::File(format!("f{i}"))).collect();
     let ctx = d.h.ctx.clone();
-    d.home().star(&ctx, &items, true);
+    d.home_mut().star(&ctx, &items, true);
     d.frames(6);
     assert_eq!(lists(&s) - before, 0, "no relist after failures");
     assert!(d.home().error.is_some(), "the error is shown");
@@ -143,7 +141,7 @@ fn a_failed_star_does_not_end_the_list_read_that_is_out() {
     let before = lists(&s);
     let ctx = d.h.ctx.clone();
     d.home_mut().refresh(&ctx);
-    d.home().star(&ctx, &[Item::File("f0".into())], true);
+    d.home_mut().star(&ctx, &[Item::File("f0".into())], true);
     d.frames(3);
     d.home_mut().refresh(&ctx);
     d.home_mut().refresh(&ctx);
