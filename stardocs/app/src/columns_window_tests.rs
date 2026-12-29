@@ -603,7 +603,6 @@ fn only_these_windows_are_still_wordcrafts() {
 
 const STILL_WORDCRAFT: &[&str] = &[
     "font",
-    "paragraph",
     "tabs",
     "insertTable",
     "bookmark",

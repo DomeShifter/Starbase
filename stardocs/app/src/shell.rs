@@ -505,7 +505,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Sep,
                     Cmd(menus::INDENT_MORE.name, "para.indent", NO, menus::INDENT_MORE.keys),
                     Cmd(menus::INDENT_LESS.name, "para.outdent", NO, menus::INDENT_LESS.keys),
-                    Cmd("Indentation options", "ui.dialog:paragraph", NO, ""),
+                    Cmd("Indentation options…", "ui.dialog:paragraph", NO, ""),
                 ],
             ),
             Sub(menus::LINE_SPACING.name, LINE_SPACING),
@@ -706,6 +706,7 @@ pub struct Shell {
     pub(crate) borders: crate::borders_window::BordersWindow,
     pub(crate) page_setup: crate::page_setup::PageSetup,
     pub(crate) columns: crate::columns_window::ColumnsWindow,
+    pub(crate) paragraph: crate::paragraph_window::ParagraphWindow,
     pub(crate) link_window: crate::link_window::LinkWindow,
     pub(crate) details: crate::details::Details,
     pub(crate) without_names: crate::without_names_window::WithoutNames,
@@ -1060,7 +1061,6 @@ fn behind(id: &str) -> Option<&'static str> {
         "ui.dialog:insertTable" => "insert.table",
         "ui.dialog:pageNumbers" => "layout.pageNumberFormat",
         "ui.dialog:bookmark" => "insert.bookmark",
-        "ui.dialog:paragraph" => "para.lineSpacing",
         "stardocs.columns1" | "stardocs.columns2" | "stardocs.columns3" => "layout.columns",
         "stardocs.emoji" => "text.insert",
         "stardocs.useMyStyles" | "stardocs.resetStyles" => "styles.updateToMatch",
@@ -1474,7 +1474,7 @@ pub(crate) struct Current {
     /// The face it is drawn in when that font isn't available.
     shown_as: Option<String>,
     /// Points; 0 when the selection mixes sizes.
-    size: f64,
+    pub(crate) size: f64,
     /// The caret paragraph's style name, as the style box shows it; blank when the selection mixes styles.
     style: String,
     bold: bool,
@@ -1770,6 +1770,7 @@ impl Shell {
         // On its own: json! can take no more lines above.
         state["dialogs"]["wordCount"] = json!(self.word_count.is_open());
         state["dialogs"]["columns"] = self.columns.state();
+        state["dialogs"]["paragraph"] = self.paragraph.state(app);
         state["filePage"] = json!(app.ui.backstage.then(|| app.ui.backstage_page.clone()));
         state["find"] = find;
         // Card 418: "live" (the file), "older", "returning" or "not opened".
@@ -2032,6 +2033,7 @@ impl Shell {
         self.borders.ui(app, ui.ctx());
         self.page_setup.ui(app, ui.ctx());
         self.columns.ui(app, ui.ctx(), self.history.open);
+        self.paragraph.ui(app, ui.ctx(), self.history.open);
         self.link_window.wait(ui.ctx());
         self.link_window.ui(app, ui.ctx(), self.history.open);
         self.details.ui(app, ui.ctx(), crate::details::may_change(link));
@@ -2056,7 +2058,11 @@ impl Shell {
             target(ui.ctx(), &name, rect);
         }
         let over = self.window_over(ui.ctx());
-        let closed = self.columns.just_closed() || self.link_window.just_closed() || self.details.just_closed() || self.without_names.just_closed();
+        let closed = self.columns.just_closed()
+            || self.paragraph.just_closed()
+            || self.link_window.just_closed()
+            || self.details.just_closed()
+            || self.without_names.just_closed();
         self.after_window.end(app, ui.ctx(), over, closed);
         self.flags.sync(&before);
     }
@@ -3835,7 +3841,8 @@ fn line_spacing_menu(app: &mut WordApp, ui: &mut Ui) {
     use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
     let button = icons::icon("format_line_spacing").map_or_else(|| Button::new("Spacing"), Button::image);
     let config = MenuConfig::new().style(docs_menu_style()).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    let rows = |ui: &mut Ui| menu_items(app, ui, &mut Flags::default(), "", LINE_SPACING, None);
+    let mut flags = Flags::default();
+    let rows = |ui: &mut Ui| menu_items(app, ui, &mut flags, "", LINE_SPACING, None);
     let r = if is_in_menu(ui) {
         SubMenuButton::from_button(button).config(config).ui(ui, rows).0
     } else {
@@ -3844,6 +3851,10 @@ fn line_spacing_menu(app: &mut WordApp, ui: &mut Ui) {
     named(ui, &r, "Line and paragraph spacing");
     target(ui.ctx(), "toolbar:line-spacing", r.rect);
     r.on_hover_text("Line and paragraph spacing");
+    // The toolbar can't open Docs' own window itself: asked for as WordCraft's, `take_dialogs` opens ours.
+    if let Some((id, params)) = flags.asked {
+        run(app, id, params);
+    }
 }
 
 /// Names a picture-only control for screen readers (and the window's tests) by its tooltip.

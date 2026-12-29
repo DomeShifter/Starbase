@@ -110,7 +110,8 @@ pub struct FormOptions<'a> {
 pub struct FormButtons<'a> {
     pub main: Option<(&'a str, bool)>,
     pub others: Vec<(&'a str, bool)>,
-    pub left: Option<(&'a str, bool)>,
+    /// Text at the left end, or why it is grey (said when the pointer is on it, unless empty).
+    pub left: Option<(&'a str, Result<(), &'a str>)>,
 }
 
 /// What the person did to end the window. The caller decides what comes of it, also to stay open.
@@ -335,7 +336,15 @@ fn form_buttons(ui: &mut Ui, look: &Look, b: &FormButtons<'_>) -> (bool, Vec<(Fo
         return (false, Vec::new());
     }
     let pick = |i: usize, l: &str| (if i == main { primary_button(look, l) } else { secondary_button(look, l) }, all.get(i).is_some_and(|x| x.1));
-    let (left, drawn) = super::footer_left(ui, &labels, pick, |ui| b.left.map(|(l, on)| ui.add_enabled(on, text_button(look, l))));
+    let (left, drawn) = super::footer_left(ui, &labels, pick, |ui| {
+        b.left.map(|(l, on)| {
+            let r = ui.add_enabled(on.is_ok(), text_button(look, l));
+            match on.err().filter(|why| !why.is_empty()) {
+                Some(why) => r.on_disabled_hover_text(why),
+                None => r,
+            }
+        })
+    });
     let ends = drawn.into_iter().enumerate().map(|(i, r)| (if i == main { FormEnd::Main } else { FormEnd::Other(i) }, r));
     (b.main.is_some_and(|(_, on)| on), ends.chain(left.map(|r| (FormEnd::Left, r))).collect())
 }

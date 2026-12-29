@@ -315,7 +315,7 @@ impl LinkWindow {
             |o| FormButtons {
                 main: Some((if o.old.is_some() { "Save" } else { "Insert" }, o.ready())),
                 others: vec![("Cancel", true)],
-                left: o.old.as_ref().map(|_| ("Remove link", !o.stale && o.locked.is_none())),
+                left: o.old.as_ref().map(|_| ("Remove link", if o.stale || o.locked.is_some() { Err("") } else { Ok(()) })),
             },
         );
         target(ctx, "link:window", out.rect);

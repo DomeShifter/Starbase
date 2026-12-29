@@ -258,7 +258,7 @@ const BEFORE: &[(&str, &str, &str, &str)] = &[
     ("Format › Align and indent › Justified", "para.justify", "{}", "Ctrl+J"),
     ("Format › Align and indent › Increase indent", "para.indent", "{}", "Ctrl+]"),
     ("Format › Align and indent › Decrease indent", "para.outdent", "{}", "Ctrl+["),
-    ("Format › Align and indent › Indentation options", "ui.dialog:paragraph", "{}", ""),
+    ("Format › Align and indent › Indentation options…", "ui.dialog:paragraph", "{}", ""),
     ("Format › Line and paragraph spacing › Single", "para.lineSpacing", r#"{"value":1.0}"#, ""),
     ("Format › Line and paragraph spacing › 1.15", "para.lineSpacing", r#"{"value":1.15}"#, ""),
     ("Format › Line and paragraph spacing › 1.25", "para.lineSpacing", r#"{"value":1.25}"#, ""),

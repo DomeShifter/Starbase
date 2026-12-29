@@ -122,7 +122,7 @@ fn draw(ui: &mut Ui, p: &mut Page) {
             },
             |p| match p.buttons {
                 true => {
-                    FormButtons { main: Some(("Insert", p.main_on && p.word != "bad")), others: vec![("Cancel", true)], left: Some(("Remove", true)) }
+                    FormButtons { main: Some(("Insert", p.main_on && p.word != "bad")), others: vec![("Cancel", true)], left: Some(("Remove", Ok(()))) }
                 }
                 false => FormButtons::default(),
             },
