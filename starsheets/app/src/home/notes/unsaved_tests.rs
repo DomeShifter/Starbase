@@ -788,7 +788,9 @@ fn random_pages(first_seed: u64) {
                         e.items.clear();
                         words.retain(|w| !all.contains(w));
                     }
-                    7 => e.turn(),
+                    7 => {
+                        e.turn();
+                    }
                     8 => assert!(n.close_note(Closing::Delete)),
                     9 => assert!(n.close_note(Closing::Archive)),
                     10 | 11 if !e.items.is_empty() => {
