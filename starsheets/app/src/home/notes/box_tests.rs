@@ -260,7 +260,7 @@ fn notes_box_a_checklist_is_saved_line_by_line() {
 fn notes_box_in_a_full_notebook_keeps_its_words() {
     let (mut n, _) = page();
     let one = n.book.as_ref().unwrap().notes[0].clone();
-    n.book.as_mut().unwrap().notes = (0..MAX_NOTES).map(|i| super::book::Note { id: format!("n{i}"), ..one.clone() }).collect();
+    n.book.as_mut().unwrap().notes = (0..MAX_NOTES).map(|i| super::book::Note { id: format!("old{i}"), ..one.clone() }).collect();
     type_box(&mut n, "flour");
     for t in [0.0, 2.0, 20.0] {
         n.write_open(t, Eyes::Here);
