@@ -293,6 +293,12 @@ pub fn whole_tree_turn(root: &std::path::Path) -> WholeTreeTurn {
     t
 }
 
+/// Card 693: the same for measuring the storage total, which doesn't hold the store lock either.
+/// Its own line, so the number and the list don't wait for each other. Blocking thread only.
+pub fn storage_turn(root: &std::path::Path) -> WholeTreeTurn {
+    whole_tree_turn(&root.join(".storage"))
+}
+
 #[cfg(test)]
 impl Drop for WholeTreeTurn {
     fn drop(&mut self) {
