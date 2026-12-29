@@ -131,6 +131,9 @@ impl Home {
             s.saved = asked;
         }
         let (item, saved) = (s.item.clone(), s.saved);
+        if unknown {
+            self.relist_quiet(ctx);
+        }
         if newer {
             if unknown || s.on != saved {
                 self.send_star(ctx, key);
@@ -138,7 +141,6 @@ impl Home {
         } else if unknown {
             let name = self.label_of(&item);
             self.stars.unknown.push((key, name));
-            self.relist_quiet(ctx);
         } else if let Err((_, why)) = r {
             s.on = saved;
             self.show_star(&item, saved);

@@ -180,12 +180,17 @@ fn card364_an_older_list_does_not_take_the_star_back() {
 fn card364_an_older_read_of_one_folder_does_not_take_the_star_back() {
     let top = "ada/starbase-mounts/Films";
     let rows = json!({"lazy": top, "folders": [], "files": [{"id": "m1", "name": "a.mp4", "folder": top, "size": 1, "modified": 1, "version": "1-1"}]});
-    let (s, mut d) = drive(&[]);
+    let s = FakeServer::new();
+    let mut all = list(&[]);
+    all["extra_folders"] = json!([top]);
+    s.on(Method::Get, "api/files", all);
+    let mut d = Driver::at_folder(&s, "ada/X");
     d.home_mut().take_lazy(rows.clone());
     d.home_mut().navigate(View::Mine(top.into()));
     s.on_fn(Method::Get, "api/files", |_| Reply::Hold);
     d.frames(2);
     assert!(s.sent(Method::Get, "api/files").iter().any(|r| r.query("folder").is_some()), "the folder is being read");
+    assert_eq!(d.home().contents().1.len(), 1, "and its file is on screen: {:?}", d.home().files.iter().map(|f| &f.folder).collect::<Vec<_>>());
     star(&mut d, &[file("m1")], true);
     d.frames(2);
     s.answer_held("api/files", |_| Reply::Json(200, rows.clone()));
