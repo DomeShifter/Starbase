@@ -1312,6 +1312,14 @@ impl Access {
         if !elsewhere && ((self.admin() && !self.in_drive(relpath)) || crate::store::space_of(relpath) == self.me()) {
             return relpath.to_string();
         }
+        let top = self.shown_from(relpath).unwrap_or_else(|| relpath.to_string());
+        let base = top.rsplit('/').next().unwrap_or(&top);
+        format!("{base}{}", &relpath[top.len()..])
+    }
+
+    /// The topmost folder on the way to `relpath` that reaches me: shared with me, by its link, or a
+    /// server folder given to me. None: no folder does (a file shared by itself).
+    fn shown_from(&self, relpath: &str) -> Option<String> {
         let me = self.me();
         let (mut top, mut p) = (None, relpath.to_string());
         while !p.is_empty() {
@@ -1325,9 +1333,18 @@ impl Access {
             }
             p = crate::store::parent_of(&p);
         }
-        let top = top.unwrap_or_else(|| relpath.to_string());
-        let base = top.rsplit('/').next().unwrap_or(&top);
-        format!("{base}{}", &relpath[top.len()..])
+        top
+    }
+
+    /// The folder names a picture in `relpath` may be found by: those from the shared folder downwards,
+    /// as this person sees them (none for a picture shared by itself; in their own files all of them).
+    pub fn folder_words(&self, relpath: &str) -> String {
+        let shown = self.shown_folder(relpath);
+        if shown == relpath {
+            // The first part is the person's own space, or the drive: not a name to find it by.
+            return relpath.split_once('/').map(|(_, rest)| rest.to_string()).unwrap_or_default();
+        }
+        if self.shown_from(relpath).is_some() { shown } else { String::new() }
     }
 
     /// Whether this item has its own share (shown as a "shared" mark).

@@ -876,6 +876,10 @@ async fn post_as(w: &World, who: &str, uri: &str, body: serde_json::Value) -> Go
 #[path = "access_sweep_3b_tests.rs"]
 pub(crate) mod sweep_3b;
 
+// Folder names in every answer.
+#[path = "access_sweep_names_tests.rs"]
+mod sweep_names;
+
 /// Card 356 S3b: a row marked `own` is swept by a test of its own, named in the last column
 /// (`test:<name>`); that test must exist, so the mark can't outlive it.
 #[test]

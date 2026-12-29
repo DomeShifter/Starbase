@@ -41,6 +41,8 @@ pub const MAX_BODY: usize = 16 * 1024;
 /// The picture and its sidecar as found under the store lock (step 1 or 3).
 pub(super) struct Look {
     pub(super) path: String,
+    /// The names of its folders that this person is shown (`Access::folder_words`).
+    pub(super) words: String,
     /// The person may edit the picture.
     pub(super) may_edit: bool,
     pub(super) supported: bool,
@@ -93,7 +95,7 @@ pub(super) fn look(a: &App, me: Option<&auth::User>, id: &str) -> Result<Look, R
     let disk = dir.read(&side_name);
     let read_only = read_only_of(&dir, &folder);
     let file = a.store.open_safe(&path);
-    Ok(Look { path, may_edit: role >= sharing::Role::Edit, supported, side_name, dir, disk, read_only, file })
+    Ok(Look { words: acc.folder_words(&folder), path, may_edit: role >= sharing::Role::Edit, supported, side_name, dir, disk, read_only, file })
 }
 
 /// Why nothing can be written in `folder` (opened as `dir`), if so: what every edit and Keep
