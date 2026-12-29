@@ -8,11 +8,12 @@
 //! a path or another drive's name.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
+use crate::activity::{Line, bytes_of, lines};
 use crate::store::Store;
 
 /// The most lines kept per drive.
@@ -45,10 +46,11 @@ pub(crate) fn clean_item(name: &str) -> String {
     name.chars().filter(|c| !hidden(*c)).take(MAX_ITEM).collect()
 }
 
-/// Every line of drive `id`'s feed, oldest first. A line that can't be read is skipped.
+/// Every line of drive `id`'s feed, oldest first. A damaged line is skipped; a feed that can't be
+/// read shows none (only [`write`] adds to it, and that writes nothing then).
 pub(crate) fn read(store: &Store, id: &str) -> Vec<Value> {
     let Some(p) = path(store, id) else { return Vec::new() };
-    fs::read_to_string(p).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    lines(&p).unwrap_or_default().into_iter().filter_map(|l| l.says).collect()
 }
 
 /// Lines per page of `GET api/drives/<id>/activity`.
@@ -110,29 +112,34 @@ pub(crate) fn note_at(store: &Store, id: &str, at_ms: i64, fields: Value) {
 fn write(store: &Store, id: &str, at_ms: i64, fields: Value) -> io::Result<()> {
     let p = path(store, id).ok_or_else(|| io::Error::other("not a drive id"))?;
     fs::create_dir_all(dir(store))?;
-    let mut all = read(store, id);
+    let mut all = lines(&p)?;
     // A wrong clock must never empty the feed: age is measured from the newest line already
     // stored or from this line, whichever is OLDER. Only the 500-line cap removes lines otherwise.
-    let newest = all.iter().filter_map(|l| l["at_ms"].as_i64()).max();
+    let newest = all.iter().filter_map(at_of).max();
     let reference = newest.map_or(at_ms, |t| t.min(at_ms));
-    let n = all.iter().filter_map(|l| l["n"].as_u64()).max().unwrap_or(0) + 1;
+    let n = all.iter().filter_map(|l| l.says.as_ref()?["n"].as_u64()).max().unwrap_or(0) + 1;
     let mut line = Map::new();
     line.insert("n".into(), json!(n));
     line.insert("at_ms".into(), json!(at_ms));
     if let Value::Object(f) = fields {
         line.extend(f.into_iter().filter(|(_, v)| !v.is_null()));
     }
-    all.push(Value::Object(line));
-    all.retain(|l| l["at_ms"].as_i64().is_some_and(|t| t >= reference - MAX_AGE_MS));
-    let skip = all.len().saturating_sub(KEEP);
-    let mut text = String::new();
-    for l in &all[skip..] {
-        text.push_str(&l.to_string());
-        text.push('\n');
-    }
+    all.push(Line::new(Value::Object(line)));
+    // Only a line that says it is too old goes; a damaged one stays until the cap.
+    all.retain(|l| at_of(l).is_none_or(|t| t >= reference - MAX_AGE_MS));
+    // Synced, then renamed, like `Store::write_file`; but the name of the new copy says whose it is, so that one
+    // left by a stop goes with its drive. Only one is ever written at a time: the caller holds the store lock.
     let tmp = p.with_extension("jsonl.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, &p)
+    let mut out = fs::File::create(&tmp)?;
+    let written = out.write_all(&bytes_of(&all, KEEP)).and_then(|()| out.sync_all());
+    drop(out);
+    #[cfg(test)]
+    crate::nothing_lost_tests::about_to_replace(&p);
+    written.and_then(|()| fs::rename(&tmp, &p)).inspect_err(|_| _ = fs::remove_file(&tmp))
+}
+
+fn at_of(l: &Line) -> Option<i64> {
+    l.says.as_ref()?["at_ms"].as_i64()
 }
 
 /// One line per drive for `kind` (binned, restored) done to `paths` by `by`: the item's name when
@@ -155,7 +162,12 @@ pub(crate) fn note_items_once(store: &Store, by: &str, kind: &str, paths: &[Stri
     let Some(id) = paths.first().and_then(|p| drive_of(p)) else { return };
     let items: Vec<&str> = paths.iter().filter(|p| drive_of(p) == Some(id)).map(String::as_str).collect();
     let mut line = item_fields(by, kind, &items);
-    if !read(store, id).iter().any(|l| l["job"] == job && l["kind"] == kind && l["item"] == line["item"]) {
+    // A feed that can't be read may say it already: nothing is written then, so that nothing is there twice.
+    let Some(all) = path(store, id).and_then(|p| lines(&p).inspect_err(|e| eprintln!("shared drive: couldn't read the Activity of {id}: {e}")).ok())
+    else {
+        return;
+    };
+    if !all.iter().filter_map(|l| l.says.as_ref()).any(|l| l["job"] == job && l["kind"] == kind && l["item"] == line["item"]) {
         line["job"] = json!(job);
         note_at(store, id, crate::drives::now_ms(), line);
     }
