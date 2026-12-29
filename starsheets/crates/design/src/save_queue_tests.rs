@@ -59,3 +59,17 @@ fn s495_joined_sends_nothing_old() {
         assert_eq!(s.queue(next.clone()), Some(next));
     }
 }
+
+/// Card 661: a save that was refused for good stays unsaved for ever; nobody is typing because of it.
+#[test]
+fn s661_a_refused_save_is_not_called_editing() {
+    let mut s = Saves::default();
+    assert!(!s.editing(false) && s.editing(true));
+    let sent = s.queue(save()).unwrap();
+    assert!(s.editing(false), "on its way");
+    s.answered(sent, Answer::Refused, 1.0);
+    assert!(s.unsaved() && !s.editing(false) && !s.editing(true));
+    // Typed on: that is a new save.
+    s.queue(save()).unwrap();
+    assert!(s.editing(false));
+}

@@ -1,5 +1,6 @@
 //! Card 661: the circles of who else has the file open.
 
+use super::people_here::EDITING;
 use super::*;
 use egui::{Align, Layout, Rect, vec2};
 use egui_kittest::Harness;
@@ -77,6 +78,8 @@ fn resting_on_a_circle_says_what_they_may_do() {
     {
         assert!(rests_on(&mut h, key, words), "{words}");
     }
+    let mut h = drawn(vec![who("Finn", "finn", EDITING)], true);
+    assert!(rests_on(&mut h, "finn", "Finn: editing"));
 }
 
 #[test]
@@ -109,7 +112,7 @@ fn a_person_with_several_tabs_is_one_entry() {
 fn the_header_holds_nobody_one_and_nine_people() {
     use crate::header::{Bar, Part, Share, check_app, frame, last_targets, name_box, place, two_line};
     use crate::saved::{Info, Kind};
-    for n in [0, 1, 9] {
+    for (app, n) in ["sheets", "docs", "slides"].into_iter().flat_map(|app| [0, 1, 9].map(|n| (app, n))) {
         let ctx = egui::Context::default();
         let mut at = Vec::new();
         let people = some(n);
@@ -125,7 +128,7 @@ fn the_header_holds_nobody_one_and_nine_people() {
                         comments: Some(false),
                         share: Some(Share { enabled: true, shared_with: None }),
                         search: true,
-                        app: "sheets",
+                        app,
                         me: Some(crate::account::Me { name: "Zoe", username: "zoe", colour: "#3366cc", ..Default::default() }),
                         place: None,
                     };
@@ -133,6 +136,10 @@ fn the_header_holds_nobody_one_and_nine_people() {
                         match part {
                             Part::Name(room) => drop(name_box(ui, "Budget", &mut None, room, true, egui::Color32::BLACK)),
                             Part::Menu(_) => drop(ui.label("File")),
+                            Part::BeforeShare if app == "slides" => {
+                                ui.add_space(crate::topbar::GAP);
+                                return Some(ui.add(crate::ui::plain_button(&Look::LIGHT, "Slideshow").min_size(vec2(0.0, 32.0))));
+                            }
                             Part::Extras => at = people_here(ui, &Look::LIGHT, &people, |_, _| None),
                             _ => {}
                         }
@@ -142,11 +149,11 @@ fn the_header_holds_nobody_one_and_nine_people() {
             });
         });
         drawn.textures_delta.clear();
-        assert_eq!(check_app(&ctx, 1200.0), Vec::<String>::new(), "{n} people");
-        assert_eq!(at.len(), n.min(CIRCLES + 1), "{n} people");
+        assert_eq!(check_app(&ctx, 1200.0), Vec::<String>::new(), "{app}, {n} people");
+        assert_eq!(at.len(), n.min(CIRCLES + 1), "{app}, {n} people");
         for (key, r) in &at {
             for (name, t) in last_targets(&ctx).iter().filter(|(name, t)| name.starts_with("bar:") && t.is_positive()) {
-                assert!(!r.shrink(0.5).intersects(*t), "{n} people: {key} {r:?} covers {name} {t:?}");
+                assert!(!r.shrink(0.5).intersects(*t), "{app}, {n} people: {key} {r:?} covers {name} {t:?}");
             }
         }
     }

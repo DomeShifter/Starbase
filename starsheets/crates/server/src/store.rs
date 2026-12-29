@@ -5993,6 +5993,30 @@ fn timed<T: Send + 'static>(key: &Path, f: impl FnOnce() -> T + Send + 'static) 
     }
 }
 
+impl Store {
+    /// Whether the file at `path` is certainly not on the disk any more. Waits for the disk (a share that
+    /// hangs: up to [`LIST_TIMEOUT`] once, then not at all until it answers), so never call it under a lock.
+    pub(crate) fn gone_from_disk(&self, path: &str) -> bool {
+        let share = share_of(path).map_or_else(|| self.root.clone(), |s| self.full(&s));
+        let full = self.full(path);
+        #[cfg(test)]
+        let key = share.clone();
+        let is_file = move || {
+            #[cfg(test)]
+            while HANGING.lock().unwrap_or_else(|e| e.into_inner()).contains(&key) {
+                HANG_ENTERED.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            fs::symlink_metadata(full).map(|m| m.is_file())
+        };
+        match timed(&share, is_file) {
+            Some(Ok(is_file)) => !is_file,
+            Some(Err(e)) => matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+            None => false,
+        }
+    }
+}
+
 /// Bin folders whose listing hangs until removed from here, for tests (a share that stopped answering).
 #[cfg(test)]
 pub(crate) static HANGING: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
