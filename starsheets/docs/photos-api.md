@@ -243,8 +243,9 @@ copies beside the index; one that was replaced is kept as `index.sqlite.moved`. 
 read again, and most choices made since the copy are lost. Not these: every "Delete all face data…" and the
 switches of People and AI tags are written to `photos-choices.json` in the settings folder first (when that
 fails, the request answers 500 and changes nothing), and each start does what the list hasn't had. Without a
-readable `photos-choices.json` no copy is taken; a healthy list goes on. With copies there and none usable, Photos doesn't
-start and tells the owner why. A damaged index is moved aside (`index.sqlite.broken-<time>`) and repaired
+readable `photos-choices.json` no copy is taken; a healthy list goes on. With copies there and none usable, or one that can't be read and may be the newest, Photos doesn't
+start and tells the owner why. (`index.good-2.sqlite` is always older than `index.good-1.sqlite` beside it, so
+it is passed over when the first one is good.) A damaged index is moved aside (`index.sqlite.broken-<time>`) and repaired
 from a copy in the same way; only when every copy is damaged too, a new one is made. Thumbnails of deleted pictures, or of folders where
 Photos was turned off, are deleted straight away.
 

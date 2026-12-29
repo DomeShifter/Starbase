@@ -524,6 +524,7 @@ impl Index {
                 sides();
                 super::index_copy::prune_broken(path);
                 let mut unread = None;
+                let tmp = super::index_copy::tmp_of(path);
                 for c in copies {
                     match std::fs::metadata(c) {
                         Ok(m) if m.is_file() => {}
@@ -534,10 +535,16 @@ impl Index {
                         _ => continue,
                     }
                     let age = std::fs::metadata(c).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
-                    if let Err(e) = std::fs::copy(c, path) {
+                    // Under another name until it says that it is a copy (card 702).
+                    let mut noted = Ok(());
+                    let put = std::fs::copy(c, &tmp).and_then(|_| {
+                        noted = super::index_start::note_copied(&tmp);
+                        std::fs::rename(&tmp, path)
+                    });
+                    if let Err(e) = put {
                         unread = Some(format!("{}: {e}", c.display()));
                     } else {
-                        match Index::open(path) {
+                        match Index::open(path).and_then(|ix| noted.map(|()| ix)) {
                             Ok(ix) => return Ok((ix, Opened { aside: Some(aside), restored: Some((c.clone(), age)) })),
                             Err(e) if is_newer(&e) => {
                                 // A copy from a newer Starbase: keep it where it is, put the file back, refuse.
@@ -550,6 +557,7 @@ impl Index {
                             Err(_) => {}
                         }
                     }
+                    let _ = std::fs::remove_file(&tmp);
                     let _ = std::fs::remove_file(path);
                     sides();
                 }
@@ -569,10 +577,10 @@ impl Index {
             "INSERT INTO folders(path, enabled_by, enabled_at) VALUES (?1, ?2, strftime('%s','now')) ON CONFLICT(path) DO NOTHING",
             params![folder, by],
         )?;
-        super::faces::set_setting(self, super::index_start::FILLED, "1")?;
         // A real switch takes over one made only for a share (card 292): it then stays on when
         // the share goes, and the owner's library shows it.
         if by != SHARE_ON {
+            super::faces::set_setting(self, super::index_start::FILLED, "1")?;
             self.conn.execute("UPDATE folders SET enabled_by = ?2 WHERE path = ?1 AND enabled_by = ?3", params![folder, by, SHARE_ON])?;
         }
         Ok(())
