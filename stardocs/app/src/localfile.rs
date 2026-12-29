@@ -554,6 +554,10 @@ impl Link {
     pub fn take_history(&self) -> Option<(Result<crate::versions::Listing, String>, bool)> {
         None
     }
+    /// Nothing is restored here, so no Restore can fail.
+    pub fn take_not_restored(&self) -> bool {
+        false
+    }
     pub fn previewing(&self) -> bool {
         false
     }
