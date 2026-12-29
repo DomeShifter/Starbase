@@ -11,6 +11,10 @@ use crate::sharing::{self, Item, Role};
 use crate::store::{Store, job_test};
 use crate::tests::Got;
 
+/// Things put back from other people's Bins, in the same kind of world.
+#[path = "bin_restore_tests.rs"]
+mod back;
+
 /// In the names of what bob may not read about.
 const SECRET: &str = "ZZSECRET";
 

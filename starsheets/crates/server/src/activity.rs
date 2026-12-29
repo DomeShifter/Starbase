@@ -32,7 +32,7 @@ pub fn has(store: &Store, file: &str, kind: &str) -> bool {
 }
 
 /// Notes that `who` did `kind` (created, edited, renamed, moved, shared, unshared, link,
-/// commented, restored, trashed) to `file`, with a short `detail` ("Trip", "ann (can edit)").
+/// commented, restored, trashed, put_back) to `file`, with a short `detail` ("Trip", "ann (can edit)").
 pub fn note(store: &Store, file: &str, who: &str, kind: &str, detail: &str) {
     note_with(store, file, who, kind, detail, &Store::write_file);
 }
@@ -42,19 +42,23 @@ pub(crate) type Writer = dyn Fn(&Store, &Path, &[u8]) -> io::Result<()>;
 
 /// [`note`] with the writer given (a test makes it fail).
 pub(crate) fn note_with(store: &Store, file: &str, who: &str, kind: &str, detail: &str, write: &Writer) {
-    let now = crate::store::now() as i64;
+    add(store, file, json!({ "at": crate::store::now() as i64, "by": who, "kind": kind, "detail": detail }), write);
+}
+
+fn add(store: &Store, file: &str, entry: Value, write: &Writer) {
+    let now = entry["at"].as_i64().unwrap_or(0);
     let p = path(store, file);
     let _ = fs::create_dir_all(p.parent().unwrap_or(&p));
     let mut all = read(store, file);
-    if kind == "edited"
+    if entry["kind"] == "edited"
         && let Some(last) = all.last_mut()
         && last["kind"] == "edited"
-        && last["by"] == who
+        && last["by"] == entry["by"]
         && now - last["at"].as_i64().unwrap_or(0) < MERGE_SECS
     {
         last["at"] = json!(now);
     } else {
-        all.push(json!({ "at": now, "by": who, "kind": kind, "detail": detail }));
+        all.push(entry);
     }
     if all.len() > KEEP {
         all.drain(..all.len() - KEEP);
@@ -75,6 +79,21 @@ pub fn note_many(store: &Store, files: &[String], who: &str, kind: &str, detail:
     }
 }
 
+/// `who` put `files` back from the Bin, as job `job` ("" = not one). A job a stop cut off may ask again for
+/// what it noted: that is not written twice.
+pub(crate) fn note_put_back(store: &Store, files: &[String], who: &str, job: &str) {
+    for f in files {
+        let mut entry = json!({ "at": crate::store::now() as i64, "by": who, "kind": "put_back", "detail": "" });
+        if !job.is_empty() {
+            if read(store, f).iter().any(|e| e["kind"] == "put_back" && e["job"] == job) {
+                continue;
+            }
+            entry["job"] = json!(job);
+        }
+        add(store, f, entry, &Store::write_file);
+    }
+}
+
 /// The entries, newest first, each with the person's display name.
 pub fn list(store: &Store, file: &str) -> Value {
     let users = crate::auth::users(store);
@@ -85,6 +104,7 @@ pub fn list(store: &Store, file: &str) -> Value {
             let by = e["by"].as_str().unwrap_or("").to_string();
             let name = users.iter().find(|u| u.username == by).map_or(by.as_str(), |u| u.name.as_str()).to_string();
             e["name"] = json!(name);
+            e.as_object_mut().map(|e| e.remove("job"));
             e
         })
         .collect();

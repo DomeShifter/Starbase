@@ -50,6 +50,7 @@ pub(super) fn sentence(e: &Json) -> String {
         "commented" => format!("{who} commented"),
         "restored" => format!("{who} restored an earlier version"),
         "trashed" => format!("{who} moved it to the bin"),
+        "put_back" => format!("{who} put it back from the bin"),
         other => format!("{who} {other}"),
     }
 }
@@ -164,5 +165,6 @@ mod tests {
         assert_eq!(t("shared", "ann (can edit)"), "Ada shared it with ann (can edit)");
         assert_eq!(t("restored", "v3"), "Ada restored an earlier version");
         assert_eq!(t("created", ""), "Ada created it");
+        assert_eq!(t("put_back", ""), "Ada put it back from the bin");
     }
 }
