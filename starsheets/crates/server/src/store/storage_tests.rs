@@ -66,10 +66,14 @@ fn ask(app: &crate::Shared, ip: &str, who: &str, uri: &'static str) -> tokio::ta
     tokio::spawn(async move { send(&app, &ip, "GET", uri, &who, &[], vec![]).await })
 }
 
-async fn until_measuring(root: &Path) {
+async fn until_measuring(root: &Path, asked: &mut tokio::task::JoinHandle<crate::tests::Got>) {
     for _ in 0..6000 {
         if watch(root, |w| w.now) > Some(0) {
             return;
+        }
+        if asked.is_finished() {
+            let got = asked.await.unwrap();
+            panic!("answered without measuring: {} {:?}", got.status, got.json);
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -80,8 +84,8 @@ async fn until_measuring(root: &Path) {
 #[tokio::test]
 async fn another_person_saves_while_storage_is_measured() {
     let (app, ip, boss, vic) = held().await;
-    let usage = ask(&app, &ip, &boss, "/api/usage");
-    until_measuring(&app.store.root).await;
+    let mut usage = ask(&app, &ip, &boss, "/api/usage");
+    until_measuring(&app.store.root, &mut usage).await;
     let save = send(&app, &ip, "POST", "/api/files?name=Mine.xlsx", &vic, &[], b"one".to_vec());
     let saved = tokio::time::timeout(Duration::from_secs(15), save).await;
     watch(&app.store.root, |w| w.go = true);
@@ -95,8 +99,8 @@ async fn another_person_saves_while_storage_is_measured() {
 #[tokio::test]
 async fn storage_is_never_measured_side_by_side() {
     let (app, ip, boss, vic) = held().await;
-    let asked = [ask(&app, &ip, &boss, "/api/usage"), ask(&app, &ip, &vic, "/api/usage"), ask(&app, &ip, &boss, "/api/usage?again=1")];
-    until_measuring(&app.store.root).await;
+    let mut asked = [ask(&app, &ip, &boss, "/api/usage"), ask(&app, &ip, &vic, "/api/usage"), ask(&app, &ip, &boss, "/api/usage?again=1")];
+    until_measuring(&app.store.root, &mut asked[0]).await;
     tokio::time::sleep(Duration::from_millis(700)).await; // the others have come by now
     watch(&app.store.root, |w| w.go = true);
     let mut used = Vec::new();
