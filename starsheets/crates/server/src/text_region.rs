@@ -25,6 +25,10 @@ pub(crate) fn of_file(store: &Store, path: &str) -> InputLocale {
 
 /// Opens the file `name` with `bytes` in a session of its own, read with `region` when it is a text file.
 pub(crate) fn open(name: &str, bytes: &[u8], region: &InputLocale) -> Result<Session, String> {
+    if let Some(why) = starbase_templates::kinds::not_text(name, bytes) {
+        return Err(why.into());
+    }
+    let bytes = starbase_templates::kinds::whole_letters(name, bytes);
     let mut s = Session::new();
     let _turn = starbase_templates::kinds::holds_one_sheet(name).then(|| region.enter());
     s.execute("file.open", json!({ "name": name, "base64": gridcraft_engine::io::base64_encode(bytes) })).map_err(|e| e.to_string())?;

@@ -565,7 +565,7 @@ fn after_posting_a_reply_the_keyboard_is_back_on_the_page() {
     // Sign out asks about it before anything is sent, and a no leaves the reply as it was.
     h.state_mut().app.session.dirty = false;
     let ctx = h.ctx.clone();
-    h.state_mut().shell.sign_out.chosen(&ctx);
+    h.state_mut().shell.sign_out.chosen(&ctx, "../");
     steps(&mut h, 3);
     assert!(h.query_by_label("You are still writing a reply to a comment. Sign out and lose it?").is_some());
     keys(&mut h, Modifiers::NONE, Key::Escape);
@@ -1386,7 +1386,7 @@ fn sign_out_asks_before_a_change_is_lost() {
     let mut h = window(1400.0);
     type_text(&mut h, "Some words");
     let ctx = h.ctx.clone();
-    h.state_mut().shell.sign_out.chosen(&ctx);
+    h.state_mut().shell.sign_out.chosen(&ctx, "../");
     steps(&mut h, 3);
     let line = "Your last changes to this document may not be on the server. If you sign out, they are deleted from this browser.";
     // No server here: staying can send nothing.

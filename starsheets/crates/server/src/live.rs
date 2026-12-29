@@ -27,6 +27,10 @@ use crate::store::now;
 mod away;
 #[path = "live_disk.rs"]
 mod disk;
+#[path = "live_layout.rs"]
+mod layout;
+#[path = "live_owed.rs"]
+mod owed;
 #[path = "live_points.rs"]
 mod points;
 #[path = "live_replaced.rs"]
@@ -171,6 +175,8 @@ pub struct Rooms {
     pub announcements: std::sync::atomic::AtomicUsize,
     /// What was put over an open file through the files API (card 682).
     pub replacements: replaced::Replacements,
+    /// Whose typing is in a copy they haven't heard of (card 682).
+    owed: owed::Owed,
     /// The server stopping (card 419).
     ending: stop::Ending,
     /// Who has which file open in the apps without a room (card 661).
@@ -724,6 +730,8 @@ struct Client {
     /// Whose undo history this tab uses: the username and the tab's own id, so the same tab
     /// can undo its earlier changes after reconnecting but nobody can undo as someone else.
     undo_as: String,
+    /// The step (`Step::seq`; true: a redo) that its last message asked for and that could not be done.
+    refused_step: Option<(u64, bool)>,
     /// Its name in `Room::marks` (None: a tab that sent no id, which nothing can be kept for), and
     /// the number of its last change answered here or before it joined.
     mark: Option<String>,
@@ -744,18 +752,6 @@ struct Client {
     /// one it surely had (0: not known). It stays while a finished state is awaited (NeedState), which that
     /// tab then sends with all that waited behind it.
     waited: Option<(u64, u64)>,
-}
-
-#[derive(Clone)]
-struct Step {
-    /// Whose change it is (`Client::undo_as`).
-    by: String,
-    before: Arc<Workbook>,
-    after: Arc<Workbook>,
-    /// Its undo and redo do the same.
-    moves: Moves,
-    /// What it put in, took out and moved, as far as that is known (`sync::apply_noting`).
-    edits: Arc<[(String, Edit)]>,
 }
 
 /// One step of `Room::seq`.
@@ -831,9 +827,11 @@ struct Room {
     session: Session,
     seq: u64,
     clients: HashMap<String, Client>,
-    history: VecDeque<Step>,
+    history: VecDeque<layout::Step>,
     /// What was undone, for redo: until its tab changes something else, also after it reconnected.
-    undone: VecDeque<Step>,
+    undone: VecDeque<layout::Step>,
+    /// What moved on each sheet, for undo and redo by address.
+    layout: layout::Layout,
     /// Who made each recent revision, to tell whether a tab's change was made on exactly what
     /// the server had (then its fingerprint must match, and whole sheets may go in).
     revisions: VecDeque<Revision>,
@@ -849,6 +847,8 @@ struct Room {
     /// When the file was last saved here (Unix seconds; before that, when it was opened).
     saved_at: i64,
     dirty_since: Option<Instant>,
+    /// Whose changes those are (card 682).
+    typists: owed::Typists,
     last_change: Instant,
     save_failed_at: Option<Instant>,
     empty_since: Option<Instant>,
@@ -984,6 +984,7 @@ impl Room {
             clients: HashMap::new(),
             history: VecDeque::new(),
             undone: VecDeque::new(),
+            layout: Default::default(),
             revisions: VecDeque::new(),
             movers: VecDeque::new(),
             movers_forgot: 0,
@@ -992,6 +993,7 @@ impl Room {
             marks: taken::Marks::of(None, None),
             saved_at: now() as i64,
             dirty_since: None,
+            typists: owed::Typists::default(),
             last_change: Instant::now(),
             save_failed_at: None,
             empty_since: Some(Instant::now()), // until someone joins (a room opened only to add sheets closes too)
@@ -1233,6 +1235,9 @@ impl Room {
 
     fn handle(&mut self, msg: RoomMsg) {
         let Some(msg) = self.hold(msg) else { return };
+        if let RoomMsg::From { client, .. } = &msg {
+            self.heard_from(client);
+        }
         match msg {
             // Read again when a file that opens is there.
             RoomMsg::Imports { .. } | RoomMsg::RefreshImports { .. } | RoomMsg::SourceChanged { .. } | RoomMsg::RereadImports
@@ -1285,6 +1290,7 @@ impl Room {
                         user,
                         account,
                         undo_as,
+                        refused_step: None,
                         mark,
                         answered,
                         resync_at: None,
@@ -1301,6 +1307,7 @@ impl Room {
                 self.empty_since = None;
                 self.people();
                 self.tell_unread(&name);
+                self.tell_owed(&name);
             }
             RoomMsg::Leave { client } => {
                 if let Some(c) = self.clients.get(&client) {
@@ -1524,8 +1531,7 @@ impl Room {
         }
         let done = match self.undo_unheard(client, heard) {
             Some(done) => done,
-            None if redo => self.redo(client),
-            None => self.undo(client),
+            None => self.step(client, redo),
         };
         let why = done.err();
         // Nothing to undo is nothing the tab must hear of later.
@@ -1605,6 +1611,9 @@ impl Room {
     }
 
     fn change(&mut self, client: &str, cseq: u64, (base, made): (u64, Option<u64>), mut change: Change) {
+        if let Some(c) = self.clients.get_mut(client) {
+            c.refused_step = None;
+        }
         let Some(c) = self.clients.get(client) else { return };
         if self.had_already(client, cseq) {
             return;
@@ -1689,7 +1698,7 @@ impl Room {
                 self.copy_fails = 0;
             }
         }
-        self.record(client, before.clone(), after.clone(), sync::moves(&change, &before, &after), edits);
+        self.record(client, &change, [&before, &after], edits);
         self.answered(client, cseq, None);
         self.all(&ToClient::Applied { seq: self.seq, client: client.to_string(), cseq, change, undo: None });
         // Imports are the server's: a tab's finished state made before a snapshot arrived must
@@ -1703,16 +1712,12 @@ impl Room {
         }
     }
 
-    fn record(&mut self, client: &str, before: Arc<Workbook>, after: Arc<Workbook>, moves: Moves, edits: Vec<(String, Edit)>) {
+    fn record(&mut self, client: &str, change: &Change, [before, after]: [&Arc<Workbook>; 2], edits: Vec<(String, Edit)>) {
+        let moves = sync::moves(change, before, after);
         self.revision(client.to_string(), self.tab_key(client), Made::Edit, moves);
         let by = self.clients.get(client).map(|c| c.undo_as.clone()).unwrap_or_default();
-        // A delete that left every note, for one: Undo is not for that.
-        if !Arc::ptr_eq(&before, &after) {
-            self.history.push_back(Step { by, before, after, moves, edits: edits.into() });
-        }
-        if self.history.len() > HISTORY {
-            self.history.pop_front();
-        }
+        self.keep_step(by, change, moves, edits, [before, after]);
+        self.has_typed(client);
         self.dirty_since.get_or_insert_with(Instant::now);
         self.last_change = Instant::now();
     }
@@ -1722,57 +1727,6 @@ impl Room {
             let hash = self.whole_hash();
             self.all(&ToClient::Check { seq: self.seq, hash });
         }
-    }
-
-    /// Undo of your own latest change. When it's also the file's latest change the whole file goes
-    /// back; otherwise the cells it changed go back, as long as it changed only cells and nobody
-    /// has changed those cells since (`sync::undo_cells`). Why not, when it isn't done.
-    fn undo(&mut self, client: &str) -> Result<(), &'static str> {
-        let me = self.clients.get(client).map(|c| c.undo_as.clone());
-        let Some(k) = self.history.iter().rposition(|s| Some(&s.by) == me.as_ref()) else { return Err(sync::NOTHING_TO_UNDO) };
-        let current = self.wb().ok_or(sync::NOTHING_TO_UNDO)?;
-        let step = self.history[k].clone();
-        let moves = step.moves;
-        let whole = k + 1 == self.history.len() && Arc::ptr_eq(&current, &step.after);
-        if whole {
-            sync::restore_workbook(&mut self.session, &step.before);
-        } else {
-            sync::set_workbook_recalc(&mut self.session, sync::undo_cells(&step.before, &step.after, &current)?);
-        }
-        let undid = Undid::new(client, moves == Moves::Cells, if whole { &step.edits } else { &[] }, false);
-        self.history.remove(k);
-        self.undone.push_back(step);
-        if self.undone.len() > HISTORY {
-            self.undone.pop_front();
-        }
-        sync::keep_imports(&mut self.session, &current);
-        self.send_change(current.clone(), client, Made::Undo, moves, Some(undid));
-        self.look_for_imports(&current);
-        Ok(())
-    }
-
-    /// Redo of what you undid, the same way round.
-    fn redo(&mut self, client: &str) -> Result<(), &'static str> {
-        let me = self.clients.get(client).map(|c| c.undo_as.clone());
-        let Some(k) = self.undone.iter().rposition(|s| Some(&s.by) == me.as_ref()) else { return Err(sync::NOTHING_TO_REDO) };
-        let current = self.wb().ok_or(sync::NOTHING_TO_REDO)?;
-        let step = self.undone[k].clone();
-        let moves = step.moves;
-        let whole = Arc::ptr_eq(&current, &step.before);
-        if whole {
-            sync::restore_workbook(&mut self.session, &step.after);
-        } else {
-            let again = sync::undo_cells(&step.after, &step.before, &current);
-            let again = again.map_err(|why| if why == sync::UNDO_CHANGED { sync::REDO_CHANGED } else { sync::REDO_LAYOUT })?;
-            sync::set_workbook_recalc(&mut self.session, again);
-        }
-        let undid = Undid::new(client, moves == Moves::Cells, if whole { &step.edits } else { &[] }, true);
-        self.undone.remove(k);
-        self.history.push_back(step);
-        sync::keep_imports(&mut self.session, &current);
-        self.send_change(current.clone(), client, Made::Undo, moves, Some(undid));
-        self.look_for_imports(&current);
-        Ok(())
     }
 
     /// A change the server made of its own accord. `moves`: as for `revision`.
@@ -2145,6 +2099,7 @@ impl Room {
             Ok(version) => {
                 self.disk = version;
                 self.file_several = saved.several;
+                self.typists.saved(seq);
                 // Changes made while it saved are still to be saved.
                 if self.seq == seq {
                     self.dirty_since = None;
