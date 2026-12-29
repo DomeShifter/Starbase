@@ -130,7 +130,7 @@ async fn route_inner(
         return Some(super::edits::route(app, m, p[2].clone(), me, headers, body).await);
     }
     if p.len() == 3 && p[1] == "info" {
-        return Some(super::info::route(app, m, p[2].clone(), me, headers, body).await);
+        return Some(super::info::route(app, m, p[2].clone(), q.get("album").cloned(), me, headers, body).await);
     }
     if p.len() == 3 && p[1] == "rotate" {
         return Some(super::edits::rotate(app, m, p[2].clone(), me, body).await);
