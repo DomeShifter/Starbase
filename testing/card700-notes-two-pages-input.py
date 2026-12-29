@@ -2,8 +2,8 @@
 """Card 700: two pages on one notebook. Whatever each of them wrote is there afterwards, and nobody has to reload.
 
 Real mouse and keyboard, in SBK_BROWSER (chromium or firefox), each case with new people of its own:
- both     two pages. One writes in a note, the other, which is behind, writes in another note: both are saved. Then both
-          write in the same note: one text stays there, the other is in a copy beside it, and the page says so.
+ both     two pages. One writes in a note, then in a second one that stays open (saved at a pause). The other page, which is
+          behind, writes in that second note too: everything is saved, one text in the note, the other in a copy beside it.
  shown    a note is open and being typed in while the other page changes another note and adds one. The tab is shown
           again: the change is there, the words and the open note stay, and Done saves them. (Every page of a scripted
           browser counts as visible, so the event is sent by the script.)
@@ -140,14 +140,19 @@ def run(case):
                 # Open here before the other page writes in it: opening it asks for the newest.
                 type_in("n2", " cream", done=False)
                 second, s.pg = s.pg, first
+                # This page asks too when it opens the note, and the other's words are saved after 1.5 seconds: without an
+                # answer it is behind, however fast either of them is.
+                first.route("**/api/notes/*since=*", lambda x: x.abort())
                 first.bring_to_front()
             type_in("n2", " barista")
-            rec("both changes are saved", s.wait_for(lambda: texts() == ["oat barista", "six brown"], 20), (stored(nb), nt()))
-            rec("the page shows both and no error", s.wait_for(lambda: idle() and sorted(n["text"] for n in nt()["notes"]) == ["oat barista", "six brown"], 10), nt())
+            both = ["oat barista", "oat cream", "six brown"]
+            rec("everything is saved: two texts in one note, one there, one in a copy", s.wait_for(lambda: texts() == both, 20), (stored(nb), nt()))
+            rec("the page shows all and no error", s.wait_for(lambda: idle() and sorted(n["text"] for n in nt()["notes"]) == both, 10), nt())
             s.pg = second
             second.bring_to_front()
             s.click_text("notes:note-done")
-            rec("two texts in one note: one there, one in a copy", s.wait_for(lambda: texts() == ["oat barista", "oat cream", "six brown"], 20), (stored(nb), nt()))
+            s.pg.wait_for_timeout(2500)
+            rec("Done on the other page makes no second copy", texts() == both, (stored(nb), nt()))
             s.shot(f"{BR}-both")
             rec("the copy is named after the note", "Milk (copy)" in [n["title"] for n in stored(nb)["notes"]], stored(nb))
             rec("and nothing is unsaved", s.wait_for(idle, 10), nt())
