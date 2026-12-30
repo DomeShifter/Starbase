@@ -81,9 +81,6 @@ pub fn take_answer(copy: &mut Option<Local>, answer: Option<&Value>, kept: impl 
     }
     let Some(l) = copy else { return true };
     let taken = l.caught_up(info).is_ok();
-    if !taken && !l.dropped() {
-        l.asking();
-    }
     taken || l.dropped()
 }
 
@@ -105,7 +102,7 @@ pub struct Local {
     fresh: bool,
     /// The server didn't take the last save.
     failed: bool,
-    /// What was pending when the question now open was first asked: anything else was chosen since.
+    /// What was pending the question last went out: anything else was chosen since.
     asked: Option<Map<String, Value>>,
 }
 
@@ -290,10 +287,10 @@ impl Local {
         Ok(())
     }
 
-    /// The question goes out. Asked again after a failure it is still the same question: what was chosen since the
-    /// first try is newer than any answer to it.
+    /// The question goes out; each try is a new one. Only what is chosen after it is surely newer than its answer: a
+    /// choice made before, on a computer that was offline, may be older than one made elsewhere, so there the times decide.
     pub fn asking(&mut self) {
-        self.asked.get_or_insert_with(|| self.pending.clone());
+        self.asked = Some(self.pending.clone());
     }
 
     /// [`Local::fetched`] for the answer to the question: what was chosen here since it was asked stays, also when this
