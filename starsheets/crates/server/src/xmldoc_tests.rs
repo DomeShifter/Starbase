@@ -52,6 +52,85 @@ fn a_document_nested_by_hand_is_read() {
     assert!((90..=LIMITS.depth / 2).contains(&deepest), "{deepest}");
 }
 
+/// `levels` elements in each other that declare `each` names of their own, with `inner` in the last.
+fn declaring(levels: usize, each: usize, inner: &str) -> String {
+    let names = |level: usize| (0..each).map(|i| format!(r#" xmlns:n{level}x{i}="u""#)).collect::<String>();
+    let open: String = (0..levels).map(|level| format!("<a{}>", names(level))).collect();
+    format!("{open}{inner}{}", "</a>".repeat(levels))
+}
+
+/// The limits also count the names in force. Only the counting: nothing here is parsed.
+#[test]
+fn names_in_force_are_counted() {
+    let within = |xml: &str| !odd_xml(xml.as_bytes(), &LIMITS);
+    // Each element that declares a name counts those in force with each other: 80 levels of 100 come to 903 million, and
+    // one more declaration in there to 32 million.
+    let one = r#"<b xmlns:z="u"/>"#;
+    assert!(within(&declaring(80, 100, &one.repeat(2))));
+    assert!(!within(&declaring(80, 100, &one.repeat(4))));
+    for other in [r#"<b p:xmlns="u"/>"#, r#"<b :xmlns="u"/>"#, "<b\n\txmlns = 'u'/>"] {
+        assert!(!within(&declaring(80, 100, &other.repeat(4))), "{other}");
+    }
+    // Each tag and attribute counts them once: 40 levels come to 119 million, and 4,000 names are in force in there.
+    assert!(within(&declaring(40, 100, &"<b/>".repeat(200_000))));
+    assert!(!within(&declaring(40, 100, &"<b/>".repeat(230_000))));
+    assert!(within(&declaring(40, 100, &r#"<b c=""/>"#.repeat(100_000))));
+    assert!(!within(&declaring(40, 100, &r#"<b c=""/>"#.repeat(115_000))));
+    // What an element declares is no longer in force after it.
+    let apart = declaring(1, 100, "");
+    assert!(within(&format!("<r>{}</r>", apart.repeat(450))));
+    assert!(within(&format!("<r>{}</r>", apart.replace("></a>", "/>").repeat(450))), "without an end tag");
+}
+
+/// A long name or address counts more, for the names in force and for the attributes of one element.
+#[test]
+fn long_names_in_force_count_more() {
+    let within = |xml: &str| !odd_xml(xml.as_bytes(), &LIMITS);
+    let attrs: String = (0..900).map(|i| format!(r#" p:a{i}="""#)).collect();
+    let with = |address: usize| format!(r#"<r xmlns:p="{}">{}</r>"#, "u".repeat(address), format!("<b{attrs}/>").repeat(20));
+    assert!(within(&with(200)));
+    assert!(!within(&with(100_000)));
+    let last = |address: usize| format!(r#"<r xmlns:p="{}"/>"#, "u".repeat(address));
+    assert!(within(&last(1_000_000)), "one, however long");
+}
+
+/// Every `<` and `=` counts, wherever it stands; the biggest sheet full of the shortest cells has far fewer.
+#[test]
+fn tags_and_attributes_are_counted_wherever_they_stand() {
+    let max = XmlLimits { marks: 1_000, ..LIMITS };
+    let within = |xml: String| !odd_xml(xml.as_bytes(), &max);
+    // `more`: how many there are around the repeated ones.
+    for (open, mark, close, more) in [
+        ("<a>", "=", "</a>", 2),
+        ("<a><!--", "<", "--></a>", 3),
+        ("<a><![CDATA[", "=", "]]></a>", 3),
+        ("<a b='", "=", "'/>", 2),
+        ("<a>", "<b/>", "</a>", 2),
+    ] {
+        assert!(within(format!("{open}{}{close}", mark.repeat(1_000 - more))), "{open}{mark}");
+        assert!(!within(format!("{open}{}{close}", mark.repeat(1_001 - more))), "{open}{mark}");
+    }
+    // With room for a quarter more tags and attributes, and 15 in 100 more nodes: a cell is three, `c`, `v` and the text.
+    for (cell, marks, nodes) in [(r#"<c r="A1" s="1"><v>1</v></c>"#, 6, 3), ("<c><v>1</v></c>", 4, 3)] {
+        assert_eq!(cell.matches(['<', '=']).count(), marks);
+        assert_eq!(parse(cell).unwrap().root().descendants().count(), nodes + 1, "and the root");
+        let cells = crate::summary::MAX_BYTES as usize / cell.len();
+        assert!(cells * marks * 5 / 4 < LIMITS.marks, "{cell}: {}", cells * marks);
+        assert!(cells * nodes * 115 / 100 < MAX_NODES as usize, "{cell}: {}", cells * nodes);
+    }
+}
+
+/// The namespaces of a Word document declared again and again, one in the other, stay far below the limit.
+#[test]
+fn a_document_that_repeats_its_namespaces_is_read() {
+    let names: String = (0..35).map(|i| format!(r#" xmlns:n{i}="http://schemas.example.org/drawingml/2006/part{i}""#)).collect();
+    let inner = format!("{}{}", format!("<n0:p{names}/>").repeat(300), r#"<n1:r n2:id="1"/>"#.repeat(10_000));
+    let xml = format!("{}{inner}{}", format!("<n3:a{names}>").repeat(30), "</n3:a>".repeat(30));
+    assert!(parse(&xml).is_some());
+    let quarter = XmlLimits { lookups: LIMITS.lookups / 4, ..LIMITS };
+    assert!(!odd_xml(xml.as_bytes(), &quarter));
+}
+
 /// Whether product code parses XML by itself, or gives the reader another name.
 fn parses_itself(text: &str) -> bool {
     let code: String = product(text).split_whitespace().collect();
