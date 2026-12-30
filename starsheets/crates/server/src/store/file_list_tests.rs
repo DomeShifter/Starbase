@@ -6,7 +6,7 @@ use super::*;
 
 /// The old `list_rows` (before card 364 slice 3), word for word: one `json!` value per file.
 fn old_list_rows(s: &Store, snap: ListSnap) -> Value {
-    let ListSnap { files, folders, ids, folder_ids } = snap;
+    let ListSnap { files, folders, ids, folder_ids, .. } = snap;
     let mut out = Vec::with_capacity(files.len());
     let mut kept_paths = Vec::with_capacity(files.len());
     for path in &files {

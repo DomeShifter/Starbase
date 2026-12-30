@@ -16,6 +16,10 @@ pub(super) struct LazyTree {
     /// Extra folders whose first listing came back, or failed (the tree's Loading / Failed rows).
     pub(super) done: HashSet<String>,
     pub(super) failed: HashSet<String>,
+    /// The whole list left files out because the server's disk is full (card 547).
+    pub(super) disk_full: bool,
+    /// The extra folders' folders whose last answer did.
+    pub(super) disk_full_in: HashSet<String>,
     /// Drive's "how much to show" switch: true = Include subfolders (remembered, `tree_scope_drive`).
     pub(super) scope_all: bool,
 }

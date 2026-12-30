@@ -2246,21 +2246,26 @@ fn a_folder_that_is_back_in_time_keeps_its_ids() {
     }
 }
 
-/// Card 535: half a copy is there: the earlier folder's ids stay away from it.
+/// Card 535 and 547: a folder copy that failed leaves nothing, and the ids left there are as they were.
+/// When half of it can't be taken away again, the earlier folder's ids stay away from it.
 #[test]
 fn half_a_copy_has_no_ids_of_an_earlier_folder() {
-    let (dir, store, files, folders) = walkfail_store();
-    let (_, url) = ways_to_deep(&dir)[3];
-    fs::remove_dir_all(dir.join("Work/Deep")).unwrap();
-    let _socket = std::os::unix::net::UnixListener::bind(dir.join("Src/Deep/s")).unwrap(); // can't be copied
-    let (code, v) = call(&store, "POST", url);
-    assert!(code >= 400, "{code} {v}");
-    let (f, d) = (store.load_index(), store.load_folders());
-    for id in [id_at(&folders, "Work/Deep").unwrap(), id_at(&files, "Work/Deep/b.xlsx").unwrap()] {
-        assert!(!f.contains_key(&id) && !d.contains_key(&id), "{id} was given up");
+    for stays in [false, true] {
+        let (dir, store, files, folders) = walkfail_store();
+        let (_, url) = ways_to_deep(&dir)[3];
+        fs::remove_dir_all(dir.join("Work/Deep")).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(dir.join("Src/Deep/s")).unwrap(); // can't be copied
+        reserve_tests::STAYS.set(stays);
+        let (code, v) = call(&store, "POST", url);
+        reserve_tests::STAYS.set(false);
+        assert!(code >= 400, "{code} {v}");
+        assert_eq!(dir.join("Work/Deep").is_dir(), stays, "half a copy is there only when it can't be removed");
+        let (f, d) = (store.load_index(), store.load_folders());
+        let (folder, file) = (id_at(&folders, "Work/Deep").unwrap(), id_at(&files, "Work/Deep/b.xlsx").unwrap());
+        assert_eq!(!d.contains_key(&folder), stays, "the folder's id");
+        assert_eq!(!f.contains_key(&file), stays, "the file's id");
+        let _ = fs::remove_dir_all(&dir);
     }
-    assert!(dir.join("Work/Deep").is_dir(), "control: the copy had begun");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn log_of(store: &Store) -> String {
