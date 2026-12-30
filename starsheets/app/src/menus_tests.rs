@@ -694,3 +694,34 @@ fn right_click_menus_gain_no_icons() {
         assert_eq!(drawn(name), drawn("No such row"), "{name}: the blank");
     }
 }
+
+// ---- Keys while a menu is open
+
+fn type_in(h: &mut Sheet, text: &str) {
+    h.input_mut().events.push(Event::Text(text.into()));
+    h.run_steps(3);
+}
+
+/// The cells behind an open menu take no letter and no Delete, also not once it is closed.
+#[test]
+fn letters_and_delete_over_an_open_menu_leave_the_cells_alone() {
+    let a1 = gridcraft_engine::core::CellRef { row: 0, col: 0 };
+    let value = |h: &Sheet| h.state().0.session.active().and_then(|d| d.wb.sheet(0)).map(|s| s.value(a1)).unwrap();
+    for menu in ["File", "Format"] {
+        let mut h = sheet();
+        h.state_mut().0.session.execute("cell.set", json!({"cell": "A1", "input": "7"})).unwrap();
+        h.run_steps(2);
+        let before = value(&h);
+        open_menu(&mut h, menu);
+        type_in(&mut h, "q");
+        assert!(egui::Popup::is_any_open(&h.ctx), "control: {menu} is still open");
+        assert!(h.state().0.editor.is_none(), "{menu}: a letter opened a cell");
+        press(&mut h, "Delete");
+        assert_eq!(value(&h), before, "{menu}: Delete emptied the cell");
+        press(&mut h, "Escape");
+        assert!(!egui::Popup::is_any_open(&h.ctx), "control: Escape closed {menu}");
+        assert!(h.state().0.editor.is_none(), "{menu}: the letter came after all");
+        type_in(&mut h, "x");
+        assert_eq!(h.state().0.editor.as_ref().map(|e| e.text.as_str()), Some("x"), "{menu}: the next letter counts");
+    }
+}
