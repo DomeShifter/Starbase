@@ -12,10 +12,6 @@ fn count(g: &Got, key: &str) -> usize {
     g.json[key].as_array().map_or(0, Vec::len)
 }
 
-/// Who has Locked open is kept per user NAME for the whole test process (`locked::is_open`), and
-/// `months_tests` leaves "ann" unlocked: under load that open state was still there here and the
-/// thumbnail came back 200 instead of 403 (card 399). This test's owner has a name no other test
-/// uses.
 #[tokio::test]
 async fn locked_pictures_are_hidden_until_the_owner_types_the_password() {
     let root = tmp("locked");
@@ -83,6 +79,29 @@ async fn locked_pictures_are_hidden_until_the_owner_types_the_password() {
     assert_eq!(post(&app, "/api/photos/locked/unlock", "lkann", json!({"password": "lkannpassword"})).await.status, 200);
     assert_eq!(post(&app, "/api/photos/locked/remove", "lkann", json!({"files": [a, b]})).await.json["changed"], 1);
     assert_eq!(count(&get(&app, "/api/photos?folder=lkann/Trip", Some("bob"), &[]).await, "photos"), 2);
+}
+
+/// Two servers in one process, each with an account of the same name: one that closes Locked, or
+/// removes that account, leaves the other's open. (Kept by name alone, a test that removed its own
+/// "ann" closed Locked for the "ann" of `months_tests` between her unlock and her next request.)
+#[tokio::test]
+async fn locked_open_on_one_server_is_not_closed_by_another() {
+    let server = |what: &str| -> Shared {
+        let s = Store { root: tmp(what), keep: 3, spaces: true };
+        auth::add(&s, "lktwo", "Two", "longpassword").unwrap();
+        Arc::new(crate::App::for_test(s).build())
+    };
+    let (one, other) = (server("lktwo-one"), server("lktwo-other"));
+    let unlock = async |app: &Shared| post(app, "/api/photos/locked/unlock", "lktwo", json!({"password": "longpassword"})).await.status;
+    let ids = async |app: &Shared| get(app, "/api/photos/locked/ids", Some("lktwo"), &[]).await.status;
+    assert_eq!(unlock(&one).await, 200);
+    assert_eq!(ids(&other).await, 403, "opened on one server, the other still asks for the password");
+    assert_eq!(unlock(&other).await, 200);
+    locked::release(&one.store, "lktwo").unwrap();
+    assert_eq!((ids(&one).await, ids(&other).await), (403, 200), "the account removed on one server");
+    assert_eq!(unlock(&one).await, 200);
+    assert_eq!(post(&one, "/api/photos/locked/lock", "lktwo", json!({})).await.status, 200);
+    assert_eq!((ids(&one).await, ids(&other).await), (403, 200), "the Lock button on one server");
 }
 
 /// The limit on tries holds for each address; one test's tries are not another's.
