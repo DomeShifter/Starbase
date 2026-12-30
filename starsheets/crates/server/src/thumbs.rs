@@ -235,14 +235,15 @@ pub(crate) fn png_of(img: &image::DynamicImage) -> Result<Vec<u8>, String> {
     Ok(out.into_inner())
 }
 
-/// The top of a PDF's first page, TILE_W wide, on white (cut to TILE_H, as Drive shows it).
-pub fn from_pdf(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+/// The top of a PDF's first page as a tile ([`draw_pdf`]), drawn apart from the server
+/// ([`crate::photolink::pdf_tile`]).
+pub fn from_pdf(store: &Store, file: std::fs::File) -> Result<Vec<u8>, String> {
     let _one = PDF.lock().unwrap_or_else(|e| e.into_inner());
-    // A broken file must never take the server down with it.
-    std::panic::catch_unwind(move || pdf_first_page(bytes)).unwrap_or_else(|_| Err("the PDF reader failed".into()))
+    crate::photolink::pdf_tile(store, file)
 }
 
-fn pdf_first_page(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+/// The top of a PDF's first page, TILE_W wide, on white (cut to TILE_H, as Drive shows it).
+pub(crate) fn draw_pdf(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     use hayro::hayro_syntax::Pdf;
     let pdf = Pdf::new(bytes).map_err(|e| format!("not a readable PDF: {e:?}"))?;
     let pages = pdf.pages();
@@ -289,7 +290,7 @@ mod tests {
 
     #[test]
     fn draws_the_top_of_a_pdfs_first_page() {
-        let png = super::from_pdf(tiny_pdf()).unwrap();
+        let png = super::draw_pdf(tiny_pdf()).unwrap();
         let img = image::load_from_memory(&png).unwrap().to_rgba8();
         // 200 × 100 pt drawn TILE_W wide: 360 × 180 (shorter than a tile: not cut).
         assert_eq!((img.width(), img.height()), (super::TILE_W, 180));
@@ -299,8 +300,8 @@ mod tests {
 
     #[test]
     fn a_broken_pdf_is_an_error_not_a_crash() {
-        assert!(super::from_pdf(b"%PDF-1.4 nothing here".to_vec()).is_err());
-        assert!(super::from_pdf(Vec::new()).is_err());
+        assert!(super::draw_pdf(b"%PDF-1.4 nothing here".to_vec()).is_err());
+        assert!(super::draw_pdf(Vec::new()).is_err());
     }
 
     #[test]
