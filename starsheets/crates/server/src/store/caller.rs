@@ -35,6 +35,8 @@ pub(super) struct Asked<'a> {
     pub q: &'a HashMap<String, String>,
     pub by: &'a Caller,
     pub body: &'a [u8],
+    /// The body as it was written before the store lock was taken (ahead.rs).
+    pub ahead: Option<&'a super::ahead::Ahead>,
 }
 
 impl Caller {

@@ -335,10 +335,38 @@ pub(crate) fn getting_ready(store: &Store) -> Option<&'static str> {
     let busy = LIST_WAIT.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root) == Some(&ListWait::Busy);
     busy.then_some("Photos is getting its list of pictures ready. This can take some minutes; your photos are safe.")
 }
-/// The owner's words when the cache folder can't be written: where, and who must own it.
-fn cache_fault_words(cache: &Path, e: &std::io::Error) -> String {
+/// The owner's words when the cache folder can't be written: where, and what to do. `at`: what in it
+/// was refused, or couldn't be made. `connect`: where a folder of the machine is connected for it.
+fn cache_fault_words(cache: &Path, connect: &Path, at: &Path, e: &std::io::Error) -> String {
+    // What there is of it: that is what has an owner. Above the cache folder it is the machine's, or
+    // has everyone's files: never to be given away.
+    let Some(at) = at.ancestors().find(|a| a.exists()).filter(|a| a.starts_with(cache) || a.starts_with(connect)) else {
+        return format!(
+            "Photos can't write its cache folder {}: it isn't there and can't be made ({e}).{}",
+            cache.display(),
+            crate::chown::connect(connect, cache)
+        );
+    };
+    let whole = if cache.starts_with(at) { at } else { cache };
+    let what = if at != cache && at.starts_with(cache) {
+        format!("{} in its cache folder", at.display())
+    } else {
+        format!("its cache folder {}", cache.display())
+    };
+    format!("Photos can't write {what} ({e}).{}", crate::chown::mend(at, whole, e))
+}
+/// What of an existing cache folder may not be used: it was made as another user, or its rights are
+/// closed. The previews come last: without new ones Photos still works.
+fn cache_shut(cache: &Path) -> Option<(PathBuf, std::io::Error)> {
+    let dir = libc::W_OK | libc::X_OK;
+    [(cache.to_path_buf(), dir), (cache.join("index.sqlite"), libc::R_OK | libc::W_OK), (cache.join("thumbs"), dir)]
+        .into_iter()
+        .find_map(|(at, how)| crate::start_check::may(&at, how).err().map(|e| (at, e)))
+}
+/// The same when no folder was connected for it and the files are on a network share.
+fn no_cache_words(cache: &Path, e: &std::io::Error, (user, group): (u32, u32)) -> String {
     format!(
-        "Photos can't write its cache folder {} ({e}). The folder must be owned by the user the server runs as (user 1000 in Docker: `sudo chown 1000:1000` on the folder you mounted at /cache).",
+        "Photos has no place for its list of pictures. Your files are on a network share or a folder of that kind (such as Unraid's /mnt/user), where that list can't be kept, and {} can't be made ({e}). Connect a folder on a disk of the machine itself: add -v /your/folder:/cache to your Docker command (Compose: a line under volumes, Unraid: a Path) and make the container again. The folder must belong to the user Starbase runs as, {user}:{group}.",
         cache.display()
     )
 }
@@ -614,16 +642,23 @@ pub fn drive_picture(store: &Store, path: &str, size: u32) -> Result<Vec<u8>, St
 }
 
 /// The Drive tile of the PDF in `file` (thumbs.rs), drawn as a photo's is: in a child process, with
-/// the same limits, but never less memory than [`decode::MIN_PDF_MEMORY`]; none when the server doesn't know its own program (unit tests draw it on their thread).
-pub(crate) fn pdf_tile(store: &Store, file: std::fs::File) -> Result<Vec<u8>, String> {
+/// the same limits, but never less memory than [`decode::MIN_PDF_MEMORY`]; none when the server
+/// doesn't know its own program (unit tests draw it on their thread). The outer error: it was not
+/// tried, which says nothing about the file.
+pub(crate) fn pdf_tile(store: &Store, file: std::fs::File) -> Result<Result<Vec<u8>, String>, String> {
     let memory = service(store).as_ref().map_or(decode::CHILD_MEMORY, |s| s.cfg.child_memory);
-    match WORKER_EXE.get() {
-        Some(exe) => decode::run_pdf(exe, file, memory.max(decode::MIN_PDF_MEMORY)),
-        None if !cfg!(test) => Err("the server doesn't know its own program".into()),
+    pdf_tile_by(WORKER_EXE.get().map(PathBuf::as_path), cfg!(test), file, memory.max(decode::MIN_PDF_MEMORY))
+}
+
+/// [`pdf_tile`] by the program `exe`; without one on this thread, if that may be (`here`).
+fn pdf_tile_by(exe: Option<&Path>, here: bool, file: std::fs::File, memory: u64) -> Result<Result<Vec<u8>, String>, String> {
+    match exe {
+        Some(exe) => decode::run_pdf(exe, file, memory),
+        None if !here => Err("the server doesn't know its own program".into()),
         None => {
             let mut bytes = Vec::new();
             file.take(MAX_FILE).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            std::panic::catch_unwind(move || crate::thumbs::draw_pdf(bytes)).unwrap_or_else(|_| Err("the PDF reader failed".into()))
+            Ok(std::panic::catch_unwind(move || crate::thumbs::draw_pdf(bytes)).unwrap_or_else(|_| Err("the PDF reader failed".into())))
         }
     }
 }
@@ -851,7 +886,7 @@ fn started(all: &mut HashMap<PathBuf, Arc<Photos>>, store: &Store, got: Result<A
             None
         }
         Err(e) => {
-            eprintln!("Photos: can't open the index: {e}{}", if on_network(&store.root) { format!(". {NEEDS_LOCAL}") } else { String::new() });
+            eprintln!("Photos: can't start: {e}");
             None
         }
     }
@@ -862,9 +897,22 @@ impl Photos {
     pub fn start(store: &Store, cfg: Config) -> Result<Arc<Photos>, String> {
         let (cache, why) = cache_for(cfg.cache.clone(), store);
         eprintln!("Photos: index and thumbnails in {} ({why})", cache.display());
-        if let Err(e) = std::fs::create_dir_all(cache.join("thumbs")) {
-            cache_fault(&store.root, Some(cache_fault_words(&cache, &e)));
-            return Err(format!("{}: {e}", cache.display()));
+        let thumbs = cache.join("thumbs");
+        let made = std::fs::create_dir_all(&thumbs).map_err(|e| (thumbs.clone(), e));
+        let connect = cfg.cache.as_deref().unwrap_or(Path::new("/cache"));
+        let mut shut = made.err().or_else(|| cache_shut(&cache));
+        if let Some((at, e)) = shut.take_if(|(at, _)| *at == thumbs && thumbs.is_dir()) {
+            eprintln!("{} Until then there are no new previews.", cache_fault_words(&cache, connect, &at, &e));
+        }
+        if let Some((at, e)) = shut {
+            let chosen = cfg.cache.is_some() || is_mount(Path::new("/cache"));
+            let said = if chosen || !on_network(&store.root) {
+                cache_fault_words(&cache, connect, &at, &e)
+            } else {
+                no_cache_words(&cache, &e, crate::chown::me())
+            };
+            cache_fault(&store.root, Some(said.clone()));
+            return Err(said);
         }
         cache_fault(&store.root, None);
         let index = cache.join("index.sqlite");

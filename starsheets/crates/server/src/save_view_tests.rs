@@ -13,6 +13,7 @@ use crate::tests::{Got, cookie_of, owned, post, send};
 const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
 const EDITING: [(&str, &str); 1] = [("x-docs-mode", "edit")];
 const COMMENTING: [(&str, &str); 1] = [("x-docs-mode", "comment")];
+const BOX_SHARING: &str = "/api/folders/sharing?path=ann%2FBox";
 
 /// A .docx saying `text`, with a comment saying `comment` on it (none when that is empty).
 fn docx(text: &str, comment: &str) -> Vec<u8> {
@@ -63,6 +64,29 @@ impl Place {
         Self { app, ip, boss, ann, bob }
     }
 
+    /// One where only Starbase's own count can drop a kept view, not the look at the settings files. (Its folder is
+    /// its own, so nobody else's stamp is held.)
+    async fn by_count() -> Self {
+        let p = Self::new().await;
+        crate::mounts::hold_files_stamp(&p.app.store, true);
+        p
+    }
+
+    /// A document of ann's, shared with bob to edit.
+    async fn letter_for_bob(&self) -> String {
+        let file = self.made(&self.ann, "ann", "Letter.docx", docx("Hello", "")).await;
+        self.tell(&format!("/api/files/{file}/sharing"), &self.ann, json!({"people": {"bob": "edit"}})).await;
+        file
+    }
+
+    /// ann's folder Box, shared with bob to edit: the document in it.
+    async fn box_for_bob(&self) -> String {
+        self.ask("POST", "/api/folders?path=ann&name=Box", &self.ann, vec![]).await;
+        let inside = self.made(&self.ann, "ann%2FBox", "Inside.docx", docx("Hello", "")).await;
+        self.tell(BOX_SHARING, &self.ann, json!({"people": {"bob": "edit"}})).await;
+        inside
+    }
+
     async fn account(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
         let made = post(app, ip, "/api/users", boss, json!({"username": name, "name": name, "password": format!("{name}password1")})).await;
         assert_eq!(made.status, 200, "make {name}: {}", made.json);
@@ -105,6 +129,13 @@ impl Place {
         }
     }
 
+    /// bob's very next save is taken.
+    async fn accepted(&self, file: &str, what: &str) {
+        let g = self.save(&self.bob, file, &EDITING, docx(what, "")).await;
+        assert_eq!(g.status, 200, "{what}: {}", g.json);
+        assert!(part(&self.now(file).await.1, "word/document.xml").contains(what), "{what}: not written");
+    }
+
     /// bob's very next save is refused with `status` and writes nothing.
     async fn refused(&self, file: &str, status: u16, what: &str) {
         let (_, before) = self.now(file).await;
@@ -142,35 +173,112 @@ async fn a_save_makes_no_view_while_nobodys_rights_change() {
     assert!(versions.json.to_string().contains("bob"), "the versions are still kept: {}", versions.json);
 }
 
-/// The stamp of the settings files is held still, so only Starbase's own count can drop the kept view: at once.
-#[tokio::test]
-async fn whatever_ends_writing_counts_on_the_very_next_save() {
-    let p = Place::new().await;
-    let file = p.made(&p.ann, "ann", "Letter.docx", docx("Hello", "")).await;
-    let share = format!("/api/files/{file}/sharing");
-    let to = async |role: &str| p.tell(&share, &p.ann, json!({"people": {"bob": role}})).await;
-    to("edit").await;
-    crate::mounts::hold_files_stamp(&p.app.store, true);
-    for (role, status) in [("comment", 403), ("view", 403), ("remove", 403)] {
-        p.bob_writes(&file).await;
-        to(role).await;
-        p.refused(&file, status, role).await;
-        to("edit").await;
-    }
+// What ends or gives writing counts on the very next save. Each is a test of its own with only the one change in it.
+// `Place::by_count`: the stamp of the settings files stands still, so nothing but Starbase's own count drops the view.
 
-    p.ask("POST", "/api/folders?path=ann&name=Box", &p.ann, vec![]).await;
-    p.ask("POST", "/api/folders?path=ann&name=Own", &p.ann, vec![]).await;
-    let inside = p.made(&p.ann, "ann%2FBox", "Inside.docx", docx("Hello", "")).await;
-    let folder = "/api/folders/sharing?path=ann%2FBox";
-    p.tell(folder, &p.ann, json!({"people": {"bob": "edit"}})).await;
+/// Shared with bob to edit; then only `role`.
+async fn less_than_edit(role: &str) {
+    let p = Place::by_count().await;
+    let file = p.letter_for_bob().await;
+    p.bob_writes(&file).await;
+    p.tell(&format!("/api/files/{file}/sharing"), &p.ann, json!({"people": {"bob": role}})).await;
+    p.refused(&file, 403, role).await;
+}
+
+#[tokio::test]
+async fn may_only_comment_counts_on_the_very_next_save() {
+    less_than_edit("comment").await;
+}
+
+#[tokio::test]
+async fn may_only_view_counts_on_the_very_next_save() {
+    less_than_edit("view").await;
+}
+
+#[tokio::test]
+async fn no_longer_shared_counts_on_the_very_next_save() {
+    less_than_edit("remove").await;
+}
+
+#[tokio::test]
+async fn a_folders_share_that_ended_counts_on_the_very_next_save() {
+    let p = Place::by_count().await;
+    let inside = p.box_for_bob().await;
     p.bob_writes(&inside).await;
-    p.tell(folder, &p.ann, json!({"people": {"bob": "remove"}})).await;
+    p.tell(BOX_SHARING, &p.ann, json!({"people": {"bob": "remove"}})).await;
     p.refused(&inside, 403, "the folder's share ended").await;
-    p.tell(folder, &p.ann, json!({"people": {"bob": "edit"}})).await;
+}
+
+#[tokio::test]
+async fn moved_out_of_a_shared_folder_counts_on_the_very_next_save() {
+    let p = Place::by_count().await;
+    let inside = p.box_for_bob().await;
+    p.ask("POST", "/api/folders?path=ann&name=Own", &p.ann, vec![]).await;
     p.bob_writes(&inside).await;
     p.ask("POST", &format!("/api/files/{inside}/move?folder=ann%2FOwn"), &p.ann, vec![]).await;
     p.refused(&inside, 403, "moved out of the shared folder").await;
+}
 
+#[tokio::test]
+async fn moved_into_a_shared_folder_counts_on_the_very_next_save() {
+    let p = Place::by_count().await;
+    let inside = p.box_for_bob().await;
+    let own = p.made(&p.ann, "ann", "Own.docx", docx("Hello", "")).await;
+    p.bob_writes(&inside).await;
+    p.refused(&own, 403, "not in the shared folder yet").await;
+    p.ask("POST", &format!("/api/files/{own}/move?folder=ann%2FBox"), &p.ann, vec![]).await;
+    p.accepted(&own, "moved into the shared folder").await;
+}
+
+/// The share goes with the folder: for what is in it, and for what is put in it under its new name.
+#[tokio::test]
+async fn a_renamed_shared_folder_counts_on_the_very_next_save() {
+    let p = Place::by_count().await;
+    let inside = p.box_for_bob().await;
+    p.bob_writes(&inside).await;
+    p.ask("POST", "/api/folders/rename?path=ann%2FBox&name=Crate", &p.ann, vec![]).await;
+    let new = p.made(&p.ann, "ann%2FCrate", "New.docx", docx("Hello", "")).await;
+    p.accepted(&new, "new in the renamed folder").await;
+    p.accepted(&inside, "in the folder when it was renamed").await;
+}
+
+#[tokio::test]
+async fn back_from_the_bin_counts_on_the_very_next_save() {
+    let p = Place::by_count().await;
+    let inside = p.box_for_bob().await;
+    let letter = p.letter_for_bob().await;
+    let other = p.made(&p.bob, "bob", "Other.docx", docx("Hello", "")).await;
+    // Both are in the Bin before bob asks for anything, so the view of bob's rights is made without them.
+    let folder = p.ask("DELETE", "/api/folders?path=ann%2FBox", &p.ann, vec![]).await;
+    let file = p.ask("DELETE", &format!("/api/files/{letter}"), &p.ann, vec![]).await;
+    for (binned, id, what) in [(folder, inside, "in a folder that is back"), (file, letter, "back itself")] {
+        // bob's own, which ann can't look at for its version (`bob_writes`).
+        for n in 0..2 {
+            let url = format!("/api/files/{other}");
+            let g = send(&p.app, &p.ip, "PUT", &url, &p.bob, &[("if-match", "*"), EDITING[0]], docx(&format!("Written {n}"), "")).await;
+            assert_eq!(g.status, 200, "bob's own: {}", g.json);
+        }
+        let name = binned.json["bin"].as_str().unwrap();
+        p.ask("POST", &format!("/api/bin/restore?name={name}"), &p.ann, vec![]).await;
+        p.accepted(&id, what).await;
+    }
+}
+
+/// "Anyone with the link may edit": no name is in the share.
+#[tokio::test]
+async fn a_closed_link_counts_on_the_very_next_save() {
+    let p = Place::by_count().await;
+    let file = p.made(&p.ann, "ann", "Letter.docx", docx("Hello", "")).await;
+    let share = format!("/api/files/{file}/sharing");
+    p.tell(&share, &p.ann, json!({"link": "edit"})).await;
+    p.bob_writes(&file).await;
+    p.tell(&share, &p.ann, json!({"link": "none"})).await;
+    p.refused(&file, 403, "the link is closed").await;
+}
+
+#[tokio::test]
+async fn no_longer_in_a_shared_drive_counts_on_the_very_next_save() {
+    let p = Place::by_count().await;
     let drive = p.ask("POST", "/api/drives", &p.ann, serde_json::to_vec(&json!({"name": "Team"})).unwrap()).await;
     let drive = drive.json["id"].as_str().unwrap().to_string();
     let members = async |who: Value| {
@@ -183,17 +291,24 @@ async fn whatever_ends_writing_counts_on_the_very_next_save() {
     p.bob_writes(&team).await;
     members(json!([["ann", "manager"]])).await;
     p.refused(&team, 403, "no longer in the shared drive").await;
+}
 
+/// The kept view goes by the name, and the name can be given to somebody else.
+#[tokio::test]
+async fn a_removed_account_counts_on_the_very_next_save() {
+    let mut p = Place::by_count().await;
+    let file = p.letter_for_bob().await;
     p.bob_writes(&file).await;
     p.ask("DELETE", "/api/users?username=bob", &p.boss, vec![]).await;
     p.refused(&file, 401, "the account is gone").await;
-    crate::mounts::hold_files_stamp(&p.app.store, false);
+    p.bob = Place::account(&p.app, &p.ip, &p.boss, "bob").await;
+    p.refused(&file, 403, "another person of that name").await;
 }
 
-/// A sharing record changed by hand from "may edit" to "may comment": Starbase saved nothing, so only the
-/// look at the files tells. A plain save must not get through in the second between two looks.
-#[tokio::test]
-async fn a_record_changed_by_hand_counts_on_the_very_next_save() {
+/// A sharing record changed by hand from "may edit" to `role`: Starbase saved nothing, so only the look at the
+/// files tells. A plain save must not get through in the second between two looks. `old_time`: written by a
+/// program that puts the time of the file back.
+async fn changed_by_hand(role: &str, old_time: bool) {
     let p = Place::new().await;
     let file = p.made(&p.ann, "ann", "Letter.docx", docx("Hello", "")).await;
     p.tell(&format!("/api/files/{file}/sharing"), &p.ann, json!({"people": {"bob": "edit"}})).await;
@@ -202,14 +317,29 @@ async fn a_record_changed_by_hand_counts_on_the_very_next_save() {
     p.bob_writes(&file).await;
     let record = p.app.store.meta().join("sharing.json");
     let was = std::fs::read_to_string(&record).unwrap();
-    let now = was.replace("\"edit\"", "\"comment\"");
+    let now = was.replace("\"edit\"", &format!("\"{role}\""));
     assert_ne!(was, now, "the share is in the record");
     let (version, before) = p.now(&file).await;
+    let time = std::fs::metadata(&record).unwrap().modified().unwrap();
     std::fs::write(&record, now).unwrap();
+    if old_time {
+        std::fs::File::options().write(true).open(&record).unwrap().set_modified(time).unwrap();
+    }
     let url = format!("/api/files/{file}");
     let g = send(&p.app, &p.ip, "PUT", &url, &p.bob, &[("if-match", &version), EDITING[0]], docx("Not any more", "")).await;
     assert_eq!(g.status, 403, "{}", g.json);
     assert!(p.now(&file).await.1 == before, "the file changed");
+}
+
+#[tokio::test]
+async fn a_record_changed_by_hand_counts_on_the_very_next_save() {
+    changed_by_hand("comment", false).await;
+}
+
+/// As long as before, the same file, its time put back: only the time of the change itself tells.
+#[tokio::test]
+async fn a_record_changed_by_hand_under_its_old_time_counts_too() {
+    changed_by_hand("view", true).await;
 }
 
 /// Three people save the same document in turn: each by their own rights.

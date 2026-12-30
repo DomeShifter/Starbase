@@ -631,7 +631,7 @@ impl Access {
     /// The kept view under `stamp` ([`crate::mounts::table_stamp`]), or a new one.
     fn kept(store: &Store, auth: bool, user: Option<&User>, with_locked: bool, stamp: u64) -> Arc<Access> {
         // Card 312 S2: the last part is `mounts::table_stamp`: what is mounted right now and the
-        // size/time/inode of every settings file the build reads (mounts.json, mount-access.json,
+        // size/times/inode of every settings file the build reads (mounts.json, mount-access.json,
         // sharing.json, users.json, locked.json, retired.json, missing.json, index.json,
         // folders.json, each drive's record), none of which a hand edit or a mount moves
         // `access_gen` for: any such change builds the view again, as a fresh build would see it.

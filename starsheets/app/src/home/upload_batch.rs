@@ -36,8 +36,6 @@ pub(in crate::home) const CHUNK: usize = 8 * 1024 * 1024;
 pub(in crate::home) const MAX_FILE: u64 = 20 * 1000 * 1000 * 1000;
 /// Why a file over [`MAX_FILE`] is left out.
 const TOO_BIG: &str = "over 20 GB, the largest file that can be uploaded";
-/// Why a file failed that was refused as too large without words of the server's own.
-const TOO_LARGE: &str = "too large for the server, or for a proxy in front of it";
 /// Why a file is left out that the browser could not read (a dropped folder is one too).
 pub(in crate::home) const UNREAD: &str = "couldn't be read by your browser: in use by another program, moved, too big, or a folder";
 /// Why a file is left out whose read was still going on when Cancel was clicked.
@@ -743,7 +741,7 @@ impl UploadBatch {
                 u.upload = None;
                 Next::Go(Step::Start)
             }
-            (_, Ok((413, b))) => Next::Fail(json(&b)["error"].as_str().unwrap_or(TOO_LARGE).to_string()),
+            (_, Ok((413, b))) => Next::Fail(json(&b)["error"].as_str().unwrap_or(starbase_design::browser_file::TOO_LARGE).to_string()),
             (Step::Drop(_), Ok((200 | 404, _))) => {
                 u.upload = None;
                 Next::Go(Step::Start)

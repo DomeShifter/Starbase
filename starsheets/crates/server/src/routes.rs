@@ -90,7 +90,7 @@ pub enum Body {
     Form,
     /// `SMALL_BYTES`.
     Small,
-    /// A whole file (`MAX_BYTES`, one big body at a time).
+    /// A whole file (`MAX_BYTES`; its place: bodies.rs).
     File,
     /// Picture edits and exports (`photos::edits::MAX_BODY`).
     PhotosEdit,

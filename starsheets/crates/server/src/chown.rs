@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 /// The user and group Starbase runs as.
-fn me() -> (u32, u32) {
+pub(crate) fn me() -> (u32, u32) {
     // SAFETY: both only read this process's own numbers and can't fail.
     unsafe { (libc::geteuid(), libc::getegid()) }
 }
@@ -68,6 +68,17 @@ pub(crate) fn chown_line(me: (u32, u32), folder: &str, users: &str, groups: &str
     let (u, g) = (outside(user, users), outside(group, groups));
     format!(
         " Give it to the user Starbase runs as, which has two numbers here. On the machine itself (with rootless Docker, or the Proxmox host), as root: run chown -R {u}:{g} on {folder}. Inside a Proxmox container that Docker runs in: run chown -R {user}:{group} on it."
+    )
+}
+
+/// What to do when a folder isn't there and can't be made: connect one at `place`, or without
+/// Docker make `folder`. What it would be made in is the machine's own and is never given away.
+pub(crate) fn connect(place: &Path, folder: &Path) -> String {
+    let (user, group) = me();
+    format!(
+        " Connect a folder of the machine at {0}: -v /your/folder:{0} in your Docker command, a line under volumes with Compose, a Path on Unraid; then make the container again. Without Docker: make the folder {1}. It must belong to the user Starbase runs as, {user}:{group}.",
+        place.display(),
+        folder.display()
     )
 }
 

@@ -19,12 +19,23 @@ Then **Docker › Add Container › Template: starbase** (under *User templates*
 |---|---|
 | Web port | `8080`, or any free port |
 | Files | where your spreadsheets and documents go, e.g. `/mnt/user/appdata/starbase`, or a share such as `/mnt/user/office` |
+| Photos cache | where Photos keeps its list of pictures and the previews: `/mnt/user/appdata/starbase-cache` is fine. Keep it on this server's own disks, best on an SSD pool, and give it a folder of its own, not one inside *Files* |
 | Backups (optional) | a share for Starbase's own backups, ideally on other disks than the files |
 | Setup code (optional) | your own code for the first sign-in, 12+ characters; leave empty for a random one |
 
 The template runs Starbase as Unraid's usual `nobody` user (`--user 99:100` under *Extra
 Parameters*), so the files belong to `nobody:users` like your other shares, and caps it at
 1.5 GB of memory. **Apply**.
+
+**Photos says it can't write its cache folder, or isn't set up?** Containers made with an older template have
+no *Photos cache*. Docker › starbase › **Edit** › **Add another Path, Port, Variable, Label or Device**: type
+*Path*, container path `/cache`, host path `/mnt/user/appdata/starbase-cache`, access *Read/Write*, then
+**Apply**. If the folder belongs to somebody else, run in the Unraid terminal
+`chown -R 99:100 /mnt/user/appdata/starbase-cache` and restart the container.
+
+**Settings says the data folder won't last?** Then *Files* isn't on your disks; often it is a slip in the path, such as
+`/mnt/usr` for `/mnt/user`. Don't stop, update or **Edit** the container yet, as that loses the files: follow
+[A folder that won't last](docker.md#a-folder-that-wont-last) first, with the Unraid lines.
 
 ## 3. First sign-in
 

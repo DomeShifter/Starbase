@@ -27,6 +27,7 @@ pub(crate) fn check(base: &Path, auth: bool, said: &mut Vec<String>) -> Result<P
     let (root, unseen) = chosen(base, auth, said).map_err(stop)?;
     records(&root, unseen, auth, said).map_err(stop)?;
     readable(base, &root, auth, said).map_err(stop)?;
+    said.extend(crate::lasting::data_folder(base, &root));
     Ok(root)
 }
 
@@ -108,10 +109,7 @@ fn records(root: &Path, unseen: Option<io::Error>, auth: bool, said: &mut Vec<St
                 root.display()
             ));
         }
-        return fs::create_dir_all(&meta).map_err(|e| {
-            let near = meta.ancestors().skip(1).find(|a| a.try_exists().unwrap_or(true)).unwrap_or(root);
-            format!("it {} {HAD_ACCOUNTS}: see to that first.", cant("write in", near, near, &e))
-        });
+        return fs::create_dir_all(&meta).map_err(|e| format!("it {} {HAD_ACCOUNTS}: see to that first.", cant_make(root, &e)));
     }
     match try_out(&meta) {
         Ok(()) => folders(root, &meta, said),
@@ -124,6 +122,14 @@ fn records(root: &Path, unseen: Option<io::Error>, auth: bool, said: &mut Vec<St
         }
     }
     Ok(())
+}
+
+/// `.starsheets` can't be made in the data folder.
+fn cant_make(root: &Path, e: &io::Error) -> String {
+    if root.try_exists().unwrap_or(true) {
+        return cant("write in", root, root, e);
+    }
+    format!("can't make its data folder {} ({e}).{}", root.display(), crate::chown::connect(root, root))
 }
 
 /// Really writes a small file: a NAS can refuse what the rights allow.
@@ -146,10 +152,15 @@ fn folders(root: &Path, meta: &Path, said: &mut Vec<String>) {
 
 /// Asks without writing, for what is only said. Only "no" counts.
 fn may_write(dir: &Path) -> io::Result<()> {
+    may(dir, libc::W_OK | libc::X_OK)
+}
+
+/// The same for the rights `how` (`W_OK` and the like). Something that isn't there is fine.
+pub(crate) fn may(at: &Path, how: libc::c_int) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
-    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return Ok(()) };
+    let Ok(path) = std::ffi::CString::new(at.as_os_str().as_bytes()) else { return Ok(()) };
     // SAFETY: `path` is a C string that outlives the call, which only reads it.
-    if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::W_OK | libc::X_OK, libc::AT_EACCESS) } == 0 {
+    if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), how, libc::AT_EACCESS) } == 0 {
         return Ok(());
     }
     let e = io::Error::last_os_error();
@@ -217,6 +228,21 @@ mod tests {
         records(&root, None, true, &mut Vec::new()).unwrap();
         // The disk is back.
         records(&root, Some(io::Error::from_raw_os_error(libc::EIO)), true, &mut Vec::new()).unwrap();
+    }
+
+    /// Card 692: the data folder isn't there, and what it would be made in is the machine's: that is
+    /// never the folder to give away.
+    #[test]
+    fn a_data_folder_that_isnt_there_is_to_be_connected() {
+        let e = io::Error::from_raw_os_error(libc::EACCES);
+        for root in ["/c692-none", "/c692-none/files", "/mnt/c692-none/files"] {
+            let why = cant_make(Path::new(root), &e);
+            assert!(!why.contains("chown") && !why.contains("chmod"), "{why}");
+            assert!(why.contains(&format!("Connect a folder of the machine at {root}:")), "{why}");
+        }
+        let there = crate::testapp::temp_folder("start-there");
+        let why = cant_make(&there, &e);
+        assert!(why.contains(&format!("write in {}", there.display())) && !why.contains("Connect a folder"), "control: {why}");
     }
 
     #[test]

@@ -101,7 +101,7 @@ pub(crate) async fn route(
                 // Files already in the folder become the new owner's, or there is no account (card 702).
                 let make = || auth::add_hashed(&app.store, &username, &name, hash).map_err(|e| (400, e));
                 let wanted = auth::clean_username(&username).unwrap_or_default();
-                let user = spaces::first_owner(&app.store, &wanted, make, |e| (400, e))?;
+                let user = spaces::first_owner(&app.store, &wanted, make, |e| (if e == spaces::ACCOUNTS_UNREAD { 503 } else { 400 }, e))?;
                 // Only now: until the account is there the code is needed to try again.
                 let _ = std::fs::remove_file(app.store.meta().join("setup-code"));
                 Ok(session_reply(app, &user, secure, false))

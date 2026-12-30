@@ -797,6 +797,7 @@ pub const FOLD_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std::time::Instant)>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+pub(crate) mod ahead;
 mod batch;
 #[cfg(test)]
 mod bin_crash_tests;
@@ -1230,14 +1231,24 @@ enum Side {
 static READ_FAILED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// The lists of people ([`of_people`]) this server has read or written since it started. Nothing in
-/// Starbase takes one away or cuts it off, so one of them that is missing later, or isn't whole, is a
-/// failed read (the sign-ins only when missing). One that never was there is empty, as on a new server.
+/// Starbase takes one away, so one of them that is missing later is a failed read. One that never was
+/// there is empty, as on a new server. One that is there but isn't whole: [`Store::load_full`].
 static HAD: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// Whether `path` is the accounts, the shares or the sign-ins: an empty one says that nobody has
 /// access any more.
 fn of_people(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| ["users.json", "sharing.json", "sessions.json"].contains(&n))
+}
+
+/// Whether `all`, read from `path`, can be used: the accounts are a list, also when it is empty.
+pub(crate) fn usable(path: &Path, all: &Map<String, Value>) -> bool {
+    !path.ends_with("users.json")
+        || match all.get("users") {
+            None => true,
+            Some(Value::Array(users)) => users.is_empty() || users.iter().any(Value::is_object),
+            Some(_) => false,
+        }
 }
 
 fn note_had(path: &Path) {
@@ -2000,7 +2011,7 @@ impl Store {
             *PARSES.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_insert(0) += 1;
         }
         let parse = |b: &[u8]| match serde_json::from_slice::<Value>(b) {
-            Ok(Value::Object(m)) => Some(m),
+            Ok(Value::Object(m)) if usable(path, &m) => Some(m),
             _ => None,
         };
         let exists = fs::symlink_metadata(path).is_ok();
@@ -2035,10 +2046,16 @@ impl Store {
             eprintln!("{} is missing or damaged: read from its last whole write ({}.tmp).", path.display(), path.display());
             (bytes, map) = (t, Some(m));
         }
-        // Sign-ins that are there but damaged heal at the next sign-in; keeping everyone out until a restart is worse.
-        let heals = missing.is_none() && path.ends_with("sessions.json");
-        if map.is_none() && !heals && HAD.lock().unwrap_or_else(|e| e.into_inner()).contains(path) {
-            return failed(&missing.unwrap_or_else(|| io::Error::other("it isn't whole: put the good file back, or restart Starbase")));
+        // Sign-ins that are there but damaged heal at the next sign-in; keeping everyone out is worse.
+        let heals = path.ends_with("sessions.json");
+        // A save never leaves the accounts or the shares empty or cut off ([`write_synced`], then a
+        // rename), so such a file is damaged, also when this server only just started. A `.tmp` beside
+        // it isn't used: nothing says how old it is.
+        let there = exists || missing.is_none();
+        let had = || HAD.lock().unwrap_or_else(|e| e.into_inner()).contains(path);
+        if map.is_none() && ((there && of_people(path) && !heals) || (missing.is_some() && had())) {
+            let not_whole = || io::Error::other("it isn't whole: put a good copy of it back, for example from a backup");
+            return failed(&missing.unwrap_or_else(not_whole));
         }
         // Card 518: it was missing and came while it was read, so it isn't whole yet.
         if !exists && missing.is_none() && map.is_none() {
@@ -4356,8 +4373,12 @@ impl Store {
     }
 
     /// A file in `folder` (not below it) whose bytes are exactly `body`: sizes first, then the bytes.
+    /// Never a hidden one: an upload under way (this very one's too, ahead.rs) is no file yet.
     fn same_bytes_in(&self, folder: &str, body: &[u8]) -> Option<String> {
         for e in fs::read_dir(self.full(folder)).ok()?.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             let Ok(m) = e.metadata() else { continue };
             if m.is_file() && m.len() == body.len() as u64 && fs::read(e.path()).is_ok_and(|b| b == body) {
                 return Some(join(folder, &e.file_name().to_string_lossy()));
@@ -4453,14 +4474,26 @@ impl Store {
     /// Answers one /api/ request (after the login check). `p` = path parts after "api"; `q` = what
     /// the person sent in the address; `by` = who asks, from the gate ([`Caller`]), never from `q`.
     pub fn route(&self, method: &str, p: &[String], q: &HashMap<String, String>, by: &Caller, if_match: Option<&str>, body: &[u8]) -> R<Reply> {
+        self.route_ahead((method, p, q), by, if_match, body, None)
+    }
+
+    /// [`Self::route`] for a request whose body may be on the disk already (ahead.rs).
+    pub(crate) fn route_ahead(
+        &self,
+        (method, p, q): (&str, &[String], &HashMap<String, String>),
+        by: &Caller,
+        if_match: Option<&str>,
+        body: &[u8],
+        ahead: Option<&ahead::Ahead>,
+    ) -> R<Reply> {
         // Card 701: a request whose answer was lost and that is sent again makes nothing twice.
         let asked = once::Asked::of(method, p, q, body)?;
-        self.once(by, asked, || self.route_new(Asked { method, p, q, by, body }, if_match))
+        self.once(by, asked, || self.route_new(Asked { method, p, q, by, body, ahead }, if_match))
     }
 
     /// [`Self::route`] for a request that was not answered before.
     fn route_new(&self, asked: Asked, if_match: Option<&str>) -> R<Reply> {
-        let Asked { method, p, q, by, body } = asked;
+        let Asked { method, p, q, by, .. } = asked;
         // Card 277: the name placeholders this request makes are filled (or handed to a job) by
         // the time it ends; their journal entries go then.
         let _claims = claims::Scope::enter();
@@ -4480,11 +4513,7 @@ impl Store {
         if (method == "POST" && p.len() == 1 && p[0] == "files") || pieces {
             let path = self.index_path();
             let mut index = snap::take(&path, || self.read_ids(&path));
-            let r = if pieces {
-                self.route_uploads(method, p, q, by, body, &mut index)
-            } else {
-                self.route_files(Asked { method, p, q, by, body }, if_match, &mut index)
-            };
+            let r = if pieces { self.route_uploads(asked, &mut index) } else { self.route_files(asked, if_match, &mut index) };
             // A failed upload may have added an id it never saved: the next read loads the file.
             if r.is_ok() {
                 snap::put(&path, index);
@@ -4497,9 +4526,9 @@ impl Store {
         }
         let head = p.first().map(String::as_str);
         match head {
-            Some("files") => self.route_files(Asked { method, p, q, by, body }, if_match, &mut index),
+            Some("files") => self.route_files(asked, if_match, &mut index),
             Some("folders") => self.route_folders(method, p, q, by, &mut index),
-            Some("bin") => self.route_bin_with(Asked { method, p, q, by, body }, &mut index, None),
+            Some("bin") => self.route_bin_with(asked, &mut index, None),
             Some("transfers") => self.route_transfers(method, p, by),
             Some("usage") if p.len() == 1 && method == "GET" => self.storage(by),
             _ => Err(Bad::new(404, "not found")),
@@ -4678,7 +4707,7 @@ impl Store {
     }
 
     fn route_files(&self, asked: Asked, if_match: Option<&str>, index: &mut Index) -> R<Reply> {
-        let Asked { method, p, q, by, body } = asked;
+        let Asked { method, p, q, by, body, ahead } = asked;
         // Many files as one job (card 189): store/batch.rs.
         if p.get(1).map(String::as_str) == Some("batch") {
             return self.route_batch(method, p, by, body);
@@ -4720,7 +4749,7 @@ impl Store {
             };
             let name = self.reserve_name(&folder, &stem, &ext, None)?;
             let path = join(&folder, &name);
-            let fid = self.new_file(index, &path, body)?;
+            let fid = self.new_file(index, &path, body, ahead)?;
             let version = self.version_of(&self.full(&path))?;
             return Ok(Reply::Json(json!({"id": fid, "name": name, "folder": folder, "version": version}), 201));
         }
@@ -4959,7 +4988,7 @@ impl Store {
                 let stem = cleaned.strip_suffix(".docx").unwrap_or(&cleaned).to_string();
                 let name = self.reserve_name(&folder, &stem, ".docx", None)?;
                 let new_path = join(&folder, &name);
-                let new_id = self.new_file(index, &new_path, body)?;
+                let new_id = self.new_file(index, &new_path, body, None)?;
                 let version = self.version_of(&self.full(&new_path))?;
                 let beside = folder == parent;
                 Ok(Reply::Json(json!({"id": new_id, "name": name, "folder": folder, "version": version, "beside": beside}), 201))
@@ -5184,10 +5213,13 @@ impl Store {
         }
     }
 
-    /// Writes `body` as a new file at `path` (a name just claimed); its id.
-    fn new_file(&self, index: &mut Index, path: &str, body: &[u8]) -> R<String> {
+    /// Writes `body` as a new file at `path` (a name just claimed); its id. `ahead`: these very bytes,
+    /// if they are on the disk already.
+    fn new_file(&self, index: &mut Index, path: &str, body: &[u8], ahead: Option<&ahead::Ahead>) -> R<String> {
         self.at_claimed(index, path, |index, placed| {
-            let written = self.write_file(&self.full(path), body);
+            let full = self.full(path);
+            let there = ahead.is_some_and(|a| a.becomes(&full, body.len() as u64));
+            let written = if there { Ok(()) } else { self.write_file(&full, body) };
             // After an error: more than the empty claim is there, so it was written all the same.
             *placed = written.is_ok() || self.lstat(path).is_ok_and(|m| m.len() > 0);
             written?;
@@ -5505,12 +5537,12 @@ impl Store {
         index: &mut Index,
         listed: Option<BinListing>,
     ) -> R<Reply> {
-        self.route_bin_with(Asked { method, p, q, by, body: &[] }, index, listed)
+        self.route_bin_with(Asked { method, p, q, by, body: &[], ahead: None }, index, listed)
     }
 
     /// [`Self::route_bin`] with the request body (the batch call's names).
     fn route_bin_with(&self, asked: Asked, index: &mut Index, listed: Option<BinListing>) -> R<Reply> {
-        let Asked { method, p, q, by, body } = asked;
+        let Asked { method, p, q, by, body, .. } = asked;
         let space = if self.spaces { rel(Some(&by.space))? } else { String::new() };
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "which bin?"));

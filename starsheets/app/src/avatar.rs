@@ -12,7 +12,7 @@ use egui::{Color32, RichText, Sense, Ui, pos2, vec2};
 use serde_json::{Value as Json, json};
 
 use crate::avatarcrop::{Crop, MAX_UPLOAD, MAX_ZOOM};
-use crate::avatarretry::{due, judge, settle};
+use crate::avatarretry::{TOO_BIG, due, judge, settle, too_large};
 use crate::files::{Method, enc, fetch};
 use crate::house;
 
@@ -21,7 +21,6 @@ const STAGE: f32 = 320.0;
 const PREVIEW: u32 = 1280;
 const TYPES: &str = "image/png,image/jpeg,image/webp,image/gif,image/bmp";
 const UNREADABLE: &str = "This file isn't a picture Starbase can read. Use a PNG, JPEG, WebP, GIF or BMP picture.";
-const TOO_BIG: &str = "That picture is over 10 MB. Choose a smaller one.";
 
 /// What is known about one person's picture.
 enum Pic {
@@ -198,7 +197,7 @@ fn send(ctx: &egui::Context, method: Method, url: String, body: Option<Vec<u8>>,
     wasm_bindgen_futures::spawn_local(async move {
         let e = match fetch(method, &url, body, None).await {
             Ok((s, _, _)) if s < 400 => done(),
-            Ok((413, _, _)) => Event::Error(TOO_BIG.into()),
+            Ok((413, _, bytes)) => Event::Error(too_large(&bytes).into()),
             Ok((s, _, bytes)) => Event::Error(crate::home::said(&serde_json::from_slice(&bytes).unwrap_or_default(), s)),
             Err(e) => Event::Error(e),
         };
