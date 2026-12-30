@@ -240,6 +240,13 @@ impl Local {
         Some(json!({ "for": self.owner, "changes": self.pending }))
     }
 
+    /// When (millis) what waits here can be saved: a frame must be drawn then, also on a page nobody touches. `None`:
+    /// nothing waits, or its save is on its way.
+    pub fn save_at(&self) -> Option<u64> {
+        let waits = !self.pending.is_empty() && self.sending.is_none();
+        waits.then(|| self.retry_after.max(self.last_edit + DEBOUNCE_MS))
+    }
+
     /// Checks the copy still belongs to `who`, the person this browser last knew to be signed in.
     /// If not, the copy and everything pending is dropped at once (nothing is sent for them).
     pub fn owned_by(&mut self, who: &str) -> bool {
@@ -503,7 +510,7 @@ pub fn set(name: &str, v: Value) -> Result<(), String> {
 /// Call every frame from each app: `base` is the way to the server's `api/` from this page
 /// (`""` for Drive/Sheets, `"../"` for Docs and Slides); `focused` is whether the page has focus.
 /// Learns who is signed in, sends due saves and asks again when focus comes back or the server didn't answer.
-/// `wake` draws a frame: after an answer, and when it is time to ask again.
+/// `wake` draws a frame: after an answer, and when it is time to save or to ask again.
 pub fn tick(base: &str, focused: bool, wake: impl Fn() + 'static) {
     #[cfg(target_arch = "wasm32")]
     web::tick(base, focused, wake);
@@ -558,6 +565,8 @@ mod web {
         static QUESTION: RefCell<Question> = const { RefCell::new(Question::OPENED) };
         /// How often somebody signed out here: an answer to a question from before that is not used.
         static SIGNED_OUT: Cell<u32> = const { Cell::new(0) };
+        /// The time ([`Local::save_at`]) a frame has been asked for.
+        static SAVE_WAKE: Cell<u64> = const { Cell::new(0) };
         static WAS_FOCUSED: Cell<bool> = const { Cell::new(true) };
         /// Who `api/info` last said is signed in here.
         static KNOWN: RefCell<String> = const { RefCell::new(String::new()) };
@@ -766,6 +775,13 @@ mod web {
             spawn(save, wake);
         } else if QUESTION.with(|q| q.borrow().due(t)) {
             spawn(ask(format!("{base}api/info")), wake);
+        } else if let Some(at) = with(|l| l.save_at()).flatten()
+            && SAVE_WAKE.with(|w| w.replace(at)) != at
+        {
+            wasm_bindgen_futures::spawn_local(async move {
+                crate::reconnect::pause(at.saturating_sub(t) as f64 / 1000.0 + 0.05).await;
+                wake();
+            });
         }
     }
 }

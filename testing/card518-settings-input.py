@@ -113,9 +113,9 @@ def on_account(**values):
 
 
 def refocus(p):
-    p.evaluate("() => { window.dispatchEvent(new Event('blur')); document.querySelector('canvas')?.blur(); }"); p.wait_for_timeout(1500)
-    p.evaluate("() => { window.dispatchEvent(new Event('focus')); document.querySelector('canvas')?.focus(); }"); p.bring_to_front()
-def shot(p, name): f = os.path.join(S.shots, f"card518-{BR}-{name}.png"); p.screenshot(path=f); print("shot", f, flush=True)
+    p.evaluate("() => { window.had = document.activeElement; window.dispatchEvent(new Event('blur')); window.had?.blur(); document.querySelector('canvas')?.blur(); }")
+    p.wait_for_timeout(1500)
+    p.evaluate("() => { window.dispatchEvent(new Event('focus')); (window.had && window.had !== document.body ? window.had : document.querySelector('canvas'))?.focus(); }"); p.bring_to_front()
 
 
 def make(kind):
@@ -154,7 +154,8 @@ with session(browser=BR, verify_theme=False) as S:
             if wait(lambda: R.held, 5): break
         setup(R.held, f"{app}: asked again when the page is looked at again", R.times("/api/info"))
         check(choose(P, "compact", True), f"{app}: a setting can be chosen meanwhile"); R.hold.set(); R.hold = None
-        check(wait(lambda: account("compact") is True, 45), f"{app}: it reaches the account after the late answer", settings(P))
+        # The page is not touched or looked at until the save is there: an idle page must save by itself too.
+        check(wait(lambda: account("compact") is True, 20), f"{app}: it reaches the account after the late answer", settings(P))
         check(value(P, "compact") is True and wait(lambda: settings(P).get("pending") == [], 15), f"{app}: and stays on the page", settings(P))
 
         # Chosen while the server is busy, and the page closed before it could be saved.

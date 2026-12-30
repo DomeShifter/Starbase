@@ -397,3 +397,17 @@ fn s518_the_question_is_asked_again_ever_slower_until_it_is_answered() {
     q.ask();
     assert!(q.due(now), "focus doesn't wait for the next try");
 }
+
+/// A page nobody touches draws no frames by itself: it is told when the save is due, also the next try of one that failed.
+#[test]
+fn s518_what_waits_says_when_it_can_be_saved() {
+    let mut l = Local::new("ada");
+    assert_eq!(l.save_at(), None, "nothing waits");
+    l.set("compact", json!(true), 5_000).unwrap();
+    let at = l.save_at().unwrap();
+    assert!(l.clone().save_due(at - 1, false).is_none() && l.save_due(at, false).is_some());
+    assert_eq!(l.save_at(), None, "on its way");
+    l.sent(503, None, 7_000);
+    let at = l.save_at().unwrap();
+    assert!(l.clone().save_due(at - 1, false).is_none() && l.save_due(at, false).is_some(), "tried again");
+}
