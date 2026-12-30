@@ -250,13 +250,15 @@ pub(crate) async fn route(
         (["logout"], "POST") => {
             let mut answer = json!({ "ok": true });
             if let Some(t) = cookie_token(headers) {
-                let id_token = blocking(app, move |app| {
+                let done = blocking(app, move |app| {
                     let id_token = auth::session_id_token(&app.store, &t);
-                    auth::end_session(&app.store, &t);
-                    id_token
+                    (id_token, auth::end_session(&app.store, &t).is_ok())
                 })
-                .await
-                .flatten();
+                .await;
+                let (id_token, saved) = done.unwrap_or_default();
+                if !saved {
+                    answer["note"] = json!(OUT_NOT_SAVED);
+                }
                 // Signed in through single sign-on: sign out at the provider too, when it can.
                 if let (Some(id_token), Some(o)) = (id_token, app.oidc.clone())
                     && let Ok(Some(url)) = crate::lockstat::spawn_blocking(move || o.logout_url(&id_token)).await
@@ -357,6 +359,9 @@ pub(crate) async fn route(
     })
 }
 
+/// Said on the sign-in page after a sign-out the server couldn't save.
+const OUT_NOT_SAVED: &str = "You're signed out, but the server couldn't save that. Its disk may be full: tell the person who runs it.";
+
 /// Why a right password does not sign in (yet).
 enum NotIn {
     /// The password was changed since it was checked.
@@ -373,6 +378,8 @@ fn finish(app: &App, user: &auth::User, checked: Option<String>, code: &str, sec
     let now = auth::entry(&users, &user.username).filter(|u| auth::password_in(u) == checked).ok_or(NotIn::Changed)?;
     // Two-step sign-in: a right password is not enough.
     let two_step = twostep::is_on(now);
+    // A wrong or missing code writes nothing, so it doesn't use the kept room.
+    let _room = app.store.signing_in();
     if two_step {
         if code.trim().is_empty() {
             return Err(NotIn::NeedsCode);
@@ -387,3 +394,7 @@ fn finish(app: &App, user: &auth::User, checked: Option<String>, code: &str, sec
     }
     Ok(session_reply(app, user, secure, two_step))
 }
+
+#[cfg(test)]
+#[path = "session_disk_tests.rs"]
+mod disk_tests;

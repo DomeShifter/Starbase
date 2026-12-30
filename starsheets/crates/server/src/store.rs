@@ -865,7 +865,7 @@ mod purge_unlocked_tests;
 mod read_steady_tests;
 mod reserve;
 #[cfg(test)]
-mod reserve_tests;
+pub(crate) mod reserve_tests;
 #[cfg(test)]
 mod rewalk_unlocked_tests;
 mod snap;

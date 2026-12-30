@@ -77,6 +77,7 @@ mod drives_sweep_tests;
 #[cfg(test)]
 mod drives_tests;
 mod driveview;
+mod ended;
 #[cfg(test)]
 mod failed_read_drive_tests;
 #[cfg(test)]

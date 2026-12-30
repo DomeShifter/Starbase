@@ -54,7 +54,7 @@ fn lib() -> Store {
 }
 
 /// The disk is full from now on; with `kept`, room was kept on it before.
-fn fill_up(store: &Store, code: i32, kept: bool) {
+pub(crate) fn fill_up(store: &Store, code: i32, kept: bool) {
     if kept {
         store.keep_room(false);
         assert_eq!(fs::metadata(store.meta().join(reserve::NAME)).unwrap().len(), reserve::SIZE);
@@ -62,7 +62,7 @@ fn fill_up(store: &Store, code: i32, kept: bool) {
     FULL.with(|f| *f.borrow_mut() = Some((store.meta(), code, kept)));
 }
 
-fn room_again() {
+pub(crate) fn room_again() {
     FULL.with(|f| f.borrow_mut().take());
     COPIES.set(None);
 }

@@ -3,8 +3,8 @@
 //! that is then put in place, and with a full disk that can't be done.
 //!
 //! So a file of [`SIZE`] bytes lies beside the records and is given back when a write meets the
-//! full disk, but only while something is being deleted ([`Store::making_room`]): an ordinary save
-//! never uses it up. What is deleted and in what order stays as it was. Afterwards the file is
+//! full disk, but only while something is being deleted ([`Store::making_room`]) or somebody signs in
+//! ([`Store::signing_in`]): an ordinary save never uses it up. What is deleted and in what order stays as it was. Afterwards the file is
 //! made again, from what is free by then.
 //!
 //! It holds random bytes: a disk that compresses, or that keeps no room for zeros, would give
@@ -42,9 +42,11 @@ pub(super) fn is_full(e: &io::Error) -> bool {
 }
 
 /// While it lives, this thread's writes may use the kept room.
-pub(super) struct Scope<'a> {
+pub(crate) struct Scope<'a> {
     /// None: inside another one.
     store: Option<&'a Store>,
+    /// The seconds until the room is made again.
+    wait: u64,
 }
 
 impl Drop for Scope<'_> {
@@ -52,7 +54,7 @@ impl Drop for Scope<'_> {
         let Some(store) = self.store else { return };
         FOR.with(|f| f.borrow_mut().take());
         if GIVEN.replace(false) {
-            store.keep_room_soon();
+            store.keep_room_soon(self.wait);
         }
     }
 }
@@ -118,12 +120,22 @@ fn fill(path: &Path, size: u64) -> io::Result<()> {
 
 impl Store {
     /// From here until the answer is dropped this thread makes room.
-    pub(super) fn making_room(&self) -> Scope<'_> {
+    pub(crate) fn making_room(&self) -> Scope<'_> {
+        self.may_use_room(5)
+    }
+
+    /// The same for the end of a sign-in, when all that was asked for is right: whoever runs the
+    /// server has to get in to make room. Nothing follows, so the room is made again at once.
+    pub(crate) fn signing_in(&self) -> Scope<'_> {
+        self.may_use_room(0)
+    }
+
+    fn may_use_room(&self, wait: u64) -> Scope<'_> {
         let inside = FOR.with(|f| f.borrow().is_some());
         if !inside {
             FOR.with(|f| *f.borrow_mut() = Some(self.meta()));
         }
-        Scope { store: (!inside).then_some(self) }
+        Scope { store: (!inside).then_some(self), wait }
     }
 
     /// Makes the kept room when it isn't there or is too small. Without the store lock: it writes
@@ -160,24 +172,24 @@ impl Store {
         }
     }
 
-    /// [`Self::keep_room`] a little later on its own thread: the next part of a job, which may need
+    /// [`Self::keep_room`] after `wait` seconds on its own thread: the next part of a job, which may need
     /// the same room, and the deleting itself come first.
     #[cfg(not(test))]
-    fn keep_room_soon(&self) {
+    fn keep_room_soon(&self, wait: u64) {
         static WAITING: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
         if !WAITING.lock().unwrap_or_else(|e| e.into_inner()).insert(self.root.clone()) {
             return;
         }
         let store = Store { root: self.root.clone(), keep: self.keep, spaces: self.spaces };
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_secs(wait));
             WAITING.lock().unwrap_or_else(|e| e.into_inner()).remove(&store.root);
             store.keep_room(true);
         });
     }
 
     #[cfg(test)]
-    fn keep_room_soon(&self) {
+    fn keep_room_soon(&self, _wait: u64) {
         self.keep_room(true);
     }
 }
