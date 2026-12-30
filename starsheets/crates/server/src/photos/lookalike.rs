@@ -804,6 +804,16 @@ pub fn decide(ix: &Index, a: &str, b: &str, verdict: i64, reason: &str, crop_pct
     Ok(())
 }
 
+/// [`decide`], only while the pair still waits: a check that began before another one finished the
+/// pair never writes over that answer. (Call it with the index held: look and write are one.)
+pub fn decide_waiting(ix: &Index, p: &Pending, verdict: i64, reason: &str, crop_pct: u32, score: f32) -> rusqlite::Result<()> {
+    let sql = format!("SELECT EXISTS(SELECT 1 FROM lookalike_pair WHERE a = ?1 AND b = ?2 AND {})", not_final_sql());
+    if ix.conn().query_row(&sql, params![p.a, p.b], |r| r.get::<_, bool>(0))? {
+        decide(ix, &p.a, &p.b, verdict, reason, crop_pct, score)?;
+    }
+    Ok(())
+}
+
 /// For G3 and the labels: the EXIF time of a thumbnail's picture when it has camera details,
 /// and its pixel count.
 pub fn facts(ix: &Index, thumb: &str) -> rusqlite::Result<(Option<String>, Dims)> {
@@ -999,6 +1009,9 @@ impl Photos {
     /// One step of look-alike work: back-fill, search, close checks. True when it did something
     /// (the caller looks again instead of sleeping).
     pub(super) fn lookalike_step(&self) -> bool {
+        // One step at a time (tests run steps beside the worker): a step never keeps pairs or answers
+        // it worked out from what another one has finished since.
+        let _one = self.lookalike_steps.lock().unwrap_or_else(|e| e.into_inner());
         let thumb256 = |k: &str| self.thumb_file(k, super::decode::SIZES[0]).map(|(f, _)| f);
         // Small batches: the index is held while they are read (about a millisecond each).
         if self.with_db(|ix| backfill(ix, &thumb256, BACKFILL_BATCH)).unwrap_or(0) > 0 {
@@ -1067,7 +1080,7 @@ impl Photos {
         };
         // Separate photos taken a moment apart stay look-alikes, never "saved again" (card 320).
         let reason = if g == Gate::Moment && decided.0 == SAME { "moment" } else { decided.1 };
-        let _ = self.with_db(|ix| decide(ix, &p.a, &p.b, decided.0, reason, decided.2, decided.3));
+        let _ = self.with_db(|ix| decide_waiting(ix, p, decided.0, reason, decided.2, decided.3));
         true
     }
 
