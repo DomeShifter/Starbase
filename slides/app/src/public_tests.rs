@@ -283,3 +283,26 @@ fn s578_public_comments_can_be_copied() {
     assert_eq!(over(&mut h, "Comments on this slide"), egui::CursorIcon::Default);
     assert!(pointer_check(&mut h, egui::Rect::EVERYTHING, &[words, "Ada: Done"]).iter().any(|s| s == "Full screen"));
 }
+
+#[test]
+fn s518_a_busy_server_is_asked_again_until_the_slide_shows() {
+    let mut h = start();
+    let later = |h: &mut Harness<'static, Run>, now: f64| {
+        h.state_mut().now = now;
+        h.run_steps(2);
+    };
+    reply(&mut h, Route::Meta, 503, Vec::new());
+    later(&mut h, 0.5);
+    assert_eq!(asked(&h), [Route::Meta], "a short wait first");
+    later(&mut h, 1.1);
+    assert_eq!(asked(&h), [Route::Meta; 2]);
+    reply(&mut h, Route::Meta, 200, meta(false));
+    reply(&mut h, Route::Content, 0, Vec::new());
+    assert!(h.query_by_label("This can't be shown right now. Trying again.").is_some());
+    assert_eq!(asked(&h).len(), 3);
+    later(&mut h, 3.2);
+    reply(&mut h, Route::Meta, 200, meta(false));
+    assert_eq!(asked(&h)[3..], [Route::Meta, Route::Content]);
+    reply(&mut h, Route::Content, 200, deck_bytes(3));
+    assert_eq!((h.state().page.state(), h.state().page.count()), (State::Shown, 3));
+}

@@ -450,6 +450,7 @@ impl eframe::App for WebShell {
         if !crate::account::app_shown() {
             let ctx = ui.ctx().clone();
             ui.painter().rect_filled(ui.max_rect(), 0.0, crate::theme::page());
+            self.account.start_ui(ui);
             self.account.ui(&ctx);
             return;
         }

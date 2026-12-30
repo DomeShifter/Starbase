@@ -255,11 +255,13 @@ impl Files {
             {
                 let _ = w.location().replace(&format!("{}{q}", page_url("")));
             }
-            send(Method::Get, "api/info".into(), None, None, self.inbox.clone(), ctx.clone(), |_, _, body| {
-                let v: Json = serde_json::from_slice(&body).unwrap_or_default();
+            let (inbox, woken) = (self.inbox.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let v = starbase_design::reconnect::until_answered(server_info).await;
                 let locked = v["auth"].as_bool().unwrap_or(false) && !v["signed_in"].as_bool().unwrap_or(true);
                 let user = v["user"]["username"].as_str().unwrap_or("").to_string();
-                Reply::Info(v["location"].as_str().unwrap_or("the server").to_string(), locked, user)
+                inbox.borrow_mut().push(Reply::Info(v["location"].as_str().unwrap_or("the server").to_string(), locked, user));
+                woken.request_repaint();
             });
             if let Some(id) = query_file() {
                 self.absent = Some(Absent::opening());
@@ -1533,9 +1535,20 @@ pub(crate) async fn fetch(
     fetch_with_timeout(method, url, body, if_match, None).await
 }
 
-/// What a request that ran out of time fails with (see [`fetch_with_timeout`]).
+/// `api/info`, with a time limit: a server that keeps the page waiting this long counts as busy.
+pub(crate) async fn ask_info() -> Result<(u16, Vec<u8>), String> {
+    fetch_with_timeout(Method::Get, "api/info", None, None, Some(10_000)).await.map(|(status, _, body)| (status, body))
+}
+
+/// The server's own answer to `api/info`; `None` when it is starting or busy, or something else answered.
+pub(crate) async fn server_info() -> Option<Json> {
+    let (status, body) = ask_info().await.ok()?;
+    crate::account_start::info(status, &body)
+}
+
 /// What [`fetch`] says when nothing answers.
 const NO_SERVER: &str = "the file server can't be reached";
+/// What a request that ran out of time fails with (see [`fetch_with_timeout`]).
 pub(crate) const TIMED_OUT: &str = "the file server did not answer in time";
 
 /// [`fetch`] that gives up after `timeout_ms` (the request is aborted and fails with [`TIMED_OUT`]),
@@ -1626,6 +1639,11 @@ async fn fetch_send(
         Method::Put => "PUT",
         Method::Delete => "DELETE",
     });
+    if url == "api/info" {
+        // Chromium lets a second question for the same address wait for the first one's answer, in case it can be kept. The
+        // settings ask this too, without a time limit: behind a question that is never answered every new one waited in vain.
+        let _ = js_sys::Reflect::set(init, &"cache".into(), &"no-store".into());
+    }
     if let Some(b) = body {
         // A small save survives the tab closing straight after (the browser's keepalive limit is 64 KB).
         if crate::store::outlives_page(url, b.len()) {
