@@ -383,6 +383,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/own_word_menu.rs", include_str!("../../../stardocs/app/src/own_word_menu.rs")),
     ("stardocs/app/src/page_setup.rs", include_str!("../../../stardocs/app/src/page_setup.rs")),
     ("stardocs/app/src/paper_marks.rs", include_str!("../../../stardocs/app/src/paper_marks.rs")),
+    ("stardocs/app/src/paragraph_window.rs", include_str!("../../../stardocs/app/src/paragraph_window.rs")),
     ("stardocs/app/src/pasting.rs", include_str!("../../../stardocs/app/src/pasting.rs")),
     ("stardocs/app/src/pdf_wait.rs", include_str!("../../../stardocs/app/src/pdf_wait.rs")),
     ("stardocs/app/src/prefs.rs", include_str!("../../../stardocs/app/src/prefs.rs")),

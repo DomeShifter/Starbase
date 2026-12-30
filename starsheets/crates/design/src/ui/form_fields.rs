@@ -4,7 +4,7 @@
 
 use super::size_box::{NumberField, number_field};
 use super::step_box::sign_button;
-use super::{Look, text_field};
+use super::{Dropdown, Look, MenuChoice, list_below, menu_choices, shared_style, switch, text_field};
 use crate::current::{radius, size, space, text};
 use crate::half_written::WindowField;
 use egui::{CornerRadius, Id, Rect, Response, RichText, Stroke, StrokeKind, Ui};
@@ -13,6 +13,7 @@ use egui::{CornerRadius, Id, Rect, Response, RichText, Stroke, StrokeKind, Ui};
 pub const MIXED: &str = "Mixed";
 /// Minus and plus, and the space beside them.
 const SIGN: f32 = 28.0;
+const SWITCH_HEIGHT: f32 = 28.0;
 
 /// The grey name over a field.
 pub fn field_name(ui: &mut Ui, look: &Look, words: &str) {
@@ -59,6 +60,54 @@ pub fn length_field(ui: &mut Ui, look: &Look, id: &str, name: &str, words: &str,
 
 fn red_frame(ui: &Ui, look: &Look, rect: Rect) {
     ui.painter().rect_stroke(rect, CornerRadius::same(radius::FIELD), Stroke::new(1.5, look.danger), StrokeKind::Inside);
+}
+
+/// A switch at the right end of a line that starts with its name; `on` is none where the places differ, and
+/// pressing it then turns it on for all. Gives what it was turned to, and where the switch is.
+pub fn switch_field(ui: &mut Ui, look: &Look, name: &str, on: Option<bool>) -> (Option<bool>, Rect) {
+    let width = ui.available_width();
+    let line = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(width, SWITCH_HEIGHT), line, |ui| {
+        ui.set_min_size(egui::vec2(width, SWITCH_HEIGHT));
+        ui.label(RichText::new(name).size(text::BODY).color(look.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            let mut to = on == Some(true);
+            let r = switch(ui, look, &mut to, name);
+            if on.is_none() {
+                ui.label(RichText::new(MIXED).size(text::BODY).color(look.dim));
+            }
+            (r.changed().then_some(to), r.rect)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// What a [`choice_field`] did in this frame.
+pub struct ChoiceOut {
+    pub picked: Option<usize>,
+    pub rect: Rect,
+    /// The rows of the open list.
+    pub rows: Vec<Rect>,
+}
+
+/// A field that is a choice from a list. It says `word`: the present choice, "Mixed", or one the list doesn't
+/// have. `rows` are the choices, with which of them it is.
+pub fn choice_field(ui: &mut Ui, look: &Look, name: &str, width: f32, word: &str, rows: &[(&str, bool)]) -> ChoiceOut {
+    let r = ui.add(Dropdown::field(look, word, width).name(format!("{name}: {word}")));
+    let mut out = ChoiceOut { picked: None, rect: r.rect, rows: Vec::new() };
+    list_below(ui, &r, |ui| {
+        shared_style(ui);
+        let choices = rows.iter().map(|(label, on)| MenuChoice::new(label, "", *on)).collect();
+        for (i, r) in menu_choices(ui, look, choices).into_iter().enumerate() {
+            out.rows.push(r.rect);
+            if r.clicked() {
+                out.picked = Some(i);
+            }
+        }
+    });
+    out
 }
 
 /// A [`count_field`]'s number and limits.
