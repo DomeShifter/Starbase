@@ -1227,6 +1227,30 @@ pub(crate) fn history_mode(open: bool, kept: Option<Mode>, now: Mode, held: bool
     }
 }
 
+/// While the document's folder is being moved it is read-only. Which mode to switch to, for a move
+/// that begins and ends and for a page that was held (`was_held`: the file was not on it).
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's, browser and tests only"))]
+#[derive(Default)]
+pub(crate) struct MoveHold {
+    applied: bool,
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's, browser and tests only"))]
+impl MoveHold {
+    /// One frame: `now` is the mode on screen, `tracking` the document's own switch.
+    pub(crate) fn frame(&mut self, moving: bool, was_held: bool, now: Mode, tracking: bool) -> Option<Mode> {
+        let ended = std::mem::replace(&mut self.applied, moving) && !moving;
+        if moving {
+            return (now != Mode::Viewing).then_some(Mode::Viewing);
+        }
+        if was_held {
+            // A document that tracks its changes goes on tracking them.
+            return Some(if tracking { Mode::Suggesting } else { Mode::Editing });
+        }
+        ended.then_some(Mode::Editing)
+    }
+}
+
 /// StarDocs' own menu commands, which [`run_menu`] handles itself: every `stardocs.*` row there is.
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the test hook's, browser and tests only"))]
 pub(crate) fn is_own(id: &str) -> bool {
