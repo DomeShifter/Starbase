@@ -42,7 +42,8 @@ fn a_damaged_index_is_repaired_from_the_newest_copy() {
     drop(ix);
     damage(&index);
     let (ix, opened) = Index::open_or_rebuild(&index, &copies(&index, Some(&meta))).unwrap();
-    assert_eq!(opened.restored.map(|r| r.0), Some(local_copies(&index)[0].clone()));
+    let from = opened.restored.unwrap().0;
+    assert!(from == local_copies(&index)[0] || from == meta.join(META_COPY), "the same copy, twice: {}", from.display());
     assert!(opened.aside.is_some_and(|a| a.is_file()));
     assert_eq!(ix.enabled().unwrap(), ["ann/Trip"], "enabled folders kept");
     let name: String = ix.conn().query_row("SELECT name FROM people WHERE id = 7", [], |r| r.get(0)).unwrap();

@@ -362,7 +362,9 @@ the new place, or an older one is still there, Photos takes the newest good copy
   To lose nothing, stop Starbase, copy everything from the old cache folder to the new one, and start it again.
 - Face data that was deleted after the copy was made stays deleted, and People and the AI tags are on or off
   as you left them. That is kept in `.starsheets/photos-choices.json` in the data folder. If Photos needs a
-  copy and can't read that file, it doesn't start and tells the owner; bring the file back from a backup.
+  copy and can't read that file, it doesn't start and tells the owner; bring the file back from a backup. Or
+  move every file the message names to another folder, also the list itself, or Photos may not start with an
+  empty list.
 - Coming from a version without that file, Photos makes it at its first start. If that start already needs a
   copy, only "Delete all face data…" for everyone is still known, and only if somebody had been named. Look in
   Photos › People then, and delete the face data again if it is back.
