@@ -1,5 +1,8 @@
 use super::*;
 
+/// A server that has been running for long.
+const UP: Duration = Duration::from_secs(86_400);
+
 fn tmp(name: &str) -> PathBuf {
     let d = crate::testapp::temp_folder(&format!("starbase-backup-test-{name}"));
     std::fs::create_dir_all(&d).unwrap();
@@ -301,17 +304,17 @@ fn due_once_a_day_at_the_hour() {
     s.insert("on".into(), json!(true));
     s.insert("to".into(), json!("/backups"));
     s.insert("hour".into(), json!(3));
-    assert!(due(&s, &at("2026-11-24T10:00:00+00:00[UTC]")), "legacy settings still run when due");
+    assert!(due(&s, &at("2026-11-24T10:00:00+00:00[UTC]"), UP), "legacy settings still run when due");
     s.insert("enabled".into(), json!(false));
-    assert!(!due(&s, &at("2026-11-24T10:00:00+00:00[UTC]")), "the master switch stops scheduled runs");
+    assert!(!due(&s, &at("2026-11-24T10:00:00+00:00[UTC]"), UP), "the master switch stops scheduled runs");
     s.insert("enabled".into(), json!(true));
     s.insert("last_ok".into(), json!("2026-11-24T03:01:00Z"));
-    assert!(!due(&s, &at("2026-11-24T10:00:00+00:00[UTC]")));
-    assert!(!due(&s, &at("2026-11-24T03:30:00+00:00[UTC]")), "already done this hour");
-    assert!(due(&s, &at("2026-11-25T03:00:00+00:00[UTC]")));
-    assert!(due(&s, &at("2026-11-26T09:00:00+00:00[UTC]")), "missed one: catch up");
+    assert!(!due(&s, &at("2026-11-24T10:00:00+00:00[UTC]"), UP));
+    assert!(!due(&s, &at("2026-11-24T03:30:00+00:00[UTC]"), UP), "already done this hour");
+    assert!(due(&s, &at("2026-11-25T03:00:00+00:00[UTC]"), UP));
+    assert!(due(&s, &at("2026-11-26T09:00:00+00:00[UTC]"), UP), "missed one: catch up");
     s.insert("last".into(), json!({ "when": "2026-11-26T08:30:00Z", "ok": false }));
-    assert!(!due(&s, &at("2026-11-26T09:00:00+00:00[UTC]")), "failed 30 min ago: wait an hour");
+    assert!(!due(&s, &at("2026-11-26T09:00:00+00:00[UTC]"), UP), "failed 30 min ago: wait an hour");
 }
 
 /// Card 704: a run that took the server down with it leaves only its start. A minute after each
@@ -321,10 +324,10 @@ fn a_run_cut_off_is_tried_again_after_an_hour() {
     let at = |s: &str| s.parse::<jiff::Zoned>().unwrap();
     let mut s = json!({ "on": true, "to": "/backups", "hour": 3, "last_ok": "2026-11-24T03:01:00Z" }).as_object().unwrap().clone();
     let now = at("2026-11-26T09:00:00+00:00[UTC]");
-    assert!(due(&s, &now), "control: a day was missed");
+    assert!(due(&s, &now, UP), "control: a day was missed");
     s.insert("started".into(), json!("2026-11-26T08:30:00Z"));
-    assert!(!due(&s, &now));
-    assert!(due(&s, &at("2026-11-26T09:31:00+00:00[UTC]")));
+    assert!(!due(&s, &now, UP));
+    assert!(due(&s, &at("2026-11-26T09:31:00+00:00[UTC]"), UP));
 }
 
 /// Card 704: the clock ran a year ahead for a while. Backups don't wait for that year.
@@ -333,17 +336,17 @@ fn times_that_are_still_to_come_hold_up_no_backup() {
     let now = "2026-11-26T09:00:00+00:00[UTC]".parse::<jiff::Zoned>().unwrap();
     let ahead = json!("2027-11-26T03:00:00Z");
     let mut s = json!({ "on": true, "to": "/backups", "hour": 3, "last_ok": ahead }).as_object().unwrap().clone();
-    assert!(due(&s, &now), "the last good one");
+    assert!(due(&s, &now, UP), "the last good one");
     s.insert("last_ok".into(), json!("2026-11-24T03:01:00Z"));
     s.insert("last".into(), json!({ "when": ahead, "ok": false }));
-    assert!(due(&s, &now), "the last try");
+    assert!(due(&s, &now, UP), "the last try");
     s.insert("started".into(), ahead);
-    assert!(due(&s, &now), "the start of a run cut off");
+    assert!(due(&s, &now, UP), "the start of a run cut off");
     // A clock set back by minutes isn't one that ran ahead.
     s.insert("last_ok".into(), json!("2026-11-26T09:10:00Z"));
     s.remove("last");
     s.remove("started");
-    assert!(!due(&s, &now));
+    assert!(!due(&s, &now, UP));
 }
 
 #[test]
@@ -813,14 +816,14 @@ fn nothing_is_thinned_when_the_settings_can_not_be_saved() {
         s.insert("last_ok".into(), json!("2026-12-01T03:00:00Z"));
     })
     .unwrap();
-    assert!(due(&load(&fx.base), &jiff::Zoned::now()), "control: a backup is due");
+    assert!(due(&load(&fx.base), &jiff::Zoned::now(), UP), "control: a backup is due");
     let block = fx.base.join(".starsheets-backup.json.tmp");
     std::fs::create_dir(&block).unwrap();
     run_as(&fx.base, &fx.root, "daily").unwrap();
     assert_eq!(ids(&fx).len(), 4, "thinned without the list saved");
-    assert!(!due(&load(&fx.base), &jiff::Zoned::now()), "due again a minute later");
+    assert!(!due(&load(&fx.base), &jiff::Zoned::now(), UP), "due again a minute later");
     let later = jiff::Zoned::now().checked_add(jiff::Span::new().hours(27)).unwrap();
-    assert!(due(&load(&fx.base), &later), "control: due again the next day");
+    assert!(due(&load(&fx.base), &later, UP), "control: due again the next day");
     let on_disk = || serde_json::from_slice::<Value>(&std::fs::read(settings_path(&fx.base)).unwrap()).unwrap();
     assert_eq!(on_disk()["last_ok"], "2026-12-01T03:00:00Z", "control: nothing was saved");
     std::fs::remove_dir(&block).unwrap();

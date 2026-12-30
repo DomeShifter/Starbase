@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use rustic_backend::BackendOptions;
 use rustic_core::{
@@ -68,6 +69,8 @@ const MADE: &str = "made";
 /// that may take. And a damaged backup before it is written over: its pieces may come back (a share
 /// that was half connected).
 const WAIT_DAYS: i64 = 7;
+/// How long the first backup waits after the server started.
+const AFTER_START: Duration = Duration::from_secs(300);
 
 pub const DISABLED: &str = "Backups are turned off.";
 
@@ -1366,9 +1369,13 @@ pub fn restore_skipping(
 
 /// Is a backup due? Once a day at the hour chosen (server time), and straight away if the last
 /// good one is more than a day and a bit old (the server was off at that hour). A time still to come
-/// counts as none.
-pub fn due(s: &Map<String, Value>, now: &jiff::Zoned) -> bool {
+/// counts as none. `up`: how long the server has been running.
+pub fn due(s: &Map<String, Value>, now: &jiff::Zoned, up: Duration) -> bool {
     if !enabled(s) || !s.get("on").and_then(Value::as_bool).unwrap_or(false) || s.get("to").and_then(Value::as_str).unwrap_or("").is_empty() {
+        return false;
+    }
+    // After a power cut the disk or share for the backups may come up later than this.
+    if up < AFTER_START {
         return false;
     }
     let hour = num(s, "hour", 3);
