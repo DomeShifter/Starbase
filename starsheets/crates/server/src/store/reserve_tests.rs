@@ -11,6 +11,10 @@ thread_local! {
     static COPIES: Cell<Option<u32>> = const { Cell::new(None) };
     /// Happens once, just before the full disk refuses a write.
     static MEANWHILE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    /// The same, once the first file of a copy is written.
+    static IN_COPY: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    /// What a failed copy made can't be removed ([`made`]).
+    pub(super) static STAYS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// [`write_synced`] on a full disk.
@@ -28,6 +32,9 @@ pub(super) fn no_room(path: &Path) -> io::Result<()> {
 
 /// A copied file on a full disk: called when (a part of) it is written.
 pub(super) fn no_room_for_copy() -> io::Result<()> {
+    if let Some(f) = IN_COPY.with(|m| m.borrow_mut().take()) {
+        f();
+    }
     match COPIES.get() {
         Some(0) => Err(io::Error::from_raw_os_error(libc::ENOSPC)),
         n => {
@@ -256,6 +263,56 @@ fn a_failed_copy_leaves_a_file_it_did_not_make() {
     assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
     assert!(!store.root.join("ann/Copy of a.txt").exists());
     done(store);
+}
+
+/// Somebody else's file came to the copy's name, or was written into the copy, before the copy's id
+/// was refused; or it was there before the copy could begin. It stays.
+#[test]
+fn a_failed_copy_leaves_what_came_to_its_name() {
+    for how in ["written into it", "in its place", "before it"] {
+        let store = lib();
+        let id = id_of(&store, "ann/a.txt");
+        let (at, aside) = (store.root.join("ann/Copy of a.txt"), store.root.join("bob/theirs"));
+        let theirs = at.clone();
+        let put = move || match how {
+            "in its place" => fs::write(&aside, b"theirs").and_then(|()| fs::rename(&aside, &theirs)).unwrap(),
+            _ => fs::write(&theirs, b"theirs").unwrap(),
+        };
+        if how == "before it" {
+            tests::next_meanwhile(put);
+        } else {
+            fill_up(&store, libc::ENOSPC, false);
+            MEANWHILE.with(|m| *m.borrow_mut() = Some(Box::new(put)));
+        }
+        assert!(call(&store, "POST", &format!("files/{id}/copy"), &[]).is_err(), "{how}");
+        assert_eq!(fs::read(&at).ok().as_deref(), Some(&b"theirs"[..]), "{how}");
+        assert_eq!(fs::read(store.root.join("ann/a.txt")).unwrap(), b"some words");
+        done(store);
+    }
+}
+
+/// The same for a folder: what somebody put into the new folder stays, also under a name the copy
+/// was still to use; the rest of the copy goes.
+#[test]
+fn a_failed_folder_copy_leaves_what_came_into_it() {
+    for same_names in [false, true] {
+        let store = lib();
+        let new = store.root.join("ann/Trip (2)");
+        let put = new.clone();
+        COPIES.set((!same_names).then_some(1));
+        let names: &[&str] = if same_names { &["1.txt", "2.txt", "3.txt"] } else { &["theirs.txt"] };
+        IN_COPY.with(|m| {
+            *m.borrow_mut() = Some(Box::new(move || {
+                for name in names.iter().map(|n| put.join(n)).filter(|f| !f.exists()) {
+                    fs::write(name, b"theirs").unwrap();
+                }
+            }))
+        });
+        assert!(call(&store, "POST", "folders/copy", &[("path", "ann/Trip"), ("to", "ann")]).is_err());
+        let left: Vec<Vec<u8>> = fs::read_dir(&new).unwrap().flatten().map(|e| fs::read(e.path()).unwrap()).collect();
+        assert_eq!(left, vec![b"theirs".to_vec(); if same_names { 2 } else { 1 }], "same names {same_names}");
+        done(store);
+    }
 }
 
 #[test]
