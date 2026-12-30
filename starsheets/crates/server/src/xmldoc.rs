@@ -8,11 +8,23 @@ use roxmltree::{Document, ParsingOptions};
 use crate::photolink::{XmlLimits, odd_xml};
 
 /// A document's XML has far less of each: Word nests some 30 deep, and names its namespaces again at each picture.
-const LIMITS: XmlLimits = XmlLimits { attrs_per_element: 1_000, attrs: 4_000_000, depth: 256, ns_per_element: 100, ns: 50_000 };
+const LIMITS: XmlLimits = XmlLimits {
+    attrs_per_element: 1_000,
+    attrs: 4_000_000,
+    depth: 256,
+    ns_per_element: 100,
+    ns: 50_000,
+    lookups: 1_000_000_000,
+    // The biggest sheet read, full of the shortest cells, has 8.9 million.
+    marks: 12_000_000,
+};
+
+/// Elements, pieces of text and comments in one part: that sheet has 6.7 million.
+const MAX_NODES: u32 = 8_000_000;
 
 /// `text` as XML; `None` when it is damaged or holds more than a document does.
 pub(crate) fn parse(text: &str) -> Option<Document<'_>> {
-    parse_within(text, u32::MAX)
+    parse_within(text, MAX_NODES)
 }
 
 /// [`parse`], for at most `nodes` elements, pieces of text and comments.
