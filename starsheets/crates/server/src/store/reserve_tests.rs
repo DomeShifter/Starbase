@@ -1,12 +1,12 @@
-//! Card 547: a full disk, on which records can't be written ([`no_room`]). Both kinds of "full"
-//! (the disk, somebody's share of it).
+//! Card 547: a full disk. Records can't be written ([`no_room`]) as long as the kept room is there;
+//! once it is given back they can. Both kinds of "full" (the disk, somebody's share of it).
 
 use super::*;
 use std::cell::{Cell, RefCell};
 
 thread_local! {
-    /// The full disk's `.starsheets` and the error it gives.
-    static FULL: RefCell<Option<(PathBuf, i32)>> = const { RefCell::new(None) };
+    /// The full disk's `.starsheets`, the error it gives, and whether room was kept on it.
+    static FULL: RefCell<Option<(PathBuf, i32, bool)>> = const { RefCell::new(None) };
     /// Files a copy may still write before the disk is full.
     static COPIES: Cell<Option<u32>> = const { Cell::new(None) };
     /// Happens once, just before the full disk refuses a write.
@@ -20,7 +20,7 @@ thread_local! {
 /// [`write_synced`] on a full disk.
 pub(super) fn no_room(path: &Path) -> io::Result<()> {
     FULL.with(|f| match &*f.borrow() {
-        Some((meta, code)) if path.starts_with(meta) => {
+        Some((meta, code, kept)) if path.starts_with(meta) && (!kept || meta.join(reserve::NAME).exists()) => {
             if let Some(f) = MEANWHILE.with(|m| m.borrow_mut().take()) {
                 f();
             }
@@ -60,12 +60,16 @@ fn lib() -> Store {
     store
 }
 
-/// The disk is full from now on.
-fn fill_up(store: &Store, code: i32) {
-    FULL.with(|f| *f.borrow_mut() = Some((store.meta(), code)));
+/// The disk is full from now on; with `kept`, room was kept on it before.
+pub(crate) fn fill_up(store: &Store, code: i32, kept: bool) {
+    if kept {
+        store.keep_room(false);
+        assert_eq!(fs::metadata(store.meta().join(reserve::NAME)).unwrap().len(), reserve::SIZE);
+    }
+    FULL.with(|f| *f.borrow_mut() = Some((store.meta(), code, kept)));
 }
 
-fn room_again() {
+pub(crate) fn room_again() {
     FULL.with(|f| f.borrow_mut().take());
     COPIES.set(None);
 }
@@ -82,6 +86,12 @@ fn q(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 fn call(store: &Store, method: &str, path: &str, asked: &[(&str, &str)]) -> R<Reply> {
     let p: Vec<String> = path.split('/').map(str::to_string).collect();
     store.route_said(method, &p, &q(asked), None, b"")
+}
+
+fn works(r: R<Reply>, what: &str) {
+    if let Err(e) = r {
+        panic!("{what}: {} {}", e.code, e.msg);
+    }
 }
 
 fn id_of(store: &Store, path: &str) -> String {
@@ -109,6 +119,15 @@ fn listed(store: &Store) -> Vec<String> {
     names
 }
 
+/// Every `.tmp` in the records' folder.
+fn half_written(store: &Store) -> Vec<PathBuf> {
+    fs::read_dir(store.meta()).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "tmp")).collect()
+}
+
+fn binned(store: &Store) -> Vec<String> {
+    store.try_load_json(&store.bin_index_path()).unwrap().keys().cloned().collect()
+}
+
 #[test]
 fn the_list_still_comes_when_new_ids_cannot_be_saved() {
     for code in BOTH {
@@ -117,7 +136,7 @@ fn the_list_still_comes_when_new_ids_cannot_be_saved() {
         fs::write(store.root.join("bob/new.txt"), b"new").unwrap();
         fs::create_dir(store.root.join("bob/New folder")).unwrap();
         fs::remove_file(store.root.join("ann/b.txt")).unwrap();
-        fill_up(&store, code);
+        fill_up(&store, code, false);
         let now = listed(&store);
         assert!(store.list_snapshot_unlocked(&LOCK).is_ok(), "as the page asks for it");
         let wanted: Vec<String> = before.iter().filter(|n| *n != "ann/b.txt").cloned().collect();
@@ -145,7 +164,7 @@ fn one_folder_is_still_listed_when_new_ids_cannot_be_saved() {
     let store = with_music();
     fs::write(store.root.join(MUSIC).join("new.txt"), b"new").unwrap();
     fs::create_dir(store.root.join(MUSIC).join("New folder")).unwrap();
-    fill_up(&store, libc::ENOSPC);
+    fill_up(&store, libc::ENOSPC, false);
     let names = |store: &Store| -> Vec<String> {
         let Reply::Json(v, 200) = call(store, "GET", "files", &[("folder", MUSIC)]).unwrap_or_else(|e| panic!("{}", e.msg)) else {
             panic!("no list");
@@ -167,7 +186,7 @@ fn a_list_says_when_files_are_left_out() {
         _ => panic!("no list"),
     };
     let says = |store: &Store| (whole_list(store).get(DISK_FULL).cloned(), one_folder(store).get(DISK_FULL).cloned());
-    fill_up(&store, libc::ENOSPC);
+    fill_up(&store, libc::ENOSPC, false);
     assert_eq!(says(&store), (None, None), "full, but nothing is new");
     fs::remove_file(store.root.join("ann/b.txt")).unwrap();
     assert_eq!(says(&store), (None, None), "a file that is gone isn't left out");
@@ -185,7 +204,7 @@ fn a_list_says_when_files_are_left_out() {
 fn the_list_still_fails_for_another_error() {
     let store = lib();
     fs::write(store.root.join("bob/new.txt"), b"new").unwrap();
-    fill_up(&store, libc::EIO);
+    fill_up(&store, libc::EIO, false);
     assert!(store.list_snapshot(&mut store.load_index()).is_err());
     done(store);
 }
@@ -216,7 +235,7 @@ fn a_file_copy_that_meets_the_full_disk_leaves_nothing_behind() {
         if in_file {
             COPIES.set(Some(0));
         } else {
-            fill_up(&store, libc::ENOSPC);
+            fill_up(&store, libc::ENOSPC, false);
         }
         assert!(call(&store, "POST", &format!("files/{id}/copy"), &[]).is_err());
         room_again();
@@ -235,7 +254,7 @@ fn a_failed_copy_leaves_a_file_it_did_not_make() {
     let store = lib();
     let id = id_of(&store, "ann/a.txt");
     let theirs = store.root.join("ann/Copy of a.txt.xmp");
-    fill_up(&store, libc::ENOSPC);
+    fill_up(&store, libc::ENOSPC, false);
     let edits = store.root.join("ann/a.txt.xmp");
     let arrive = [(edits.clone(), "edits"), (theirs.clone(), "theirs")];
     MEANWHILE.with(|m| *m.borrow_mut() = Some(Box::new(move || arrive.iter().for_each(|(f, text)| fs::write(f, text).unwrap()))));
@@ -262,7 +281,7 @@ fn a_failed_copy_leaves_what_came_to_its_name() {
         if how == "before it" {
             tests::next_meanwhile(put);
         } else {
-            fill_up(&store, libc::ENOSPC);
+            fill_up(&store, libc::ENOSPC, false);
             MEANWHILE.with(|m| *m.borrow_mut() = Some(Box::new(put)));
         }
         assert!(call(&store, "POST", &format!("files/{id}/copy"), &[]).is_err(), "{how}");
@@ -296,14 +315,137 @@ fn a_failed_folder_copy_leaves_what_came_into_it() {
     }
 }
 
+#[test]
+fn deleting_to_the_bin_works_on_a_full_disk() {
+    for code in BOTH {
+        let store = lib();
+        let (file, kept) = (id_of(&store, "ann/a.txt"), id_of(&store, "ann/Trip/1.txt"));
+        fill_up(&store, code, true);
+        works(call(&store, "DELETE", &format!("files/{file}"), &[]), "a file");
+        works(call(&store, "DELETE", "folders", &[("path", "ann/Trip")]), "a folder");
+        assert!(store.root.join("ann/.bin/a.txt").is_file() && store.root.join("ann/.bin/Trip/1.txt").is_file());
+        assert_eq!(binned(&store), ["ann/Trip", "ann/a.txt"], "both are in the record");
+        assert!(!store.load_index().contains_key(&file) && !store.load_index().contains_key(&kept));
+        assert_eq!(half_written(&store), Vec::<PathBuf>::new());
+        assert!(store.meta().join(reserve::NAME).exists(), "the room is kept again");
+        // With the ids the record holds, it comes back as the same file.
+        room_again();
+        works(call(&store, "POST", "bin/restore", &[("name", "Trip")]), "putting it back");
+        assert_eq!(id_of(&store, "ann/Trip/1.txt"), kept);
+        done(store);
+    }
+}
+
+#[test]
+fn deleting_forever_and_emptying_the_bin_work_on_a_full_disk() {
+    for code in BOTH {
+        for all in [false, true] {
+            let store = lib();
+            let ids = [id_of(&store, "ann/a.txt"), id_of(&store, "ann/b.txt")];
+            for id in &ids {
+                works(call(&store, "DELETE", &format!("files/{id}"), &[]), "to the Bin");
+            }
+            fill_up(&store, code, true);
+            let asked: &[(&str, &str)] = if all { &[] } else { &[("name", "a.txt")] };
+            works(call(&store, "DELETE", "bin", asked), "for good");
+            assert!(!store.root.join("ann/.bin/a.txt").exists());
+            assert_eq!(store.root.join("ann/.bin/b.txt").exists(), !all);
+            let left: Vec<String> = if all { vec![] } else { vec!["ann/b.txt".into()] };
+            assert_eq!(binned(&store), left, "the record says what is there");
+            done(store);
+        }
+    }
+}
+
+#[test]
+fn a_job_that_deletes_many_works_on_a_full_disk() {
+    let store = lib();
+    crate::auth::add(&store, "ann", "Ann", "annpassword1").unwrap();
+    let ids = [id_of(&store, "ann/a.txt"), id_of(&store, "ann/b.txt")];
+    fill_up(&store, libc::ENOSPC, true);
+    let job = store.create_batch("ann", &ids, &Map::new()).unwrap();
+    while store.batch_step(&job).unwrap() {}
+    assert_eq!(store.load_batches()[&job]["state"], json!("done"));
+    assert!(store.root.join("ann/.bin/a.txt").is_file() && store.root.join("ann/.bin/b.txt").is_file());
+    done(store);
+}
+
+#[test]
+fn the_hourly_clean_up_works_on_a_full_disk() {
+    let store = lib();
+    store.to_bin("ann/a.txt", &mut store.load_index()).unwrap();
+    let later = now() as i64 + (BIN_DAYS + 1) * 86400;
+    // The first run only notes the time.
+    assert!(store.purge_bins(later - 3600).first);
+    fill_up(&store, libc::ENOSPC, true);
+    assert_eq!(store.purge_bins(later).purged, vec!["ann/a.txt".to_string()]);
+    assert!(!store.root.join("ann/.bin/a.txt").exists());
+    done(store);
+}
+
+/// Another thread gave the kept room back after this one's write was refused: there is room, so
+/// this delete goes on too.
+#[test]
+fn a_delete_goes_on_when_the_room_was_just_given_back_by_another() {
+    let store = lib();
+    let id = id_of(&store, "ann/a.txt");
+    fill_up(&store, libc::ENOSPC, true);
+    let room = store.meta().join(reserve::NAME);
+    MEANWHILE.with(|m| *m.borrow_mut() = Some(Box::new(move || std::thread::spawn(move || fs::remove_file(room).unwrap()).join().unwrap())));
+    works(call(&store, "DELETE", &format!("files/{id}"), &[]), "the second delete");
+    assert!(MEANWHILE.with(|m| m.borrow().is_none()), "the other one did come in between");
+    assert!(store.root.join("ann/.bin/a.txt").is_file());
+    done(store);
+}
+
 /// Looking at the Bin notes what lies there without a record; that note can wait.
 #[test]
 fn the_bin_can_be_looked_at_on_a_full_disk() {
     let store = lib();
     fs::create_dir_all(store.root.join("ann/.bin")).unwrap();
     fs::write(store.root.join("ann/.bin/by hand.txt"), b"x").unwrap();
-    fill_up(&store, libc::ENOSPC);
+    fill_up(&store, libc::ENOSPC, false);
     let Reply::Json(rows, 200) = call(&store, "GET", "bin", &[]).unwrap_or_else(|e| panic!("{}", e.msg)) else { panic!("no Bin") };
     assert_eq!(rows.as_array().unwrap().len(), 1);
+    done(store);
+}
+
+/// An ordinary save must not use the room up: then nothing could be deleted any more.
+#[test]
+fn an_ordinary_save_leaves_the_kept_room_alone() {
+    let store = lib();
+    fill_up(&store, libc::ENOSPC, true);
+    let old = store.load_index();
+    let mut new = old.clone();
+    new.insert("0123456789abcdef".into(), "ann/more.txt".into());
+    assert!(store.save_index(&new).is_err());
+    assert_eq!(store.load_index(), old, "the old record is whole");
+    assert!(call(&store, "POST", "folders", &[("path", "ann"), ("name", "New")]).is_err());
+    assert_eq!(fs::metadata(store.meta().join(reserve::NAME)).unwrap().len(), reserve::SIZE);
+    done(store);
+}
+
+/// No room was kept (a server that was full before this version): refused, and nothing is lost.
+#[test]
+fn without_kept_room_a_delete_is_refused_whole() {
+    let store = lib();
+    let id = id_of(&store, "ann/a.txt");
+    fill_up(&store, libc::ENOSPC, false);
+    assert!(call(&store, "DELETE", &format!("files/{id}"), &[]).is_err());
+    assert!(store.root.join("ann/a.txt").is_file());
+    assert_eq!(id_of(&store, "ann/a.txt"), id);
+    room_again();
+    assert_eq!(binned(&store), Vec::<String>::new());
+    done(store);
+}
+
+#[test]
+fn a_half_made_room_file_is_cleared_and_made_whole() {
+    let store = lib();
+    let tmp = store.meta().join(format!("{}.tmp", reserve::NAME));
+    fs::write(&tmp, b"cut off").unwrap();
+    store.keep_room(false);
+    assert!(!tmp.exists());
+    assert_eq!(fs::metadata(store.meta().join(reserve::NAME)).unwrap().len(), reserve::SIZE);
     done(store);
 }

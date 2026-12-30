@@ -156,7 +156,7 @@ async fn sso(
             if let Some(t) = pending.start.renew.clone() {
                 blocking(app, move |app| {
                     if auth::session_over(&app.store, &t).unwrap_or(false) {
-                        auth::end_session(&app.store, &t);
+                        let _ = auth::end_session(&app.store, &t);
                     }
                 })
                 .await;
@@ -205,7 +205,7 @@ async fn sso(
                 // Renewed before it ended (the app does that at a quiet moment): the new session
                 // replaces it.
                 if let Some(t) = renewed {
-                    auth::end_session(&app.store, &t);
+                    let _ = auth::end_session(&app.store, &t);
                 }
                 Ok(token)
             })

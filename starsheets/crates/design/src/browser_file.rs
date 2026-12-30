@@ -377,6 +377,12 @@ mod web {
             if let Some(url) = yes["logout_url"].as_str() {
                 PROVIDER.set(Some(url.to_string()));
             }
+            // For the sign-in page, which reads it once (app/index.html).
+            if let Some(note) = yes["note"].as_str()
+                && let Some(s) = web_sys::window().and_then(|w| w.session_storage().ok().flatten())
+            {
+                let _ = s.set_item("starbase_signed_out", note);
+            }
             // This browser's copy of the account's settings goes too (card 142): a shared computer.
             crate::settings_sync::forget();
             clear(&ctx, BAR);

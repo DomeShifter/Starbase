@@ -47,6 +47,8 @@ const SKIP: &[&str] = &[
     "!**/.starsheets/photos-cache",
     "!**/.starsheets/*.unread",
     "!**/.starsheets/*.moved",
+    // Only room, no data (store/reserve.rs).
+    "!**/.starsheets/room-to-delete",
 ];
 /// The name backups are made under (restic's "host"). A container's own name changes whenever it
 /// is made again, and restic compares a backup with the last one from the same host.
