@@ -1080,6 +1080,16 @@ fn a_name_whose_sidecar_exists_counts_as_taken() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The kinds of folder listing a disk or a network share gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Listing {
+    Real,
+    /// The type is not in the listing: each entry is looked at.
+    NoTypes,
+    /// A link is listed as what it points to.
+    LinksAsFiles,
+}
+
 thread_local! {
     /// How many folder listings [`Store::listing`] read in this test thread (card 345 S2).
     pub(crate) static LISTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -1091,6 +1101,8 @@ thread_local! {
     pub(crate) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Store paths whose `symlink_metadata` fails in this test thread ([`Store::lstat`]'s seam).
     pub(super) static STAT_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What folder listings say about their entries in this test thread ([`Store::listed_type`]).
+    pub(super) static LISTING: std::cell::Cell<Listing> = const { std::cell::Cell::new(Listing::Real) };
     /// Folders the disk refuses to make in this test thread (New folder).
     pub(super) static MAKE_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// What happens outside Starbase between the look at a free place and the putting there.

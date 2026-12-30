@@ -858,6 +858,8 @@ mod upload_cost_tests;
 mod uploads;
 #[cfg(test)]
 mod uploads_tests;
+#[cfg(test)]
+mod walk_looks_tests;
 pub(crate) mod whole_change;
 pub(crate) use batch::moves::move_items as batch_move_items;
 #[cfg(test)]
