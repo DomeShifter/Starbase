@@ -182,7 +182,7 @@ async fn whatever_ends_writing_counts_on_the_very_next_save() {
     let team = p.made(&p.ann, &format!("%2B{drive}"), "Team.docx", docx("Hello", "")).await;
     p.bob_writes(&team).await;
     members(json!([["ann", "manager"]])).await;
-    p.refused(&team, 404, "no longer in the shared drive").await;
+    p.refused(&team, 403, "no longer in the shared drive").await;
 
     p.bob_writes(&file).await;
     p.ask("DELETE", "/api/users?username=bob", &p.boss, vec![]).await;
