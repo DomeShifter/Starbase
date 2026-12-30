@@ -574,3 +574,45 @@ fn store() -> Store {
     fs::create_dir_all(&root).unwrap();
     Store { root, keep: 2, spaces: true }
 }
+
+/// Card 518: accounts that can't be read are not "no accounts": the move waits for them.
+#[test]
+fn accounts_that_cant_be_read_hold_the_move() {
+    let s = store();
+    write(&s, "Budget.txt");
+    auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
+    let users = s.meta().join("users.json");
+    crate::store::UNKEPT.lock().unwrap().insert(users.clone());
+    crate::store::fail_read_anywhere(&users, 0);
+    assert!(migrate(&s).is_err());
+    assert!(crate::store::end_fail_anywhere(&users));
+    assert_eq!(paths(&s), ["Budget.txt"]);
+    assert_eq!(migrate(&s).unwrap(), 1);
+    assert_eq!(paths(&s), ["boss/Budget.txt"]);
+}
+
+/// The first account is made with the files in its folder, or not at all, whichever read fails.
+#[tokio::test]
+async fn the_first_account_gets_the_files_or_is_not_made() {
+    for n in 0..40 {
+        let app = crate::tests::app(true);
+        let s = &app.store;
+        write(s, "Budget.txt");
+        let users = s.meta().join("users.json");
+        crate::store::UNKEPT.lock().unwrap().insert(users.clone());
+        crate::store::fail_read_anywhere(&users, n);
+        let (status, body) = setup(&app).await;
+        let failed = crate::store::end_fail_anywhere(&users);
+        if status != 200 {
+            assert!(failed, "{body}");
+            assert!(!auth::any_users(s).unwrap(), "read {n}: {body}");
+            assert_eq!(paths(s), ["Budget.txt"], "read {n}");
+            assert_eq!(setup(&app).await.0, 200, "read {n}: it can be tried again");
+        }
+        assert_eq!(paths(s), ["boss/Budget.txt"], "read {n}");
+        if !failed {
+            return;
+        }
+    }
+    panic!("the reads never ended");
+}

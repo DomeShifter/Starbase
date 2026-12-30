@@ -1370,6 +1370,15 @@ fn being_put_back(path: &Path) -> Option<Vec<u8>> {
     Some(whole)
 }
 
+/// Tests: what this server knows of `path` goes, as when it starts again.
+#[cfg(test)]
+pub(crate) fn as_after_a_restart(path: &Path) {
+    for known in [&HAD, &READ_FAILED, &REFUSED] {
+        known.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+    }
+    snap::forget(path);
+}
+
 /// Tests: the copy of `path` kept in memory goes, so the next reader reads the disk.
 #[cfg(test)]
 pub(crate) fn forget_kept(path: &Path) {

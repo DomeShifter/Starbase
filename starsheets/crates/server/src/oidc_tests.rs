@@ -718,6 +718,32 @@ async fn a_renewal_keeps_a_session_that_cannot_be_looked_up() {
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
+/// Card 518: the accounts file is put back slowly, and single sign-on waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_accounts_file_that_is_put_back_in_parts_is_waited_for() {
+    let f = provider().await;
+    let mut cfg = config(&f.issuer);
+    cfg.owner_group = Some("admins".into());
+    let app = server(cfg);
+    let (boss, eve) = (person("sub-boss", "boss", &["admins"]), person("sub-eve", "eve", &["admins"]));
+    let s = session(&sign_in(&app, &f, &boss).await);
+    let users = app.store.meta().join("users.json");
+    let whole = std::fs::read(&users).unwrap();
+    for part in [&whole[..0], &whole[..whole.len() / 2]] {
+        std::fs::write(&users, part).unwrap();
+        for who in [&eve, &boss] {
+            let g = sign_in(&app, &f, who).await;
+            assert!(g.location.contains("sso="), "{}", g.location);
+            assert_eq!(std::fs::read(&users).unwrap(), part, "nothing is written over it");
+        }
+        std::fs::write(&users, &whole).unwrap();
+        assert_eq!(me(&app, &s).await["user"]["username"], "boss");
+        assert_eq!(me(&app, &session(&sign_in(&app, &f, &boss).await)).await["user"]["username"], "boss");
+        // Back to the same start.
+        std::fs::write(&users, &whole).unwrap();
+    }
+}
+
 /// Card 702: a disk with files in it stands in the way of the first owner's folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_owner_waits_for_files_in_the_way() {

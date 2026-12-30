@@ -203,7 +203,7 @@ async fn two_sign_ins_at_once_with_one_code_give_one_session() {
     }
 }
 
-/// The first page and the setup, while the accounts can.t be read.
+/// The first page and the setup, while the accounts can't be read.
 #[tokio::test]
 async fn an_unread_account_list_is_unsure() {
     let p = plain().await;
@@ -339,4 +339,134 @@ async fn an_accounts_file_that_is_being_put_back_is_not_an_empty_one() {
     away();
     assert!(p.app.store.try_load_json(&users).is_err());
     assert_eq!(p.app.store.try_load_json(&users).unwrap()["users"].as_array().unwrap().len(), 1);
+}
+
+/// A settings file while it is put back: empty, then half there.
+fn in_parts(whole: &[u8]) -> [&[u8]; 2] {
+    [&whole[..0], &whole[..whole.len() / 2]]
+}
+
+/// The accounts file is put back slowly, and every look finds it as it is then.
+#[tokio::test]
+async fn an_accounts_file_that_is_put_back_in_parts_is_waited_for() {
+    let p = two_step().await;
+    let users = users_file(&p.app);
+    let code = auth::setup_code(&p.app.store);
+    let whole = std::fs::read(&users).unwrap();
+    for part in in_parts(&whole) {
+        std::fs::write(&users, part).unwrap();
+        for _ in 0..MORE_THAN_THE_TRIES {
+            assert_unsure(&p.sign_in("").await, "a right password");
+            assert_unsure(&login(&p.app, &p.name, "not the password", "").await, "a wrong one");
+        }
+        let info = send(&p.app, "10.1.2.3", "GET", "/api/info", "", &[], vec![]).await;
+        assert_unsure(&info, "info");
+        assert_eq!(info.json["setup"], Value::Null);
+        let body = json!({"code": code, "username": "s518sother", "name": "O", "password": PASSWORD});
+        assert_unsure(&post(&p.app, &address(), "/api/setup", "", body).await, "setup");
+        // Nothing is saved over it.
+        assert!(auth::update_hashed(&p.app.store, &p.name, Some("Another"), None, None).is_err());
+        assert!(p.app.store.save_json(&users, &json!({"users": []})).is_err());
+        assert_eq!(std::fs::read(&users).unwrap(), part);
+        // It is whole again: all goes on, without a restart.
+        std::fs::write(&users, &whole).unwrap();
+        let g = p.sign_in("").await;
+        assert_eq!((g.status, g.json["two_step"].as_bool()), (401, Some(true)), "no try was counted: {:?}", g.json);
+        let mine = send(&p.app, &address(), "GET", "/api/info", &p.cookie, &[], vec![]).await;
+        assert_eq!((mine.status, &mine.json["signed_in"]), (200, &json!(true)));
+        auth::update_hashed(&p.app.store, &p.name, Some("Another"), None, None).unwrap();
+        std::fs::write(&users, &whole).unwrap();
+    }
+    assert_eq!(p.sign_in(&p.code(1)).await.status, 200);
+}
+
+/// The same for the shares.
+#[tokio::test]
+async fn a_list_of_shares_that_is_put_back_in_parts_is_waited_for() {
+    let p = plain().await;
+    let s = &p.app.store;
+    let shares = s.meta().join("sharing.json");
+    s.save_json(&shares, &json!({"a": {"owner": p.name}, "b": {"owner": p.name}})).unwrap();
+    let whole = std::fs::read(&shares).unwrap();
+    for part in in_parts(&whole) {
+        std::fs::write(&shares, part).unwrap();
+        assert!(s.try_load_json(&shares).is_err());
+        assert!(s.save_json(&shares, &json!({"c": {}})).is_err());
+        assert_eq!(std::fs::read(&shares).unwrap(), part);
+        std::fs::write(&shares, &whole).unwrap();
+        assert_eq!(s.try_load_json(&shares).unwrap().len(), 2);
+        s.save_json(&shares, &Value::Object(s.load_json(&shares))).unwrap();
+    }
+}
+
+/// A damaged list of sign-ins heals at the next sign-in.
+#[tokio::test]
+async fn a_damaged_list_of_sign_ins_heals_at_the_next_one() {
+    let p = plain().await;
+    let sessions = sessions_file(&p.app);
+    let whole = std::fs::read(&sessions).unwrap();
+    for part in in_parts(&whole) {
+        std::fs::write(&sessions, part).unwrap();
+        let cookie = cookie_of(&p.sign_in("").await);
+        let mine = send(&p.app, &address(), "GET", "/api/info", &cookie, &[], vec![]).await;
+        assert_eq!(mine.json["signed_in"], true, "{:?}", mine.json);
+    }
+}
+
+/// Card 702: a server that starts with a damaged accounts file says that it had accounts, and the
+/// one-time code's command says what is wrong.
+#[tokio::test]
+async fn after_a_restart_a_damaged_accounts_file_is_told_as_before() {
+    let p = plain().await;
+    let users = users_file(&p.app);
+    let said = crate::way_in::command(&p.app.store, None).unwrap();
+    let code = said.lines().next().unwrap().rsplit(' ').next().unwrap();
+    let whole = std::fs::read(&users).unwrap();
+    for part in in_parts(&whole) {
+        std::fs::write(&users, part).unwrap();
+        store::as_after_a_restart(&users);
+        let g = send(&p.app, "10.1.2.3", "GET", "/api/info", "", &[], vec![]).await;
+        assert_eq!((g.status, &g.json["setup"], &g.json["had_accounts"]), (200, &json!(true), &json!(true)), "{:?}", g.json);
+        assert!(crate::way_in::command(&p.app.store, None).unwrap_err().contains("damaged"));
+        let way_in = post(&p.app, &address(), "/api/way-in", "", json!({"code": code, "password": PASSWORD})).await;
+        assert_eq!(way_in.status, 401, "{:?}", way_in.json);
+        std::fs::write(&users, &whole).unwrap();
+        assert_eq!(p.sign_in("").await.status, 200);
+    }
+    let way_in = post(&p.app, &address(), "/api/way-in", "", json!({"code": code, "password": PASSWORD})).await;
+    assert_eq!(way_in.status, 200, "the same code: {:?}", way_in.json);
+}
+
+/// When the sign-in can't be saved after a right code, the answer says whether the code still works.
+#[tokio::test]
+async fn a_code_that_was_used_up_is_said_to_be() {
+    let p = two_step().await;
+    let sessions = unkept(sessions_file(&p.app));
+    let mut used_up = 0;
+    for (n, code) in p.backup.iter().enumerate() {
+        store::fail_read_anywhere(&sessions, n);
+        let g = p.sign_in(code).await;
+        if !store::end_fail_anywhere(&sessions) {
+            assert_eq!(g.status, 200, "no failed read: {:?}", g.json);
+            assert!(used_up > 0);
+            return;
+        }
+        assert_unsure(&g, &format!("read {n}"));
+        assert_eq!(g.json["unread"], true, "read {n}");
+        let next = g.json["error"].as_str().unwrap().contains("next code");
+        assert_eq!(p.sign_in(code).await.status, if next { 401 } else { 200 }, "read {n}: {:?}", g.json);
+        used_up += usize::from(next);
+    }
+    panic!("the reads never ended");
+}
+
+/// Without sign-in the page for the storage asks nothing of the accounts.
+#[tokio::test]
+async fn the_storage_page_without_sign_in_needs_no_accounts() {
+    let app = app(false);
+    let users = unkept(users_file(&app));
+    store::fail_read_anywhere(&users, usize::MAX);
+    let g = send(&app, "10.1.2.3", "GET", "/api/storage", "", &[], vec![]).await;
+    store::end_fail_anywhere(&users);
+    assert_eq!(g.status, 200, "{:?}", g.json);
 }
