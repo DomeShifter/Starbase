@@ -17,7 +17,19 @@ pub(crate) fn applied(root: &Path) -> usize {
     APPLIED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(r, _)| r == root).map(|(_, n)| n).sum()
 }
 
+/// Card 364: the store folder of every reading of the whole tree made while that thread held a store
+/// lock (everybody's saves wait for it).
+static WALKED_LOCKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// How many of those there were so far for store folder `root`.
+pub(crate) fn walks_under_lock(root: &Path) -> usize {
+    WALKED_LOCKED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|r| *r == root).count()
+}
+
 pub(super) fn slow_walk(root: &Path) {
+    if failed_reads::lock_held() {
+        WALKED_LOCKED.lock().unwrap_or_else(|e| e.into_inner()).push(root.to_path_buf());
+    }
     let wait = {
         let mut all = SLOW_WALK.lock().unwrap_or_else(|e| e.into_inner());
         all.iter().position(|(r, _)| r == root).map(|i| all.remove(i).1)
