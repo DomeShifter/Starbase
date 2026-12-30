@@ -233,7 +233,7 @@ fn a_file_waiting_to_resume_is_not_asked_about() {
     let q = s.iter().find(|s| s.url == "api/photos/have").unwrap().id;
     b.answer(q, have(&[]), 0.0);
     b.park_unfinished();
-    b.items[0].bytes = None;
+    (b.items[0].bytes, b.items[0].earlier) = (None, true);
     b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), 5, false);
     assert_eq!(b.items.len(), 1);
     assert_eq!(b.items[0].status, Status::Waiting, "the same file picked again carries on, unchecked");

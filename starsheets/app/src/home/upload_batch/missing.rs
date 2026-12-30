@@ -50,7 +50,7 @@ impl Item {
             Status::WaitingToResume => {
                 let sent = format!("{} of {} sent", bytes_words(self.sent), bytes_words(self.size));
                 Some(match &self.error {
-                    Some(e) if self.bytes.is_some() && self.retry_at > 0.0 => format!("{sent}, tries again by itself ({e})"),
+                    Some(e) if !self.earlier && self.retry_at > 0.0 => format!("{sent}, tries again by itself ({e})"),
                     _ => format!("{sent}, waiting to resume"),
                 })
             }
