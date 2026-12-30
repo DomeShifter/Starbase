@@ -102,3 +102,24 @@ fn renders_edits_and_exports_in_a_child_process() {
     let (_, _, status) = run_with(&jpg, &[&memory, r#"{"edits": {"exposure": 99}}"#]);
     assert_eq!(status.code(), Some(2));
 }
+
+/// Its own limit on processor time ends it by a signal of its own, before the one that also comes from outside.
+#[cfg(target_os = "linux")]
+#[test]
+fn too_much_work_ends_it_by_its_own_signal() {
+    let mut reader =
+        Command::new(env!("CARGO_BIN_EXE_starsheets-server")).arg("photo-worker").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    let limits = || {
+        let all = std::fs::read_to_string(format!("/proc/{}/limits", reader.id())).unwrap();
+        let line = all.lines().find(|l| l.starts_with("Max cpu time")).unwrap().to_string();
+        line.split_whitespace().skip(3).take(2).map(|n| n.parse::<u64>().unwrap_or(u64::MAX)).collect::<Vec<_>>()
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while limits()[0] != 30 && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let got = limits();
+    reader.kill().unwrap();
+    reader.wait().unwrap();
+    assert!(got[0] == 30 && got[1] > 30, "{got:?}");
+}

@@ -21,6 +21,9 @@ pub const SCHEMA: i32 = 18;
 
 /// The expression index on a picture's thumbnail key (card 341); see [`migrate`].
 pub const KEY_INDEX: &str = "photos_thumb_key";
+/// How often a picture whose reader was ended from outside is tried again, whatever ended it.
+const MORE_TRIES: i64 = 3;
+
 /// The error a picture gets when its file couldn't be read (tried again at the next start).
 pub const UNREADABLE: &str = "couldn't read the file";
 
@@ -620,9 +623,16 @@ impl Index {
     }
 
     /// Pictures that failed only because their file couldn't be read (a network share that
-    /// dropped out, card 221) are read again: they were never shown to be broken.
+    /// dropped out, card 221), or because their reader was ended from outside
+    /// ([`super::decode::ENDED`]), are read again: they were never shown to be broken. Once at each
+    /// start, and an ended one [`MORE_TRIES`] times in all: each adds a dot to its error, which
+    /// [`Self::failed`] keeps, until the file changes or is read.
     pub fn retry_unreadable(&self) -> rusqlite::Result<usize> {
-        self.conn.execute("UPDATE photos SET state = 0, error = NULL WHERE state = 2 AND error = ?1", params![UNREADABLE])
+        self.conn.execute(
+            "UPDATE photos SET state = 0, error = CASE error WHEN ?1 THEN NULL ELSE error || '.' END
+             WHERE state = 2 AND (error = ?1 OR (rtrim(error, '.') = ?2 AND length(error) < length(?2) + ?3))",
+            params![UNREADABLE, super::decode::ENDED, MORE_TRIES],
+        )
     }
 
     pub fn get(&self, path: &str) -> rusqlite::Result<Option<Row>> {
@@ -803,7 +813,7 @@ impl Index {
 
     pub fn failed(&self, path: &str, size: u64, mtime_ns: i64, hash: Option<&str>, why: &str, render: &str) -> rusqlite::Result<()> {
         self.conn.execute(
-            "UPDATE photos SET state = 2, hash = ?4, error = ?5, render = ?6, thumb = NULL, th = NULL, indexed_at = strftime('%s','now') WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3",
+            "UPDATE photos SET state = 2, hash = ?4, error = CASE rtrim(error, '.') WHEN ?5 THEN error ELSE ?5 END, render = ?6, thumb = NULL, th = NULL, indexed_at = strftime('%s','now') WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3",
             params![path, size as i64, mtime_ns, hash, why, render],
         )?;
         Ok(())

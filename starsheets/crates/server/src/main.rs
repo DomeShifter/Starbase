@@ -142,6 +142,7 @@ mod media;
 mod members;
 mod mounts;
 mod newfile;
+mod no_picture;
 #[cfg(test)]
 mod noapp_literal_tests;
 mod notes;
