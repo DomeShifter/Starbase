@@ -19,7 +19,7 @@ fragments, even when nobody ran it before tagging.
 import argparse, datetime, pathlib, re, sys
 
 # Lines at the end of a note that are for our own board, not for the release notes.
-NOT_PUBLIC = re.compile(r"^(Can now|Area):")
+NOT_PUBLIC = re.compile(r"^(Can now|Area|Card):")
 # This block too, with its "- " lines: up to the next heading.
 CHECKLIST = re.compile(r"(?ms)^Data checklist:.*?(?=^###\s|\Z)")
 ORDER = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]

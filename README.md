@@ -368,4 +368,5 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
 - **Photos, the first pictures:** after the very first upload in Photos, "All photos" can stay empty. Your pictures
   are safe: they are in "My files". Make a new folder in Drive, or restart Starbase, and they appear.
 - **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
-  "(conflicted copy)" beside it, also when the other person only added a comment.
+  "(conflicted copy)" beside it. In Slides this also happens when the other person only added a comment; in Docs
+  only if your connection broke while you were writing.
