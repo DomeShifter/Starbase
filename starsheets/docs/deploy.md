@@ -51,8 +51,9 @@ account there, encrypted with a recovery key. It keeps the last 7 days, 4 weeks 
 The settings and the key are kept in `/data/.starsheets-backup.json`. **Keep a copy of the key
 somewhere else**, because the backups can't be opened without it. Restore (in the same dialog)
 copies files from a backup into a new folder, so nothing is overwritten. "Whose files" chooses
-your own, another person's (they come back beside their folder, or into yours, named after them,
-if they have no account here) or everyone's. Accounts and versions come back only the restic way.
+your own, another person's (they come back beside their folder, or into yours, named after them;
+the answer says which, and an account that is newer than the backup is asked about first) or
+everyone's. Accounts and versions come back only the restic way.
 
 The backups are a [restic](https://restic.net) repository, so if the server itself is lost, any
 restic or rustic program can get everything back, accounts and versions too, with the recovery key as

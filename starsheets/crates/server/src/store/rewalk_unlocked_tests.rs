@@ -312,8 +312,8 @@ fn retire_race() {
     fs::create_dir_all(&dir).unwrap();
     let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: true });
     crate::auth::add(&store, "boss", "Boss", "bosspassword").unwrap();
-    crate::auth::add(&store, "ann", "Ann", "annpassword").unwrap();
     crate::spaces::migrate(&store).unwrap();
+    crate::auth::add(&store, "ann", "Ann", "annpassword").unwrap();
     fs::create_dir_all(dir.join("ann/Team")).unwrap();
     fs::write(dir.join("ann/Team/Plan.xlsx"), b"p").unwrap();
     fs::create_dir_all(dir.join("boss")).unwrap();

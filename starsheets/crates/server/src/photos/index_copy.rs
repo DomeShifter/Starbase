@@ -227,7 +227,7 @@ pub fn note(age: Duration, busy: bool) -> String {
     };
     let from = format!("the copy made {when}");
     let busy = if busy { ", catching up on recent pictures" } else { "" };
-    format!("Repaired from {from}{busy}. Some choices made in Photos after that are lost")
+    format!("Repaired from {from}{busy}. Some choices made in Photos after that may be lost")
 }
 
 #[cfg(test)]

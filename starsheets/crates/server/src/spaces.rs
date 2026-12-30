@@ -6,7 +6,8 @@
 //! "spaces" yet: a file at the top goes to the folder of whoever it belonged to (its old sharing
 //! owner, if that account still exists), anything else to the server owner's folder. A file deeper
 //! in a folder that someone else had made keeps that person as an editor, so nobody loses access.
-//! Ids, versions and sharing stay as they are; only paths change.
+//! Ids, versions and sharing stay as they are; only paths change. When people have folders of
+//! their own and that file is missing, the server says which file to put back.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -22,7 +23,7 @@ use crate::store::{Store, join, now};
 #[path = "spaces_turn_on.rs"]
 mod turn_on;
 pub use turn_on::migrate;
-pub(crate) use turn_on::{ACCOUNTS_UNREAD, both_lists, first_owner, left_behind, put_back, system, without_account};
+pub(crate) use turn_on::{ACCOUNTS_UNREAD, OWN_FOLDERS, both_lists, first_owner, left_behind, put_back, system, without_account};
 
 pub(crate) fn layout_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("layout.json")
