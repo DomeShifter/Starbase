@@ -179,6 +179,7 @@ mod removal_answers_tests;
 #[cfg(test)]
 mod removal_tests;
 mod respond;
+mod restored_to;
 #[cfg(test)]
 mod role_first_tests;
 mod routes;
