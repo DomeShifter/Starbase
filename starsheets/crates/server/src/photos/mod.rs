@@ -337,7 +337,7 @@ pub(crate) fn getting_ready(store: &Store) -> Option<&'static str> {
 }
 /// The owner's words when the cache folder can't be written: where, and what to do. `at`: what in it
 /// (or the folder it would be made in) was refused.
-fn cache_fault_words(cache: &Path, at: &Path, e: &std::io::Error) -> String {
+fn cache_fault_words(cache: &Path, _connect: &Path, at: &Path, e: &std::io::Error) -> String {
     // What there is of it: that is what has an owner.
     let at = at.ancestors().find(|a| a.exists()).unwrap_or(at);
     let whole = if cache.starts_with(at) { at } else { cache };
@@ -884,8 +884,11 @@ impl Photos {
         let made = std::fs::create_dir_all(&thumbs).map_err(|e| (thumbs, e));
         if let Err((at, e)) = made.and_then(|()| cache_shut(&cache).map_or(Ok(()), Err)) {
             let chosen = cfg.cache.is_some() || is_mount(Path::new("/cache"));
-            let said =
-                if chosen || !on_network(&store.root) { cache_fault_words(&cache, &at, &e) } else { no_cache_words(&cache, &e, crate::chown::me()) };
+            let said = if chosen || !on_network(&store.root) {
+                cache_fault_words(&cache, &cache, &at, &e)
+            } else {
+                no_cache_words(&cache, &e, crate::chown::me())
+            };
             cache_fault(&store.root, Some(said.clone()));
             return Err(said);
         }

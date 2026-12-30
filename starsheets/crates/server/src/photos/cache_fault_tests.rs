@@ -89,9 +89,7 @@ async fn every_photos_route_tells_the_owner_and_only_the_owner() {
 #[test]
 fn a_cache_folder_with_closed_rights_is_named_with_the_right_repair() {
     use std::os::unix::fs::PermissionsExt as _;
-    // SAFETY: both only read this process's own numbers.
-    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
-    if user == 0 {
+    if crate::chown::me().0 == 0 {
         eprintln!("skipped: root may write everywhere");
         return;
     }
@@ -124,8 +122,50 @@ fn a_cache_folder_with_closed_rights_is_named_with_the_right_repair() {
     assert!(Photos::start(&s, cfg(&used)).is_err());
     let told = not_set_up_told(&s, true);
     assert!(told.contains("index.sqlite") && told.contains("chmod"), "{told}");
-    let _ = group;
     let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Card 692: the folder isn't there, and what it would be made in is the machine's: that one is never
+/// to be given away.
+#[test]
+fn a_cache_folder_that_isnt_there_is_to_be_connected() {
+    use std::path::Path;
+    let e = std::io::Error::from_raw_os_error(libc::EACCES);
+    let words = |cache: &Path, connect: &Path| crate::photos::cache_fault_words(cache, connect, &cache.join("thumbs"), &e);
+    for cache in ["/c692-none", "/c692-none/photos", "/mnt/c692-none/photos"] {
+        let told = words(Path::new(cache), Path::new(cache));
+        assert!(!told.contains("chown") && !told.contains("chmod"), "{told}");
+        assert!(told.contains(&format!("Connect a folder of the machine at {cache}:")), "{told}");
+    }
+    // The one in the data folder: what it would be made in holds the accounts.
+    let root = tmp("cache-none");
+    let told = words(&root.join("photos-cache"), Path::new("/cache"));
+    assert!(told.contains("at /cache:") && !told.contains("chown") && !told.contains("chmod"), "{told}");
+    // A connected /cache in which `photos` can't be made is Photos' own.
+    let told = words(&root.join("photos"), &root);
+    assert!(!told.contains("Connect a folder") && told.contains("its cache folder"), "control: {told}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Card 692: without new previews Photos still shows everything it has.
+#[test]
+fn closed_previews_dont_stop_photos() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let s = Store { root: tmp("cache-thumbs"), keep: 3, spaces: true };
+    let thumbs = s.root.join("cache/thumbs");
+    std::fs::create_dir_all(&thumbs).unwrap();
+    std::fs::set_permissions(&thumbs, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let cfg = Config {
+        workers: 1,
+        child_memory: crate::photos::decode::CHILD_MEMORY,
+        rescan: None,
+        cache: Some(s.root.join("cache")),
+        cache_cap: 1 << 30,
+        watch: false,
+    };
+    let went = Photos::start(&s, cfg).map(|_| ());
+    std::fs::set_permissions(&thumbs, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(went, Ok(()));
 }
 
 /// Card 692: files on a share and no /cache: the owner must connect a folder, not give one away.

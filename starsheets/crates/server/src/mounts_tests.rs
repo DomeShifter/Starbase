@@ -1152,9 +1152,11 @@ const OVERLAY: &str = "0:60 / / rw,relatime master:300 - overlay overlay rw,lowe
 /// Unraid's own way for years: the container's disk is a part of a btrfs image.
 const BTRFS: &str = "0:44 /btrfs/subvolumes/0123abcd / rw,noatime master:9 - btrfs /dev/loop2 rw";
 
+const ZFS: &str = "0:45 / / rw,relatime master:9 - zfs tank/docker/0123abcd rw,xattr,noacl";
+
 #[test]
 fn c692_a_folder_on_the_containers_own_disk_doesnt_last() {
-    for disk in [OVERLAY, BTRFS] {
+    for disk in [OVERLAY, BTRFS, ZFS] {
         let table = in_docker(disk, &["8:1 /home/ann/data /data rw - ext4 /dev/sda1 rw"]);
         assert!(is_container(true, &table), "{disk}");
         for dir in ["/backups", "/backups/new", "/data2", "/"] {

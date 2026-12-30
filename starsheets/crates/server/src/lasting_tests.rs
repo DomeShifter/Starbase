@@ -84,6 +84,17 @@ async fn backups_into_a_folder_that_wont_last_are_refused_and_nothing_is_kept() 
     assert_eq!(r.status, 200, "control: a connected folder: {}", r.json);
 }
 
+/// What counts is where the files really are.
+#[test]
+fn a_link_is_followed_to_the_folder_it_leads_to() {
+    let (lost, kept) = (connected(NO_NAME, "ext4"), connected("/srv/starbase", "ext4"));
+    std::os::unix::fs::symlink(&lost, kept.join("away")).unwrap();
+    std::os::unix::fs::symlink(&kept, lost.join("home")).unwrap();
+    assert_eq!(fleeting(&kept.join("away")), Some(Fleeting::Unnamed));
+    assert_eq!(fleeting(&kept.join("away/new")), Some(Fleeting::Unnamed));
+    assert_eq!(fleeting(&lost.join("home")), None);
+}
+
 /// Chosen before this was refused: no backups at all would be worse.
 #[tokio::test]
 async fn a_backup_folder_in_use_goes_on_and_settings_says_it() {

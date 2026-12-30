@@ -109,10 +109,7 @@ fn records(root: &Path, unseen: Option<io::Error>, auth: bool, said: &mut Vec<St
                 root.display()
             ));
         }
-        return fs::create_dir_all(&meta).map_err(|e| {
-            let near = meta.ancestors().skip(1).find(|a| a.try_exists().unwrap_or(true)).unwrap_or(root);
-            format!("it {} {HAD_ACCOUNTS}: see to that first.", cant("write in", near, near, &e))
-        });
+        return fs::create_dir_all(&meta).map_err(|e| format!("it {} {HAD_ACCOUNTS}: see to that first.", cant_make(root, &e)));
     }
     match try_out(&meta) {
         Ok(()) => folders(root, &meta, said),
@@ -125,6 +122,12 @@ fn records(root: &Path, unseen: Option<io::Error>, auth: bool, said: &mut Vec<St
         }
     }
     Ok(())
+}
+
+/// `.starsheets` can't be made in the data folder.
+fn cant_make(root: &Path, e: &io::Error) -> String {
+    let near = root.ancestors().find(|a| a.try_exists().unwrap_or(true)).unwrap_or(root);
+    cant("write in", near, near, e)
 }
 
 /// Really writes a small file: a NAS can refuse what the rights allow.
@@ -223,6 +226,21 @@ mod tests {
         records(&root, None, true, &mut Vec::new()).unwrap();
         // The disk is back.
         records(&root, Some(io::Error::from_raw_os_error(libc::EIO)), true, &mut Vec::new()).unwrap();
+    }
+
+    /// Card 692: the data folder isn't there, and what it would be made in is the machine's: that is
+    /// never the folder to give away.
+    #[test]
+    fn a_data_folder_that_isnt_there_is_to_be_connected() {
+        let e = io::Error::from_raw_os_error(libc::EACCES);
+        for root in ["/c692-none", "/c692-none/files", "/mnt/c692-none/files"] {
+            let why = cant_make(Path::new(root), &e);
+            assert!(!why.contains("chown") && !why.contains("chmod"), "{why}");
+            assert!(why.contains(&format!("Connect a folder of the machine at {root}:")), "{why}");
+        }
+        let there = crate::testapp::temp_folder("start-there");
+        let why = cant_make(&there, &e);
+        assert!(why.contains(&format!("write in {}", there.display())) && !why.contains("Connect a folder"), "control: {why}");
     }
 
     #[test]
