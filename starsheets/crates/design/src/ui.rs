@@ -1768,6 +1768,17 @@ mod reason_tests {
         assert!((words.center().y - button.center().y).abs() < 1.5, "{words:?} {button:?}");
     }
 
+    #[test]
+    fn a_strips_button_stays_on_a_narrow_page() {
+        let words = "Backups stopped. The last good one is from 14 December. The backup disk is full.";
+        let mut h = Harness::builder().with_size(vec2(360.0, 200.0)).build_ui(|ui| {
+            notice_strip_button(ui, &Look::LIGHT, None, words, "Open Settings");
+        });
+        h.run();
+        let (words, button) = (h.get_by_label(words).rect(), h.get_by_label("Open Settings").rect());
+        assert!(button.right() <= 360.0 && words.right() <= button.left(), "{words:?} {button:?}");
+    }
+
     /// The segmented switch: one part per label, a click on the other part reports it.
     #[test]
     fn segmented_switch_reports_the_clicked_part() {

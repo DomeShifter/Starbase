@@ -28,6 +28,8 @@ mod actions;
 mod activity;
 mod appurl;
 mod audioface;
+#[cfg(test)]
+mod backup_notice_tests;
 mod batch;
 #[cfg(test)]
 mod batch_tests;
