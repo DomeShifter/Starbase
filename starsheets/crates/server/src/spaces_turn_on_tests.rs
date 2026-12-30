@@ -308,6 +308,10 @@ async fn no_folder_is_named_as_nobodys_while_the_accounts_cant_be_read() {
     fs::write(&users, &good[..good.len() / 2]).unwrap();
     crate::store::as_after_a_restart(&users);
     assert_eq!(left_behind(s, &[]), Vec::<String>::new());
+    // Their list is gone.
+    fs::remove_file(&users).unwrap();
+    crate::store::as_after_a_restart(&users);
+    assert_eq!(left_behind(s, &[]), Vec::<String>::new());
     fs::write(&users, good).unwrap();
     assert_eq!(left_behind(s, &[]), named);
 }

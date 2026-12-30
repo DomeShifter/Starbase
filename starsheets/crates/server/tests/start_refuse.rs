@@ -269,7 +269,7 @@ fn a_file_nobody_can_do_without_stops_it() {
     }
 }
 
-/// A damaged list of accounts is said, waited for and left as it is; no file at all is a new server.
+/// A damaged list of accounts is said, waited for and left as it is.
 #[test]
 fn a_damaged_list_of_accounts_is_waited_for() {
     for bad in ["", &USER[..USER.len() / 2]] {
@@ -293,6 +293,26 @@ fn a_damaged_list_of_accounts_is_waited_for() {
         let info = ask(port, "GET", "/api/info", "", "");
         assert!(info.starts_with("HTTP/1.1 200") && info.contains("\"setup\":false"), "without another start: {info}");
     }
+}
+
+/// The same without layout.json: whether the folders are people's own can't be told, so it stops and names both.
+#[test]
+fn a_damaged_list_of_accounts_without_a_layout_stops_it() {
+    let p = Place::used();
+    let (users, layout) = (p.at(".starsheets/users.json"), p.at(".starsheets/layout.json"));
+    let good = fs::read(&layout).unwrap();
+    fs::write(&users, &USER[..USER.len() / 2]).unwrap();
+    fs::remove_file(&layout).unwrap();
+    let both = [users.to_str().unwrap(), layout.to_str().unwrap()];
+    let said = p.stops("on", &["Nothing was moved", r#"{"layout": "spaces"}"#]);
+    let last = said.lines().find(|l| l.contains("Starbase can't start: ")).unwrap();
+    assert!(both.iter().all(|f| last.contains(f)) && !last.contains("in a moment"), "{last}");
+    assert!(p.at("boss/Note.txt").exists() && !layout.exists());
+    assert_eq!(fs::read_to_string(&users).unwrap(), USER[..USER.len() / 2], "it is as it was");
+    fs::write(&layout, good).unwrap();
+    fs::write(&users, USER).unwrap();
+    p.starts("on", &["Sign-in is on (1 accounts)."]);
+    assert!(p.at("boss/Note.txt").exists());
 }
 
 #[test]

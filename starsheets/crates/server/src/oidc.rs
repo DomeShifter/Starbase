@@ -653,7 +653,7 @@ fn not_added(why: String) -> &'static str {
 /// is set and this person is in it.
 pub fn account(store: &Store, cfg: &Config, who: &Identity, link: Option<&str>) -> Result<User, &'static str> {
     let owner_member = cfg.owner_group.as_deref().is_some_and(|g| in_group(&who.groups, g));
-    // Unread is "failed", never "nobody has this sign-in".
+    // Unread is "failed".
     let linked = || auth::linked(store, &who.issuer, &who.subject).map_err(|_| "failed");
     if let Some(g) = &cfg.allowed_group
         && !owner_member
