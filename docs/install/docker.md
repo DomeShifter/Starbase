@@ -442,7 +442,7 @@ people is then no longer shared, and you share it again.
 stay where they are. You need to be the owner of this server, and you use your own path in the first line:
 
 1. Stop Starbase and keep a copy of `.starsheets` (it holds password hashes, so keep it private). The last
-   line must show `{"layout":"spaces"` and more. If it doesn't, stop here: put `layout.json` right first, as
+   command must show `"layout": "spaces"`. If it doesn't, stop here: put `layout.json` right first, as
    the table above says.
 
    ```sh
@@ -473,7 +473,8 @@ stay where they are. You need to be the owner of this server, and you use your o
    sudo find "$DATA/carol" -mindepth 1 -maxdepth 1 ! -name ".*" -exec mv -n -t "$DATA/carol2/" {} +
    ```
 
-   What others had shared with `carol`, they share again with `carol2`.
+   Shares don't come along, neither what `carol` had shared nor what others had shared with `carol`: share
+   those again. Earlier versions of the moved files don't come along either.
 
 **The browser says "This server had accounts before"?** Make no account, as that would start a new
 list (only when you follow the steps just above, you do). The list of accounts, `.starsheets/users.json` in the data folder, is missing. If your
