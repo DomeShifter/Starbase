@@ -25,7 +25,7 @@ from starbase_ui import Session, SetupError  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 THUMB2 = (130, 315)  # slide 2 in the list
-BETA = (100, 600)  # the arrow of the second section in Grid view
+BETA = (20, 377)  # the arrow of the second section in Grid view
 
 
 class Deck:
@@ -261,14 +261,21 @@ def folded(d):
     s.hook("view.sorter")
     s.hook("slide.go", index=1)
     s.pg.wait_for_timeout(1000)
-    s.shot("grid")
+
+    def last():
+        """The picture where slide 4 stands while its section is open."""
+        return s.pg.screenshot(clip={"x": 310, "y": 420, "width": 150, "height": 60})
+
+    opened = last()
     s.click_xy(*BETA)
+    s.need(s.wait_for(lambda: last() != opened, 5, 0.3), "the section is folded shut")
     s.shot("grid-folded")
     s.hook("slide.go", index=1)
     s.key("shift+Down")
     s.key("Delete")
     s.shot("grid-opened")
     d.res["the first time every slide stays"] = d.slides() == 4
+    d.res["and the section opens"] = last() == opened
     if d.slides() == 4:
         s.key("Delete")
         d.res["again, both go"] = d.slides() == 2
