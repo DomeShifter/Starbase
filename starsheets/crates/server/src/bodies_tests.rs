@@ -31,7 +31,6 @@ fn once_written(folder: &Path, f: impl FnOnce(&Path) + Send + 'static) -> Arc<At
 }
 
 /// Called by the store in that instant.
-#[allow(dead_code)]
 pub(crate) fn written(at: &Path) {
     let found = {
         let mut waiting = WRITTEN.lock().unwrap();

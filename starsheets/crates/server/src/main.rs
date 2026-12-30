@@ -38,7 +38,6 @@ mod backup_api;
 mod bin_roles_tests;
 #[cfg(test)]
 mod binpurge_route_tests;
-#[cfg(test)]
 mod bodies;
 #[cfg(test)]
 mod bodies_tests;
@@ -246,10 +245,8 @@ const SMALL_BYTES: u64 = 1024 * 1024;
 const SMALL_WAIT: Duration = Duration::from_secs(30);
 const BIG_WAIT: Duration = Duration::from_secs(600);
 /// A body that sends nothing for this long is given up: its sender is gone (a phone that left the
-/// network says no goodbye), and it would keep one of the few places below from everyone.
+/// network says no goodbye), and it would keep its place (bodies.rs) from others.
 const QUIET: Duration = Duration::from_secs(30);
-/// Big bodies read at once (each can be MAX_BYTES in memory); more wait their turn.
-static BIG_AT_ONCE: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(3));
 /// Password hashes worked out at once (Argon2 is slow and uses memory on purpose).
 static ARGON_AT_ONCE: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(4));
 /// The session cookie over plain HTTP (a home network), and over HTTPS: the `__Host-` prefix
@@ -276,6 +273,8 @@ struct App {
     imports: imports::ImportIndex,
     /// Single sign-on through the owner's identity provider (STARBASE_OIDC_ISSUER set).
     oidc: Option<Arc<oidc::Oidc>>,
+    /// The big bodies let in at once.
+    bodies: bodies::Places,
     /// Card 380: a test App's own temporary folder, deleted when the App goes (after Drop below
     /// has stopped its Photos service; fields drop after `drop()`, this one last). Errors on the
     /// way out are ignored (a file still open on Windows). The shipped server has no such field.
@@ -1131,9 +1130,18 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return please_sign_in(&app, &headers);
     }
     let kind = routes::body(&m, &p);
+    let upload = kind == routes::Body::File && bodies::is_upload(&m, &p, &q);
+    // Kept until the request is done: its body is in memory that long.
+    let mut place = None;
     let body: Bytes = if kind == routes::Body::File {
-        let Ok(_turn) = BIG_AT_ONCE.acquire().await else { return error(503, "server busy") };
-        let b = match read_body(body, &headers, MAX_BYTES, BIG_WAIT).await {
+        let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
+        place = app.bodies.take(upload, length).await;
+        if place.is_none() {
+            return error(503, "The server is busy. Try again in a moment.");
+        }
+        // An upload goes on as long as bytes come in; a save has BIG_WAIT for all of it.
+        let (body, wait) = if upload { (bodies::paced(body), bodies::NO_ROOF) } else { (body, BIG_WAIT) };
+        let b = match read_body(body, &headers, MAX_BYTES, wait).await {
             Ok(b) => b,
             Err(resp) => return resp,
         };
@@ -1295,7 +1303,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         })
         .await;
     }
-    let (q, mut by) = match gate(&app, &m, &p, q, me.clone(), &body).await {
+    let (mut q, mut by) = match gate(&app, &m, &p, q, me.clone(), &body).await {
         Ok(passed) => passed,
         Err(resp) => {
             // Sharing is answered inside the gate: open live rooms check access straight away.
@@ -1316,6 +1324,34 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             return resp;
         }
     };
+    // Card 693: an upload's bytes go to the disk here, before the store lock (store/ahead.rs), while no
+    // other request about this person's unfinished uploads touches them. The turn goes along into each
+    // blocking step: it must not end while a request that was given up still writes.
+    let mut turn = match p.as_slice() {
+        [files, uploads, ..] if files == "files" && uploads == "uploads" => Some(app.bodies.turn(&by.who).await),
+        _ => None,
+    };
+    let mut ahead = None;
+    if upload {
+        let (app2, m2, p2, q2, who, body2) = (app.clone(), m.clone(), p.clone(), q.clone(), by.who.clone(), body.clone());
+        let written = crate::lockstat::spawn_blocking(move || {
+            let ahead = app2.store.ahead(&m2, &p2, &q2, &who, &body2);
+            (ahead, turn)
+        });
+        (ahead, turn) = match written.await {
+            Ok(x) => x,
+            Err(_) => return error(500, "server error"),
+        };
+        // That took its time: who asks and what they may is judged again before the file is made.
+        me = current_user(&app, &headers);
+        if app.auth && me.is_none() {
+            return please_sign_in(&app, &headers);
+        }
+        (q, by) = match gate(&app, &m, &p, q, me.clone(), b"").await {
+            Ok(passed) => passed,
+            Err(resp) => return resp,
+        };
+    }
     by.knows_fields = headers.get(starsheets_sync::boardfields::HEADER).is_some_and(|v| v.as_bytes() == b"1");
     let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
     // A file replaced through the API (a version restored) is read again by its live room.
@@ -1339,6 +1375,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     #[cfg(test)]
     let inject_fault = cache_key.as_deref().is_some_and(listcache::test_should_fail);
     let out = crate::lockstat::spawn_blocking(move || {
+        let _until_done = (place, turn);
         // A folder inside an extra folder is read only for someone that extra folder is granted to.
         if m == "GET" && p.len() == 1 && p[0] == "files" && q.contains_key("folder") && app2.store.spaces {
             let folder = q.get("folder").map(String::as_str).unwrap_or("");
@@ -1393,7 +1430,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             return Ok(Reply::Json(app2.store.bin_summary_size(pick), 200));
         }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let r = app2.store.route(&m, &p, &q, &by, if_match.as_deref(), &body);
+        let r = app2.store.route_ahead((&m, &p, &q), &by, if_match.as_deref(), &body, ahead.as_ref());
         // Card 682: before anybody else can look at the file, so its open room says what really happened to it.
         if let (Some(id), Ok(Reply::Json(v, 200))) = (&over, &r) {
             use live::replaced::How;
