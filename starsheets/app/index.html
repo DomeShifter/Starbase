@@ -224,7 +224,7 @@
       };
       var params = new URLSearchParams(location.search), ssoCode = params.get('sso');
       window.__ssSsoMessage = ssoCode ? (ssoWhy[ssoCode] || ssoWhy.failed) : '';
-      // What the server had to say about signing out (browser_file.rs, sign_out_from).
+      // What the server had to say (browser_file.rs, sign_out_from).
       try {
         window.__ssSsoMessage = window.__ssSsoMessage || sessionStorage.getItem('starbase_signed_out') || '';
         sessionStorage.removeItem('starbase_signed_out');

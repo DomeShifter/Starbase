@@ -359,7 +359,7 @@ pub(crate) async fn route(
     })
 }
 
-/// Said on the sign-in page after a sign-out the server couldn't save.
+/// Said on the sign-in page.
 const OUT_NOT_SAVED: &str = "You're signed out, but the server couldn't save that. Its disk may be full: tell the person who runs it.";
 
 /// Why a right password does not sign in (yet).

@@ -1,4 +1,4 @@
-//! Card 547: signing in and out when the server's disk is full, or a list can't be saved.
+//! Card 547: signing in when the server's disk is full, or a list can't be saved.
 
 use std::path::PathBuf;
 
