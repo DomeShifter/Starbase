@@ -443,7 +443,7 @@ folder: with `-v ~/starbase/data:/data` it is `sudo chown -R 1000:1000 ~/starbas
 | `something else forbids it` | A share of a NAS (SMB): `chown` does nothing there. Mount it on the machine with `uid=1000,gid=1000`, or allow the user on the NAS. Fedora, RHEL and the like (SELinux): write `:Z` at the end of the line, as in `-v ~/starbase/data:/data:Z` |
 | `your files are kept in …, and that folder is missing or empty` | The disk with your files isn't connected. Mount it on the machine, look whether the files are there, then start Starbase again |
 | `… the folder .starsheets is missing there` | The files were copied without Starbase's own folder, which holds the accounts, versions and shares. Its name begins with a dot, so `cp data/*` leaves it out; `cp -a data/. new/` takes it along |
-| `it can't read the accounts in …, and … is missing` | Two files of `.starsheets` are damaged or missing: `users.json` (the accounts) and `layout.json` (it says that everyone has a folder of their own). Put both back from the same backup, with the steps below: take `layout.json` in the same way as `users.json`. Don't start Starbase with only one of them back |
+| `it can't read the accounts in …, and … is missing` | Two files of `.starsheets` are damaged or missing: `users.json` (the accounts) and `layout.json` (it says that everyone has a folder of their own). Put both back from the same backup, with the steps below: take `layout.json` in the same way as `users.json`. No good copy of `layout.json`? Only if everyone's files are in folders with their usernames already, make the file yourself, with just `{"layout": "spaces"}` in it. Don't start Starbase with only one of them back |
 | `.starsheets-root says which folder your files are in, and it can't be used` | Write the name of that folder into it as its only text, or empty the file when your files are at the top of the data folder |
 
 **Proxmox**, with Docker in an unprivileged container: a folder that comes from the Proxmox host
@@ -501,7 +501,12 @@ stay where they are. You need to be the owner of this server, and you use your o
    ```
 
    Shares don't come along, neither what `carol` had shared nor what others had shared with `carol`: share
-   those again. Earlier versions of the moved files don't come along either.
+   those again. Earlier versions of the moved files don't come along either, and photos that were in Locked
+   show among the others again.
+
+   What is still in `carol` was not moved: a name that `carol2` has already, and the Bin. Look there before
+   you delete the folder. If your `docker run` line or compose file puts a folder into
+   `carol/starbase-mounts/`, change `carol` to `carol2` in that line too.
 
 **The browser says "This server had accounts before"?** Make no account, as that would start a new
 list (only when you follow the steps just above, you do). The list of accounts, `.starsheets/users.json` in the data folder, is missing. If your
