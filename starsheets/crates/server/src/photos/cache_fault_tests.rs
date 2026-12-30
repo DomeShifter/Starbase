@@ -85,14 +85,44 @@ async fn every_photos_route_tells_the_owner_and_only_the_owner() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// This thread alone works as an ordinary user until it is dropped, and `root` is that user's: rights
+/// say nothing to root, as whom the tests can run. Nothing changes when they don't.
+struct Ordinary(bool);
+impl Ordinary {
+    const ID: u32 = 65534;
+    fn at(root: &std::path::Path) -> Ordinary {
+        if crate::chown::me().0 != 0 {
+            return Ordinary(false);
+        }
+        fn give(at: &std::path::Path) {
+            std::os::unix::fs::chown(at, Some(Ordinary::ID), Some(Ordinary::ID)).unwrap();
+            for e in std::fs::read_dir(at).into_iter().flatten().flatten() {
+                give(&e.path());
+            }
+        }
+        give(root);
+        Ordinary::become_user(Ordinary::ID);
+        assert_eq!(crate::chown::me().0, Ordinary::ID);
+        Ordinary(true)
+    }
+    fn become_user(id: u32) {
+        // SAFETY: only numbers are passed. The bare call (not libc's own) changes this thread alone.
+        let done = unsafe { libc::syscall(libc::SYS_setresuid, -1, id as libc::c_int, -1) };
+        assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+    }
+}
+impl Drop for Ordinary {
+    fn drop(&mut self) {
+        if self.0 {
+            Ordinary::become_user(0);
+        }
+    }
+}
+
 /// Card 692: on Unraid or a NAS the server isn't user 1000, and the folder isn't always /cache.
 #[test]
 fn a_cache_folder_with_closed_rights_is_named_with_the_right_repair() {
     use std::os::unix::fs::PermissionsExt as _;
-    if crate::chown::me().0 == 0 {
-        eprintln!("skipped: root may write everywhere");
-        return;
-    }
     let s = Store { root: tmp("cache-closed"), keep: 3, spaces: true };
     let cfg = |cache: &std::path::Path| Config {
         workers: 1,
@@ -107,6 +137,8 @@ fn a_cache_folder_with_closed_rights_is_named_with_the_right_repair() {
     let (new, used) = (s.root.join("new"), s.root.join("used"));
     std::fs::create_dir_all(&new).unwrap();
     std::fs::create_dir_all(used.join("thumbs")).unwrap();
+    let _ordinary = Ordinary::at(&s.root);
+    assert!(used.join("thumbs").is_dir(), "control: this user reaches the folder");
     for shut in [&new, &used] {
         rights(shut, 0o555);
         let went = Photos::start(&s, cfg(shut)).is_err();
@@ -155,6 +187,8 @@ fn closed_previews_dont_stop_photos() {
     let thumbs = s.root.join("cache/thumbs");
     std::fs::create_dir_all(&thumbs).unwrap();
     std::fs::set_permissions(&thumbs, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let _ordinary = Ordinary::at(&s.root);
+    assert!(std::fs::write(thumbs.join("x"), b"x").is_err(), "control: it is closed");
     let cfg = Config {
         workers: 1,
         child_memory: crate::photos::decode::CHILD_MEMORY,
