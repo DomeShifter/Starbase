@@ -353,7 +353,8 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   Rejecting a pasted table takes out its words, but leaves the empty table in the document: delete it yourself.
   Changes Word makes to table cells and formulas aren't shown yet, and the Comments panel doesn't count them. When
   two people change the formatting of the same words, that is one change under the last one's name: rejecting it
-  brings back the formatting from before both.
+  brings back the formatting from before both. Formatting changed with Suggesting off stays. If it is the same setting
+  as a suggested one (a list's level counts as the whole list), that suggestion is gone.
 - **Docs, suggested table rows:** a row you add or delete while suggesting, and one that was suggested in Word, is
   marked in the file (.docx), and its card says "Add row" or "Delete row". Deleting a whole table suggests deleting
   all its rows. Docs does not colour the row itself. A row from Word with no suggestion inside its cells has no
