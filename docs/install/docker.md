@@ -707,7 +707,7 @@ It sends the other lines from the nginx block by itself, so don't paste those.
 works by the address at home? Then the size line is missing in the proxy, or in a second one in front of it.
 
 **"Refused: this page's address isn't the one this server knows"** when you sign in? Then `STARBASE_PUBLIC_URL`
-is missing, or its port is: most proxies don't pass the port on. Set it and make the container again.
+is missing, or its port is: some proxies don't pass the port on. Set it and make the container again.
 
 More settings for proxies: [deploy.md, Security settings](../../starsheets/docs/deploy.md).
 

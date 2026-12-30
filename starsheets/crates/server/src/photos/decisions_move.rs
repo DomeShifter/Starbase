@@ -536,7 +536,8 @@ const BACKED: &str = "decisions_backup";
 pub enum Moved {
     /// `decisions_moved` was set already: nothing done.
     Already,
-    /// A new, empty data folder: nothing to move yet. The next start tries again.
+    /// Nothing to move yet, as in a new, empty data folder (what is checked: `Photos::nothing_yet`).
+    /// The next start tries again.
     NothingYet,
     Done(Report),
     /// The check failed: the file text is kept under this name, Photos stays on the index.
@@ -686,8 +687,10 @@ impl super::Photos {
         told(self.gated().unwrap_or_else(Moved::Refused))
     }
 
-    /// Nobody has put anything in the data folder: no list of files is there, and Photos knows no
-    /// picture and no decision (a folder that is only out of reach has those). Any doubt: false.
+    /// The list of files (`index.json`) is missing, and Photos' own list has no picture and no
+    /// decision. That is a new, empty data folder, but the folder itself isn't looked at: it is also
+    /// true when `index.json` is missing while files exist and Photos' own list is empty. Any other
+    /// error, of the file or of the database: false.
     fn nothing_yet(&self) -> bool {
         std::fs::metadata(self.meta.join("index.json")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             && self
