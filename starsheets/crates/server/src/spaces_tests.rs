@@ -1,3 +1,4 @@
+use super::turn_on::move_in;
 use super::*;
 use crate::auth;
 
@@ -35,7 +36,7 @@ fn a_server_from_before_moves_into_peoples_folders() {
         }}),
     )
     .unwrap();
-    assert_eq!(migrate(&s).unwrap(), 4, "Budget, Anns, Work, ann");
+    assert_eq!(move_in(&s).unwrap(), 4, "Budget, Anns, Work, ann");
     assert_eq!(migrate(&s).unwrap(), 0, "only once");
     let index = s.synced_index().unwrap();
     assert_eq!(index[&budget], "boss/Budget.xlsx");
@@ -60,7 +61,7 @@ fn my_shares_are_only_mine_and_only_while_shared() {
     let boss = auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
     let ann = auth::add(&s, "ann", "Ann", "annpassword").unwrap();
     let bob = auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
-    migrate(&s).unwrap();
+    move_in(&s).unwrap();
     fs::create_dir_all(s.root.join("ann/Team")).unwrap();
     for f in ["ann/Team/Plan.xlsx", "ann/Linked.xlsx", "ann/Public.xlsx", "ann/Private.xlsx", "boss/Q1.xlsx"] {
         fs::write(s.root.join(f), "x").unwrap();
@@ -149,7 +150,7 @@ fn a_removed_account_leaves_nothing_to_a_new_one_of_the_same_name() {
     auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
     auth::add(&s, "ann", "Ann", "annpassword").unwrap();
     let bob = auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
-    migrate(&s).unwrap();
+    move_in(&s).unwrap();
     fs::create_dir_all(s.root.join("ann/Team")).unwrap();
     fs::write(s.root.join("ann/Team/Plan.xlsx"), "p").unwrap();
     fs::create_dir_all(s.root.join("boss/Shared")).unwrap();
@@ -192,7 +193,7 @@ fn folder_sharing_covers_whats_inside() {
     let boss = auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
     let ann = auth::add(&s, "ann", "Ann", "annpassword").unwrap();
     let bob = auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
-    migrate(&s).unwrap();
+    move_in(&s).unwrap();
     fs::create_dir_all(s.root.join("ann/Team/Sub")).unwrap();
     fs::write(s.root.join("ann/Team/Sub/Q1.xlsx"), "q").unwrap();
     fs::write(s.root.join("ann/Private.xlsx"), "p").unwrap();
