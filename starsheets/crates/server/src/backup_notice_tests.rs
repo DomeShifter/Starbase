@@ -77,6 +77,42 @@ async fn a_backup_cut_off_is_told_and_a_running_one_is_not() {
     assert_eq!(ask(&app, &ip, &boss).await, Value::Null);
     drop(run);
     assert_eq!(ask(&app, &ip, &boss).await["reason"], "The server stopped during the backup.");
+    // The next one goes on, and may be cut off as well: the one before it isn't forgotten.
+    s["cut"] = ago(20);
+    s["started"] = ago(0);
+    set(&app, &s);
+    let _run = backup::start(&app.base).unwrap();
+    assert_eq!(ask(&app, &ip, &boss).await["reason"], "The server stopped during the backup.");
+}
+
+/// Good or bad, a backup that comes to its end has its own say.
+#[tokio::test]
+async fn a_backup_that_ends_takes_the_place_of_one_cut_off() {
+    let (app, ip, boss) = owned().await;
+    let mut s = failing(100);
+    s["last"]["when"] = ago(50);
+    s["cut"] = ago(20);
+    set(&app, &s);
+    assert_eq!(ask(&app, &ip, &boss).await["reason"], "The server stopped during the backup.", "control");
+    backup::start(&app.base).unwrap().run(&app.base, &app.store.root, "daily").unwrap_err();
+    let n = ask(&app, &ip, &boss).await;
+    assert!(n["reason"].as_str().unwrap_or("").contains("isn't there"), "{n}");
+    assert_eq!(backup::load(&app.base).get("cut"), None);
+}
+
+/// Cut off before the last good one, or before the backups were sent to another folder: over and done.
+#[test]
+fn a_backup_cut_off_long_ago_says_nothing_about_now() {
+    let mut s = failing(100);
+    s["last"] = json!({ "when": s["last_ok"], "ok": true });
+    s["started"] = ago(1);
+    s["cut"] = ago(99);
+    assert_eq!(told(&s, 0, true), "The server stopped during the backup.", "control");
+    s["cut"] = ago(101);
+    assert_eq!(told(&s, 0, true), Value::Null, "before the last good one");
+    s["cut"] = ago(99);
+    s["since"] = ago(98);
+    assert_eq!(told(&s, 0, true), Value::Null, "before another folder was chosen");
 }
 
 #[tokio::test]
@@ -124,6 +160,19 @@ async fn a_failed_try_that_couldnt_be_saved_is_told() {
     assert!(n["reason"].as_str().unwrap_or("").contains("isn't there"), "{n}");
 }
 
+/// Another folder was chosen, and the full data disk couldn't keep that: nothing starts anew.
+#[tokio::test]
+async fn a_choice_that_couldnt_be_saved_silences_nothing() {
+    let (app, ip, boss) = owned().await;
+    set(&app, &failing(100));
+    let other = crate::testapp::temp_folder("starbase-other-backups");
+    std::fs::create_dir(app.base.join(".starsheets-backup.json.tmp")).unwrap();
+    let r = post(&app, &ip, "/api/backup", &boss, json!({ "to": other.to_str().unwrap(), "on": true, "hour": 3 })).await;
+    assert_eq!(r.status, 500, "control: {}", r.json);
+    assert_eq!(ask(&app, &ip, &boss).await["reason"], "The disk said no.");
+    std::fs::remove_dir_all(&other).ok();
+}
+
 /// Settings of the version before, with no good backup yet: the days count from the first try.
 #[tokio::test]
 async fn a_first_backup_that_never_works_is_told_after_three_days() {
@@ -144,22 +193,28 @@ async fn a_first_backup_that_never_works_is_told_after_three_days() {
 
 const DAY: i64 = 86_400;
 
-/// The rule's reason, with the server up for `up` days.
+/// The rule's reason, with the server up for `up` days. `busy`: a backup it began goes on.
 fn told(s: &Value, up: i64, busy: bool) -> Value {
     notice::notice(s.as_object().unwrap(), jiff::Timestamp::now(), up * DAY, busy)["reason"].clone()
 }
 
-/// A dead share: the run never comes back, so nothing fails and nothing else is tried.
+/// A big first backup, or a dead share: the server can't tell which, so it says only that it goes on.
 #[test]
-fn a_backup_that_never_ends_is_told_after_a_day() {
+fn a_backup_that_goes_on_for_days_is_told_as_that() {
     let mut s = failing(100);
     s["last"] = json!({ "when": s["last_ok"], "ok": true });
     s["started"] = ago(23);
-    assert_eq!(told(&s, 9, true), Value::Null, "a big first backup may take a while");
+    assert_eq!(told(&s, 9, true), Value::Null, "not a day yet");
     s["started"] = ago(25);
-    assert_eq!(told(&s, 9, true), "A backup has been running for more than a day.");
-    // Begun before the server was: cut off, though the place is taken (a backup being deleted, say).
-    assert_eq!(told(&s, 1, true), "The server stopped during the backup.");
+    let whole = |s: &Value, up: i64| notice::notice(s.as_object().unwrap(), jiff::Timestamp::now(), up * DAY, true);
+    let goes_on = json!({ "last_ok": unix(&s["last_ok"]), "never": false, "running": unix(&s["started"]) });
+    assert_eq!(whole(&s, 9), goes_on);
+    assert_eq!(whole(&s, 0), goes_on, "the computer slept: its uptime stood still meanwhile");
+    s["cut"] = ago(30);
+    assert_eq!(whole(&s, 9), goes_on, "this one lasts, whatever became of the one before");
+    assert_eq!(told(&s, 9, false), "The server stopped during the backup.", "it isn't running at all");
+    let first = json!({ "to": "/nowhere/backups", "on": true, "since": ago(100), "started": s["started"] });
+    assert_eq!(whole(&first, 9), json!({ "last_ok": null, "never": true, "running": unix(&s["started"]) }));
 }
 
 /// Something else hangs in the backup's place: no try is ever made.
@@ -167,10 +222,10 @@ fn a_backup_that_never_ends_is_told_after_a_day() {
 fn no_try_at_all_is_told_once_the_server_is_up_for_a_day() {
     let mut s = failing(100);
     s["last"] = json!({ "when": s["last_ok"], "ok": true });
-    assert_eq!(told(&s, 0, true), Value::Null, "the server was off: its next backup comes by itself");
-    assert_eq!(told(&s, 2, true), "No backup has started for more than a day.");
+    assert_eq!(told(&s, 0, false), Value::Null, "the server was off: its next backup comes by itself");
+    assert_eq!(told(&s, 2, false), "No backup has started for more than a day.");
     s["last_ok"] = ago(71);
-    assert_eq!(told(&s, 2, true), Value::Null, "not three days yet");
+    assert_eq!(told(&s, 2, false), Value::Null, "not three days yet");
 }
 
 /// The clock ran a year ahead for a while: its times say nothing, and no date is shown.
@@ -209,4 +264,16 @@ fn a_failed_backup_says_if_the_disk_is_full_or_locked() {
     std::fs::remove_dir_all(&to).unwrap();
     assert_eq!(notice::reason(&base, vague.clone()), vague, "no folder: nothing to try");
     std::fs::remove_dir_all(&base).ok();
+}
+
+/// The backup folder may be one that others write in: a link there leads to no other file.
+#[cfg(unix)]
+#[test]
+fn the_try_to_write_follows_no_link() {
+    let dir = crate::testapp::temp_folder("starbase-backup-link");
+    std::fs::write(dir.join("kept.txt"), b"kept").unwrap();
+    std::os::unix::fs::symlink(dir.join("kept.txt"), dir.join(".starbase-write-test")).unwrap();
+    assert!(notice::try_to_write(&dir).is_ok(), "the link is only in the way");
+    assert_eq!(std::fs::read(dir.join("kept.txt")).unwrap(), b"kept");
+    std::fs::remove_dir_all(&dir).ok();
 }

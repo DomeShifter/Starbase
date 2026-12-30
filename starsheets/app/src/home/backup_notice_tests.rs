@@ -82,6 +82,21 @@ fn an_unknown_date_is_left_out() {
     d.expect_text("Backups stopped. The settings can't be read.");
 }
 
+/// It may be a big one that works, or one that hangs: the words fit both.
+#[test]
+fn a_backup_that_goes_on_for_days_is_not_said_to_have_stopped() {
+    // 26 December 2026, 23:30 in UTC.
+    let since = LAST_GOOD + 13 * 24 * HOUR;
+    let d = Driver::drive(&server(true, json!({"last_ok": LAST_GOOD, "never": false, "running": since})).0);
+    d.expect_text("The backup that started on 27 December is still running. The last good one is from 14 December.");
+    d.expect_no_text("stopped");
+    let d = Driver::drive(&server(true, json!({"last_ok": null, "never": true, "running": since})).0);
+    d.expect_text("The first backup is still running, since 27 December.");
+    d.expect_no_text("work");
+    let d = Driver::drive(&server(true, json!({"last_ok": null, "never": false, "running": since})).0);
+    d.expect_text("The backup that started on 27 December is still running.");
+}
+
 #[test]
 fn only_the_owner_is_told_and_asks() {
     let (s, _) = server(false, full());
@@ -146,6 +161,22 @@ fn a_failed_question_takes_nothing_away_and_shows_nothing() {
     later(&mut d, HOUR);
     d.expect_no_text("Backups");
     assert_eq!(asked(&s), 1, "an older server is not asked over and over");
+}
+
+/// The server was starting, or the line was gone for a moment: not silent for six hours.
+#[test]
+fn a_failed_question_is_asked_again_after_five_minutes() {
+    for refused in [Reply::Json(500, json!({"error": "no"})), Reply::Fail("no answer".into())] {
+        let (s, says) = server(true, Value::Null);
+        *says.borrow_mut() = refused;
+        let mut d = Driver::drive(&s);
+        later(&mut d, 299);
+        assert_eq!(asked(&s), 1, "not at every frame");
+        *says.borrow_mut() = Reply::Json(200, json!({ "notice": full() }));
+        later(&mut d, 300);
+        assert_eq!(asked(&s), 2);
+        d.expect_text("Backups stopped.");
+    }
 }
 
 #[test]
