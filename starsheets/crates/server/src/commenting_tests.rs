@@ -786,3 +786,26 @@ async fn s349j_every_real_answer_passes_the_pages_rule() {
     }
     assert!([200, 401, 403, 404].iter().all(|c| seen.contains(c)), "{seen:?}");
 }
+
+/// A document nested beyond any other takes no comment, as a damaged one doesn't: the save is refused and the
+/// file stays as it was, whichever of the two is so.
+#[tokio::test]
+async fn a_document_nested_beyond_any_other_is_never_written_over() {
+    let (app, boss, ann, _vic, id, _sheet) = setup().await;
+    let uri = format!("/api/files/{id}");
+    let deep = format!("{}{}", "<w:sdt>".repeat(300), "</w:sdt>".repeat(300));
+    let before = send(&app, "GET", &uri, &boss, None, vec![]).await;
+    let g = send_headers(&app, "PUT", &uri, &ann, Some(&before.etag), &COMMENTING, commented_and(0, "Nice", &deep)).await;
+    assert_eq!((g.status, g.json["error"].as_str()), (403, Some("Only your comments can be saved (a part isn't readable XML).")), "{:?}", g.json);
+    assert_eq!(send(&app, "GET", &uri, &boss, None, vec![]).await.bytes, before.bytes);
+
+    let theirs = docx(&format!("{PLAIN}{deep}"), "");
+    let g = send(&app, "PUT", &uri, &boss, Some(&before.etag), theirs.clone()).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let tag = g.json["version"].as_str().unwrap().to_string();
+    let g = send_headers(&app, "PUT", &uri, &ann, Some(&tag), &COMMENTING, commented(0, "Nice")).await;
+    assert_eq!((g.status, g.json["error"].as_str()), (403, Some("Only your comments can be saved (a part isn't readable XML).")), "{:?}", g.json);
+    let now = send(&app, "GET", &uri, &boss, None, vec![]).await;
+    assert!(now.bytes == theirs && now.etag == tag, "as the owner saved it");
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
