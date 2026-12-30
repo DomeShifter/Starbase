@@ -292,6 +292,26 @@ async fn a_folder_that_cant_be_read_is_named_again_later() {
     assert!(said.len() == 1 && said[0].contains("\"n4.txt\" and 2 more."), "{said:?}");
 }
 
+/// Whose folder it is can't be told while the accounts can't be read: none is named as nobody's.
+#[tokio::test]
+async fn no_folder_is_named_as_nobodys_while_the_accounts_cant_be_read() {
+    let app = crate::tests::app(true);
+    let s = &app.store;
+    let (status, body) = setup(&app).await;
+    assert_eq!(status, 200, "{body}");
+    write(s, "boss/A.txt");
+    write(s, "Old/B.txt");
+    let named = left_behind(s, &[]);
+    assert!(named.len() == 1 && named[0].contains(": \"Old\"."), "{named:?}");
+    let users = auth::users_path(s);
+    let good = fs::read(&users).unwrap();
+    fs::write(&users, &good[..good.len() / 2]).unwrap();
+    crate::store::as_after_a_restart(&users);
+    assert_eq!(left_behind(s, &[]), Vec::<String>::new());
+    fs::write(&users, good).unwrap();
+    assert_eq!(left_behind(s, &[]), named);
+}
+
 #[tokio::test]
 async fn folders_of_the_nas_stay_and_never_refuse() {
     let app = crate::tests::app(true);
