@@ -209,14 +209,18 @@ impl Account {
                 (e, true) => super::Reply::Error(e),
             };
             call_timed(&self.inbox, ctx, Method::Post, "api/backup/run", None, None, Some(READ_MS), then, failed);
-        } else if let Some((id, whose)) = act.restore {
+        } else if let Some((id, whose, give)) = act.restore {
             self.busy = true;
             self.error = None;
             self.backups.armed = None;
+            self.backups.give = None;
             self.done = Some("Restoring…".into());
             let mut body = json!({ "id": id });
             if let Some(w) = whose {
                 body["whose"] = json!(w);
+            }
+            if let Some(name) = give {
+                body["give"] = json!(name);
             }
             call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| {
                 backups::Reply::Done(crate::restore_words::restored_words(&v)).into()
