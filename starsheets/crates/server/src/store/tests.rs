@@ -1979,21 +1979,25 @@ fn deleting_one_file_in_a_non_empty_folder_still_drops_at_once() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// One file whose stat fails (not "not found") during a walk keeps its id; a partial walk
-/// still gives NEW files their ids (add-only), so one bad folder never blocks new files.
+/// One file whose stat fails (not "not found") during a walk keeps its id. A new one that can't
+/// be looked at makes the walk partial and has no id yet; other NEW files still get theirs.
 #[test]
 fn a_file_that_cannot_be_checked_keeps_its_id_and_new_files_still_get_ids() {
     let (dir, store, files, _) = walkfail_store();
     let c = id_at(&files, "Other/c.xlsx").unwrap();
     fs::write(dir.join("Other/new.xlsx"), b"n").unwrap();
-    STAT_FAILS.with(|f| f.borrow_mut().push("Other/c.xlsx".into()));
+    fs::write(dir.join("Other/unsure.xlsx"), b"u").unwrap();
+    STAT_FAILS.with(|f| f.borrow_mut().extend(["Other/c.xlsx".to_string(), "Other/unsure.xlsx".to_string()]));
     let (_, _, complete) = store.walk_checked();
     let after = store.synced_index().unwrap();
     STAT_FAILS.with(|f| f.borrow_mut().clear());
     assert!(!complete, "a stat error makes the walk partial");
     assert_eq!(after.get(&c).map(String::as_str), Some("Other/c.xlsx"), "unreadable file keeps its id");
+    assert!(id_at(&after, "Other/unsure.xlsx").is_none(), "no id before it could be looked at");
     assert!(id_at(&store.load_index(), "Other/new.xlsx").is_some(), "new file got an id (saved)");
-    assert_eq!(id_at(&store.synced_index().unwrap(), "Other/c.xlsx"), Some(c), "same id once readable");
+    let later = store.synced_index().unwrap();
+    assert_eq!(id_at(&later, "Other/c.xlsx"), Some(c), "same id once readable");
+    assert!(id_at(&later, "Other/unsure.xlsx").is_some(), "an id once it can be looked at");
     let _ = fs::remove_dir_all(&dir);
 }
 
