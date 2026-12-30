@@ -376,6 +376,24 @@ async fn a_folder_moved_while_the_bytes_are_written_gets_nothing() {
     }
 }
 
+/// Phones ask for this: a photo that is there already is not saved twice. Only a file people can see
+/// counts, never the bytes of an upload under way (this one's, or somebody else's of the same photo).
+#[tokio::test]
+async fn an_upload_under_way_is_never_the_copy_that_is_there_already() {
+    let t = Team::new().await;
+    let uri = format!("{}&skip_dup=1", whole_url("photo.jpg"));
+    let other = t.up().join(format!(".{}.part.tmp", "a".repeat(32)));
+    std::fs::write(&other, b"photo").unwrap();
+    let g = t.ask("POST", &uri, &t.ben, b"photo".to_vec()).await;
+    assert_eq!((g.status, g.json["name"].as_str()), (201, Some("photo.jpg")), "{:?}", g.json);
+    assert_eq!(std::fs::read(t.up().join("photo.jpg")).unwrap(), b"photo");
+    // The same photo again: said to be there, under the name people see, and nothing is left behind.
+    let again = t.ask("POST", &uri, &t.ben, b"photo".to_vec()).await;
+    assert_eq!((again.status, again.json["duplicate"].as_bool(), again.json["name"].as_str()), (200, Some(true), Some("photo.jpg")), "{:?}", again.json);
+    assert_eq!(again.json["existing"], g.json["id"], "{:?}", again.json);
+    assert_eq!(t.names(), (vec!["photo.jpg".to_string()], vec![other.file_name().unwrap().to_string_lossy().to_string()]));
+}
+
 /// The file with the bytes is not the one that was written, or not whole: written again under the lock.
 #[tokio::test]
 async fn bytes_that_are_not_the_ones_written_are_written_again() {
