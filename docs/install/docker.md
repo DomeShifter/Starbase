@@ -193,8 +193,8 @@ last 7 days, 4 weeks and 12 months.
    `#` in front of the `/backups` line in `compose.yml` and put your folder there, then
    `docker compose up -d`.
 
-   Don't skip this step: without a mounted folder the backups are written inside the container, and they
-   are gone after the next update.
+   Don't skip this step: without a mounted folder the backups would be written inside the container and be
+   gone after the next update, so Starbase refuses that.
 2. **As the owner:** avatar › Settings… › Backups, check the folder (`/backups` is filled in), pick the hour
    and press **Set up backups**. The first backup starts straight away (within a minute); after
    that it runs daily at the hour you chose. Pick an empty folder. If the folder already holds backups you
@@ -510,6 +510,37 @@ sudo mv "$DATA/.starsheets" ~/starsheets-empty
 sudo cp -a /old/place/.starsheets "$DATA/.starsheets"
 docker start starbase
 ```
+
+### A folder that won't last
+
+The log or Settings says `The data folder /data won't last` when no folder of the machine is connected
+there: your files are in the container, in a Docker volume without a name, or in memory, and the next update
+can lose them. **Don't update or remove the container yet.** Copy the files out first:
+
+```sh
+mkdir -p ~/starbase/data                          # a new, empty folder
+docker stop -t 30 starbase
+docker cp starbase:/data/. ~/starbase/data/
+sudo chown -R 1000:1000 ~/starbase/data
+sudo ls -A ~/starbase/data                        # .starsheets and your files must be there
+docker rename starbase starbase-old               # keep the old one until you have seen your files
+```
+
+Then make the container again with the [Quick start](#quick-start-docker-run)'s `docker run`, or with
+the `volumes` lines of the [Compose file](#docker-compose). When you have signed in and seen your files:
+`docker rm starbase-old`.
+
+If it says the folder is **in the machine's memory**, don't stop the container either: that empties the
+folder. Close every open file in Starbase, then copy it out while it runs:
+`docker exec starbase tar -C /data -cf - . > starbase-data.tar`, and unpack that with
+`sudo tar -C ~/starbase/data -xf starbase-data.tar`. On Unraid this is often a slip in the path, such as `/mnt/usr`
+for `/mnt/user`.
+
+For **backups**, Starbase refuses such a folder. If yours was chosen earlier, it goes on and Settings
+says it: connect a folder at `/backups` ([Backups](#backups), step 1). Copy the old backups out first in the
+same way if you want to keep them.
+
+Starbase says nothing when it can't tell, for example in Kubernetes.
 
 ## From outside your home
 

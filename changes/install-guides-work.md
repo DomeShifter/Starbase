@@ -4,6 +4,8 @@
 - Proxmox and Docker guides: they say when Photos needs a `/cache` folder of its own (your files are on a NAS share).
 - Photos: when it can't use its cache folder, the owner is told which folder it is, which user must own it, and what to do. Before, the message always said user 1000, also on Unraid and TrueNAS.
 - Docs, Slides, profile picture: when a proxy refuses something as too large, the message says so.
+- Docker: when the data folder isn't connected to a folder of the machine, so that an update would lose your files, the server's log and Settings now say so, and the guide says how to save them.
+- Backups: a folder inside the container, which the next update would empty, is refused with the reason. One chosen earlier goes on, with a warning in Settings.
 
-Can now: Follow the nginx, Unraid or Proxmox guide and have uploads and Photos work.
-Area: Drive, Photos
+Can now: Follow the nginx, Unraid or Proxmox guide and have uploads and Photos work, and be told before an update when your files or backups would be lost.
+Area: Drive, Photos, Settings

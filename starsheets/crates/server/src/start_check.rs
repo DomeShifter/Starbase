@@ -27,6 +27,7 @@ pub(crate) fn check(base: &Path, auth: bool, said: &mut Vec<String>) -> Result<P
     let (root, unseen) = chosen(base, auth, said).map_err(stop)?;
     records(&root, unseen, auth, said).map_err(stop)?;
     readable(base, &root, auth, said).map_err(stop)?;
+    said.extend(crate::lasting::data_folder(base, &root));
     Ok(root)
 }
 
