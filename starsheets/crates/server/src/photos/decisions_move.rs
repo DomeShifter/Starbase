@@ -536,6 +536,8 @@ const BACKED: &str = "decisions_backup";
 pub enum Moved {
     /// `decisions_moved` was set already: nothing done.
     Already,
+    /// A new, empty data folder: nothing to move yet. The next start tries again.
+    NothingYet,
     Done(Report),
     /// The check failed: the file text is kept under this name, Photos stays on the index.
     CheckFailed(Report, std::path::PathBuf),
@@ -684,11 +686,26 @@ impl super::Photos {
         told(self.gated().unwrap_or_else(Moved::Refused))
     }
 
+    /// Nobody has put anything in the data folder: no list of files is there, and Photos knows no
+    /// picture and no decision (a folder that is only out of reach has those). Any doubt: false.
+    fn nothing_yet(&self) -> bool {
+        std::fs::metadata(self.meta.join("index.json")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && self
+                .with_db(|ix| {
+                    let sql = "SELECT NOT EXISTS(SELECT 1 FROM photos) AND NOT EXISTS(SELECT 1 FROM decision_line)";
+                    ix.conn().query_row(sql, [], |r| r.get(0))
+                })
+                .unwrap_or(false)
+    }
+
     fn move_steps(&self) -> Moved {
         match self.with_db(|ix| get(ix.conn(), MOVED)) {
             Ok(Some(_)) => return Moved::Already,
             Ok(None) => {}
             Err(e) => return Moved::Refused(e),
+        }
+        if self.nothing_yet() {
+            return Moved::NothingYet;
         }
         match self.gated() {
             Ok(m) => m,
@@ -709,7 +726,7 @@ impl Moved {
     /// The log line for how the move ended; none when there is nothing to say.
     pub(super) fn line(&self) -> Option<String> {
         Some(match self {
-            Moved::Already => return None,
+            Moved::Already | Moved::NothingYet => return None,
             Moved::Done(rep) => {
                 format!("Photos: decisions moved to {FILE}: {} lines, {} written now", rep.counts.values().map(|n| n.1).sum::<usize>(), rep.written)
             }

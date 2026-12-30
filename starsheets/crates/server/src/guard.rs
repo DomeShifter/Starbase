@@ -229,7 +229,10 @@ pub fn check(method: &Method, uri: &axum::http::Uri, headers: &HeaderMap, peer: 
             host.as_deref() == Some(from.as_str()) || forwarded_host.as_deref() == Some(from.as_str()) || cfg.public.as_deref() == Some(from.as_str())
         });
         if !ok {
-            return Err((403, "That request came from another web site, so it was refused."));
+            return Err((
+                403,
+                "Refused: this page's address isn't the one this server knows. If it is the right address, whoever runs the server must set STARBASE_PUBLIC_URL to it, with its port.",
+            ));
         }
     }
     Ok(())
