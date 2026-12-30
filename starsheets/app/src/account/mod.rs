@@ -331,6 +331,14 @@ pub(crate) fn storage_stored() -> String {
     STORAGE_STORED.with(|s| s.borrow().clone())
 }
 
+/// Card 692: the data folder is lost with the container: said in Settings and when the server is set up.
+fn wont_last_ui(ui: &mut Ui, storage: &Json) {
+    if let Some(line) = crate::restore_words::wont_last_line(storage) {
+        ui.add_space(house::S);
+        ui.add(starbase_design::ui::copyable(RichText::new(line).size(house::BODY).color(house::ERROR)));
+    }
+}
+
 const PHOTOS_AVAILABLE: &str = "starbase_photos_available";
 use crate::house::PHOTOS_SCAN_SAID;
 
@@ -1845,6 +1853,7 @@ impl Account {
         let line = ui.add(starbase_design::ui::copyable(RichText::new(&stored).small().color(theme::text_dim())));
         house::target(ctx, "settings:storage:stored", line.rect);
         STORAGE_STORED.with(|s| *s.borrow_mut() = stored);
+        wont_last_ui(ui, &v);
         house::gap(ui);
         let pick = self.storage_pick.clone().unwrap_or_else(|| current.to_string());
         let hint = if pick == current {
@@ -3242,6 +3251,9 @@ impl Account {
                 ui.add_space(house::S);
                 let r = Self::field(ui, &mut self.password2, "Password again", true);
                 go |= Self::enter(ui, &r);
+                if let Some(v) = &self.storage {
+                    wont_last_ui(ui, v);
+                }
                 // Where files go: the server's own folder, or a folder inside it (the shared picker).
                 if self.storage.as_ref().is_some_and(|v| !storage_folders(v, "folders").is_empty()) {
                     house::gap(ui);

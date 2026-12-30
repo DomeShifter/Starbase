@@ -2,7 +2,7 @@
 # one commit per Starbase Slides change. Bump `commit` after pushing to the fork, then run
 # scripts/fetch-upstream.sh (it also regenerates Cargo.toml from upstream's).
 repo = "https://github.com/DomeShifter/deckcraft.git"
-branch = "starbase-print-pages-2"
-commit = "d925d423d21523259e48346cdbc0c2e0012f0b54"
+branch = "starbase-s487"
+commit = "4b450040e53b1eefc6ffa6ca31690b54385784a3"
 base = "v0.18.1"
 upstream = "https://github.com/storytold/deckcraft.git"

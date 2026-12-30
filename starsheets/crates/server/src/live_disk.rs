@@ -90,15 +90,19 @@ impl Room {
     fn read_disk(&mut self) -> Result<Fresh, NotRead> {
         let (path, bytes, version, written) = {
             let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
-            crate::listcache::changed();
+            let mut hold = super::counted::Hold::new(&self.app);
             let found = self.app.store.path_of(&self.file).map_err(|e| NotRead::Away(format!("Can't read the file list: {e}")))?;
             let path = found.ok_or_else(|| NotRead::Away("This file isn't on the server any more.".into()))?;
             let full = self.app.store.full(&path);
+            if self.path.as_ref() != Some(&path) {
+                hold.changed();
+            }
             self.path = Some(path.clone());
             self.seen_at(&path);
             // Excel doesn't know our lock: the version is that of the bytes, or an older one.
             let (bytes, version) = crate::store::read_steady(|| Ok(self.app.store.version_of(&full)?), || Ok(read(&full)?))
                 .map_err(|e| NotRead::Away(format!("Can't read the file: {}", e.msg)))?;
+            self.on_disk(Some(&version), &mut hold);
             // After the bytes: replaced in between, it is too new rather than too old.
             let written = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
             (path, bytes, version, written)

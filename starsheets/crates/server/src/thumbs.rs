@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gridcraft_engine::model::Workbook;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::sharing::Role;
 use crate::store::{Bad, Store};
@@ -43,9 +44,9 @@ static VIDEO_WAITING: AtomicUsize = AtomicUsize::new(0);
 struct Waiting(&'static AtomicUsize);
 
 impl Waiting {
-    fn enter(count: &'static AtomicUsize) -> Result<Self, String> {
+    fn enter(count: &'static AtomicUsize, most: usize) -> Result<Self, String> {
         let waiting = Self(count);
-        if count.fetch_add(1, Ordering::Relaxed) >= MAX_WAITING {
+        if count.fetch_add(1, Ordering::Relaxed) >= most {
             return Err("too many pictures waiting".into());
         }
         Ok(waiting)
@@ -166,7 +167,7 @@ pub fn forget(store: &Store, file: &str) {
 pub fn from_bytes(name: &str, bytes: &[u8], region: &starsheets_sync::InputLocale) -> Result<Vec<u8>, String> {
     // Each waiting request holds its file's bytes (up to MAX_READ): past a few, say "not now"
     // (the app shows a plain icon and asks again another time).
-    let waiting = Waiting::enter(&WAITING)?;
+    let waiting = Waiting::enter(&WAITING, MAX_WAITING)?;
     let _one = DRAWING.lock().unwrap_or_else(|e| e.into_inner());
     drop(waiting);
     if crate::store::is_board(name) {
@@ -184,7 +185,7 @@ pub fn video_poster(store: &Store, id: &str, path: &str, version: &str) -> Resul
     if let Some(png) = cached(store, id, version) {
         return Ok(png);
     }
-    let waiting = Waiting::enter(&VIDEO_WAITING)?;
+    let waiting = Waiting::enter(&VIDEO_WAITING, MAX_WAITING)?;
     let _one = VIDEO_DRAWING.lock().unwrap_or_else(|e| e.into_inner());
     drop(waiting);
     if let Some(png) = cached(store, id, version) {
@@ -218,8 +219,23 @@ pub const TILE_W: u32 = 360;
 pub const TILE_H: u32 = 240;
 /// PDFs bigger than this get the PDF icon rather than being read for a picture.
 pub const MAX_PDF: u64 = 64 * 1024 * 1024;
-/// One PDF at a time (its own lock: a slow PDF never holds up spreadsheet pictures).
-static PDF: Mutex<()> = Mutex::new(());
+/// One PDF at a time (its own turn: a slow PDF never holds up spreadsheet pictures).
+static PDF: Semaphore = Semaphore::const_new(1);
+static PDF_WAITING: AtomicUsize = AtomicUsize::new(0);
+/// The most PDFs that wait for their turn. Drive's page asks for four pictures at a time, so this is
+/// room for sixteen people who open a folder of new PDFs together.
+pub const MAX_PDF_WAITING: usize = 64;
+
+/// The turn to draw one PDF. Those who wait hold no thread, and one who left the page waits no more.
+pub async fn pdf_turn() -> Result<SemaphorePermit<'static>, String> {
+    let _waiting = Waiting::enter(&PDF_WAITING, MAX_PDF_WAITING)?;
+    PDF.acquire().await.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+pub fn pdfs_waiting() -> usize {
+    PDF_WAITING.load(Ordering::Relaxed)
+}
 
 /// A photo's thumbnail (JPEG or PNG, any size, already upright) as a Drive tile: scaled to
 /// cover TILE_W × TILE_H and cut to it around the middle, as Google Drive shows photos.
@@ -235,11 +251,17 @@ pub(crate) fn png_of(img: &image::DynamicImage) -> Result<Vec<u8>, String> {
     Ok(out.into_inner())
 }
 
-/// The top of a PDF's first page as a tile ([`draw_pdf`]), drawn apart from the server
-/// ([`crate::photolink::pdf_tile`]).
-pub fn from_pdf(store: &Store, file: std::fs::File) -> Result<Vec<u8>, String> {
-    let _one = PDF.lock().unwrap_or_else(|e| e.into_inner());
-    crate::photolink::pdf_tile(store, file)
+/// The top of the first page of the PDF at `path` (id `file`) as a tile ([`draw_pdf`]), drawn apart from
+/// the server ([`crate::photolink::pdf_tile`]). Called with [`pdf_turn`] held. One that can't be drawn
+/// is remembered (no_picture.rs).
+pub fn from_pdf(store: &Store, file: &str, path: &str) -> Result<Vec<u8>, String> {
+    let open = store.open_safe(path).ok_or("no such file")?;
+    let m = open.metadata().map_err(|e| e.to_string())?;
+    let drawn = crate::photolink::pdf_tile(store, open)?;
+    if drawn.is_err() {
+        crate::no_picture::remember(store, file, &m);
+    }
+    drawn
 }
 
 /// The top of a PDF's first page, TILE_W wide, on white (cut to TILE_H, as Drive shows it).

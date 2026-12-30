@@ -39,3 +39,11 @@ fn a_backup_folder_among_the_files_is_said_in_settings() {
     let line = backups_among_files_line(&json!({"to": "/data/B", "among_files": "data"})).expect("said");
     assert!(line.starts_with("This folder lies inside Starbase's data folder."), "{line}");
 }
+
+/// Card 692: the server's own sentence about a folder that is lost with the container.
+#[test]
+fn a_folder_that_wont_last_is_said_in_the_servers_words() {
+    assert_eq!(wont_last_line(&json!({"to": "/backups", "wont_last": null})), None);
+    assert_eq!(wont_last_line(&json!({"to": "/backups"})), None, "an older server");
+    assert_eq!(wont_last_line(&json!({"wont_last": "Backups in /backups won't last."})).as_deref(), Some("Backups in /backups won't last."));
+}

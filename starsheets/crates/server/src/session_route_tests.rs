@@ -84,10 +84,12 @@ async fn setup_says_when_the_server_had_accounts() {
     ] {
         assert_eq!(new(new_one, true).await, false, "{new_one:?}");
     }
-    for had in [(".starsheets/sessions.json", "{}"), (".starsheets/layout.json", r#"{"layout": "spaces"}"#), (users, ""), (users, r#"{"users": [{"#)]
-    {
+    for had in [(".starsheets/sessions.json", "{}"), (".starsheets/layout.json", r#"{"layout": "spaces"}"#)] {
         assert_eq!(new(&[had], true).await, true, "{had:?}");
         assert_eq!(new(&[had], false).await, false, "no sign-in, no window: {had:?}");
+    }
+    for damaged in ["", r#"{"users": [{"#] {
+        assert_eq!(new(&[(users, damaged)], false).await, false, "no sign-in, no window: {damaged:?}");
     }
     // With an owner there is nothing to say. When their list goes away under the running server, it
     // can't be read (card 518): that is said, and no first account is asked for.

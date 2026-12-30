@@ -75,7 +75,11 @@ fn make(store: &Store, who: Option<&str>) -> Result<(String, String), String> {
         io::ErrorKind::NotFound => none(),
         _ => format!("Can't read the accounts in {folder}: {e}"),
     })?;
-    let all: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| format!("The list of accounts in {folder} is damaged."))?;
+    let damaged = || format!("The list of accounts in {folder} is damaged.");
+    let all: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
+    if !crate::store::usable(&auth::users_path(store), &all) {
+        return Err(damaged());
+    }
     let users = auth::accounts(&all);
     if users.is_empty() {
         return Err(none());

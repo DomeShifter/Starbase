@@ -276,7 +276,7 @@ async fn the_owner_inside_a_share_sees_shared_with_me() {
 
 /// Card 318: every "being moved" refusal the sweep below makes bob hit, by name. The guard test
 /// (`card318_every_busy_refusal_goes_through_place`) ties each store call site to these.
-const CARD318_ROWS: [&str; 19] = [
+const CARD318_ROWS: [&str; 20] = [
     "save file",
     "rename file",
     "delete file",
@@ -290,6 +290,7 @@ const CARD318_ROWS: [&str; 19] = [
     "rename folder",
     "delete folder",
     "upload start",
+    "upload piece",
     "file sharing",
     "folder sharing",
     "document from a template",
@@ -324,6 +325,10 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
     let up = send(&app, &ip, "POST", &format!("/api/files?name=Club.dotx&as_is=1&folder={into}"), &ann, &[], word).await;
     let club = up.json["id"].as_str().unwrap_or_else(|| panic!("upload Club.dotx: {}", up.json)).to_string();
     let from_club = format!("/api/new?kind=doc&name=Mine&template=file:{club}&token=tpl-card318");
+    // Card 693: an upload of bob's that began before the move; its next piece comes during it.
+    let begun = format!("/api/files/uploads?folder={}&name=film.bin&size=8&key=film&tab=t&as_is=1", enc(&si));
+    let begun = send(&app, &ip, "POST", &begun, &bob, &[], vec![]).await;
+    let film = begun.json["upload"].as_str().unwrap_or_else(|| panic!("start film.bin: {}", begun.json)).to_string();
     pause_next(&app.store);
     let job = move_as_job(&app.store, "folders/move?path=ann/Private&to=ann/Work");
     wait_job_copying(&app.store, &job);
@@ -348,6 +353,7 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
         ("rename folder", "POST", format!("/api/folders/rename?path={}&name=D2", enc(&sub)), vec![]),
         ("delete folder", "DELETE", format!("/api/folders?path={}", enc(&sub)), vec![]),
         ("upload start", "POST", format!("/api/files/uploads?folder={}&name=u.bin&size=4&key=k", enc(&si)), vec![]),
+        ("upload piece", "PUT", format!("/api/files/uploads/{film}?offset=0&tab=t"), b"four".to_vec()),
         ("file sharing", "POST", format!("/api/files/{beach}/sharing"), br#"{"people":{"eve":"view"}}"#.to_vec()),
         ("folder sharing", "POST", format!("/api/folders/sharing?path={}", enc(&si)), br#"{"people":{"eve":"view"}}"#.to_vec()),
     ];
@@ -420,7 +426,7 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
 /// safe sentence, `place::busy`) is the real stop, this is the tripwire.
 #[test]
 fn card318_every_busy_refusal_goes_through_place() {
-    const SITES: [(&str, usize, &[&str]); 9] = [
+    const SITES: [(&str, usize, &[&str]); 10] = [
         (
             "store.rs",
             8,
@@ -438,7 +444,9 @@ fn card318_every_busy_refusal_goes_through_place() {
                 "delete folder",
             ],
         ),
-        ("store/uploads.rs", 2, &["upload start"]),
+        ("store/uploads.rs", 3, &["upload start", "upload piece"]),
+        // Card 693: both only leave the early writing out; the refusal comes from the check under the lock.
+        ("store/ahead.rs", 1, &["new file"]),
         ("store/batch.rs", 1, &["batch bin"]),
         ("store/batch_move.rs", 2, &["batch move"]),
         ("store/batch_copy.rs", 3, &["batch copy"]),

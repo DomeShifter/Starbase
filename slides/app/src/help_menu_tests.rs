@@ -208,6 +208,9 @@ pub(crate) fn ready_for(row: &str) -> Deck {
         "Clear formatting" => app.run("format.bold", json!({"on": true})).map(drop),
         // Everything but this stands on the left already.
         "Left" => app.run("format.alignRight", json!({})).map(drop),
+        // The keys of the list of slides; the deck's last slide is the one chosen.
+        "Duplicate the chosen slides" | "Choose the slide above too" => app.run("view.sorter", json!({})).map(drop),
+        "Choose the slide below too" => app.run("view.sorter", json!({})).and_then(|_| app.run("slide.go", json!({"index": 0}))).map(drop),
         _ => Ok(()),
     }
     .unwrap();
@@ -243,6 +246,18 @@ fn every_key_in_the_list_does_something() {
     }
     let known: Vec<String> = ELSEWHERE.iter().map(|(n, _)| (*n).to_string()).collect();
     assert_eq!(dead, known, "keys shown that do nothing");
+}
+
+/// The keys of the list of slides stand in no menu under what they do there.
+#[test]
+fn the_window_names_the_keys_of_the_list_of_slides() {
+    let groups = crate::shell::shortcut_groups();
+    let rows = &groups.iter().find(|g| g.title == "Slide").unwrap().rows;
+    for (name, keys) in
+        [("Duplicate the chosen slides", "Ctrl+D"), ("Choose the slide above too", "Shift+↑"), ("Choose the slide below too", "Shift+↓")]
+    {
+        assert!(rows.iter().any(|r| r.name == name && r.keys.join("+") == keys), "{name}");
+    }
 }
 
 /// A key in the list isn't also the browser's (Ctrl+G opened its find bar, and that got what was typed next).

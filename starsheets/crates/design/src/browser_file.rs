@@ -43,10 +43,17 @@ pub fn sign_out(ctx: &egui::Context, agreed: crate::half_written::Agreed) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("signed out"), true));
 }
 
+/// Refused as too large (413) without words of the server's own: mostly a proxy's limit.
+pub const TOO_LARGE: &str = "too large for the server, or for a proxy in front of it";
+
 /// Why the server said no: its own words, else the bare status.
 pub fn reason(code: u16, body: &[u8]) -> String {
     let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
-    v.get("error").and_then(|e| e.as_str()).map_or_else(|| format!("error {code}"), str::to_string)
+    match v.get("error").and_then(|e| e.as_str()) {
+        Some(own) => own.to_string(),
+        None if code == 413 => TOO_LARGE.to_string(),
+        None => format!("error {code}"),
+    }
 }
 
 /// Whether the answer `body` has each of the fields `needs`: text that isn't empty, or a list.

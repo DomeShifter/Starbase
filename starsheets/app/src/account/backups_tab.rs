@@ -187,7 +187,8 @@ impl Backups {
             ui.add_space(house::S);
             house::text_box(ui, "/backups", &mut WindowField(&mut self.to), "/backups");
             ui.add_space(house::S);
-            if let Some(line) = crate::restore_words::backups_among_files_line(&v) {
+            let lines = [crate::restore_words::backups_among_files_line(&v), crate::restore_words::wont_last_line(&v)];
+            for line in lines.into_iter().flatten() {
                 ui.add(starbase_design::ui::copyable(RichText::new(line).size(house::BODY).color(house::ERROR)));
                 ui.add_space(house::S);
             }

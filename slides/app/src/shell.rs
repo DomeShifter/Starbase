@@ -1826,6 +1826,10 @@ fn take_help(events: &mut Vec<egui::Event>, print: bool) -> Option<(Help, usize)
 /// Keys of the Find bar that no menu has.
 const FIND_KEYS: &[(&str, &str)] = &[("Find", "Ctrl+F"), ("Next match", "F3"), ("Previous match", "Shift+F3")];
 
+/// Keys that work on slides in the list of slides; on the slide itself they belong to the object picked there.
+const LIST_KEYS: &[(&str, &str)] =
+    &[("Duplicate the chosen slides", "Ctrl+D"), ("Choose the slide above too", "Shift+↑"), ("Choose the slide below too", "Shift+↓")];
+
 /// The shortcuts window's rows: every menu entry with keys, by menu; one in a sub-menu reads "Align and
 /// indent › Left".
 pub(crate) fn shortcut_groups() -> Vec<starbase_design::ui::ShortcutGroup> {
@@ -1846,9 +1850,12 @@ pub(crate) fn shortcut_groups() -> Vec<starbase_design::ui::ShortcutGroup> {
         .map(|(menu, items)| {
             let mut rows = Vec::new();
             walk(items, "", &mut rows);
-            if *menu == "Edit" {
-                rows.extend(FIND_KEYS.iter().map(|(name, keys)| starbase_design::ui::Shortcut::new(*name, keys)));
-            }
+            let more = match *menu {
+                "Edit" => FIND_KEYS,
+                "Slide" => LIST_KEYS,
+                _ => &[],
+            };
+            rows.extend(more.iter().map(|(name, keys)| starbase_design::ui::Shortcut::new(*name, keys)));
             starbase_design::ui::ShortcutGroup { title: (*menu).to_string(), rows }
         })
         .collect()

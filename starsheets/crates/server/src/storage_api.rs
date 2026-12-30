@@ -10,7 +10,8 @@ use axum::http::Response;
 use serde_json::{Value, json};
 
 use crate::{
-    Ask, NO_RECORDS, Shared, auth, blocking, driveview, error, field, guard, log, mounts, same, send_json, store, storemove, too_many, unread, wrong,
+    Ask, NO_RECORDS, Shared, auth, blocking, driveview, error, field, guard, lasting, log, mounts, same, send_json, store, storemove, too_many,
+    unread, wrong,
 };
 
 /// The folder (inside the base folder) chosen to keep files in, from `<base>/.starsheets-root`;
@@ -98,8 +99,9 @@ pub(crate) async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body:
         }
     }
     if m == "GET" {
-        let base = app.base.clone();
-        let mut folders = crate::lockstat::spawn_blocking(move || storage_folders(&base)).await.unwrap_or_default();
+        let (base, root) = (app.base.clone(), app.store.root.clone());
+        let look = move || (storage_folders(&base), lasting::data_folder(&base, &root));
+        let (mut folders, wont_last) = crate::lockstat::spawn_blocking(look).await.unwrap_or_default();
         // People's own folders (and what's in them) are StarSheets' own: never a place to choose.
         let spaces: Vec<String> = auth::users(&app.store).into_iter().map(|u| store::join(&current, &u.username)).collect();
         folders.retain(|f| !spaces.iter().any(|s| f == s || f.starts_with(&format!("{s}/"))));
@@ -115,7 +117,10 @@ pub(crate) async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body:
         folders.retain(|f| !view.hides_inside(f));
         let ready: Vec<String> = folders.iter().filter(|f| has_starsheets(&app.base.join(f))).cloned().collect();
         return send_json(
-            &json!({ "location": app.location, "current": current, "folders": folders, "has_files": ready, "top_has_files": has_starsheets(&app.base) }),
+            &json!({
+                "location": app.location, "current": current, "folders": folders, "has_files": ready,
+                "top_has_files": has_starsheets(&app.base), "wont_last": wont_last,
+            }),
             200,
         );
     }

@@ -71,6 +71,8 @@ connect the new server to the old backups folder before you have read it.
   `Connection` headers through (nginx: `proxy_http_version 1.1; proxy_set_header Upgrade
   $http_upgrade; proxy_set_header Connection "upgrade";`) and allow long-lived connections.
   Without it the app still works and saves the usual way, one tab at a time.
+- nginx refuses everything over 1 MB unless told otherwise. All the lines it needs are in
+  [the Docker guide](../../docs/install/docker.md#nginx).
 - Use HTTPS (or localhost): browsers only give full clipboard access to secure pages.
 
 ## Desktop apps
