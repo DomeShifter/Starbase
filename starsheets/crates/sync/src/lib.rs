@@ -598,10 +598,10 @@ pub fn same_file(ours: &Workbook, file: &Workbook, file_back: &OnceCell<Option<W
     if same_content(ours, file) {
         return true;
     }
-    // Reading back takes a while for a big file, and can't help where one has something in a cell and the other nothing.
-    let has = |c: Option<&Cell>| c.is_some_and(Cell::has_content);
-    let filled = |a: &Sheet, b: &Sheet| a.cells.diff(&b.cells).into_iter().all(|at| has(a.cells.get(at)) == has(b.cells.get(at)));
-    if ours.sheets.len() != file.sheets.len() || !ours.sheets.iter().zip(&file.sheets).all(|(a, b)| filled(a, b)) {
+    // Reading back takes a while for a big file, and can't help where a cell was filled, emptied or given another value.
+    let holds = |c: Option<&Cell>| c.filter(|c| c.has_content()).map(|c| c.formula.is_none().then(|| c.value.clone()));
+    let typed = |a: &Sheet, b: &Sheet| a.cells.diff(&b.cells).into_iter().all(|at| holds(a.cells.get(at)) == holds(b.cells.get(at)));
+    if ours.sheets.len() != file.sheets.len() || !ours.sheets.iter().zip(&file.sheets).all(|(a, b)| typed(a, b)) {
         return false;
     }
     let theirs = || file_back.get_or_init(|| read_back(file)).as_ref();

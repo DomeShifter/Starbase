@@ -1321,6 +1321,30 @@ fn queue_made_on_a_file_a_colleague_has_open() {
     }
 }
 
+/// Reading a big file back takes seconds: not when the two are the same at once, and not when somebody typed something else.
+#[test]
+fn queue_same_file_reads_back_only_when_it_can_help() {
+    let mut s = session();
+    step(&mut s, "cell.set", typed("A1", "x"));
+    let ours = wb(&s);
+    let read_back = |server: &Workbook| {
+        let back = Default::default();
+        let same = crate::same_file(&ours, &over_the_wire(server, &ours), &back);
+        (same, back.get().is_some())
+    };
+    assert_eq!(read_back(&ours), (true, false), "the same");
+    for (at, text) in [("A1", "y"), ("A1", "=1+2"), ("C1", "ben")] {
+        let mut ben = session();
+        crate::restore_workbook(&mut ben, &ours);
+        step(&mut ben, "cell.set", typed(at, text));
+        assert_eq!(read_back(&wb(&ben)), (false, false), "{at} {text}");
+    }
+    let mut room = (*ours).clone();
+    let row = room.sheet_mut(0).unwrap().rows.entry(0).or_default();
+    (row.size, row.custom) = (Some(33.33), true);
+    assert!(read_back(&room).1, "a row's height can be settled by a save");
+}
+
 /// What a workbook doesn't have after a trip over the wire (the lookup of its styles, parsed formulas, macros in place) is no
 /// difference; another style or macro is.
 #[test]
