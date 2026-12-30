@@ -244,11 +244,12 @@ pub(super) fn ready(index: &Path, meta: &Path) -> Result<Option<(PathBuf, Durati
         let what = if p.stale { "isn't the one used last" } else { "is missing" };
         eprintln!("Photos: the list of pictures {} {what}; looking for the newest good copy. Please don't stop the server.", index.display());
     }
-    let mut taken = None;
+    let (mut taken, mut unchecked) = (None, false);
     for (from, l) in std::mem::take(&mut p.take) {
         eprintln!("Photos: checking {} ({} MB) ...", from.display(), l.size >> 20);
         if let Err((why, damaged)) = index_copy::checked(&from) {
             p.unread.push((from, why, !damaged));
+            unchecked |= !damaged;
             continue;
         }
         // First: its message names every file in the way, also those that can't be read.
@@ -275,7 +276,8 @@ pub(super) fn ready(index: &Path, meta: &Path) -> Result<Option<(PathBuf, Durati
             Err(e) => return Err(no_place(index, &from, &e)),
         }
     }
-    if taken.is_none() && !p.stale {
+    // `unchecked`: a copy newer than the list that stayed behind, and it may be a good one.
+    if taken.is_none() && (!p.stale || unchecked) {
         return Err(unusable(index, &p.unread));
     }
     // Photos goes on without these. The next copy must not be written over them.
@@ -320,7 +322,8 @@ pub(super) fn good_copy(copies: &[PathBuf]) -> rusqlite::Result<Option<PathBuf>>
             )));
         }
     }
-    good.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    // Without marks to tell: the first copy is newer than the second, whatever their file times.
+    good.sort_by_key(|(c, l)| std::cmp::Reverse((l.filled, l.mark, copies.first() == Some(*c), l.at)));
     Ok(good.first().map(|(c, _)| c.to_path_buf()))
 }
 
@@ -355,8 +358,13 @@ fn no_room(index: &Path, from: &Path, why: &str) -> String {
 
 fn unusable(index: &Path, why: &[(PathBuf, String, bool)]) -> String {
     let list: Vec<String> = why.iter().map(|(p, e, _)| format!("{} ({e})", p.display())).collect();
+    let without = if nothing_at(index) {
+        "starts with an empty list, and the folders Photos is on for and its settings are chosen again"
+    } else {
+        "goes on with the list that is in place"
+    };
     format!(
-        "Photos doesn't start: its list of pictures {} is missing or isn't the one used last, and the copy to use can't be used: {}. Nothing was changed. Let the server read these files, and start Starbase again. To go on without these files, move them to another folder first: Photos then takes another good copy if there is one, else it starts with an empty list, and the folders Photos is on for and its settings are chosen again.",
+        "Photos doesn't start: its list of pictures {} is missing or isn't the one used last, and the copy to use can't be used: {}. Nothing was changed. Let the server read these files, and start Starbase again. To go on without these files, move them to another folder first: Photos then takes another good copy if there is one, else it {without}.",
         index.display(),
         list.join(", ")
     )

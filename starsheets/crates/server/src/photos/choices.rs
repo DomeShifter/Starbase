@@ -173,7 +173,7 @@ pub(super) fn may_take(index: &Path, meta: &Path, copies: &[PathBuf]) -> Result<
     lists.insert(0, meta.join(FILE));
     let all: Vec<String> = lists.iter().filter(|p| p.symlink_metadata().is_ok()).map(|p| p.display().to_string()).collect();
     Err(format!(
-        "Photos doesn't start: its list of pictures must come from a copy, and the file that says what was deleted since that copy can't be used: {} ({why}). Nothing was changed. Let the server read this file, or bring it back from a backup, and start Starbase again. To start with an empty list instead, move all of these files to another folder first: {}. Move all of them, also the list itself: a list that is left behind is used as it is. The folders Photos is on for and its settings are then chosen again.",
+        "Photos doesn't start: its list of pictures must come from a copy, and the file that says what was deleted since that copy can't be used: {} ({why}). Nothing was changed. Let the server read this file, or bring it back from a backup, and start Starbase again. To start with an empty list instead, move all of these files to another folder first: {}. Move all of them, also the list itself, or Photos may not start with an empty list. The folders Photos is on for and its settings are then chosen again.",
         meta.join(FILE).display(),
         all.join(", ")
     ))
