@@ -102,7 +102,7 @@ fn drop_entry(entry: &Path) {
 /// What tells a placeholder from anything else later put under its name: the same device and
 /// inode (a rename onto it brings a new inode), the same change and modify times (any write or
 /// truncate moves them), and the birth time where the disk keeps one.
-fn proof(m: &fs::Metadata) -> Value {
+pub(super) fn proof(m: &fs::Metadata) -> Value {
     let born = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos().to_string());
     json!({
         "dev": m.dev(), "ino": m.ino(),

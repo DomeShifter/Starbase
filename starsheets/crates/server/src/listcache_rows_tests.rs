@@ -135,3 +135,34 @@ async fn marked_rows_give_the_same_bytes_as_marked_values() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// That files are left out because the disk is full (card 547) reaches everybody, on both ways a
+/// list is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn everybody_reads_that_the_disk_is_full() {
+    let (dir, app, _ann) = rig("starsheets-s547-full", &["ann/a.txt"]);
+    crate::auth::add(&app.store, "bob", "Bob", "bobpassword").unwrap();
+    let p = ["files".to_string()];
+    for who in ["ann", "bob"] {
+        let me = crate::auth::users(&app.store).into_iter().find(|u| u.username == who).unwrap();
+        for full in [true, false] {
+            let build = || {
+                let mut list = app.store.list_rows(app.store.list_snapshot(&mut app.store.load_index()).unwrap());
+                if full {
+                    list.rest.insert(crate::store::DISK_FULL.into(), json!(true));
+                }
+                list
+            };
+            let wanted = full.then_some(json!(true));
+            match crate::after_files(&app, &me, "GET", &p, Ok(Reply::List(Box::new(build()), 200))) {
+                Ok(Reply::List(list, 200)) => assert_eq!(list.rest.get("disk_full").cloned(), wanted, "{who}, the whole list"),
+                _ => panic!("{who}: no list"),
+            }
+            match crate::after_files(&app, &me, "GET", &p, Ok(Reply::Json(build().to_value(), 200))) {
+                Ok(Reply::Json(v, 200)) => assert_eq!(v.get("disk_full").cloned(), wanted, "{who}, one folder"),
+                _ => panic!("{who}: no list"),
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

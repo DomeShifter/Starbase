@@ -4,6 +4,9 @@ use super::grouping::Group;
 use super::*;
 use starbase_design::virt::{Blocks, Line};
 
+/// The line above Drive's files when the list leaves some out (card 547).
+pub(super) const DISK_FULL: &str = "The server\u{2019}s disk is full, so new files don\u{2019}t show yet. Delete something or empty the Bin.";
+
 /// Home's memory of the grid as last laid out and drawn (card 348 H6b).
 #[derive(Default)]
 pub(super) struct GridLayout {
@@ -853,6 +856,12 @@ impl Home {
             let r = starbase_design::ui::notice_strip(ui, theme::look(), icon("visibility"), n);
             house::target(&ctx, "drive:head:note", r.rect);
         }
+        let disk_full = self.disk_full_shown();
+        if disk_full {
+            ui.add_space(house::S);
+            let r = starbase_design::ui::notice_strip(ui, theme::look(), icon("warning"), DISK_FULL);
+            house::target(&ctx, "drive:head:full", r.rect);
+        }
         if let Some(why) = reason {
             let t = if note.is_some() { format!("Share is off: {}.", why.to_lowercase()) } else { why.to_string() };
             let r = ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
@@ -869,6 +878,7 @@ impl Home {
             o.insert("fold".into(), serde_json::json!(out.fold.word()));
             o.insert("note".into(), serde_json::json!(note));
             o.insert("reason".into(), serde_json::json!(reason));
+            o.insert("disk_full".into(), serde_json::json!(disk_full));
             let acts: Vec<_> = sel_rules
                 .iter()
                 .filter(|(a, _, _)| !(sel_in_drive && matches!(a, SelAct::Share)))
@@ -883,6 +893,17 @@ impl Home {
         if snapping {
             crate::hookgate::built();
             self.head_shown = snap;
+        }
+    }
+
+    /// Whether the page shown may miss files because the server's disk is full. Not in the Bin,
+    /// which is complete, and where room is made.
+    fn disk_full_shown(&self) -> bool {
+        match &self.view {
+            _ if self.bin_view() => false,
+            Some(View::Drives | View::Sharing | View::Storage) => false,
+            Some(View::Mine(p)) if super::in_extra(p) => self.lazy.disk_full_in.contains(p),
+            _ => self.lazy.disk_full,
         }
     }
 
