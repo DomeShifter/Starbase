@@ -744,6 +744,63 @@ async fn an_accounts_file_that_is_put_back_in_parts_is_waited_for() {
     }
 }
 
+/// The server starts while its accounts file is damaged: single sign-on waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_restart_a_damaged_accounts_file_is_waited_for() {
+    let f = provider().await;
+    let mut cfg = config(&f.issuer);
+    cfg.owner_group = Some("admins".into());
+    let app = server(cfg);
+    let (boss, eve) = (person("sub-boss", "boss", &["admins"]), person("sub-eve", "eve", &["admins"]));
+    session(&sign_in(&app, &f, &boss).await);
+    let users = app.store.meta().join("users.json");
+    let whole = std::fs::read(&users).unwrap();
+    for bad in [&whole[..0], &whole[..whole.len() / 2], br#"{"users": 5}"#] {
+        for who in [&eve, &boss] {
+            std::fs::write(&users, bad).unwrap();
+            crate::store::as_after_a_restart(&users);
+            let g = sign_in(&app, &f, who).await;
+            assert!(g.location.contains("sso=failed"), "{}", g.location);
+            assert_eq!(std::fs::read(&users).unwrap(), bad, "nothing is written over it");
+        }
+        std::fs::write(&users, &whole).unwrap();
+        assert_eq!(me(&app, &session(&sign_in(&app, &f, &boss).await)).await["user"]["username"], "boss");
+    }
+}
+
+/// One read of the accounts fails, each in turn: the sign-in works or failed, and gives no other reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_read_of_the_accounts_is_never_another_reason() {
+    let f = provider().await;
+    let mut cfg = config(&f.issuer);
+    cfg.owner_group = Some("admins".into());
+    cfg.allowed_group = Some("staff".into());
+    let app = server(cfg);
+    let ann = person("sub-ann", "ann", &["staff"]);
+    session(&sign_in(&app, &f, &person("sub-boss", "boss", &["admins"])).await);
+    session(&sign_in(&app, &f, &ann).await);
+    let users = app.store.meta().join("users.json");
+    crate::store::UNKEPT.lock().unwrap().insert(users.clone());
+    let whole = std::fs::read(&users).unwrap();
+    // Known already, new here, and no longer in the group.
+    for (who, right) in [(ann, ""), (person("sub-eve", "eve", &["staff"]), ""), (person("sub-ann", "ann", &[]), "sso=not-allowed")] {
+        for n in 0.. {
+            assert!(n < 60, "the reads never ended");
+            std::fs::write(&users, &whole).unwrap();
+            crate::store::fail_read_anywhere(&users, n);
+            let g = sign_in(&app, &f, &who).await;
+            let failed = crate::store::end_fail_anywhere(&users);
+            let said = g.location.split('&').find(|q| q.starts_with("sso=")).unwrap_or("");
+            assert!(said == right || failed && said == "sso=failed", "read {n}: {}", g.location);
+            if !failed {
+                assert!(n > 0);
+                break;
+            }
+            assert!(right.is_empty() || n > 0 || said == "sso=failed", "whose sign-ins end can't be told: {}", g.location);
+        }
+    }
+}
+
 /// Card 702: a disk with files in it stands in the way of the first owner's folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_owner_waits_for_files_in_the_way() {

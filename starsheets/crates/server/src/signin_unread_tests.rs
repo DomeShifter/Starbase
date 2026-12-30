@@ -413,28 +413,93 @@ async fn a_damaged_list_of_sign_ins_heals_at_the_next_one() {
     }
 }
 
-/// Card 702: a server that starts with a damaged accounts file says that it had accounts, and the
-/// one-time code's command says what is wrong.
+/// What a crash, a full disk or a slip by hand can leave of an accounts file.
+fn damaged_accounts(whole: &[u8]) -> [&[u8]; 6] {
+    [&whole[..0], b"\n", &whole[..whole.len() / 2], b"[]", br#"{"users": 5}"#, br#"{"users": ["boss"]}"#]
+}
+
+/// The server starts while its accounts file is damaged: that is said, and it is waited for.
 #[tokio::test]
-async fn after_a_restart_a_damaged_accounts_file_is_told_as_before() {
+async fn after_a_restart_a_damaged_accounts_file_is_waited_for() {
     let p = plain().await;
-    let users = users_file(&p.app);
-    let said = crate::way_in::command(&p.app.store, None).unwrap();
-    let code = said.lines().next().unwrap().rsplit(' ').next().unwrap();
+    let (s, users) = (&p.app.store, users_file(&p.app));
+    let said = crate::way_in::command(s, None).unwrap();
+    let way_in_code = said.lines().next().unwrap().rsplit(' ').next().unwrap();
     let whole = std::fs::read(&users).unwrap();
-    for part in in_parts(&whole) {
-        std::fs::write(&users, part).unwrap();
+    let code_file = s.meta().join("setup-code");
+    for bad in damaged_accounts(&whole) {
+        let what = String::from_utf8_lossy(bad).into_owned();
+        let _ = std::fs::remove_file(&code_file);
+        std::fs::write(&users, bad).unwrap();
         store::as_after_a_restart(&users);
-        let g = send(&p.app, "10.1.2.3", "GET", "/api/info", "", &[], vec![]).await;
-        assert_eq!((g.status, &g.json["setup"], &g.json["had_accounts"]), (200, &json!(true), &json!(true)), "{:?}", g.json);
-        assert!(crate::way_in::command(&p.app.store, None).unwrap_err().contains("damaged"));
-        let way_in = post(&p.app, &address(), "/api/way-in", "", json!({"code": code, "password": PASSWORD})).await;
-        assert_eq!(way_in.status, 401, "{:?}", way_in.json);
+        let (text, none) = crate::start::accounts_said(s);
+        assert!(!none && text.contains(users.to_str().unwrap()) && text.contains("good copy"), "{what}: {text}");
+        assert!(!text.contains("setup code") && !code_file.exists(), "{what}: {text}");
+        let info = send(&p.app, "10.1.2.3", "GET", "/api/info", "", &[], vec![]).await;
+        assert_unsure(&info, &what);
+        assert_eq!(info.json["setup"], Value::Null, "{what}");
+        let body = json!({"code": auth::setup_code(s), "username": "s518sother", "name": "O", "password": PASSWORD});
+        assert_unsure(&post(&p.app, &address(), "/api/setup", "", body).await, &what);
+        assert_unsure(&p.sign_in("").await, &what);
+        assert!(crate::way_in::command(s, None).unwrap_err().contains("damaged"), "{what}");
+        let way_in = post(&p.app, &address(), "/api/way-in", "", json!({"code": way_in_code, "password": PASSWORD})).await;
+        assert_unsure(&way_in, &what);
+        // Each as the first thing after the start.
+        store::as_after_a_restart(&users);
+        assert!(auth::set_signup(s, true, "").is_err(), "{what}");
+        store::as_after_a_restart(&users);
+        assert!(auth::add(s, "s518sother", "O", PASSWORD).is_err(), "{what}");
+        assert_eq!(std::fs::read(&users).unwrap(), bad, "{what}: nothing is saved over it");
+        // The good copy is back: all goes on, without another start.
         std::fs::write(&users, &whole).unwrap();
-        assert_eq!(p.sign_in("").await.status, 200);
+        assert_eq!(p.sign_in("").await.status, 200, "{what}");
     }
-    let way_in = post(&p.app, &address(), "/api/way-in", "", json!({"code": code, "password": PASSWORD})).await;
+    let way_in = post(&p.app, &address(), "/api/way-in", "", json!({"code": way_in_code, "password": PASSWORD})).await;
     assert_eq!(way_in.status, 200, "the same code: {:?}", way_in.json);
+}
+
+/// The same for the shares.
+#[tokio::test]
+async fn after_a_restart_a_damaged_list_of_shares_is_waited_for() {
+    use crate::sharing::{self, Item, Role, Share};
+    let p = plain().await;
+    let s = &p.app.store;
+    let shares = s.meta().join("sharing.json");
+    let one = Share { people: vec![("ann".to_string(), Role::View)], ..Default::default() };
+    // None yet: the first share makes the list.
+    sharing::set(s, Item::File("a"), &one).unwrap();
+    let whole = std::fs::read(&shares).unwrap();
+    for bad in in_parts(&whole) {
+        std::fs::write(&shares, bad).unwrap();
+        store::as_after_a_restart(&shares);
+        assert!(sharing::set(s, Item::File("b"), &one).is_err());
+        assert!(s.try_load_json(&shares).is_err());
+        assert_eq!(std::fs::read(&shares).unwrap(), bad, "nothing is saved over it");
+        std::fs::write(&shares, &whole).unwrap();
+        assert_eq!(sharing::get(s, Item::File("a")).people.len(), 1);
+    }
+}
+
+/// The first account while one read of the accounts fails, each in turn: "try again", or it is made.
+#[tokio::test]
+async fn a_setup_whose_accounts_cant_be_read_says_try_again() {
+    for n in 0..40 {
+        let app = app(true);
+        let users = unkept(users_file(&app));
+        let code = auth::setup_code(&app.store);
+        store::fail_read_anywhere(&users, n);
+        let g = post(&app, &address(), "/api/setup", "", json!({"code": code, "username": "s518snew", "name": "N", "password": PASSWORD})).await;
+        let failed = store::end_fail_anywhere(&users);
+        if g.status != 200 {
+            assert!(failed, "{:?}", g.json);
+            assert_unsure(&g, &format!("read {n}"));
+        }
+        if !failed {
+            assert!(n > 2);
+            return;
+        }
+    }
+    panic!("the reads never ended");
 }
 
 /// When the sign-in can't be saved after a right code, the answer says whether the code still works.

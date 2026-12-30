@@ -84,8 +84,7 @@ async fn setup_says_when_the_server_had_accounts() {
     ] {
         assert_eq!(new(new_one, true).await, false, "{new_one:?}");
     }
-    for had in [(".starsheets/sessions.json", "{}"), (".starsheets/layout.json", r#"{"layout": "spaces"}"#), (users, ""), (users, r#"{"users": [{"#)]
-    {
+    for had in [(".starsheets/sessions.json", "{}"), (".starsheets/layout.json", r#"{"layout": "spaces"}"#)] {
         assert_eq!(new(&[had], true).await, true, "{had:?}");
         assert_eq!(new(&[had], false).await, false, "no sign-in, no window: {had:?}");
     }

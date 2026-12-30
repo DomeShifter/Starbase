@@ -269,6 +269,32 @@ fn a_file_nobody_can_do_without_stops_it() {
     }
 }
 
+/// A damaged list of accounts is said, waited for and left as it is; no file at all is a new server.
+#[test]
+fn a_damaged_list_of_accounts_is_waited_for() {
+    for bad in ["", &USER[..USER.len() / 2]] {
+        let p = Place::used();
+        let users = p.at(".starsheets/users.json");
+        fs::write(&users, bad).unwrap();
+        let (ended, said, server) = p.run("on");
+        assert_eq!(ended, None, "it must start: {said}");
+        for w in ["The accounts can't be read right now", users.to_str().unwrap(), "good copy"] {
+            assert!(said.contains(w), "{w:?} is missing: {said}");
+        }
+        assert!(!said.contains("No accounts yet") && !said.contains("setup code"), "{said}");
+        let (_server, port) = server.unwrap();
+        let setup = format!(r#"{{"code":"{CODE}","username":"ann","name":"Ann","password":"annpassword"}}"#);
+        for (method, path, body) in [("GET", "/api/info", ""), ("POST", "/api/setup", &*setup), ("POST", "/api/login", LOGIN)] {
+            let got = ask(port, method, path, "", body);
+            assert!(got.starts_with("HTTP/1.1 503") && got.contains("\"unread\":true"), "{path}: {got}");
+        }
+        assert_eq!(fs::read_to_string(&users).unwrap(), bad, "it is as it was");
+        fs::write(&users, USER).unwrap();
+        let info = ask(port, "GET", "/api/info", "", "");
+        assert!(info.starts_with("HTTP/1.1 200") && info.contains("\"setup\":false"), "without another start: {info}");
+    }
+}
+
 #[test]
 fn a_chosen_folder_that_isnt_there_stops_it() {
     for auth in ["on", "off"] {
