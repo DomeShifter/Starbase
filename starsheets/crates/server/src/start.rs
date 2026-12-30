@@ -273,7 +273,13 @@ pub(crate) fn accounts_said(store: &Store) -> (String, bool) {
             )
         }
         Ok(users) => (format!("Sign-in is on ({} accounts).", users.len()), false),
-        Err(_) => ("Sign-in is on. The accounts can't be read right now: nobody can sign in until they can.".into(), false),
+        Err(_) => (
+            format!(
+                "Sign-in is on. The accounts can't be read right now: nobody can sign in until they can. If this stays, put a good copy of {} back, for example from a backup.",
+                store.meta().join("users.json").display()
+            ),
+            false,
+        ),
     }
 }
 

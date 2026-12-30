@@ -61,6 +61,9 @@ pub(crate) fn first_owner<E>(
     }
 }
 
+/// Why nothing was moved while the accounts can't be read.
+pub(crate) const ACCOUNTS_UNREAD: &str = "Starbase can't read the accounts right now, so nothing was moved. Try again in a moment.";
+
 /// Moves a server from before into people's own folders (see the top of spaces.rs). Returns how
 /// many things were moved. Safe to call at every start: it does nothing once done. After an error
 /// everything is where it was. Call under the store lock.
@@ -68,11 +71,8 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
     if !store.spaces || migrated(store)? {
         return Ok(0);
     }
-    let users: Vec<User> = crate::auth::load_to_change(store)
-        .map_err(|_| io::Error::other("Starbase can't read the accounts right now, so nothing was moved. Try again in a moment."))?
-        .iter()
-        .map(crate::auth::to_user)
-        .collect();
+    let users: Vec<User> =
+        crate::auth::load_to_change(store).map_err(|_| io::Error::other(ACCOUNTS_UNREAD))?.iter().map(crate::auth::to_user).collect();
     let Some(owner) = users.iter().find(|u| u.owner).map(|u| u.username.clone()) else { return Ok(0) };
     let names: Vec<String> = users.iter().map(|u| u.username.clone()).collect();
     let (tops, left) = what_moves(store, &owner)?;

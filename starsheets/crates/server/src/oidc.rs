@@ -178,11 +178,12 @@ impl Config {
     /// STARBASE_OIDC_AUTO_CREATE when set; else yes with STARBASE_OIDC_ALLOWED_GROUP (the
     /// provider decides who), else only when the owner lets people make their own account
     /// (sign-up on, with no code: a code can't be given at the provider).
-    pub fn makes_accounts(&self, store: &Store) -> bool {
-        self.auto_create.unwrap_or_else(|| {
-            let s = auth::signup(store);
-            self.allowed_group.is_some() || (s.on && s.code.is_empty())
-        })
+    pub fn makes_accounts(&self, store: &Store) -> std::io::Result<bool> {
+        if let Some(makes) = self.auto_create {
+            return Ok(makes);
+        }
+        let s = auth::signup_in(&*auth::records(store)?);
+        Ok(self.allowed_group.is_some() || (s.on && s.code.is_empty()))
     }
 
     /// The address Starbase is opened at (the redirect URL without api/oidc/callback).
@@ -652,12 +653,14 @@ fn not_added(why: String) -> &'static str {
 /// is set and this person is in it.
 pub fn account(store: &Store, cfg: &Config, who: &Identity, link: Option<&str>) -> Result<User, &'static str> {
     let owner_member = cfg.owner_group.as_deref().is_some_and(|g| in_group(&who.groups, g));
+    // Unread is "failed", never "nobody has this sign-in".
+    let linked = || auth::linked(store, &who.issuer, &who.subject).map_err(|_| "failed");
     if let Some(g) = &cfg.allowed_group
         && !owner_member
         && !in_group(&who.groups, g)
     {
         // Taken out of the allowed group: their sessions made through single sign-on end now.
-        if let Some(u) = auth::linked(store, &who.issuer, &who.subject)
+        if let Some(u) = linked()?
             && let Err(e) = auth::end_sso_sessions(store, &u.username)
         {
             eprintln!("{:?} left the allowed group; their sign-ins could not be ended: {e}", u.username);
@@ -665,11 +668,11 @@ pub fn account(store: &Store, cfg: &Config, who: &Identity, link: Option<&str>) 
         return Err("not-allowed");
     }
     let user = if let Some(username) = link {
-        if auth::linked(store, &who.issuer, &who.subject).is_some_and(|u| u.username != username) {
+        if linked()?.is_some_and(|u| u.username != username) {
             return Err("linked-elsewhere");
         }
         auth::link(store, username, &who.issuer, &who.subject).map_err(|_| "failed")?
-    } else if let Some(u) = auth::linked(store, &who.issuer, &who.subject) {
+    } else if let Some(u) = linked()? {
         u
     } else if !auth::any_users(store).map_err(|_| "failed")? {
         if !owner_member {
@@ -678,7 +681,7 @@ pub fn account(store: &Store, cfg: &Config, who: &Identity, link: Option<&str>) 
         let make = || auth::add_linked(store, &who.username, &who.name, &who.issuer, &who.subject, true).map_err(not_added);
         // Files already in the folder become the new owner's (as with the setup code).
         crate::spaces::first_owner(store, &auth::free_username(store, &who.username), make, |_| "files-in-the-way")?
-    } else if !cfg.makes_accounts(store) {
+    } else if !cfg.makes_accounts(store).map_err(|_| "failed")? {
         return Err("no-account");
     } else {
         let u = auth::add_linked(store, &who.username, &who.name, &who.issuer, &who.subject, owner_member).map_err(not_added)?;

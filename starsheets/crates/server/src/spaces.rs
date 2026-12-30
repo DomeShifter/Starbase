@@ -22,7 +22,7 @@ use crate::store::{Store, join, now};
 #[path = "spaces_turn_on.rs"]
 mod turn_on;
 pub use turn_on::migrate;
-pub(crate) use turn_on::{first_owner, left_behind, put_back, system, without_account};
+pub(crate) use turn_on::{ACCOUNTS_UNREAD, first_owner, left_behind, put_back, system, without_account};
 
 pub(crate) fn layout_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("layout.json")

@@ -1228,14 +1228,24 @@ enum Side {
 static READ_FAILED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// The lists of people ([`of_people`]) this server has read or written since it started. Nothing in
-/// Starbase takes one away or cuts it off, so one of them that is missing later, or isn't whole, is a
-/// failed read (the sign-ins only when missing). One that never was there is empty, as on a new server.
+/// Starbase takes one away, so one of them that is missing later is a failed read. One that never was
+/// there is empty, as on a new server. One that is there but isn't whole: [`Store::load_full`].
 static HAD: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// Whether `path` is the accounts, the shares or the sign-ins: an empty one says that nobody has
 /// access any more.
 fn of_people(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| ["users.json", "sharing.json", "sessions.json"].contains(&n))
+}
+
+/// Whether `all`, read from `path`, can be used: the accounts are a list, also when it is empty.
+pub(crate) fn usable(path: &Path, all: &Map<String, Value>) -> bool {
+    !path.ends_with("users.json")
+        || match all.get("users") {
+            None => true,
+            Some(Value::Array(users)) => users.is_empty() || users.iter().any(Value::is_object),
+            Some(_) => false,
+        }
 }
 
 fn note_had(path: &Path) {
@@ -1998,7 +2008,7 @@ impl Store {
             *PARSES.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_insert(0) += 1;
         }
         let parse = |b: &[u8]| match serde_json::from_slice::<Value>(b) {
-            Ok(Value::Object(m)) => Some(m),
+            Ok(Value::Object(m)) if usable(path, &m) => Some(m),
             _ => None,
         };
         let exists = fs::symlink_metadata(path).is_ok();
@@ -2033,10 +2043,16 @@ impl Store {
             eprintln!("{} is missing or damaged: read from its last whole write ({}.tmp).", path.display(), path.display());
             (bytes, map) = (t, Some(m));
         }
-        // Sign-ins that are there but damaged heal at the next sign-in; keeping everyone out until a restart is worse.
-        let heals = missing.is_none() && path.ends_with("sessions.json");
-        if map.is_none() && !heals && HAD.lock().unwrap_or_else(|e| e.into_inner()).contains(path) {
-            return failed(&missing.unwrap_or_else(|| io::Error::other("it isn't whole: put the good file back, or restart Starbase")));
+        // Sign-ins that are there but damaged heal at the next sign-in; keeping everyone out is worse.
+        let heals = path.ends_with("sessions.json");
+        // A save never leaves the accounts or the shares empty or cut off ([`write_synced`], then a
+        // rename), so such a file is damaged, also when this server only just started. A `.tmp` beside
+        // it isn't used: nothing says how old it is.
+        let there = exists || missing.is_none();
+        let had = || HAD.lock().unwrap_or_else(|e| e.into_inner()).contains(path);
+        if map.is_none() && ((there && of_people(path) && !heals) || (missing.is_some() && had())) {
+            let not_whole = || io::Error::other("it isn't whole: put a good copy of it back, for example from a backup");
+            return failed(&missing.unwrap_or_else(not_whole));
         }
         // Card 518: it was missing and came while it was read, so it isn't whole yet.
         if !exists && missing.is_none() && map.is_none() {

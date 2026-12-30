@@ -511,7 +511,7 @@ async fn a_link_belongs_to_the_password_it_was_started_with() {
     assert_eq!(send(&app, "POST", "/api/me", &s, json!({"password": "a brand new one"})).await.status, 200);
     let g = send(&app, "GET", &back, &pending, Value::Null).await;
     assert!(g.location.ends_with("sso=expired"), "{}", g.location);
-    assert!(auth::linked(&app.store, &f.issuer, "sub-other").is_none());
+    assert!(auth::linked(&app.store, &f.issuer, "sub-other").unwrap().is_none());
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 

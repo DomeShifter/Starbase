@@ -430,8 +430,15 @@ and this server had accounts before? Make no account. When the disk behind `/dat
 `.starsheets` (`cp data/*` leaves it out), Starbase can't tell that from a new server. Stop it,
 connect the disk or copy `.starsheets` too, and start it again.
 
+**The browser says that Starbase can't read its records, and it stays so?** The server's log names the
+file. When it says that the file isn't whole, a crash or a full disk may have damaged it. Starbase leaves
+it as it is and waits for a good copy, for example from a backup. For `users.json`, the list of accounts,
+follow the steps below. For `sharing.json`, who your files are shared with, take that name in the same
+steps. Without a good copy, move it out of `.starsheets` and start Starbase again: what you shared with
+people is then no longer shared, and you share it again.
+
 **The browser says "This server had accounts before"?** Make no account, as that would start a new
-list. The list of accounts, `.starsheets/users.json` in the data folder, is missing or damaged. If your
+list. The list of accounts, `.starsheets/users.json` in the data folder, is missing. If your
 files were copied or moved here, stop Starbase, keep a copy of `.starsheets`, and copy `.starsheets` again
 from the old place (`cp -a`). If not, take `users.json` out of a backup, as below. You need the
 [recovery key](#backups) for that. The app can't show it while you are locked out, so use the copy you
