@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 /// The user and group Starbase runs as.
-fn me() -> (u32, u32) {
+pub(crate) fn me() -> (u32, u32) {
     // SAFETY: both only read this process's own numbers and can't fail.
     unsafe { (libc::geteuid(), libc::getegid()) }
 }

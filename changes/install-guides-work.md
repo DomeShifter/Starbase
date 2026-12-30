@@ -2,6 +2,8 @@
 - Install guides: the nginx lines now let files over 1 MB through and keep live editing working, and there are steps for Nginx Proxy Manager.
 - Unraid: the template has a folder for Photos. Without it, Photos didn't start there. For a container you already have, the Unraid guide says how to add it.
 - Proxmox and Docker guides: they say when Photos needs a `/cache` folder of its own (your files are on a NAS share).
+- Photos: when it can't use its cache folder, the owner is told which folder it is, which user must own it, and what to do. Before, the message always said user 1000, also on Unraid and TrueNAS.
+- Docs, Slides, profile picture: when a proxy refuses something as too large, the message says so.
 
 Can now: Follow the nginx, Unraid or Proxmox guide and have uploads and Photos work.
 Area: Drive, Photos

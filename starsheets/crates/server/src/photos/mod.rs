@@ -335,16 +335,32 @@ pub(crate) fn getting_ready(store: &Store) -> Option<&'static str> {
     let busy = LIST_WAIT.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root) == Some(&ListWait::Busy);
     busy.then_some("Photos is getting its list of pictures ready. This can take some minutes; your photos are safe.")
 }
-/// The owner's words when the cache folder can't be written: where, and who must own it.
-fn cache_fault_words(cache: &Path, e: &std::io::Error) -> String {
-    format!(
-        "Photos can't write its cache folder {} ({e}). The folder must be owned by the user the server runs as (user 1000 in Docker: `sudo chown 1000:1000` on the folder you mounted at /cache).",
-        cache.display()
-    )
+/// The owner's words when the cache folder can't be written: where, and what to do. `at`: what in it
+/// (or the folder it would be made in) was refused.
+fn cache_fault_words(cache: &Path, at: &Path, e: &std::io::Error) -> String {
+    // What there is of it: that is what has an owner.
+    let at = at.ancestors().find(|a| a.exists()).unwrap_or(at);
+    let whole = if cache.starts_with(at) { at } else { cache };
+    let what = if at != cache && at.starts_with(cache) && at.is_file() {
+        format!("{} in its cache folder", at.display())
+    } else {
+        format!("its cache folder {}", cache.display())
+    };
+    format!("Photos can't write {what} ({e}).{}", crate::chown::mend(at, whole, e))
+}
+/// What of an existing cache folder may not be used: it was made as another user, or its rights are closed.
+fn cache_shut(cache: &Path) -> Option<(PathBuf, std::io::Error)> {
+    let dir = libc::W_OK | libc::X_OK;
+    [(cache.to_path_buf(), dir), (cache.join("thumbs"), dir), (cache.join("index.sqlite"), libc::R_OK | libc::W_OK)]
+        .into_iter()
+        .find_map(|(at, how)| crate::start_check::may(&at, how).err().map(|e| (at, e)))
 }
 /// The same when no folder was connected for it and the files are on a network share.
-fn no_cache_words(cache: &Path, e: &std::io::Error, _me: (u32, u32)) -> String {
-    cache_fault_words(cache, e)
+fn no_cache_words(cache: &Path, e: &std::io::Error, (user, group): (u32, u32)) -> String {
+    format!(
+        "Photos has no place for its list of pictures. Your files are on a network share (or Unraid's /mnt/user), where that list can't be kept, and {} can't be made ({e}). Connect a folder on a disk of the machine itself: add -v /your/folder:/cache to your Docker command (Compose: a line under volumes, Unraid: a Path) and make the container again. The folder must belong to the user Starbase runs as, {user}:{group}.",
+        cache.display()
+    )
 }
 /// Whether the person is the owner: with accounts off, the one person is.
 pub(crate) fn is_owner(accounts_on: bool, me: Option<&crate::auth::User>) -> bool {
@@ -853,7 +869,7 @@ fn started(all: &mut HashMap<PathBuf, Arc<Photos>>, store: &Store, got: Result<A
             None
         }
         Err(e) => {
-            eprintln!("Photos: can't open the index: {e}{}", if on_network(&store.root) { format!(". {NEEDS_LOCAL}") } else { String::new() });
+            eprintln!("Photos: can't start: {e}");
             None
         }
     }
@@ -864,9 +880,17 @@ impl Photos {
     pub fn start(store: &Store, cfg: Config) -> Result<Arc<Photos>, String> {
         let (cache, why) = cache_for(cfg.cache.clone(), store);
         eprintln!("Photos: index and thumbnails in {} ({why})", cache.display());
-        if let Err(e) = std::fs::create_dir_all(cache.join("thumbs")) {
-            cache_fault(&store.root, Some(cache_fault_words(&cache, &e)));
-            return Err(format!("{}: {e}", cache.display()));
+        let thumbs = cache.join("thumbs");
+        let made = std::fs::create_dir_all(&thumbs).map_err(|e| (thumbs, e));
+        if let Err((at, e)) = made.and_then(|()| cache_shut(&cache).map_or(Ok(()), Err)) {
+            let chosen = cfg.cache.is_some() || is_mount(Path::new("/cache"));
+            let said = if chosen || !on_network(&store.root) {
+                cache_fault_words(&cache, &at, &e)
+            } else {
+                no_cache_words(&cache, &e, crate::chown::me())
+            };
+            cache_fault(&store.root, Some(said.clone()));
+            return Err(said);
         }
         cache_fault(&store.root, None);
         let index = cache.join("index.sqlite");

@@ -36,9 +36,14 @@ pub(crate) fn due(now: f64) -> Option<String> {
 
 pub(crate) const TOO_BIG: &str = "That picture is over 10 MB. Choose a smaller one.";
 
-/// Why a picture was refused as too large (413).
-pub(crate) fn too_large(_body: &[u8]) -> &'static str {
-    TOO_BIG
+/// Why a picture was refused as too large (413): by Starbase, which gives a reason, or before it.
+pub(crate) fn too_large(body: &[u8]) -> &'static str {
+    let ours = serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| v["error"].is_string());
+    if ours {
+        TOO_BIG
+    } else {
+        "That picture is too large for a proxy in front of the server. Choose a smaller one, or ask the person who runs the server: the install guide says what to set."
+    }
 }
 
 #[cfg(test)]

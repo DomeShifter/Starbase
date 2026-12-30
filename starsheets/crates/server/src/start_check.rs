@@ -146,10 +146,15 @@ fn folders(root: &Path, meta: &Path, said: &mut Vec<String>) {
 
 /// Asks without writing, for what is only said. Only "no" counts.
 fn may_write(dir: &Path) -> io::Result<()> {
+    may(dir, libc::W_OK | libc::X_OK)
+}
+
+/// The same for the rights `how` (`W_OK` and the like). Something that isn't there is fine.
+pub(crate) fn may(at: &Path, how: libc::c_int) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
-    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return Ok(()) };
+    let Ok(path) = std::ffi::CString::new(at.as_os_str().as_bytes()) else { return Ok(()) };
     // SAFETY: `path` is a C string that outlives the call, which only reads it.
-    if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::W_OK | libc::X_OK, libc::AT_EACCESS) } == 0 {
+    if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), how, libc::AT_EACCESS) } == 0 {
         return Ok(());
     }
     let e = io::Error::last_os_error();
