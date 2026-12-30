@@ -57,6 +57,8 @@ pub fn start() {
         // no gliding selection outline, Google's cell keys (Enter edits, Backspace only clears).
         app.ui.animations = false;
         app.ui.sheets_keys = true;
+        // Not on a phone or tablet: there the keyboard would cover the sheet at every tap (card 710).
+        app.ui.cells_take_text = !touch_only();
         app.ui.paste_pictures_in_cell = true;
         app.ui.menu_look = Some(crate::shell::MENU_LOOK);
         crate::settings::Prefs::load().apply(&mut app);
@@ -414,6 +416,8 @@ impl eframe::App for WebShell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Told to the page when this frame ends, whichever way it does.
+        let mut tell = TellPage::default();
         // The one-time question (card 142 slice 4): this computer's choices or the account's. It
         // waits for the Drive home (no file open) and for no other dialog to be open.
         if let [keep_account, keep_here] = starbase_design::settings_ask::ui(ui.ctx(), crate::theme::look(), self.home.active)[..] {
@@ -518,6 +522,9 @@ impl eframe::App for WebShell {
         self.panels.ui(&mut self.app, ui);
         // What was typed in a cell that lost its place (card 528), in our own words.
         crate::opencell::say(&mut self.app);
+        if let Some((place, text)) = composed_nowhere() {
+            crate::opencell::composed(&self.app, &place, &text);
+        }
         self.files.reword(&mut self.app);
         // Before GridCraft draws: its alerts are shown as house dialogs instead.
         self.messages.ui(&mut self.app, &ctx);
@@ -541,6 +548,7 @@ impl eframe::App for WebShell {
         self.calc.before(&ctx);
         self.input.before_grid(&ctx, focus_at_start);
         // The file of the address isn't open: a page in place of the cells (card 647).
+        self.app.grid.text_goes = Default::default(); // the grid says it again when it is drawn
         if !self.files.absent_ui(&mut self.app, ui) {
             self.app.ui(ui);
         }
@@ -587,6 +595,74 @@ impl eframe::App for WebShell {
         note_copies(ui.ctx());
         hand_out_copy(ui.ctx(), self.app.session.clipboard.as_ref().is_some_and(|c| c.cut));
         self.input.end_frame(&ctx);
+        if self.app.ui.cells_take_text && !crate::input::modal_now(&ctx) {
+            tell.goes = self.app.grid.text_goes;
+        }
+        tell.place = (self.app.session.active().map_or(0, |d| d.uid), self.live.places_lost);
+        let t = gridcraft_ui_egui::theme::Tokens::get(&ctx);
+        tell.ink = (!self.app.session.read_only).then_some([t.cell_text, t.grid_bg]);
+    }
+}
+
+/// What was composed for a cell that is another one now, and where it began: the page entered it nowhere
+/// (`__ssNotEntered`, index.html; card 710).
+fn composed_nowhere() -> Option<(String, String)> {
+    let w = web_sys::window()?;
+    let told = js_sys::Reflect::get(&w, &"__ssNotEntered".into()).ok()?.dyn_into::<js_sys::Array>().ok()?;
+    let _ = js_sys::Reflect::set(&w, &"__ssNotEntered".into(), &JsValue::NULL);
+    told.get(0).as_string().zip(told.get(1).as_string())
+}
+
+/// Whether the device is mostly used with a finger: there the focus in a text box brings up the keyboard on
+/// the screen. Not asked: whether it has a mouse too (some phones say so without one).
+fn touch_only() -> bool {
+    web_sys::window().and_then(|w| w.match_media("(pointer: coarse)").ok().flatten()).is_some_and(|m| m.matches())
+}
+
+/// Where typed text goes, and the colours it shows in while it is being composed: index.html reads
+/// them (`__ssText`, `__ssInk`, `__ssPlace`; card 710). Dropped at the end of a frame, whichever way that ends, so
+/// Drive, a print preview or a version's page never leaves the last sheet's answer behind.
+#[derive(Default)]
+struct TellPage {
+    goes: gridcraft_ui_egui::grid::TextGoes,
+    /// The cell's text and paper; none when nothing may be typed there.
+    ink: Option<[egui::Color32; 2]>,
+    /// The file, and how often the active cell became another one by what others did: a word begun
+    /// under another answer isn't for the cell that is active now.
+    place: (u64, u32),
+}
+
+type Told = (gridcraft_ui_egui::grid::TextGoes, Option<[egui::Color32; 2]>, (u64, u32));
+
+thread_local! {
+    /// What the page was told last.
+    static TOLD: std::cell::Cell<Option<Told>> = const { std::cell::Cell::new(None) };
+}
+
+impl Drop for TellPage {
+    fn drop(&mut self) {
+        use gridcraft_ui_egui::grid::TextGoes;
+        let tell = (self.goes, self.ink, self.place);
+        if TOLD.replace(Some(tell)) == Some(tell) {
+            return;
+        }
+        let Some(w) = web_sys::window() else { return };
+        let number = match self.goes {
+            TextGoes::Elsewhere => 0,
+            TextGoes::Cells => 1,
+            TextGoes::OpenCell => 2,
+        };
+        let css = |c: egui::Color32| JsValue::from_str(&format!("rgb({} {} {})", c.r(), c.g(), c.b()));
+        let ink = self.ink.map_or(JsValue::NULL, |[text, paper]| js_sys::Array::of2(&css(text), &css(paper)).into());
+        let _ = js_sys::Reflect::set(&w, &"__ssText".into(), &number.into());
+        let _ = js_sys::Reflect::set(&w, &"__ssInk".into(), &ink);
+        let place = format!("{} {}", self.place.0, self.place.1);
+        let _ = js_sys::Reflect::set(&w, &"__ssPlace".into(), &place.into());
+        if let Ok(told) = js_sys::Reflect::get(&w, &"__ssTold".into())
+            && let Some(told) = told.dyn_ref::<js_sys::Function>()
+        {
+            let _ = told.call0(&w);
+        }
     }
 }
 
