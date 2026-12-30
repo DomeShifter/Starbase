@@ -41,7 +41,6 @@
 # not filled: home photos.empty.below
 # not filled: home photos.empty.offers
 # not filled: home photos.error
-# not filled: home photos.head.backups
 # not filled: home photos.head.chip
 # not filled: home photos.head.note
 # not filled: home photos.head.progress
@@ -178,7 +177,6 @@
 # not filled: home sort.groups
 # not filled: home tree.cut_rows
 # not filled: home tree.focus
-# not filled: home tree.head.backups
 # not filled: home tree.head.chip
 # not filled: home tree.head.note
 # not filled: home tree.head.progress
@@ -535,7 +533,6 @@ home photos.favourites.view
 home photos.flat_builds
 home photos.folder
 home photos.head
-home photos.head.backups
 home photos.head.chip
 home photos.head.count
 home photos.head.fold
@@ -993,7 +990,6 @@ home tree.find
 home tree.focus
 home tree.gap
 home tree.head
-home tree.head.backups
 home tree.head.chip
 home tree.head.count
 home tree.head.fold

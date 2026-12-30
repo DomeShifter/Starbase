@@ -163,20 +163,30 @@ fn a_failed_question_takes_nothing_away_and_shows_nothing() {
     assert_eq!(asked(&s), 1, "an older server is not asked over and over");
 }
 
-/// The server was starting, or the line was gone for a moment: not silent for six hours.
+/// The server had trouble for a moment: not silent for six hours.
 #[test]
-fn a_failed_question_is_asked_again_after_five_minutes() {
-    for refused in [Reply::Json(500, json!({"error": "no"})), Reply::Fail("no answer".into())] {
-        let (s, says) = server(true, Value::Null);
-        *says.borrow_mut() = refused;
-        let mut d = Driver::drive(&s);
-        later(&mut d, 299);
-        assert_eq!(asked(&s), 1, "not at every frame");
-        *says.borrow_mut() = Reply::Json(200, json!({ "notice": full() }));
-        later(&mut d, 300);
-        assert_eq!(asked(&s), 2);
-        d.expect_text("Backups stopped.");
-    }
+fn a_refused_question_is_asked_again_after_five_minutes() {
+    let (s, says) = server(true, Value::Null);
+    *says.borrow_mut() = Reply::Json(500, json!({"error": "no"}));
+    let mut d = Driver::drive(&s);
+    later(&mut d, 299);
+    assert_eq!(asked(&s), 1, "not at every frame");
+    *says.borrow_mut() = Reply::Json(200, json!({ "notice": full() }));
+    later(&mut d, 300);
+    assert_eq!(asked(&s), 2);
+    d.expect_text("Backups stopped.");
+}
+
+/// The connection was gone when Drive asked: every read waits for it (`retrying`), and so does this one.
+#[test]
+fn a_question_that_got_no_answer_is_answered_once_the_connection_is_back() {
+    let (s, says) = server(true, Value::Null);
+    *says.borrow_mut() = Reply::Fail("no answer".into());
+    let mut d = Driver::drive(&s);
+    d.expect_no_text("Backups");
+    *says.borrow_mut() = Reply::Json(200, json!({ "notice": full() }));
+    d.at_time(60.0);
+    d.expect_text("Backups stopped.");
 }
 
 #[test]
