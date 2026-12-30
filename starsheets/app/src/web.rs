@@ -521,6 +521,9 @@ impl eframe::App for WebShell {
         self.panels.ui(&mut self.app, ui);
         // What was typed in a cell that lost its place (card 528), in our own words.
         crate::opencell::say(&mut self.app);
+        if let Some((place, text)) = composed_nowhere() {
+            crate::opencell::composed(&self.app, &place, &text);
+        }
         self.files.reword(&mut self.app);
         // Before GridCraft draws: its alerts are shown as house dialogs instead.
         self.messages.ui(&mut self.app, &ctx);
@@ -591,30 +594,44 @@ impl eframe::App for WebShell {
         note_copies(ui.ctx());
         hand_out_copy(ui.ctx(), self.app.session.clipboard.as_ref().is_some_and(|c| c.cut));
         self.input.end_frame(&ctx);
-        if self.app.ui.cells_take_text && !crate::input::modal_showing(&ctx) {
+        if self.app.ui.cells_take_text && !crate::input::modal_now(&ctx) {
             tell.goes = self.app.grid.text_goes;
         }
+        tell.place = (self.app.session.active().map_or(0, |d| d.uid), self.live.places_lost);
         let t = gridcraft_ui_egui::theme::Tokens::get(&ctx);
         tell.ink = (!self.app.session.read_only).then_some([t.cell_text, t.grid_bg]);
     }
 }
 
-/// Whether the device has a finger and no mouse or trackpad.
+/// What was composed for a cell that is another one now, and where it began: the page entered it nowhere
+/// (`__ssNotEntered`, index.html; card 710).
+fn composed_nowhere() -> Option<(String, String)> {
+    let w = web_sys::window()?;
+    let told = js_sys::Reflect::get(&w, &"__ssNotEntered".into()).ok()?.dyn_into::<js_sys::Array>().ok()?;
+    let _ = js_sys::Reflect::set(&w, &"__ssNotEntered".into(), &JsValue::NULL);
+    told.get(0).as_string().zip(told.get(1).as_string())
+}
+
+/// Whether the device is mostly used with a finger: there the focus in a text box brings up the keyboard on
+/// the screen. Not asked: whether it has a mouse too (some phones say so without one).
 fn touch_only() -> bool {
-    web_sys::window().and_then(|w| w.match_media("(hover: none) and (pointer: coarse)").ok().flatten()).is_some_and(|m| m.matches())
+    web_sys::window().and_then(|w| w.match_media("(pointer: coarse)").ok().flatten()).is_some_and(|m| m.matches())
 }
 
 /// Where typed text goes, and the colours it shows in while it is being composed: index.html reads
-/// them (`__ssText`, `__ssInk`; card 710). Dropped at the end of a frame, whichever way that ends, so
+/// them (`__ssText`, `__ssInk`, `__ssPlace`; card 710). Dropped at the end of a frame, whichever way that ends, so
 /// Drive, a print preview or a version's page never leaves the last sheet's answer behind.
 #[derive(Default)]
 struct TellPage {
     goes: gridcraft_ui_egui::grid::TextGoes,
     /// The cell's text and paper; none when nothing may be typed there.
     ink: Option<[egui::Color32; 2]>,
+    /// The file, and how often the active cell became another one by what others did: a word begun
+    /// under another answer isn't for the cell that is active now.
+    place: (u64, u32),
 }
 
-type Told = (gridcraft_ui_egui::grid::TextGoes, Option<[egui::Color32; 2]>);
+type Told = (gridcraft_ui_egui::grid::TextGoes, Option<[egui::Color32; 2]>, (u64, u32));
 
 thread_local! {
     /// What the page was told last.
@@ -624,7 +641,7 @@ thread_local! {
 impl Drop for TellPage {
     fn drop(&mut self) {
         use gridcraft_ui_egui::grid::TextGoes;
-        let tell = (self.goes, self.ink);
+        let tell = (self.goes, self.ink, self.place);
         if TOLD.replace(Some(tell)) == Some(tell) {
             return;
         }
@@ -638,6 +655,13 @@ impl Drop for TellPage {
         let ink = self.ink.map_or(JsValue::NULL, |[text, paper]| js_sys::Array::of2(&css(text), &css(paper)).into());
         let _ = js_sys::Reflect::set(&w, &"__ssText".into(), &number.into());
         let _ = js_sys::Reflect::set(&w, &"__ssInk".into(), &ink);
+        let place = format!("{} {}", self.place.0, self.place.1);
+        let _ = js_sys::Reflect::set(&w, &"__ssPlace".into(), &place.into());
+        if let Ok(told) = js_sys::Reflect::get(&w, &"__ssTold".into())
+            && let Some(told) = told.dyn_ref::<js_sys::Function>()
+        {
+            let _ = told.call0(&w);
+        }
     }
 }
 

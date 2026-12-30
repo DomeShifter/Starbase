@@ -331,7 +331,7 @@ def main(group):
             attempt("accent in the formula bar", place, {}, bar, [*CIRC, "t", "Return"], {"A1": "êt"})
             attempt("accent in a cell opened by F2", place, {"A1": "go"}, lambda: xdo("key", "F2"), [*CIRC, "t", "Return"], {"A1": "goêt"})
             attempt("accent over a value", place, {"A1": "go"}, lambda: None, [*CIRC, "t", "Return"], {"A1": "êt"})
-            attempt("two accents in a row", place, {}, lambda: None, [*CIRC, *CIRC, "Return", *CIRC, "Return"], {"A1": "êê", "A2": "ê"})
+            attempt("two accents in a row", place, {}, lambda: None, [*CIRC, *CIRC, "Return", "34", "o", "Return"], {"A1": "êê", "A2": "ô"})  # another letter: Sheets would complete ê to êê
             attempt("the accent sign itself", place, {}, lambda: None, ["34", "space", "x", "Return"], {"A1": "^x"})
             attempt("an accent given up with Escape", place, {}, lambda: None, ["34", "Escape", "Down", "x", "Return"], {"A2": "x"})
             attempt("Japanese, first letter", composed, {}, None, ["に", "にほ", "にほん"], "日本", {"A1": "日本"})

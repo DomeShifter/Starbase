@@ -30,6 +30,8 @@ pub struct Went {
     pub from: CellRef,
     pub to: CellRef,
     pub out: TakenOut,
+    /// Another cell is there now, or that can't be told: a word half composed for the old one isn't for it (card 710).
+    pub lost: bool,
 }
 
 /// Something arrived and is on screen (as in `opencell::arrived`): the selection goes along, here and as
@@ -72,6 +74,7 @@ pub fn follow(app: &mut SheetApp, shown: &Workbook, change: Option<&Change>, hea
     let from = d.selection.active;
     let out = open.filter(|e| e.doc == d.uid && e.cell == from).map_or((false, false), |e| e.taken_out);
     let moved = step.moved(&d.selection, out);
+    let lost = step.lost(from, moved.as_ref().map(|(to, _)| to.active));
     let (taken, stays) = (step.taken(from), moved.as_ref().is_none_or(|(to, _)| *to == d.selection));
     // Of the others only those that are where they were: the engine remembers them by their number.
     let others = d.sheet_selections.iter().enumerate().filter(|(i, _)| *i != view).filter_map(|(i, sel)| {
@@ -89,7 +92,7 @@ pub fn follow(app: &mut SheetApp, shown: &Workbook, change: Option<&Change>, hea
         if !(quiet || sheet_gone) {
             crate::arrived::say(app, CHECK, LOOK.into(), Some(from.a1()));
         }
-        return Some(Went { sheet, from, to: from, out });
+        return Some(Went { sheet, from, to: from, out, lost: true });
     };
     let at = to.active;
     d.selection = to;
@@ -102,7 +105,7 @@ pub fn follow(app: &mut SheetApp, shown: &Workbook, change: Option<&Change>, hea
     if taken && !quiet {
         crate::arrived::say(app, CHECK, TAKEN.into(), Some(at.a1()));
     }
-    Some(Went { sheet, from, to: at, out })
+    Some(Went { sheet, from, to: at, out, lost })
 }
 
 /// What is being dragged and the menus of a cell belong to the place as it was.
@@ -174,6 +177,13 @@ impl<'a> Step<'a> {
             at = to;
             out != (false, false)
         })
+    }
+
+    /// Whether the cell `at` was taken out, dragged away or covered: it isn't where its row and column went, or the active
+    /// cell `to` isn't (a merge that begins at another cell was laid over it; None: it can't be told).
+    fn lost(&self, at: CellRef, to: Option<CellRef>) -> bool {
+        let along = self.known().fold(at, |at, edit| cell_after(at, edit).0);
+        to != Some(along) || sync::follow(at, &self.was.name, self.edits) != Some(along)
     }
 
     /// Inside the sheet, whole merged cells, the active cell inside the last area.

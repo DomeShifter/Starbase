@@ -104,6 +104,7 @@ fn goes_on(what: &str, c: &Case, hears: &[Hears]) {
                 room.click(CellRef { row: 4, col: if c.setup.iter().any(|(id, _)| *id == "home.insertColumns") { 2 } else { 1 } });
             }
             room.ben(&c.ops, hears);
+            assert_eq!(room.lost, c.here != HERE, "{what}: a word half composed is dropped only when the cell is another one");
             let mut want = cells(&wb(&room.server));
             if open {
                 room.key(c.key);
@@ -328,6 +329,30 @@ fn a_drag_taken_back() {
     }
 }
 
+/// Card 710: a word half composed for a cell is entered nowhere else. Ben drags her cell away, drops another on it,
+/// deletes her sheet; or something beside her.
+#[test]
+fn a_word_half_composed_stays_in_its_cell() {
+    let drag = |from: &str, to: &str| ("range.move", json!({"range": from, "to": to}));
+    for (what, ops, lost) in [
+        ("her cell dragged away", vec![drag("B5", "F9")], true),
+        ("another dropped on hers", vec![drag("A7", "B5")], true),
+        ("another cell dragged", vec![drag("A7", "F9")], false),
+        ("her sheet deleted", vec![("home.insertSheet", json!({"name": "Two"})), ("home.deleteSheet", json!({"sheet": 0}))], true),
+        ("another sheet deleted", vec![("home.insertSheet", json!({"name": "Two"})), ("home.deleteSheet", json!({"sheet": 1}))], false),
+        (
+            "a row on another sheet deleted",
+            vec![("home.insertSheet", json!({"name": "Two"})), ("sheet.activate", json!({"sheet": 1})), ("home.deleteRows", rows("5:5"))],
+            false,
+        ),
+    ] {
+        let mut room = Room::new(&[]);
+        room.click(CellRef { row: 4, col: 1 });
+        room.ben(&ops, Live);
+        assert_eq!(room.lost, lost, "{what}");
+    }
+}
+
 /// All of a selection moves along: Enter goes on inside it.
 #[test]
 fn two_ranges_move_along() {
@@ -510,6 +535,7 @@ fn stays_and_looks(what: &str, at: &str, setup: &[(&str, Json)], ops: &[(&str, J
         }
         room.ben(ops, hears);
         assert_eq!((room.at().1.as_str(), crate::arrived::texts()), (at, vec![LOOK.to_string()]), "{what}");
+        assert!(room.lost, "{what}: what she was composing goes nowhere");
         let before = cells(&wb(&room.server));
         if open {
             room.key(Key::Enter);
@@ -785,7 +811,49 @@ fn a_cell_that_was_merged_away() {
         room.click(CellRef { row: 4, col: 1 });
         room.ben(&[merged("A5:C5")], hears);
         assert_eq!((room.at().1.as_str(), crate::arrived::texts().len()), ("A5", 0), "{hears:?}");
+        assert!(room.lost, "{hears:?}: a word half composed for B5 isn't for A5");
+        // A merge that begins at her cell, or beside it, leaves her where she was.
+        for (clear, over) in [("C5:D5", "B5:D5"), ("C5:D5", "C5:D5")] {
+            let mut room = Room::new(&[("edit.clearContents", json!({"range": clear}))]);
+            room.click(CellRef { row: 4, col: 1 });
+            room.ben(&[merged(over)], hears);
+            assert_eq!((room.at().1.as_str(), room.lost), ("B5", false), "{hears:?} {over}");
+        }
     }
+}
+
+/// Card 710: the server refuses something of hers while she composes a word. Her rows go back under it, so it is for no
+/// cell any more; a value refused elsewhere takes nothing from her.
+#[test]
+fn a_word_half_composed_and_a_change_of_hers_refused() {
+    let under = |room: &Room| cells(&wb(&room.ada.state().session)).get(&room.at()).cloned();
+    for (id, p, lost) in
+        [("home.insertRows", rows("2:2"), true), ("home.deleteColumns", cols("A:A"), true), ("cell.set", json!({"cell": "D9", "input": "x"}), false)]
+    {
+        let mut room = Room::new(&[]);
+        let sent = room.ada_does(&[(id, p)]);
+        let ToServer::Change { cseq, .. } = &sent else { panic!("{sent:?}") };
+        room.click(CellRef { row: 5, col: 1 });
+        let was = under(&room);
+        let (heard, undone) = room.q.rejected(&mut room.ada.state_mut().session, *cseq).expect("it waits");
+        assert!(heard.rebuilt, "{id}: control");
+        room.frame();
+        assert_eq!((room.at().1.as_str(), under(&room) != was), ("B6", lost), "{id}: control: the same address, and what is there now");
+        assert_eq!(crate::opencell::refused(&undone), lost, "{id}");
+    }
+}
+
+/// What the page could not enter stands in the bar, whole; not over another file than the one it was for.
+#[test]
+fn a_word_composed_for_a_cell_that_is_gone_is_in_the_bar() {
+    let room = Room::new(&[]);
+    let app = room.ada.state();
+    let uid = app.session.active().unwrap().uid;
+    crate::opencell::composed(app, &format!("{} 3", uid + 1), "elsewhere");
+    crate::opencell::composed(app, "", "nowhere");
+    assert_eq!(crate::arrived::texts(), Vec::<String>::new());
+    crate::opencell::composed(app, &format!("{uid} 3"), "\u{65e5}\u{672c}");
+    assert_eq!(crate::arrived::texts(), [moved("\u{65e5}\u{672c}")]);
 }
 
 /// Ben takes her cell, or the filled part of her row, somewhere else. What she types next is for the

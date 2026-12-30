@@ -18,21 +18,32 @@ use gridcraft_engine::model::{Sheet, Workbook};
 use gridcraft_engine::{DocState, Selection};
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::editor::{EditState, formula_refs, sheet_order};
-use starsheets_sync::queue::Heard;
+use starsheets_sync::queue::{Heard, Refusal};
 use starsheets_sync::{self as sync, Change};
 use std::sync::Arc;
 
 /// Something arrived from the server and is on screen. `shown`: the workbook before it; `change`:
 /// what it was, None for the whole file again; `heard`: what the queue made of it. Before
-/// `after_engine`, which would throw the typing away when its sheet came as a new one.
-pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Change>, heard: &Heard) {
-    let Some(shown) = shown else { return };
+/// `after_engine`, which would throw the typing away when its sheet came as a new one. True: the active
+/// cell is another one now than before, or that can't be told, so what is being composed for it (card 710)
+/// goes nowhere.
+pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Change>, heard: &Heard) -> bool {
+    let Some(shown) = shown else { return false };
     let view = crate::place::follow(app, shown, change, heard);
-    let Some(d) = app.session.active() else { return };
+    // None though something changed: the sheet in view was deleted.
+    let lost = view.as_ref().map_or(heard.changed, |v| v.lost);
+    let Some(d) = app.session.active() else { return lost };
     // The draft that "Heads up!" asks about goes with its cell too.
     for e in [app.editor.as_mut(), app.held_editor.as_mut()].into_iter().flatten().filter(|e| e.doc == d.uid) {
         follow(e, d, shown, change, heard, view.as_ref());
     }
+    lost
+}
+
+/// The server refused a change of hers, which is undone now. True as in `arrived`: rows, columns or cells went back, and
+/// nobody says how.
+pub fn refused(undone: &Refusal) -> bool {
+    undone.draft == Some(true)
 }
 
 fn follow(e: &mut EditState, d: &DocState, shown: &Workbook, change: Option<&Change>, heard: &Heard, view: Option<&Went>) {
@@ -189,15 +200,26 @@ fn typed(e: &EditState) -> bool {
     e.original.as_ref() != Some(&e.text) && !e.text.is_empty()
 }
 
+/// A word was being composed for a cell (card 710) that is another one now, so the page entered it nowhere: the bar has it,
+/// as after a cell that was open. `place`: the page's `__ssPlace` when it began, the file first.
+pub fn composed(app: &SheetApp, place: &str, text: &str) {
+    let here = app.session.active().map(|d| d.uid.to_string());
+    if here.is_some() && here.as_deref() == place.split(' ').next() {
+        crate::arrived::say(app, NOT_ENTERED, not_entered(MOVED, text), None);
+    }
+}
+
+const MOVED: &str = "Somebody may have changed the rows or columns while you were typing";
+
+fn not_entered(why: &str, text: &str) -> String {
+    format!("{why}, so this was not entered:\n\n{text}")
+}
+
 /// None: nothing was typed.
 fn words(e: &EditState) -> Option<String> {
     if !typed(e) {
         return None;
     }
-    let why = if e.sheet_uid == 0 {
-        "Somebody may have changed the rows or columns while you were typing"
-    } else {
-        "The sheet was deleted while you were typing"
-    };
-    Some(format!("{why}, so this was not entered:\n\n{}", e.text))
+    let why = if e.sheet_uid == 0 { MOVED } else { "The sheet was deleted while you were typing" };
+    Some(not_entered(why, &e.text))
 }
