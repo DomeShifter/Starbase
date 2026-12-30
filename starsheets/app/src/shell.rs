@@ -1009,6 +1009,7 @@ impl Shell {
     /// line style (thin, medium, thick, dashed, dotted, double) that the next preset uses.
     fn borders(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         let body = |ui: &mut Ui| {
+            crate::input::note_menu(ui.ctx());
             flat(ui);
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             ui.horizontal_top(|ui| {

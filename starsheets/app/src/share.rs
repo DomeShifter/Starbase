@@ -201,6 +201,7 @@ impl Share {
             });
         }
         let Some(d) = self.open.dialog.as_mut() else { return };
+        crate::input::note_modal(ctx);
         self.out = d.show(ctx, crate::theme::look(), "starsheets_share");
         let o = &self.out;
         let x = &o.extras;

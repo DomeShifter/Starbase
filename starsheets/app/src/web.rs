@@ -604,7 +604,7 @@ impl eframe::App for WebShell {
     }
 }
 
-/// What was composed for a cell that is another one now, and where it began: the page entered it nowhere
+/// What was composed for a cell that is another one now or under a dialog, and where it began: the page entered it nowhere
 /// (`__ssNotEntered`, index.html; card 710).
 fn composed_nowhere() -> Option<(String, String)> {
     let w = web_sys::window()?;

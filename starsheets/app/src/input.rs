@@ -12,19 +12,30 @@
 //!    handed on to the dialogs drawn after it. If no dialog was drawn after all (it closed just
 //!    before the key came), the held keys are replayed to the grid on the next frame, so a key
 //!    typed right after closing a dialog is never lost.
-//! 3. Otherwise the grid gets the keys as usual.
+//! 3. A menu of ours was drawn before the grid in this frame (the menu bar, the toolbar, the sheet
+//!    tabs): the keys are held back too, but never replayed: a letter or Delete over an open menu is
+//!    for no cell, nor is the Escape that closes it. Not while a text box has the keyboard: an open
+//!    cell keeps its letters, and the grid takes none then anyway.
+//! 4. Otherwise the grid gets the keys as usual.
 //!
 //! Every house dialog marks itself with [`note_modal`] (house::dialog does it), so a new dialog
-//! is covered without being listed anywhere.
+//! is covered without being listed anywhere. Menus do so with [`note_menu`] (house::menu does it).
 
 use egui::{Context, Event, Id, RawInput};
 
 const MODAL_FRAME: &str = "starsheets_input_modal_frame";
+const MENU_FRAME: &str = "starsheets_input_menu_frame";
 
 /// Marks that a modal dialog is showing in this frame (called by house::dialog).
 pub fn note_modal(ctx: &Context) {
     let frame = ctx.cumulative_frame_nr();
     ctx.data_mut(|d| d.insert_temp(Id::unique(MODAL_FRAME), frame));
+}
+
+/// Marks that an open menu is drawn in this frame (called by house::menu).
+pub fn note_menu(ctx: &Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(Id::unique(MENU_FRAME), frame));
 }
 
 /// Whether a house dialog showed in this frame or the last (cards hide behind no dialog).
@@ -50,8 +61,10 @@ pub fn is_key(e: &Event) -> bool {
 
 #[derive(Default)]
 pub struct Router {
-    /// Keys kept from the grid this frame (rule 2).
+    /// Keys kept from the grid this frame (rules 2 and 3).
     held: Vec<Event>,
+    /// They were an open menu's (rule 3): the grid doesn't get them later either.
+    for_menu: bool,
     /// Keys to give the grid next frame: held for a dialog that turned out to be closed.
     replay: Vec<Event>,
 }
@@ -66,16 +79,19 @@ impl Router {
         }
     }
 
-    /// Just before the grid draws: rules 1 and 2. `focus_at_start` is which widget had the
+    /// Just before the grid draws: rules 1 to 3. `focus_at_start` is which widget had the
     /// keyboard as the frame began.
     pub fn before_grid(&mut self, ctx: &Context, focus_at_start: Option<Id>) {
         self.held.clear();
+        self.for_menu = false;
         if focus_at_start.is_some() && ctx.memory(|m| m.focused()).is_none() {
             ctx.input_mut(|i| i.events.retain(|e| !is_key(e)));
             return;
         }
         let frame = ctx.cumulative_frame_nr();
-        if modal_frame(ctx).is_some_and(|f| f + 1 >= frame) {
+        let dialog = modal_frame(ctx).is_some_and(|f| f + 1 >= frame);
+        self.for_menu = !dialog && !ctx.text_edit_focused() && ctx.data(|d| d.get_temp::<u64>(Id::unique(MENU_FRAME))) == Some(frame);
+        if dialog || self.for_menu {
             ctx.input_mut(|i| {
                 let (keys, rest): (Vec<Event>, Vec<Event>) = std::mem::take(&mut i.events).into_iter().partition(is_key);
                 i.events = rest;
@@ -100,7 +116,7 @@ impl Router {
         }
         let shown_now = modal_frame(ctx) == Some(ctx.cumulative_frame_nr());
         let held = std::mem::take(&mut self.held);
-        if !shown_now {
+        if !shown_now && !self.for_menu {
             self.replay = held;
             ctx.request_repaint();
         }
@@ -164,5 +180,28 @@ mod tests {
         // The dialog closed without drawing again; the key waits one frame, then the grid has it.
         assert_eq!(frame(&ctx, &mut r, typed("c"), false).0, "");
         assert_eq!(frame(&ctx, &mut r, RawInput::default(), false).0, "c");
+    }
+
+    /// Rule 3: what is drawn after the grid still gets the key, the grid neither now nor later.
+    #[test]
+    fn a_key_over_an_open_menu_never_reaches_the_grid() {
+        let ctx = Context::default();
+        let mut r = Router::default();
+        let menu = |ctx: &Context, r: &mut Router, raw: RawInput| {
+            let (mut grid, mut after) = (0, 0);
+            let mut out = ctx.run_ui(raw, |ui| {
+                note_menu(ui.ctx());
+                r.before_grid(ui.ctx(), None);
+                grid += ui.input(|i| i.events.len());
+                r.after_grid(ui.ctx());
+                after += ui.input(|i| i.events.len());
+                r.end_frame(ui.ctx());
+            });
+            out.textures_delta.clear();
+            (grid, after)
+        };
+        assert_eq!(menu(&ctx, &mut r, typed("q")), (0, 1));
+        assert_eq!(frame(&ctx, &mut r, RawInput::default(), false).0, "");
+        assert_eq!(frame(&ctx, &mut r, typed("c"), false).0, "c");
     }
 }
