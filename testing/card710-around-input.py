@@ -7,7 +7,7 @@ repair, so the same run on the version before it tells what changed.
   moving     Tab, Shift+Tab, Shift+arrows, an arrow held, Page Down, the end of the sheet and back: the page itself never
              moves; the wheel; a letter held; another tab in front and back
   boxes      find bar, F3, F1, a sheet tab's name, formula bar, comment, filter menu, Share, a menu: nothing typed there gets into a cell, and
-             the next letter after it does
+             the next letter after it does; Share coming while an accent or a word waits
   places     back to Drive, its search box, into another file; an accent there
   accents    a capital with an accent; ^ and Space; ^ waiting, then another tab, another window or a click, over a value
   elsewhere  a word half composed in the text of a Kanban card, then a click (Chromium: only it lets a script compose)
@@ -219,6 +219,25 @@ def main(group):
             s.shot("filter"); type_("thr"); check(not state().get("typing"), "letters over a filter menu open no cell", state().get("typing")); key("Escape"); after("a filter menu", "E1")
             names = set(targets()); click("Share"); if_open = wait(lambda: state().get("share"), 6); check(if_open, "Share opens", str(state().get("share"))[:80]); type_("bo"); check(not state().get("typing"), "letters over Share open no cell", state().get("typing")); s.shot("share"); after("Share", "E2")
             click("File"); type_("q"); check(not state().get("typing"), "a letter over the File menu opens no cell", state().get("typing")); after("the File menu", "E3")
+            sel("A1"); click("File"); key("Delete"); same(dict(want), "Delete over the File menu leaves the value"); after("Delete over a menu", "E6")
+            # A dialog that comes by itself while a letter waits: the page is told what became of it.
+            told = lambda: json.dumps([state().get("arrived"), state().get("message"), state().get("bar")], ensure_ascii=False)  # noqa: E731
+            cdp = c.new_cdp_session(p) if B == "chromium" else None
+            for how in ["accent"] + (["word"] if cdp else []):
+                keyboard("fr")
+                try:
+                    sel("E7")
+                    if how == "accent": xdo("key", "34")
+                    else: cdp.send("Input.imeSetComposition", {"text": "にほ", "selectionStart": 2, "selectionEnd": 2})
+                    time.sleep(0.4); run("panel:share"); opened = wait(lambda: state().get("share"), 6); check(opened, f"Share comes while the {how} waits")
+                    if how == "accent": xdo("key", "e")
+                    else: cdp.send("Input.insertText", {"text": "日本"})
+                    time.sleep(0.8); word = "日本" if how == "word" else "ê"; check(not state().get("typing"), f"the {how} opens no cell under Share", state().get("typing"))
+                    key("Escape"); time.sleep(0.6); said = told(); print("NOTE", how, "under Share, told:", said[:300], flush=True); s.shot(f"under-share-{how}")
+                    if how == "word": check(word in said, "the word is named in the message", said[:300])
+                    same(dict(want), f"the {how} under Share is in no cell")
+                finally: keyboard("us")
+                after(f"the {how} under Share", "E7" if how == "accent" else "E8")
             sel("E4"); p.mouse.click(*state()["activeXY"], button="right"); time.sleep(0.6); check(not state().get("typing"), "a right-click opens no cell"); key("Escape"); after("a right-click", "E4")
             key("Escape"); sel("A1:B2"); sel("E5"); run("home.bold"); after("a command", "E5")
 

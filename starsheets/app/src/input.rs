@@ -204,4 +204,28 @@ mod tests {
         assert_eq!(frame(&ctx, &mut r, RawInput::default(), false).0, "");
         assert_eq!(frame(&ctx, &mut r, typed("c"), false).0, "c");
     }
+
+    /// An open cell (a text box with the keyboard) keeps its letters while a menu is open.
+    #[test]
+    fn a_text_box_keeps_its_keys_while_a_menu_is_open() {
+        let ctx = Context::default();
+        let mut r = Router::default();
+        let mut text = String::new();
+        let mut cell = |raw: RawInput| {
+            let mut seen = 0;
+            let mut out = ctx.run_ui(raw, |ui| {
+                crate::house::text_box(ui, "cell", &mut starbase_design::half_written::WindowField(&mut text), "").request_focus();
+                note_menu(ui.ctx());
+                r.before_grid(ui.ctx(), None);
+                seen += ui.input(|i| i.events.len());
+                r.after_grid(ui.ctx());
+                r.end_frame(ui.ctx());
+            });
+            out.textures_delta.clear();
+            seen
+        };
+        cell(RawInput::default());
+        cell(RawInput::default());
+        assert_eq!(cell(typed("q")), 1);
+    }
 }
