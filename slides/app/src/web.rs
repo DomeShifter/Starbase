@@ -183,7 +183,8 @@ impl eframe::App for WebShell {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Settings that follow the account (card 142): send due saves, catch up on focus.
-        starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused));
+        let wake = ctx.clone();
+        starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused), move || wake.request_repaint());
         crate::spelling::follow(ctx);
         // The colour scheme follows the account: a change refreshes the shared dark flag.
         // Not before the one-time question (asked in Drive) is settled (card 142 slice 4).
