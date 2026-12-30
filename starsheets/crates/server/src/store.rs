@@ -797,6 +797,7 @@ pub const FOLD_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std::time::Instant)>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+pub(crate) mod ahead;
 mod batch;
 #[cfg(test)]
 mod bin_crash_tests;
@@ -858,6 +859,8 @@ mod upload_cost_tests;
 mod uploads;
 #[cfg(test)]
 mod uploads_tests;
+#[cfg(test)]
+mod walk_looks_tests;
 pub(crate) mod whole_change;
 pub(crate) use batch::moves::move_items as batch_move_items;
 #[cfg(test)]
@@ -3144,7 +3147,9 @@ impl Store {
     pub fn walk_checked(&self) -> (Vec<String>, Vec<String>, bool) {
         let (mut files, mut folders, mut failed) = (Vec::new(), Vec::new(), Vec::new());
         let t = std::time::Instant::now();
-        self.walk_dir("", &mut files, &mut folders, &mut failed);
+        let saved = self.raw_index();
+        let known = saved.values().map(String::as_str).collect();
+        self.walk_dir("", &known, &mut files, &mut folders, &mut failed);
         #[cfg(test)]
         tests::slow_walk(&self.root);
         if snap::timing() {
@@ -3336,8 +3341,32 @@ impl Store {
         Ok(false)
     }
 
+    /// What the folder's listing says `e` (at `path`) is, a link as a link. No call per file (card
+    /// 552: an idle server looked at every file every 3 minutes). A share whose listing doesn't
+    /// say it: `file_type` then looks at the entry itself, without following a link.
+    fn listed_type(&self, e: &fs::DirEntry, _path: &str) -> io::Result<fs::FileType> {
+        #[cfg(test)]
+        match tests::listing_of(&self.root) {
+            tests::Listing::Real => {}
+            tests::Listing::NoTypes => return self.lstat(_path).map(|m| m.file_type()),
+            tests::Listing::LinksAsFiles => return fs::metadata(self.full(_path)).map(|m| m.file_type()),
+        }
+        e.file_type()
+    }
+
     /// Adds what it could not read to `failed` ("<path>: <error>") instead of skipping it quietly.
-    fn walk_dir(&self, here: &str, files: &mut Vec<String>, folders: &mut Vec<String>, failed: &mut Vec<String>) {
+    /// `known`: the paths that have a file id. Those files are taken as the listing gives them. Looked at
+    /// itself is any other file, once, before it can get an id, and every folder, each time, before
+    /// anything in it is read: some network shares list a link as what it points to, and a link can take
+    /// a known folder's place too.
+    fn walk_dir(
+        &self,
+        here: &str,
+        known: &std::collections::HashSet<&str>,
+        files: &mut Vec<String>,
+        folders: &mut Vec<String>,
+        failed: &mut Vec<String>,
+    ) {
         let rd = fs::read_dir(self.full(here));
         #[cfg(test)]
         let rd = if tests::READ_DIR_FAILS.with(|f| f.borrow().iter().any(|d| d == here)) {
@@ -3372,31 +3401,36 @@ impl Store {
             // Symbolic links are never followed, to files or folders: one made over a file share
             // could lead to StarSheets' own data (.starsheets: sign-ins, passwords) or into
             // someone else's folder, past the sharing checks of the folder it sits in.
-            let meta = match self.lstat(&join(here, &name)) {
-                Ok(m) => m,
-                // Gone since the folder was listed: really gone.
+            let path = join(here, &name);
+            let kind = self.listed_type(&e, &path).and_then(|t| {
+                let look = t.is_dir() || (t.is_file() && !known.contains(path.as_str()));
+                if look { self.lstat(&path).map(|m| m.file_type()) } else { Ok(t) }
+            });
+            let kind = match kind {
+                Ok(t) => t,
+                // Gone since the folder was listed: really gone. (Or its name is no UTF-8: left out.)
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => {
-                    failed.push(format!("{}: {err}", join(here, &name)));
+                    failed.push(format!("{path}: {err}"));
                     continue;
                 }
             };
-            if meta.is_dir() {
+            if kind.is_dir() {
                 // An account's extra folders (bind mounts, often a NAS share with tens of
                 // thousands of files) are never walked: they're listed one folder at a time
                 // when someone opens one ([`Self::lazy_listing`]).
                 if !is_mounts_dir(here, &name) {
                     dirs.push(name);
                 }
-            } else if meta.is_file() {
+            } else if kind.is_file() {
                 // Every kind of file (not sockets or pipes, which can't be read like one).
-                files.push(join(here, &name));
+                files.push(path);
             }
         }
         dirs.sort();
         folders.extend(dirs.iter().map(|d| join(here, d)));
         for d in dirs {
-            self.walk_dir(&join(here, &d), files, folders, failed);
+            self.walk_dir(&join(here, &d), known, files, folders, failed);
         }
     }
 
@@ -4323,8 +4357,12 @@ impl Store {
     }
 
     /// A file in `folder` (not below it) whose bytes are exactly `body`: sizes first, then the bytes.
+    /// Never a hidden one: an upload under way (this very one's too, ahead.rs) is no file yet.
     fn same_bytes_in(&self, folder: &str, body: &[u8]) -> Option<String> {
         for e in fs::read_dir(self.full(folder)).ok()?.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             let Ok(m) = e.metadata() else { continue };
             if m.is_file() && m.len() == body.len() as u64 && fs::read(e.path()).is_ok_and(|b| b == body) {
                 return Some(join(folder, &e.file_name().to_string_lossy()));
@@ -4420,14 +4458,26 @@ impl Store {
     /// Answers one /api/ request (after the login check). `p` = path parts after "api"; `q` = what
     /// the person sent in the address; `by` = who asks, from the gate ([`Caller`]), never from `q`.
     pub fn route(&self, method: &str, p: &[String], q: &HashMap<String, String>, by: &Caller, if_match: Option<&str>, body: &[u8]) -> R<Reply> {
+        self.route_ahead((method, p, q), by, if_match, body, None)
+    }
+
+    /// [`Self::route`] for a request whose body may be on the disk already (ahead.rs).
+    pub(crate) fn route_ahead(
+        &self,
+        (method, p, q): (&str, &[String], &HashMap<String, String>),
+        by: &Caller,
+        if_match: Option<&str>,
+        body: &[u8],
+        ahead: Option<&ahead::Ahead>,
+    ) -> R<Reply> {
         // Card 701: a request whose answer was lost and that is sent again makes nothing twice.
         let asked = once::Asked::of(method, p, q, body)?;
-        self.once(by, asked, || self.route_new(Asked { method, p, q, by, body }, if_match))
+        self.once(by, asked, || self.route_new(Asked { method, p, q, by, body, ahead }, if_match))
     }
 
     /// [`Self::route`] for a request that was not answered before.
     fn route_new(&self, asked: Asked, if_match: Option<&str>) -> R<Reply> {
-        let Asked { method, p, q, by, body } = asked;
+        let Asked { method, p, q, by, .. } = asked;
         // Card 277: the name placeholders this request makes are filled (or handed to a job) by
         // the time it ends; their journal entries go then.
         let _claims = claims::Scope::enter();
@@ -4447,11 +4497,7 @@ impl Store {
         if (method == "POST" && p.len() == 1 && p[0] == "files") || pieces {
             let path = self.index_path();
             let mut index = snap::take(&path, || self.read_ids(&path));
-            let r = if pieces {
-                self.route_uploads(method, p, q, by, body, &mut index)
-            } else {
-                self.route_files(Asked { method, p, q, by, body }, if_match, &mut index)
-            };
+            let r = if pieces { self.route_uploads(asked, &mut index) } else { self.route_files(asked, if_match, &mut index) };
             // A failed upload may have added an id it never saved: the next read loads the file.
             if r.is_ok() {
                 snap::put(&path, index);
@@ -4464,9 +4510,9 @@ impl Store {
         }
         let head = p.first().map(String::as_str);
         match head {
-            Some("files") => self.route_files(Asked { method, p, q, by, body }, if_match, &mut index),
+            Some("files") => self.route_files(asked, if_match, &mut index),
             Some("folders") => self.route_folders(method, p, q, by, &mut index),
-            Some("bin") => self.route_bin_with(Asked { method, p, q, by, body }, &mut index, None),
+            Some("bin") => self.route_bin_with(asked, &mut index, None),
             Some("transfers") => self.route_transfers(method, p, by),
             Some("usage") if p.len() == 1 && method == "GET" => self.storage(by),
             _ => Err(Bad::new(404, "not found")),
@@ -4602,7 +4648,8 @@ impl Store {
         let mut kept_paths = Vec::with_capacity(files.len());
         for path in &files {
             let full = self.full(path);
-            let Ok(m) = fs::metadata(&full) else { continue };
+            // Not through a link that took a known file's place since.
+            let Some(m) = fs::symlink_metadata(&full).ok().filter(fs::Metadata::is_file) else { continue };
             // card 125: the full list (Drive, Notes side menu) carries the count too, not only the lazy one
             out.push(row_of(ids.get(path).map(String::as_str).unwrap_or(""), path, &full, &m));
             kept_paths.push(path);
@@ -4644,7 +4691,7 @@ impl Store {
     }
 
     fn route_files(&self, asked: Asked, if_match: Option<&str>, index: &mut Index) -> R<Reply> {
-        let Asked { method, p, q, by, body } = asked;
+        let Asked { method, p, q, by, body, ahead } = asked;
         // Many files as one job (card 189): store/batch.rs.
         if p.get(1).map(String::as_str) == Some("batch") {
             return self.route_batch(method, p, by, body);
@@ -4686,7 +4733,7 @@ impl Store {
             };
             let name = self.reserve_name(&folder, &stem, &ext, None)?;
             let path = join(&folder, &name);
-            let fid = self.new_file(index, &path, body)?;
+            let fid = self.new_file(index, &path, body, ahead)?;
             let version = self.version_of(&self.full(&path))?;
             return Ok(Reply::Json(json!({"id": fid, "name": name, "folder": folder, "version": version}), 201));
         }
@@ -4925,7 +4972,7 @@ impl Store {
                 let stem = cleaned.strip_suffix(".docx").unwrap_or(&cleaned).to_string();
                 let name = self.reserve_name(&folder, &stem, ".docx", None)?;
                 let new_path = join(&folder, &name);
-                let new_id = self.new_file(index, &new_path, body)?;
+                let new_id = self.new_file(index, &new_path, body, None)?;
                 let version = self.version_of(&self.full(&new_path))?;
                 let beside = folder == parent;
                 Ok(Reply::Json(json!({"id": new_id, "name": name, "folder": folder, "version": version, "beside": beside}), 201))
@@ -5150,10 +5197,13 @@ impl Store {
         }
     }
 
-    /// Writes `body` as a new file at `path` (a name just claimed); its id.
-    fn new_file(&self, index: &mut Index, path: &str, body: &[u8]) -> R<String> {
+    /// Writes `body` as a new file at `path` (a name just claimed); its id. `ahead`: these very bytes,
+    /// if they are on the disk already.
+    fn new_file(&self, index: &mut Index, path: &str, body: &[u8], ahead: Option<&ahead::Ahead>) -> R<String> {
         self.at_claimed(index, path, |index, placed| {
-            let written = self.write_file(&self.full(path), body);
+            let full = self.full(path);
+            let there = ahead.is_some_and(|a| a.becomes(&full, body.len() as u64));
+            let written = if there { Ok(()) } else { self.write_file(&full, body) };
             // After an error: more than the empty claim is there, so it was written all the same.
             *placed = written.is_ok() || self.lstat(path).is_ok_and(|m| m.len() > 0);
             written?;
@@ -5471,12 +5521,12 @@ impl Store {
         index: &mut Index,
         listed: Option<BinListing>,
     ) -> R<Reply> {
-        self.route_bin_with(Asked { method, p, q, by, body: &[] }, index, listed)
+        self.route_bin_with(Asked { method, p, q, by, body: &[], ahead: None }, index, listed)
     }
 
     /// [`Self::route_bin`] with the request body (the batch call's names).
     fn route_bin_with(&self, asked: Asked, index: &mut Index, listed: Option<BinListing>) -> R<Reply> {
-        let Asked { method, p, q, by, body } = asked;
+        let Asked { method, p, q, by, body, .. } = asked;
         let space = if self.spaces { rel(Some(&by.space))? } else { String::new() };
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "which bin?"));
