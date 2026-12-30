@@ -369,6 +369,29 @@ fn an_extra_folder_gets_no_id_here() {
     assert_eq!(fs::read(store.folders_path()).unwrap(), was);
 }
 
+/// A folder made in a server folder has an id on record, but no list can find it anew. While the record
+/// can't be read, an Undo that names it is told so, and not that the folder "has been moved since":
+/// that would be untrue, and the person would not try again.
+#[test]
+fn an_extra_folder_with_an_id_that_cannot_be_read_now() {
+    let store = world();
+    let path = format!("{}/Archive/Set", crate::mounts::account_mount_dir("ann"));
+    fs::create_dir_all(store.full(&path)).unwrap();
+    let mut ids = store.load_folders();
+    ids.insert("extra1".into(), path.clone());
+    store.save_folders(&ids).unwrap();
+    let was = (disk(&store), fs::read(store.folders_path()).unwrap());
+    forget_kept(&store.folders_path());
+    UNREACHABLE.with(|f| f.borrow_mut().push(store.folders_path()));
+    let (code, v) = rename(&store, &path, "New", "extra1");
+    UNREACHABLE.with(|f| f.borrow_mut().clear());
+    forget_kept(&store.folders_path());
+    assert!(code >= 500, "not known, so not \"another folder\": {code}: {v}");
+    assert_eq!((disk(&store), fs::read(store.folders_path()).unwrap()), was);
+    let (code, v) = rename(&store, &path, "New", "extra1");
+    assert_eq!((code, &v["id"]), (200, &json!("extra1")), "once it can be read: {v}");
+}
+
 /// Subfolders changed on the disk: their ids are brought in line at the next list, by their paths,
 /// also when the folder they are in was renamed, or deleted and put back, in between.
 #[test]
