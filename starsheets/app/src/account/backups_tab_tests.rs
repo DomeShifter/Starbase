@@ -364,14 +364,17 @@ fn a_restore_waits_for_who_gets_the_files() {
         h.get_by_role_and_label(radio, to).click();
         h.run_steps(2);
         click(&mut h, "Click again to restore");
-        assert!(h.state().acts.iter().any(|a| a.restore.is_some()), "{to}: chosen, so it goes on");
+        let sent = h.state().acts.iter().find_map(|a| a.restore.clone()).expect("chosen, so it goes on");
+        let who = if to == "Me" { "ada" } else { to };
+        assert_eq!(sent, ("f90e8ce3".into(), Some("ann".into()), Some(who.into())), "{to}: the choice goes along");
     }
     // Nothing to choose, or an older server that doesn't say: the second click restores.
     for none in [json!([]), json!(["bob"]), Json::Null] {
         let mut h = anns_restore(none);
         assert_eq!(h.query_all_by_label(GIVE_TO).count(), 0);
         click(&mut h, "Click again to restore");
-        assert!(h.state().acts.iter().any(|a| a.restore.is_some()));
+        let sent = h.state().acts.iter().find_map(|a| a.restore.clone()).expect("it goes on");
+        assert_eq!(sent, ("f90e8ce3".into(), Some("ann".into()), None));
     }
 }
 

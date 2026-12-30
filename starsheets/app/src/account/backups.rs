@@ -28,6 +28,9 @@ pub(crate) struct Backups {
     pub(crate) old_key: String,
     pub(crate) has_old: bool,
     pub(crate) armed: Option<String>,
+    /// Who gets the files, for a backup from before the person's account: its id, their username, and
+    /// the choice (0 = them, 1 = whoever restores). None: not chosen yet.
+    pub(crate) give: Option<(String, String, usize)>,
     /// Card 212: the backup whose Delete was clicked (it asks first), and what deleting it frees
     /// (its id and size, from POST api/backup/frees).
     pub(crate) delete_ask: Option<String>,
@@ -159,6 +162,7 @@ impl Backups {
         self.has_old = false;
         self.key = None;
         self.armed = None;
+        self.give = None;
         self.delete_ask = None;
         self.fresh_ask = false;
     }
