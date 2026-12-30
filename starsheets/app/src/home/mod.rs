@@ -28,6 +28,9 @@ mod actions;
 mod activity;
 mod appurl;
 mod audioface;
+mod backup_notice;
+#[cfg(test)]
+mod backup_notice_tests;
 mod batch;
 #[cfg(test)]
 mod batch_tests;
@@ -337,6 +340,8 @@ enum Reply {
     Drive(drives::Reply),
     /// `api/share-notices`; None = the GET failed.
     ShareNotices(Option<Vec<starbase_design::ui::share_notice::Notice>>),
+    /// `api/backup/notice`; None = the GET failed.
+    BackupNotice(Option<Json>),
     /// A notice's DELETE was answered (true = it worked).
     ShareNoticeCleared(starbase_design::ui::share_notice::Notice, bool),
     /// Settings > Folders (`api/library-paths`).
@@ -466,6 +471,8 @@ pub struct Home {
     /// The Bin shown, its rows and how its read went (card 446, bin.rs).
     bin: bin::BinList,
     storage: Option<StorageSizes>,
+    /// What the owner is told about the backups (card 704, backup_notice.rs).
+    backup_notice: backup_notice::BackupNotice,
     /// My own folder ("" without accounts), whether I'm the server's owner, the tops of "Shared
     /// with me", and everyone's names.
     space: String,
@@ -2557,6 +2564,7 @@ impl Home {
                 }
                 Reply::Drive(r) => self.take_drive_reply(ctx, r),
                 Reply::ShareNotices(l) => self.share_notices_arrived(ctx, l),
+                Reply::BackupNotice(v) => self.backup_notice_arrived(v),
                 Reply::ShareNoticeCleared(n, ok) => self.drv.share_notices.deleted(ctx, &n, ok),
                 Reply::Bin(ask, r) => self.take_bin(ctx, &ask, r),
                 Reply::BinRefused(e) => self.bin_refused(ctx, e),
