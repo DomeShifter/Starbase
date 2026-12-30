@@ -123,6 +123,33 @@ fn go_to_leads_into_the_header() {
     assert!(shows(&h, ONE));
 }
 
+/// Somebody's bold and somebody else's deletion on the same word: Accept and Reject after "Go to"
+/// settle the bold and leave the card.
+#[test]
+fn after_go_to_only_the_change_shown_is_settled() {
+    for (command, bold) in [("review.accept", true), ("review.reject", false)] {
+        let mut h = bold_change();
+        h.state_mut().app.session.author = "Somebody Else".into();
+        select(&mut h, 5, 10);
+        run(&mut h, "text.delete", json!({}));
+        select(&mut h, 0, 0);
+        open_panel(&mut h);
+        assert!(shows(&h, ONE), "control: the bold");
+        assert_eq!(h.state().app.canvas.pane_suggestion_rows.len(), 1, "control: the deletion has a card");
+        h.get_by_label("Go to").click();
+        steps(&mut h, 4);
+        // What "Accept suggestion" and "Reject suggestion" in the menu run.
+        run(&mut h, command, json!({"group": true}));
+        steps(&mut h, 4);
+        assert!(!shows(&h, ONE), "{command}: the bold is settled");
+        assert_eq!(h.state().app.canvas.pane_suggestion_rows.len(), 1, "{command}: the deletion is still open");
+        let doc = &h.state().app.session.doc;
+        let p = doc.para(StoryRef::Body, &wordcraft_doc::Path(vec![0])).unwrap();
+        let word: Vec<_> = p.run_ranges().filter(|(r, _)| r.start < 10 && r.end > 5).collect();
+        assert!(!word.is_empty() && word.iter().all(|(_, c)| c.del.is_some() && c.bold.unwrap_or(false) == bold), "{command}: {word:?}");
+    }
+}
+
 #[test]
 fn who_may_not_settle_sees_the_line_without_the_buttons() {
     for role in ["view.viewing", "view.commenting"] {
