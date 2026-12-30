@@ -569,3 +569,22 @@ async fn a_cut_off_delete_forever_takes_the_xmp_later() {
     assert!(!side.join(format!("{gone}.xmp")).exists(), "finished");
     assert!(side.join(format!("{kept}.xmp")).exists(), "the other picture can still be put back");
 }
+
+// An .xmp a Bin from before kept without its picture: a new picture of the same name, binned
+// without one, comes back without those edits.
+#[tokio::test]
+async fn a_left_over_xmp_never_joins_another_picture() {
+    let (app, ip, _boss, ann, _bob, _cy, _dan, id) = team().await;
+    let folder = format!("+{id}");
+    let side = app.store.full(&format!("{folder}/.bin/.sidecars"));
+    std::fs::create_dir_all(&side).unwrap();
+    std::fs::write(side.join("p.jpg.xmp"), b"edits of another").unwrap();
+    let fid = upload(&app, &ip, &ann, &folder, "p.jpg", b"p").await;
+    let binned = bin_file(&app, &ip, &ann, &fid).await["bin"].as_str().unwrap().to_string();
+    let back = format!("/api/bin/restore?drive={id}&name={}&expect={}&exact=1", enc(&binned), enc(&format!("{folder}/p.jpg")));
+    let r = send(&app, &ip, "POST", &back, &ann, &[], vec![]).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(std::fs::read(app.store.full(&format!("{folder}/p.jpg"))).unwrap(), b"p");
+    assert!(!app.store.full(&format!("{folder}/p.jpg.xmp")).exists(), "not its edits");
+    assert!(side.join("p.jpg.xmp").exists(), "nothing deleted");
+}

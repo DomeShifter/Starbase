@@ -1973,9 +1973,12 @@ impl Store {
         out
     }
     /// `name` can't be used in `bin`: something is there, or a record of `space` has it (names are
-    /// unique across a space's bins; decided without listing its other bins).
+    /// unique across a space's bins; decided without listing its other bins). An .xmp left there
+    /// by a picture long gone counts: a new picture of that name would come back with its edits.
     fn name_taken(&self, space: &str, bin: &Path, name: &str, bins: &Map<String, Value>) -> bool {
-        bins.contains_key(&self.bin_key(space, name)) || fs::symlink_metadata(bin.join(name)).is_ok()
+        bins.contains_key(&self.bin_key(space, name))
+            || fs::symlink_metadata(bin.join(name)).is_ok()
+            || fs::symlink_metadata(binned_sidecar(bin, name)).is_ok()
     }
     /// The bin folder a record's item is in (records from before they said: the space's own).
     fn record_bin(&self, space: &str, info: &Value) -> PathBuf {
