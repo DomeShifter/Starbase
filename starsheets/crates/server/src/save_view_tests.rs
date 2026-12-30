@@ -197,13 +197,13 @@ async fn a_record_changed_by_hand_counts_on_the_very_next_save() {
     let p = Place::new().await;
     let file = p.made(&p.ann, "ann", "Letter.docx", docx("Hello", "")).await;
     p.tell(&format!("/api/files/{file}/sharing"), &p.ann, json!({"people": {"bob": "edit"}})).await;
+    // Looked at anew by bob's first save here, whose view is then kept: the next look is a second away.
+    crate::mounts::expire_files_stamp(&p.app.store);
     p.bob_writes(&file).await;
     let record = p.app.store.meta().join("sharing.json");
     let was = std::fs::read_to_string(&record).unwrap();
     let now = was.replace("\"edit\"", "\"comment\"");
     assert_ne!(was, now, "the share is in the record");
-    // The files were looked at a moment ago, so the next look is a second away.
-    crate::mounts::expire_files_stamp(&p.app.store);
     let (version, before) = p.now(&file).await;
     std::fs::write(&record, now).unwrap();
     let url = format!("/api/files/{file}");
