@@ -210,11 +210,14 @@ fn a_hanging_first_line_has_room_to_hang_in() {
     pick(&mut h, "first", "Hanging");
     save(&mut h);
     assert_eq!((props(&h)[0].indent_left, props(&h)[0].indent_first), (Some(36.0), Some(-36.0)));
-    // One that hangs there already stays as it is, and so does a left indent of one's own.
-    let mut h = with(&[ParaProps { indent_first: Some(-20.0), ..plain() }]);
+    // One that hangs already gives way to a longer length, not to a shorter one, and a left indent of one's own wins.
+    let mut h = with(&[ParaProps { indent_left: Some(20.0), indent_first: Some(-20.0), ..plain() }]);
     open(&mut h);
-    write(&mut h, "length", "1");
-    assert_eq!(shown(&mut h)["left"], "0 cm");
+    write(&mut h, "length", "2");
+    assert_eq!(shown(&mut h)["left"], "2 cm");
+    write(&mut h, "length", "0.5");
+    assert_eq!(shown(&mut h)["left"], "0.71 cm");
+    write(&mut h, "length", "2");
     write(&mut h, "left", "0.3");
     save(&mut h);
     assert!((props(&h)[0].indent_left.unwrap() - 0.3 * CM).abs() < 0.01);
@@ -242,6 +245,30 @@ fn a_hanging_first_line_has_room_in_every_paragraph() {
     assert_eq!(now, [(Some(36.0), Some(-36.0), None), (Some(72.0), Some(-36.0), None), (Some(36.0), Some(-36.0), None)]);
     run(&mut h, "edit.undo", json!({}));
     assert_eq!(props(&h)[0], plain(), "one step");
+}
+
+/// Hanging paragraphs too: only one whose first line would go further out moves in.
+#[test]
+fn a_longer_hanging_line_has_room_and_a_shorter_one_moves_nothing() {
+    let hangs = |left: f32, by: f32| ParaProps { indent_left: Some(left), indent_first: Some(-by), ..plain() };
+    // The first one stands in the margin already, at the length that is chosen.
+    let old = [hangs(0.0, 36.0), hangs(20.0, 20.0), plain(), hangs(36.0, 36.0), hangs(10.0, 50.0)];
+    let mut h = all(&old);
+    open(&mut h);
+    pick(&mut h, "first", "Hanging");
+    let s = shown(&mut h);
+    assert_eq!((&s["left"], &s["length"]), (&json!(""), &json!("1.27 cm")), "{s}");
+    save(&mut h);
+    assert_eq!(props(&h), [hangs(0.0, 36.0), hangs(36.0, 36.0), hangs(36.0, 36.0), hangs(36.0, 36.0), hangs(10.0, 36.0)]);
+    assert_eq!(selected_on_page(&h.state().app.session).len(), old.len(), "still selected");
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!((props(&h).as_slice(), h.state().app.session.can_undo()), (&old[..], false), "one step");
+    // Shorter: the indents stay, also where the line stands in the margin.
+    let mut h = all(&[hangs(36.0, 36.0), hangs(5.0, 36.0)]);
+    open(&mut h);
+    write(&mut h, "length", "0.5");
+    save(&mut h);
+    assert_eq!(props(&h).iter().map(|p| p.indent_left).collect::<Vec<_>>(), [Some(36.0), Some(5.0)]);
 }
 
 #[test]
