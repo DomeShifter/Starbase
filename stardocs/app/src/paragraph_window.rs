@@ -423,19 +423,22 @@ impl Open {
         }
     }
 
-    /// The indents that Save makes, left and right: the typed ones, and with a hanging first line enough for
-    /// it to hang in. Without that it would stand in the margin.
-    fn new_sides(&self) -> (Option<f32>, Option<f32>) {
-        let (mut left, mut right) = (self.chosen.left, self.chosen.right);
-        if let Some((First::Hanging, by)) = self.chosen.first
-            && let Some(rtl) = self.rtl()
-            && self.now.iter().any(|p| first_of(p).0 != First::Hanging)
-            && near(self.now.iter().map(|p| p.indent_left)).is_some_and(|v| v < by - SAME)
-        {
-            let start = if rtl { &mut right } else { &mut left };
-            *start = start.or(Some(by));
+    /// The room a new hanging first line needs at the start of paragraph `p`, where that has less and no
+    /// indent is typed. Without it the line would stand in the margin.
+    fn room(&self, p: &ResolvedPara) -> Option<f32> {
+        let Some((First::Hanging, by)) = self.chosen.first else { return None };
+        let typed = if self.rtl_of(p) { self.chosen.right } else { self.chosen.left };
+        let new = self.now.iter().any(|p| first_of(p).0 != First::Hanging);
+        (new && typed.is_none() && p.indent_left < by - SAME).then_some(by)
+    }
+
+    /// A paragraph's indents, left and right, as Save makes them.
+    fn new_sides(&self, p: &ResolvedPara) -> (f32, f32) {
+        let (mut left, mut right) = self.sides(p);
+        if let Some(by) = self.room(p) {
+            *(if self.rtl_of(p) { &mut right } else { &mut left }) = by;
         }
-        (left, right)
+        (self.chosen.left.unwrap_or(left), self.chosen.right.unwrap_or(right))
     }
 
     fn gap(&self, chosen: Option<Gap>, of: fn(&ResolvedPara) -> Gap) -> Option<Gap> {
@@ -458,10 +461,9 @@ impl Open {
             Some(Gap::Auto) => AUTO.into(),
             Some(Gap::Points(v)) => points(v, units),
         };
-        let (left, right) = self.new_sides();
         match f {
-            Field::Left => length(left.or_else(|| near(self.now.iter().map(|p| self.sides(p).0)))),
-            Field::Right => length(right.or_else(|| near(self.now.iter().map(|p| self.sides(p).1)))),
+            Field::Left => length(near(self.now.iter().map(|p| self.new_sides(p).0))),
+            Field::Right => length(near(self.now.iter().map(|p| self.new_sides(p).1))),
             Field::Length => length(self.first().1),
             Field::Before => gap(self.gap(self.chosen.before, before)),
             Field::After => gap(self.gap(self.chosen.after, after)),
@@ -488,11 +490,13 @@ impl Open {
         if let Some(a) = c.align {
             put(true, "align", json!(a), any(&|p| p.align.visual(self.rtl_of(p)) != a));
         }
-        let (left, right) = self.new_sides();
-        if let Some(v) = left {
+        if let Some(v) = self.now.iter().find_map(|p| self.room(p)) {
+            put(true, "startAtLeast", json!(v), true);
+        }
+        if let Some(v) = c.left {
             put(true, "left", json!(v), any(&|p| (self.sides(p).0 - v).abs() > SAME));
         }
-        if let Some(v) = right {
+        if let Some(v) = c.right {
             put(true, "right", json!(v), any(&|p| (self.sides(p).1 - v).abs() > SAME));
         }
         if let Some((k, v)) = c.first {

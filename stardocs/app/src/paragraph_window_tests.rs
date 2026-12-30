@@ -228,6 +228,22 @@ fn a_hanging_first_line_has_room_to_hang_in() {
     assert_eq!(props(&h)[0].indent_left, Some(36.0), "its start");
 }
 
+/// Each of the paragraphs moves in only as far as its own first line needs.
+#[test]
+fn a_hanging_first_line_has_room_in_every_paragraph() {
+    let bidi = Some(true);
+    let mut h = all(&[plain(), ParaProps { indent_left: Some(72.0), ..plain() }, ParaProps { bidi, ..plain() }]);
+    open(&mut h);
+    pick(&mut h, "first", "Hanging");
+    let s = shown(&mut h);
+    assert_eq!((&s["left"], &s["right"], &s["length"]), (&json!(""), &json!(""), &json!("1.27 cm")), "{s}");
+    save(&mut h);
+    let now: Vec<_> = props(&h).iter().map(|p| (p.indent_left, p.indent_first, p.indent_right)).collect();
+    assert_eq!(now, [(Some(36.0), Some(-36.0), None), (Some(72.0), Some(-36.0), None), (Some(36.0), Some(-36.0), None)]);
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(props(&h)[0], plain(), "one step");
+}
+
 #[test]
 fn an_exact_line_starts_with_room_for_the_text() {
     let mut h = with(&[plain()]);
