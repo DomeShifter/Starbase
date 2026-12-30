@@ -50,6 +50,9 @@ POST	/api/backup/restore	admin	admin	n	run
 POST	/api/backup/frees	admin	admin	n	run	
 POST	/api/backup/fresh	admin	admin	n	run	
 DELETE	/api/backup/{x}	admin	admin	n	run	
+GET|POST	/api/updates	admin	admin	n	run	
+POST	/api/updates/away	admin	admin	n	run	
+POST	/api/updates/look	admin	admin	n	run	
 GET	/api/share-notices	self	signin	n	run	
 POST	/api/share-notices	self	signin	n	run	
 GET	/api/grammar	self	signin	n	run	

@@ -264,3 +264,35 @@ async fn decisions_s6a_empty_or_cut_backup_makes_a_fresh_one() {
         assert_eq!(named(&meta, "photos-index-pre332-").len(), 2, "cut {cut}: the stray file is left, a new copy added");
     }
 }
+
+/// Card 692: a new, empty data folder has nothing to move, and its log says nothing. Controls: with
+/// a picture in the list, or when the folder can't be looked into, it is still said.
+#[test]
+fn a_new_data_folder_says_nothing_about_decisions() {
+    use crate::photos::decisions_sync::{SyncState, Synced};
+    use crate::photos::{Config, Photos, decode};
+    let s = crate::store::Store { root: super::tmp("s6a-new"), keep: 3, spaces: true };
+    let cfg =
+        Config { workers: 1, child_memory: decode::CHILD_MEMORY, rescan: None, cache: Some(s.root.join("cache")), cache_cap: 1 << 30, watch: false };
+    let ph = Photos::start(&s, cfg).unwrap();
+    assert!(!ph.meta.join("index.json").exists(), "control: a new folder");
+    let mut st = SyncState::default();
+    for round in ["the first", "a minute later"] {
+        let r = ph.decisions_sync(&mut st);
+        let line = if let Synced::Moved(m) = &r { m.line() } else { None };
+        assert_eq!((line, r.say()), (None, String::new()), "{round}");
+    }
+    assert_eq!(setting(&ph, "decisions_moved"), None, "the next start tries again");
+    // The folder's place is taken by a file: that is a fault, also with an empty list.
+    let _ = std::fs::remove_dir_all(&ph.meta);
+    std::fs::write(&ph.meta, b"x").unwrap();
+    let r = ph.move_decisions();
+    assert!(r.line().is_some_and(|l| l.contains("isn't readable")), "{r:?}");
+    // The folder is gone, and Photos knows pictures: the files are out of reach.
+    std::fs::remove_file(&ph.meta).unwrap();
+    ph.with_db(|ix| {
+        ix.conn().execute("INSERT INTO photos(path, folder, name, size, mtime_ns, media) VALUES('a/b.jpg', 'a', 'b.jpg', 1, 1, 'image')", []).unwrap()
+    });
+    let r = ph.move_decisions();
+    assert!(r.line().is_some_and(|l| l.contains("isn't readable")), "{r:?}");
+}

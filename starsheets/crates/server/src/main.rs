@@ -210,6 +210,7 @@ mod thumbs;
 #[cfg(test)]
 mod try_limit_names_tests;
 mod twostep;
+mod updatecheck;
 #[cfg(test)]
 mod user_once_socket_tests;
 #[cfg(test)]
@@ -282,6 +283,8 @@ struct App {
     imports: imports::ImportIndex,
     /// Single sign-on through the owner's identity provider (STARBASE_OIDC_ISSUER set).
     oidc: Option<Arc<oidc::Oidc>>,
+    /// Where the server asks for the latest release, once its owner said yes (card 713).
+    github: updatecheck::GitHub,
     /// The big bodies let in at once.
     bodies: bodies::Places,
     /// Card 380: a test App's own temporary folder, deleted when the App goes (after Drop below
