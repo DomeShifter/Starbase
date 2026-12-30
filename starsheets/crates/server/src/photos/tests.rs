@@ -366,6 +366,51 @@ fn unreadable_pictures_are_tried_again_at_start() {
     assert_eq!(ix.pending().unwrap(), vec!["a/x.jpg".to_string()]);
 }
 
+/// A picture whose reader was ended from outside (the machine was short of memory) is tried again at the
+/// next start; one that ran into its own limits is not. The words are the ones older servers wrote too.
+#[test]
+fn a_picture_whose_reader_was_ended_is_tried_again_at_start() {
+    let ix = index::Index::open(&tmp("ended").join("index.sqlite")).unwrap();
+    let stopped = |signal: u32| format!("the picture reader stopped (signal {signal}: out of memory or time, or a crash)");
+    for (name, why) in [("ended", stopped(9)), ("memory", stopped(6)), ("cpu", stopped(24)), ("late", "took over 60 s: stopped".into())] {
+        let path = format!("a/{name}.jpg");
+        ix.found(&path, 5, 7, "image/jpeg", true).unwrap();
+        ix.failed(&path, 5, 7, None, &why, decode::RENDER).unwrap();
+    }
+    ix.retry_unreadable().unwrap();
+    assert_eq!(ix.pending().unwrap(), vec!["a/ended.jpg".to_string()]);
+    // One that ends its reader every time: three more tries in all, however often the server starts.
+    let starts = |ix: &index::Index| {
+        let mut tries = 0;
+        for _ in 0..10 {
+            ix.retry_unreadable().unwrap();
+            if !ix.pending().unwrap().is_empty() {
+                tries += 1;
+                ix.failed("a/ended.jpg", 5, 7, None, &stopped(9), decode::RENDER).unwrap();
+            }
+        }
+        tries
+    };
+    assert_eq!(starts(&ix), 3, "the first of them was already waiting");
+    // The file changed: counted from the beginning.
+    ix.found("a/ended.jpg", 6, 8, "image/jpeg", true).unwrap();
+    ix.failed("a/ended.jpg", 6, 8, None, &stopped(9), decode::RENDER).unwrap();
+    ix.retry_unreadable().unwrap();
+    assert_eq!(ix.pending().unwrap().len(), 1);
+}
+
+/// Ended from outside and stopped by a limit of its own are two answers.
+#[test]
+fn a_reader_ended_from_outside_is_told_apart() {
+    let by = |signal: &str| {
+        let mut sh = std::process::Command::new("/bin/sh");
+        sh.args(["-c", &format!("kill -{signal} $$")]);
+        decode::run_child(sh, decode::Input::Bytes(Vec::new()), Duration::from_secs(20)).err().unwrap()
+    };
+    assert_eq!(by("KILL"), decode::ENDED);
+    assert!(by("ABRT").contains("signal 6") && by("XCPU").contains("signal 24"));
+}
+
 /// #146: a folder inside an assigned mount, listed as a second Photos folder next to one that
 /// was switched on before, is scanned too (it used to stay empty: only switched-on folders were
 /// walked, and listing a folder never switched it on).
@@ -839,6 +884,8 @@ mod months_tests;
 mod newer_index_tests;
 #[path = "open_lock_tests.rs"]
 mod open_lock_tests;
+#[path = "pdf_again_tests.rs"]
+mod pdf_again_tests;
 #[path = "people_copies_tests.rs"]
 mod people_copies_tests;
 #[path = "people_merge_tests.rs"]

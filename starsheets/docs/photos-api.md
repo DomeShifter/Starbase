@@ -224,7 +224,7 @@ its thumbnails stay sharp.
 | Setting | Default | Meaning |
 |---|---|---|
 | `STARBASE_PHOTOS_WORKERS` | 2 | Pictures read at once. Each one runs at low CPU priority and idle disk priority. |
-| `STARBASE_PHOTOS_CHILD_MB` | 1536 (at least 512) | The memory limit of each child process that decodes a picture. |
+| `STARBASE_PHOTOS_CHILD_MB` | 1536 (at least 512) | The memory limit of each child process that decodes a picture. The small picture of a PDF in Drive gets at least 1024, whatever is set. |
 | `STARBASE_PHOTOS_RESCAN` | 600 on a network share, 3600 on a local disk | Seconds between full rescans (at least 30). |
 | `STARBASE_PHOTOS_CACHE` | `/cache/photos` when a volume is mounted at `/cache`; else, if the storage folder is on a network share, a local per-user folder (`$XDG_CACHE_HOME` or `~/.cache`, else `/var/cache`, then `starbase/photos/<id>`); else `<storage>/.starsheets/photos-cache` (the log says which and why) | Where the index (`index.sqlite`) and thumbnails go. Always a local disk: SQLite's locking does not work on NAS shares. |
 | `STARBASE_PHOTOS_NO_JXL` | unset | Set: never make JPEG XL screen copies (JPEG only). |
@@ -275,7 +275,7 @@ The server reads each picture once, in pieces, only to hash it. Then it gives th
 itself (as stdin) to a child process (`starsheets-server photo-worker`), which decodes it. Before
 reading anything, the child gives up what it doesn't need:
 
-- a memory limit (`STARBASE_PHOTOS_CHILD_MB`), 30 s of CPU, no core files, no files written, at most 8 open files, and no new privileges;
+- a memory limit (`STARBASE_PHOTOS_CHILD_MB`; at least 1024 for the small picture of a PDF in Drive), 30 s of CPU, no core files, no files written, at most 8 open files, and no new privileges;
 - with Landlock (Linux 5.13 and later), no file system access at all. On older kernels, or where a container's seccomp blocks it, the other limits still apply.
 
 The child is stopped after 60 s. The format is taken from

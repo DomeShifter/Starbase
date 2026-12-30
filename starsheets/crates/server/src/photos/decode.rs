@@ -728,7 +728,9 @@ fn lock_down(memory: u64) -> bool {
             libc::setrlimit(res, &l);
         };
         cap(libc::RLIMIT_AS, memory);
-        cap(libc::RLIMIT_CPU, CHILD_CPU_SECS);
+        // The first of the two ends it with a signal of its own (SIGXCPU), told apart from [`ENDED`].
+        let cpu = libc::rlimit { rlim_cur: CHILD_CPU_SECS as libc::rlim_t, rlim_max: (CHILD_CPU_SECS + 5) as libc::rlim_t };
+        libc::setrlimit(libc::RLIMIT_CPU, &cpu);
         cap(libc::RLIMIT_CORE, 0);
         cap(libc::RLIMIT_FSIZE, 0);
         // stdin, stdout, stderr and a little room.
@@ -783,18 +785,21 @@ pub fn run_export(exe: &Path, file: std::fs::File, memory: u64, job: &Job) -> Re
     Ok(rest)
 }
 
-/// Draws the Drive tile of the PDF in `file` in a child process: a PNG.
-pub fn run_pdf(exe: &Path, file: std::fs::File, memory: u64) -> Result<Vec<u8>, String> {
+/// Draws the Drive tile of the PDF in `file` in a child process: a PNG, or why the child made none.
+/// The outer error: no child was started, which says nothing about the file.
+pub fn run_pdf(exe: &Path, file: std::fs::File, memory: u64) -> Result<Result<Vec<u8>, String>, String> {
     let job = Job { pdf: true, ..Job::default() };
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("photo-worker").arg(memory.to_string()).arg(serde_json::to_string(&job).map_err(|e| e.to_string())?);
-    let (head, mut rest) = run_raw(cmd, Input::File(file), CHILD_TIMEOUT, MAX_ANSWER)?;
-    let len = head.thumbs.first().map_or(u64::MAX, |t| t.2);
-    if head.thumbs.len() != 1 || rest.len() as u64 != len {
-        return Err("the picture reader's answer was cut short".into());
-    }
-    rest.shrink_to_fit();
-    Ok(rest)
+    let (child, bytes) = start(cmd, Input::File(file))?;
+    Ok(answer_of(child, bytes, CHILD_TIMEOUT, MAX_ANSWER).and_then(|(head, mut rest)| {
+        let len = head.thumbs.first().map_or(u64::MAX, |t| t.2);
+        if head.thumbs.len() != 1 || rest.len() as u64 != len {
+            return Err("the picture reader's answer was cut short".into());
+        }
+        rest.shrink_to_fit();
+        Ok(rest)
+    }))
 }
 
 /// Makes the screen copy of the picture in `file` in a child process: (bytes, extension).
@@ -828,21 +833,37 @@ pub fn run_child(cmd: std::process::Command, input: Input, timeout: Duration) ->
     Ok(Made { meta: head.meta, thumbs })
 }
 
+/// The child was ended from outside, as happens when the machine is short of memory: its own limits
+/// end it in other ways. Says nothing about the picture ([`super::index::Index::retry_unreadable`]).
+/// Indexes hold these words: they stay as they are.
+pub const ENDED: &str = "the picture reader stopped (signal 9: out of memory or time, or a crash)";
+
 /// Runs the child, reads at most `max` bytes of answer: its header and the bytes after it.
-fn run_raw(mut cmd: std::process::Command, input: Input, timeout: Duration, max: u64) -> Result<(Answer, Vec<u8>), String> {
+fn run_raw(cmd: std::process::Command, input: Input, timeout: Duration, max: u64) -> Result<(Answer, Vec<u8>), String> {
+    let (child, bytes) = start(cmd, input)?;
+    answer_of(child, bytes, timeout, max)
+}
+
+/// Starts the child, and gives what is still to be written to it.
+fn start(mut cmd: std::process::Command, input: Input) -> Result<(std::process::Child, Option<Vec<u8>>), String> {
     use std::process::Stdio;
     let (stdin, bytes): (Stdio, Option<Vec<u8>>) = match input {
         Input::File(f) => (Stdio::from(f), None),
         #[cfg(test)]
         Input::Bytes(b) => (Stdio::piped(), Some(b)),
     };
-    let mut child = cmd
+    let child = cmd
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .env_clear()
         .spawn()
         .map_err(|e| format!("couldn't start the picture reader: {e}"))?;
+    Ok((child, bytes))
+}
+
+/// [`run_raw`], once the child runs.
+fn answer_of(mut child: std::process::Child, bytes: Option<Vec<u8>>, timeout: Duration, max: u64) -> Result<(Answer, Vec<u8>), String> {
     let mut stdout = child.stdout.take().ok_or("no pipe")?;
     let (tx, rx) = std::sync::mpsc::channel();
     // Read on a thread of its own, so a child that never ends (or never reads) can be killed.
@@ -869,6 +890,7 @@ fn run_raw(mut cmd: std::process::Command, input: Input, timeout: Duration, max:
     if !status.success() {
         use std::os::unix::process::ExitStatusExt;
         return Err(match status.signal() {
+            Some(libc::SIGKILL) => ENDED.into(),
             Some(s) => format!("the picture reader stopped (signal {s}: out of memory or time, or a crash)"),
             None if wrote.is_err() => "the picture reader stopped early".into(),
             None => format!("the picture reader failed (exit {})", status.code().unwrap_or(-1)),

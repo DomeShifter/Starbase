@@ -612,16 +612,23 @@ pub fn drive_picture(store: &Store, path: &str, size: u32) -> Result<Vec<u8>, St
 }
 
 /// The Drive tile of the PDF in `file` (thumbs.rs), drawn as a photo's is: in a child process, with
-/// the same limits, but never less memory than [`decode::MIN_PDF_MEMORY`]; none when the server doesn't know its own program (unit tests draw it on their thread).
-pub(crate) fn pdf_tile(store: &Store, file: std::fs::File) -> Result<Vec<u8>, String> {
+/// the same limits, but never less memory than [`decode::MIN_PDF_MEMORY`]; none when the server
+/// doesn't know its own program (unit tests draw it on their thread). The outer error: it was not
+/// tried, which says nothing about the file.
+pub(crate) fn pdf_tile(store: &Store, file: std::fs::File) -> Result<Result<Vec<u8>, String>, String> {
     let memory = service(store).as_ref().map_or(decode::CHILD_MEMORY, |s| s.cfg.child_memory);
-    match WORKER_EXE.get() {
-        Some(exe) => decode::run_pdf(exe, file, memory.max(decode::MIN_PDF_MEMORY)),
-        None if !cfg!(test) => Err("the server doesn't know its own program".into()),
+    pdf_tile_by(WORKER_EXE.get().map(PathBuf::as_path), cfg!(test), file, memory.max(decode::MIN_PDF_MEMORY))
+}
+
+/// [`pdf_tile`] by the program `exe`; without one on this thread, if that may be (`here`).
+fn pdf_tile_by(exe: Option<&Path>, here: bool, file: std::fs::File, memory: u64) -> Result<Result<Vec<u8>, String>, String> {
+    match exe {
+        Some(exe) => decode::run_pdf(exe, file, memory),
+        None if !here => Err("the server doesn't know its own program".into()),
         None => {
             let mut bytes = Vec::new();
             file.take(MAX_FILE).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            std::panic::catch_unwind(move || crate::thumbs::draw_pdf(bytes)).unwrap_or_else(|_| Err("the PDF reader failed".into()))
+            Ok(std::panic::catch_unwind(move || crate::thumbs::draw_pdf(bytes)).unwrap_or_else(|_| Err("the PDF reader failed".into())))
         }
     }
 }
