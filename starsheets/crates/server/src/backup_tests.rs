@@ -349,6 +349,29 @@ fn times_that_are_still_to_come_hold_up_no_backup() {
     assert!(!due(&s, &now, UP));
 }
 
+/// Card 704: after a power cut the disk for the backups may come up minutes later than the server.
+/// Somebody who has just installed Starbase and sets up backups sees the first one begin.
+#[test]
+fn only_a_server_with_backups_waits_after_a_start() {
+    let now = "2026-11-26T09:00:00+00:00[UTC]".parse::<jiff::Zoned>().unwrap();
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    let new = json!({ "on": true, "to": "/backups", "hour": 3, "since": "2026-11-26T08:59:30Z" });
+    let with = |key: &str, v: Value| {
+        let mut s = new.as_object().unwrap().clone();
+        s.insert(key.into(), v);
+        s
+    };
+    for (what, old) in [
+        ("a good one", with("last_ok", json!("2026-11-24T03:01:00Z"))),
+        ("one that failed", with("last", json!({ "when": "2026-11-24T03:01:00Z", "ok": false }))),
+        ("one cut off", with("started", json!("2026-11-24T03:01:00Z"))),
+    ] {
+        assert!(!due(&old, &now, minutes(4)), "{what}: the disk may not be there yet");
+        assert!(due(&old, &now, minutes(5)), "{what}: five minutes are enough");
+    }
+    assert!(due(new.as_object().unwrap(), &now, minutes(0)), "a new installation: at once");
+}
+
 #[test]
 fn time_zones_work_without_the_systems_list() {
     // Slim Docker images have no /usr/share/zoneinfo: the built-in copy still knows TZ names.
@@ -803,6 +826,22 @@ fn the_backup_just_made_is_never_thinned() {
     let kept = times(&fx);
     assert_eq!(kept.len(), 2, "{ahead:?} -> {kept:?}");
     assert!(!ahead.contains(&kept[1]), "the new one went: {kept:?}");
+}
+
+/// Card 704: a share that only takes new files. The backup is good, so nobody is told that backups
+/// have stopped.
+#[test]
+fn a_backup_is_good_when_old_ones_can_not_be_removed() {
+    let fx = three("c704-add-only");
+    keep_one_day(&fx.base);
+    let key = load(&fx.base)["key"].as_str().unwrap().to_string();
+    let add_only = ConfigOptions::default().set_append_only(true);
+    open(fx.to.to_str().unwrap(), &key).unwrap().apply_config(&add_only).unwrap();
+    let said = run_one(&fx.base, &fx.root);
+    assert_eq!(ids(&fx).len(), 4, "control: the new one is there, and no old one could go");
+    assert!(said.as_ref().is_ok_and(|m| m.starts_with("Backed up ")), "{said:?}");
+    let s = load(&fx.base);
+    assert!(s["last"]["ok"] == true && s.contains_key("last_ok"), "{}", s["last"]);
 }
 
 /// A full data disk: the list can't be saved, so nothing is thinned; the try is remembered, so the
