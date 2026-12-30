@@ -53,6 +53,16 @@ pub fn count_anew(was: &Map<String, Value>, s: &mut Map<String, Value>) {
     }
 }
 
+/// Whether the last backup was cut off. One that `runs` isn't; one before it is, until one comes to
+/// its end.
+pub(crate) fn cut_off(s: &Map<String, Value>, now: Timestamp, runs: bool) -> bool {
+    let time = |v| backup::moment(v, now);
+    let from = time(s.get("last_ok")).max(time(s.get("since")));
+    let ended = time(s.get("last").and_then(|l| l.get("when")));
+    let open = |t: &Timestamp| ended.is_none_or(|e| *t > e);
+    time(s.get("cut")).is_some_and(|c| open(&c) && from.is_none_or(|f| c >= f)) || (!runs && time(s.get("started")).is_some_and(|b| open(&b)))
+}
+
 /// `up`: seconds the server has been running. `runs`: it is making a backup now.
 pub(crate) fn notice(s: &Map<String, Value>, now: Timestamp, up: i64, runs: bool) -> Value {
     let time = |v| backup::moment(v, now);
@@ -67,14 +77,12 @@ pub(crate) fn notice(s: &Map<String, Value>, now: Timestamp, up: i64, runs: bool
     let last = s.get("last").unwrap_or(&Value::Null);
     let ended = time(last.get("when"));
     let began = time(s.get("started")).filter(|b| ended.is_none_or(|e| *b > e));
-    // An earlier one that was cut off: known until one comes to its end.
-    let cut = time(s.get("cut")).filter(|c| *c >= from && ended.is_none_or(|e| *c > e));
     let (last_ok, never) = (last_ok.map(Timestamp::as_second), s.get("last_ok").is_none());
     if let Some(b) = began.filter(|b| runs && age(*b) > DAY) {
         // A big one that works or one that hangs: nobody can tell, so it isn't said to have stopped.
         return json!({ "last_ok": last_ok, "never": never, "running": b.as_second() });
     }
-    let reason = if cut.is_some() || (began.is_some() && !runs) {
+    let reason = if cut_off(s, now, runs) {
         CUT_OFF
     } else if last["ok"] == false && ended.is_none_or(|e| e >= from) {
         last["message"].as_str().unwrap_or(backup::DIDNT_WORK)

@@ -260,6 +260,9 @@ fn backup_settings(app: &App, base: &Path) -> Value {
         "running": backup::running(base),
         "last": s.get("last").cloned().unwrap_or(Value::Null),
         "last_ok": s.get("last_ok").cloned().unwrap_or(Value::Null),
+        // Card 704: what Drive tells the owner, and a cut-off backup from the start.
+        "notice": backup_notice::now(base),
+        "cut_off": backup_notice::cut_off(&s, jiff::Timestamp::now(), backup::running(base)),
         "suggest": suggest,
         // Card 303: never a folder inside a shared drive (its `+<id>` is for members only).
         "folders": mounts::extra_folders(&app.store).into_iter().filter(|f| !sharing::drive_top(&f.path)).collect::<Vec<_>>(),

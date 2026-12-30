@@ -28,7 +28,7 @@ mod actions;
 mod activity;
 mod appurl;
 mod audioface;
-mod backup_notice;
+pub(crate) mod backup_notice;
 #[cfg(test)]
 mod backup_notice_tests;
 mod batch;

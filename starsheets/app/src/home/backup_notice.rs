@@ -60,6 +60,11 @@ impl Told {
     }
 }
 
+/// The line's words for the `notice` in an answer of the server's, for the backup settings too.
+pub(crate) fn sentence(answer: &Json) -> Option<String> {
+    Told::read(answer).map(|t| t.words(filters::now_unix()))
+}
+
 /// "14 December", where the person is; a day in another year than this one with its year.
 fn day_words(t: i64, now: i64) -> Option<String> {
     let (y, m, d) = days::ymd(grouping::local_day(t)?);
