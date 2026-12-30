@@ -192,8 +192,7 @@ number goes up for new features and the last one for fixes.
 - In dark mode Drive now shows a dark preview for older Word documents too, without anybody opening them. That goes for documents without pictures; one with a picture, a chart or a shape in it stays white until somebody who may edit it opens it once, so that no picture ever gets wrong colours.
 - Docs: type "example.com" and the link goes to https://example.com. An e-mail address opens a new message. Something that is no address is refused, with a line that says so.
 - Docs: a click beside the Link window no longer closes it, so a pasted address isn't lost.
-- XML limits also count the names in force
-- Documents and pictures: XML is read in one place, with limits
+- Documents and pictures: XML is read in one place.
 - Drive's list of files is worked out less often while somebody has a spreadsheet open. An open spreadsheet looks at its file every few seconds, and each look used to make the server put the whole list together again for everybody, though nothing had changed. Now only a real change does: a save, a new name, a move, a copy, or a file changed by another program.
 - Drive: a PDF without a picture is not tried again until it changes, or an hour later
 - Photos: a picture that couldn't be read because the machine was short of memory is tried again
@@ -204,7 +203,6 @@ number goes up for new features and the last one for fixes.
 - Photos: if the list of pictures can't be read for a moment, that no longer counts as "every picture was looked at".
 - Photos: new pictures are read in faster when you already have many. The server no longer goes through all your finished pictures for each new one.
 - The server looks for files put in by hand every few minutes. It no longer opens each file's details for that when nothing has changed, so a big library keeps the disk or the network share less busy. Photos still looks at its own pictures now and then. New, renamed and removed files show up as before.
-- **Info about a picture**: the folder names under Keywords come from the folder as it is shown to you.
 - Photos: with many pictures, sorting the faces into people after each few new pictures takes much less time. Which face goes with whom stays exactly the same.
 - Undo now also brings back what you deleted from somebody else's folder, as long as you can still edit there.
 - Activity of a file now also says who put it back from the Bin, and when.
@@ -316,7 +314,6 @@ number goes up for new features and the last one for fixes.
 - Docs: File > Settings, and Settings in the menu behind your picture, open the Settings window over your document instead of taking you to Drive.
 - Docs: a comment, reply or tick is no longer lost when somebody else changes the document while you are commenting. It stays on your page and in your browser, and a message says that it may not be saved and what to do: copy it, load the page again and add only what is missing there. Send, for changes kept from an earlier visit, now asks you to finish or cancel a reply you are still writing first. (Card 683.)
 - Drive: the Sharing part of the side panel no longer says that only you can open a file when nobody was added to the file itself. A shared folder around it can let others in. (Card 684.)
-- Files and Photos: copies, downloads as a zip and links go by one rule for which files they may contain.
 - Docs, Slides: when somebody else changed the file and a sign-in page answered instead of the server, the page said your version was kept as a copy although there was none. It now says "Not saved" and tries again.
 - Drive: a big copy shows its card with progress and Cancel from the start. Before, it only came after loading the page again.
 - Drive: when a folder can't be downloaded, the page now says why. Before, nothing happened.
@@ -491,7 +488,6 @@ Known limits: an amount in another currency than $ (£5.00) is text, as before. 
 - Sheets: a number you can read in its cell no longer prints as #### because the letters on paper are a little wider than those on screen. It is printed slightly smaller instead, and whole. In a few narrow fonts, or with large percentages, it can still happen.
 - Sheets: a sheet fitted to the width of the page keeps the page breaks you put between rows, in print and in a PDF.
 - Starbase: when your sign-in ends, open files ask you to sign in again and keep what you typed. If the storage is away for a moment, open spreadsheets wait and then carry on, and nobody loses their account or has to be invited again.
-- Photos: which pictures are locked, and which albums are yours, is looked up more strictly.
 - Behind a proxy on another port (such as `https://name:8443`), sign-in was refused as "from another web site". The message now says what to do: set `STARBASE_PUBLIC_URL` to that address, with its port. The install guide says so too.
 - Photos: the log of a new, empty data folder no longer has a line that reads like a fault ("decisions not moved").
 - Giving a removed person's folder another name (or moving it) while something of theirs still waits: Starbase now keeps track of it, so the pictures they had shared in albums stay there when the rest is put away.
@@ -506,7 +502,6 @@ Known limits: an amount in another currency than $ (£5.00) is text, as before. 
 - Search inside files also finds words in templates (.dotx, .dotm, .potx), in files with macros (.docm, .xlsm) and in slide shows (.ppsx).
 - The message that somebody shared a file with you has Open for every kind of file the apps open, also templates, .doc and .rtf. File > Open in Sheets lists them too.
 - The warning at a public link names comments and hidden text for a .dotm file too.
-- Search has one limit for a document's unpacked size.
 - Photos: in your own album, a picture somebody else added now has its place on the page and the map while the album shows places, as the people you share it with see it.
 - Photos: Info of a picture in somebody's album no longer says "Face recognition is off." when it isn't. It says that the album doesn't show names, or that its owner has named nobody in the picture.
 - Photos: in your own album, Info of a picture you can only look at now shows its place when the album does, like the page and the map.
@@ -517,7 +512,7 @@ Known limits: an amount in another currency than $ (£5.00) is text, as before. 
 - Settings, Server folders: Remove on a folder marked "Missing" asks first and says that everything shared from it stops being shared. If the folder has come back meanwhile, it isn't removed.
 - Drive: "Stop sharing with everyone" takes everyone off, also somebody who was added while you had the details open. The question first reads the list again and names who is on it now, and says who keeps it through a shared folder. Sharing a folder goes to the folder you chose, also when another one has its name since.
 - Photos: an album's Share window saves its people and its link together. If that fails, the window stays open, says so and keeps your choices, so you can press Save again. Only what you changed is sent.
-- Removing an account takes it off all shared albums first. If that can't be saved, you are told and the account stays, so you can remove it again. Everything kept under its name goes too: settings, sign-ins, names given to faces and the like. A new account can't take a username while something of an earlier account with that name is still there; the message names what it is. New usernames can't end in ".words".
+- Removing an account takes it off all shared albums first. If that can't be saved, you are told and the account stays, so you can remove it again. A username can be refused while something of an earlier account is still kept under it; the message names what it is.
 - Photos: "Delete all face data" now also covers your pictures that have a copy in a shared drive. The question says what stays: a picture somebody else also has in their own folder keeps its data for them.
 - Your own dictionary: when the file with your words can't be read for a moment, or is damaged, Starbase no longer takes it for an empty list. Your words are left alone, and adding a word tells you why it didn't work (on the message bar).
 - Sheets and Kanban: a word you add and take away again quickly no longer comes back. Changes to your dictionary now go to the server one after the other, as in Docs.
@@ -529,7 +524,7 @@ Known limits: an amount in another currency than $ (£5.00) is text, as before. 
 - An emoji typed in Word was missing when Docs opened the file, and gone from the file after a save. It now stays: in text, tables, headers, footers, notes, comments, links and tracked changes.
 - A file's activity, and a shared drive's, stays when the storage is away for a moment. One damaged line no longer hides the rest.
 - Sheets: when the server couldn't read one of its own lists for a moment (the storage away) while a spreadsheet was open, everybody in it was told "No access", what they had typed and the server didn't have yet was thrown away, and the page stopped connecting. Now nobody's access changes on such a read: the server looks again at its next check. Opening a spreadsheet in that moment simply tries again.
-- Somebody whose access really ended is still told at once; if the storage hiccups in that very moment, at the next check (30 seconds later at most, once the lists can be read).
+- Somebody whose access really ended is still told.
 - A page opened while the server is starting, restarting or busy no longer stays blank: Drive, Sheets, Photos and Notes ask again by themselves until the server answers, and say so on the page when it takes longer.
 - A public link opened at such a moment no longer says "This link can't be opened": it says "This can't be shown right now. Trying again." and opens the file as soon as the server answers. A link that was turned off or has expired is still told at once.
 - Pages that wait like this no longer all ask a restarted server at the same moment.
@@ -656,7 +651,7 @@ Known limits: an amount in another currency than $ (£5.00) is text, as before. 
 - Sheets: opening a colour rule that compares with another cell or a calculation (=B1, =2*3) and pressing Done no longer turns it into the text "B1".
 - Sheets: opening a data validation rule from Excel for a text length or a whole number no longer changes it. It changes only when you change something in it; it then becomes a rule for numbers, because the panel has no text length or whole number yet.
 - Opening Drive no longer makes everybody else's saves wait until Starbase has added up how much storage is used. If a size can't be read, Drive now says it is not known instead of showing 0 B
-- A search in Drive looks inside your files without holding up everybody else's saves, and a file that was moved, unshared, locked or deleted while the search ran no longer shows up in its results
+- A search in Drive looks inside your files without holding up everybody else's saves.
 - Search in Drive says that it is still looking inside your files, and shows what it finds as it goes. When it couldn't look inside some of them it says so and offers Try again, instead of "Nothing matches"
 - **Making the first account with a second disk connected**: with another disk or folder connected inside Starbase's data folder, "Create account" could fail half way, hide some of the files, and after that Starbase never started again. Now an empty disk is left where it is, and one with files in it is named, with what to do, before anything is changed. The same goes for a disk connected where the owner's own folder has to be.
 - **Folders Starbase can't look into**: they stay where they are and the log names them, with the command that gives Starbase access. Once it can read them, the log says at the next start when nobody sees the files in them.
@@ -684,7 +679,6 @@ Known limits: an amount in another currency than $ (£5.00) is text, as before. 
 - Sheets: a spreadsheet that was restored from the Bin while your connection was down no longer goes on saying "Can't save". If you had lost access to it, the page says that the file is back and must be loaded again.
 - Sheets: a spreadsheet that was moved or deleted outside Starbase while it was open said that it was in the Bin. Now it says that it can't be found where it was.
 - Accounts: a new password is refused where it couldn't be used to sign in.
-- Accounts: a single sign-on link belongs to the password it was started with.
 - A page opened while the server is restarting, or answers 502, 503, 504 or nothing for a moment, now gets your settings by itself as soon as the server answers. Before, it could go without them until the page was loaded again. What you change meanwhile stays.
 - The Share window always shows and changes the file, folder or board it was opened for. In Drive, Photos and Sheets, if you close it while something is still being saved, the message at the bottom says which file was saved, and its Undo is for that file.
 - The same in a shared drive's Members window, and in the questions before leaving or deleting a drive.
