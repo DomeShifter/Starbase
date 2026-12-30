@@ -136,6 +136,13 @@ pub fn end(store: &Store, sessions: &[String]) {
     }
 }
 
+/// Whether every open line of the session `token` has been told that its sign-in is over.
+#[cfg(test)]
+pub(crate) fn all_over(store: &Store, token: &str) -> bool {
+    let session = auth::token_hash(token);
+    lines(&store.root, |s| s == session).iter().all(|l| l.is_over())
+}
+
 /// Looks at the list of sign-ins once, for all open lines of this server.
 fn look(store: &Store) {
     // The lines first: one opened after the list was read is not judged by it.
