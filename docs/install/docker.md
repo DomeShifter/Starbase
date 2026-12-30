@@ -555,6 +555,10 @@ for d in $DIRS; do
 done
 ```
 
+Starbase stands still from now on, until step 5 or the lines that wake it in step 4. Stopped half way? Type step 2
+again, then those lines; never `docker restart`. (If you gave the container `--pid=host`, ask for help first: these
+lines would freeze other programs of the machine too.)
+
 `File exists`? Then nothing was done: choose another name for `NEW`. The files keep their owner, so you need no
 `chown`. Folders connected inside `/data` are copied too; of a link to a folder elsewhere in the container, only
 the link is.
@@ -581,6 +585,9 @@ docker kill --signal=CONT "$C"
 **5. Make the container again with the copy.** With Compose, Unraid, TrueNAS or `--rm` the old container goes
 now, and the copy is the only one. In a new terminal, type the lines of step 2 again first.
 
+**Copied only the backups?** Then leave your line for `/data` (on Unraid: *Files*) exactly as it is, and change only
+the one for `/backups`.
+
 *`docker run`:* put the old container aside:
 
 ```sh
@@ -593,7 +600,7 @@ Then run your own `docker run` command again, with everything you had in it and 
 copied backups `-v "$NEW/backups:/backups"`. Take out another `-v` or `--tmpfs` for the same place.
 
 *Compose:* in `compose.yml`, under `volumes:` of Starbase, these lines take the place of the ones for `/data` and
-`/backups` (also of one under `tmpfs:`). Leave out the one you didn't copy. Then `docker compose up -d`.
+`/backups` (also of one under `tmpfs:`). For what you didn't copy, your own line stays. Then `docker compose up -d`.
 
 ```yaml
       - ./starbase-saved/data:/data
