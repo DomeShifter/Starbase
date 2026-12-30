@@ -600,6 +600,7 @@ fn clone_for_test(p: &Photos) -> Photos {
         looked: Mutex::default(),
         scan_now: Mutex::default(),
         marks_tries: Mutex::default(),
+        lookalike_steps: Mutex::new(()),
         last_scan: Mutex::new(None),
         sure: Mutex::default(),
         scanning: AtomicBool::new(false),
