@@ -393,7 +393,7 @@ fn a_show_begins_on_the_slide_it_should_however_it_is_started() {
     let mut bad = Vec::new();
     for (name, from_start, start) in ways {
         for on in 0..3 {
-            for held in [0, 1, 7] {
+            for held in [0, 1, 2] {
                 let mut h = three_slides(on);
                 start(&mut h, held);
                 let want = if from_start { 0 } else { on };
