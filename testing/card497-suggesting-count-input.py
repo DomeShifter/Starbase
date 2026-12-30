@@ -207,36 +207,46 @@ def direct(s, shot):
 
 
 def word(s, shot):
+    """The file from Word: "s" is deleted; a move, whose new place holds a deleted "."; and at its
+    old place an added "b" with another colour. All are by one author."""
     data = DOCX or docx(WORDS)
     print("  the file", "from Word" if DOCX else "made here with Word's paragraphs", marks(data), flush=True)
-    res, f = {}, File(s, "c497-word", data)
-    f.open("ada")
-    f.panel()
-    shot("word")
-    res["one card and 2 other changes"] = f.counts() == (1, 2)
-    for left in (1, 0):
-        f.go_to()
-        f.menu("Accept suggestion")
-        res[f"{left} other left"] = f.counts()[1] == left
-        half = f.saved()
+    res = {}
+    # Accepting the move takes its old place away, with the colour there. The "." is then a deletion
+    # beside the "s": one card. Rejecting it leaves the "b", as added words, and its colour.
+    for verb, steps, end_text in (("accept", [(1, 0, "s.", {"del": 1})], ""), ("reject", [(2, 1, "s", {"ins": 1, "del": 1, "rPrChange": 1}), (2, 0, "s", {"ins": 1, "del": 1})], "s")):
+        f = File(s, f"c497-word-{verb}", data)
         f.open("ada")
         f.panel()
-        res[f"{left} other left after opening again"] = f.counts()[1] == left
-        print("  saved", marks(half), f.counts(), flush=True)
-    for _ in range(4):  # the deleted letters have a card each
-        rows = s.snapshot("suggestionRows") or []
-        if not rows:
-            break
-        x, y, w, h = rows[0]["accept"]
-        s.click_xy(x + w / 2, y + h / 2)
-        time.sleep(1.2)
-    end = f.saved()
-    text = "".join(t.text or "" for t in tree(end).iter(Q + "t"))
-    res["settled: no mark and no word left in the file"] = marks(end) == {} and text.strip() == ""
-    f.open("ada")
-    f.panel()
-    res["opened again: nothing is open"] = f.counts() == (0, 0) and not s.snapshot("settleAll")
-    shot("word-settled")
+        shot(f"word-{verb}")
+        res[f"{verb}: one card and 2 other changes"] = f.counts() == (1, 2)
+        for n, (cards, others, gone, left) in enumerate(steps, 1):
+            f.go_to()
+            f.menu(f"{verb.capitalize()} suggestion")
+            now = f.counts()
+            half = f.saved()
+            deleted = "".join(t.text or "" for t in tree(half).iter(Q + "delText"))
+            f.open("ada")
+            f.panel()
+            print(f"  {verb} {n}: panel {now}, saved {marks(half)} deleted {deleted!r}, opened again {f.counts()}", flush=True)
+            res[f"{verb} {n}: the panel"] = now == (cards, others)
+            res[f"{verb} {n}: the file"] = marks(half) == left and deleted == gone
+            res[f"{verb} {n}: opened again"] = f.counts() == (cards, others)
+        for _ in range(4):
+            rows = s.snapshot("suggestionRows") or []
+            if not rows:
+                break
+            x, y, w, h = rows[0][verb]
+            s.click_xy(x + w / 2, y + h / 2)
+            time.sleep(1.2)
+        end = f.saved()
+        text = "".join(t.text or "" for t in tree(end).iter(Q + "t")).strip()
+        print(f"  {verb} end: {marks(end)} {text!r}", flush=True)
+        res[f"{verb}: settled, and the right text is left"] = marks(end) == {} and text == end_text
+        f.open("ada")
+        f.panel()
+        res[f"{verb}: opened again, nothing is open"] = f.counts() == (0, 0) and not s.snapshot("settleAll")
+        shot(f"word-{verb}-settled")
     return res
 
 
