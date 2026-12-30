@@ -496,7 +496,13 @@ impl Live {
                         // Before this tab ever got in: what waits must have been made on the file as the server has it.
                         // Otherwise it goes into a copy, so that nothing typed is only on the screen.
                         if let Some(doc) = self.file.as_ref().map(|(doc, _)| *doc)
-                            && !self.queue.made_on(&app.session, seq, &wb, self.opened.as_ref().map(|(at, hash)| (*at, hash.as_str())), files.whole.sent(doc))
+                            && !self.queue.made_on(
+                                &app.session,
+                                seq,
+                                &wb,
+                                self.opened.as_ref().map(|(at, hash)| (*at, hash.as_str())),
+                                files.whole.sent(doc),
+                            )
                             && can_edit
                         {
                             COPY_WANTED.set(Some(doc));

@@ -1714,7 +1714,9 @@ async fn fetch_send(
 /// `own`. The server's answer, or its status (0: none) and in words why there is no file.
 async fn post_beside(name: &str, bytes: Vec<u8>, folder: Option<&str>, own: &str, more: &str) -> Result<Json, (u16, String)> {
     let post = async |folder: &str, bytes| {
-        let (status, _, body) = fetch(Method::Post, &format!("{API}?name={}&folder={}{more}", enc(name), enc(folder)), Some(bytes), None).await.map_err(|why| (0, why))?;
+        let (status, _, body) = fetch(Method::Post, &format!("{API}?name={}&folder={}{more}", enc(name), enc(folder)), Some(bytes), None)
+            .await
+            .map_err(|why| (0, why))?;
         let (status, body) = ours(Ok((status, body)), &["id", "version"]).map_err(|why| (status, why))?;
         Ok::<_, (u16, String)>((status, serde_json::from_slice::<Json>(&body).unwrap_or_default()))
     };
