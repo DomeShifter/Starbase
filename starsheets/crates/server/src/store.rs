@@ -683,6 +683,11 @@ fn sidecar_of(file: &Path) -> PathBuf {
 /// file already at `dst`'s sidecar name, which may be someone else's file in a shared folder: that
 /// refuses with 409 like a taken name. If the picture can't follow, the sidecar goes back.
 fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
+    carry(src, side, dst, copy).map(|_| ())
+}
+
+/// [`with_sidecar`]; the answer is what a copy made: the sidecar, if there was one, and `dst`.
+fn carry(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<Vec<made::Made>> {
     let drop_claim = || {
         // The empty placeholder claim_name made, so a failed move leaves no stray file.
         if fs::symlink_metadata(dst).is_ok_and(|m| m.is_file() && m.len() == 0) {
@@ -690,10 +695,18 @@ fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
         }
     };
     let mut carried = None;
+    let mut made = Vec::new();
     if fs::symlink_metadata(side).is_ok_and(|m| m.is_file()) {
         let to = sidecar_of(dst);
         match if copy { copy_new(side, &to) } else { move_new(side, &to) } {
-            Ok(()) => carried = Some(to),
+            Ok(()) => {
+                if copy && let Ok(m) = fs::symlink_metadata(&to) {
+                    let mut edits = made::Made::new(&to, &m);
+                    edits.ready();
+                    made.push(edits);
+                }
+                carried = Some(to);
+            }
             Err(e) => {
                 drop_claim();
                 return Err(if e.kind() == io::ErrorKind::AlreadyExists {
@@ -705,15 +718,40 @@ fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
         }
     }
     // Never a copy across disks here: callers send those to a transfer job ([`crosses`]).
-    let moved = if copy { fs::copy(src, dst).map(|_| ()) } else { rename(src, dst) };
+    let moved = if copy { copy_over(src, dst).map(|file| made.push(file)) } else { rename(src, dst) };
     if let Err(e) = moved {
-        if let Some(to) = carried {
-            let _ = if copy { fs::remove_file(&to) } else { move_new(&to, side) };
+        // Card 547: a copy that failed took back what it wrote at `dst`; its edits go too.
+        made::take_back(&made);
+        if let Some(to) = carried.filter(|_| !copy) {
+            let _ = move_new(&to, side);
         }
         drop_claim();
         return Err(e.into());
     }
-    Ok(())
+    Ok(made)
+}
+
+/// `src` into the empty file claimed at `dst`, with its permissions. Whatever else is there by now
+/// is somebody else's and stays. After an error nothing this copy wrote is left.
+fn copy_over(src: &Path, dst: &Path) -> io::Result<made::Made> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut from = fs::File::open(src)?;
+    let mode = from.metadata()?.permissions();
+    let mut to = fs::File::options().write(true).create(true).truncate(false).custom_flags(libc::O_NOFOLLOW).open(dst)?;
+    let there = to.metadata()?;
+    if there.len() > 0 {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    let mut file = made::Made::new(dst, &there);
+    let copied = to.set_permissions(mode).and_then(|()| io::copy(&mut from, &mut to)).map(drop);
+    #[cfg(test)]
+    let copied = copied.and_then(|()| reserve_tests::no_room_for_copy());
+    if let Err(e) = copied {
+        file.take_back();
+        return Err(e);
+    }
+    file.ready();
+    Ok(file)
 }
 
 /// Renames `from` back to `to`, where it was a moment ago; never over something there now.
@@ -821,6 +859,7 @@ mod folder_id;
 #[cfg(test)]
 mod folder_id_tests;
 mod free_place;
+mod made;
 pub use file_list::{FileList, FileRow};
 #[cfg(test)]
 mod fold_unlocked_tests;
@@ -847,6 +886,9 @@ mod purge_tests;
 mod purge_unlocked_tests;
 #[cfg(test)]
 mod read_steady_tests;
+mod reserve;
+#[cfg(test)]
+mod reserve_tests;
 #[cfg(test)]
 mod rewalk_unlocked_tests;
 mod snap;
@@ -1599,6 +1641,8 @@ fn event(_e: &'static str) {
 /// file still in the page cache can leave an empty file after a power cut).
 pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
+    #[cfg(test)]
+    reserve_tests::no_room(path)?;
     let done = fs::File::create(path).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
     if let Err(e) = done {
         let _ = fs::remove_file(path);
@@ -3488,8 +3532,15 @@ impl Store {
             add_notebook_count(&mut row, path, &self.full(path), &version, m.len());
             out.push(row);
         }
-        if changed {
-            self.save_index(index)?;
+        let mut disk_full = false;
+        if changed && let Err(e) = self.save_index(index) {
+            // Card 547: as in [`Self::list_apply`].
+            if !reserve::is_full(&e) {
+                return Err(e.into());
+            }
+            let (saved, all) = (self.raw_index(), out.len());
+            out.retain(|row| row["id"].as_str().is_some_and(|id| saved.contains_key(id)));
+            disk_full = out.len() < all;
         }
         let mut ids = self.load_folders();
         let mut folder_ids: HashMap<String, String> = ids.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
@@ -3502,14 +3553,22 @@ impl Store {
                 id
             });
         }
-        if new_folder {
-            self.save_folders(&ids)?;
+        if new_folder && let Err(e) = self.save_folders(&ids) {
+            if !reserve::is_full(&e) {
+                return Err(e.into());
+            }
+            let saved = self.raw_folders();
+            folder_ids.retain(|_, id| saved.contains_key(id));
         }
         let mut listed = folders.clone();
         listed.push(folder.to_string());
         let folder_ids: Map<String, Value> = listed.iter().filter_map(|p| Some((p.clone(), json!(folder_ids.get(p)?)))).collect();
         let folder_dates = self.folder_dates(&listed);
-        ok(json!({"files": out, "folders": listed, "folder_ids": folder_ids, "folder_dates": folder_dates, "lazy": folder, "q": q, "capped": capped}))
+        let mut v = json!({"files": out, "folders": listed, "folder_ids": folder_ids, "folder_dates": folder_dates, "lazy": folder, "q": q, "capped": capped});
+        if disk_full {
+            v[DISK_FULL] = json!(true);
+        }
+        ok(v)
     }
 
     /// Every file and folder below `folder` (an extra folder, which `walk` never enters), for a
@@ -4593,7 +4652,7 @@ impl Store {
                         files.retain(|path| !crate::mounts::private_path(path));
                         folders.retain(|path| !crate::mounts::private_path(path));
                     }
-                    Ok(ListSnap { files, folders, ids, folder_ids })
+                    Ok(ListSnap { files, folders, ids, folder_ids, disk_full: false })
                 }
                 _ => self.list_apply(&mut self.load_index(), files, folders, complete),
             };
@@ -4639,13 +4698,26 @@ impl Store {
     fn list_apply(&self, index: &mut Index, mut files: Vec<String>, mut folders: Vec<String>, complete: bool) -> R<ListSnap> {
         #[cfg(test)]
         tests::note_apply(&self.root, files.len());
-        self.reconcile_files(index, &files, complete, "list")?;
-        let folder_ids = if self.spaces {
+        let in_line = self.reconcile_files(index, &files, complete, "list").and_then(|_| {
+            if !self.spaces {
+                return Ok(None);
+            }
             let mut ids = self.load_folders();
             self.reconcile_folders(&mut ids, &folders, complete, "list")?;
-            Some(ids)
-        } else {
-            None
+            Ok(Some(ids))
+        });
+        let mut no_room = false;
+        let folder_ids = match in_line {
+            Ok(ids) => ids,
+            // Card 547: with a full disk the list shows what has a saved id. An id that isn't saved
+            // would open nothing, so what is new is left out until there is room.
+            Err(e) if reserve::is_full(&e) => {
+                eprintln!("files list: the disk is full, so new files are not shown yet: {e}");
+                no_room = true;
+                *index = self.load_index();
+                self.spaces.then(|| self.load_folders())
+            }
+            Err(e) => return Err(e.into()),
         };
         if !self.spaces {
             files.retain(|path| !crate::mounts::private_path(path));
@@ -4653,13 +4725,17 @@ impl Store {
         }
         let by_path: HashMap<String, String> = index.iter().filter(|(k, _)| !self.held('f', k)).map(|(k, v)| (v.clone(), k.clone())).collect();
         let folder_ids = folder_ids.map(|ids| ids.into_iter().filter(|(k, _)| !self.held('d', k)).collect());
-        Ok(ListSnap { files, folders, ids: by_path, folder_ids })
+        let all = files.len();
+        if no_room {
+            files.retain(|path| by_path.contains_key(path));
+        }
+        Ok(ListSnap { disk_full: files.len() < all, files, folders, ids: by_path, folder_ids })
     }
 
     /// The full file list, step 2 (no lock needed): one row per file. A file removed since the
     /// walk is left out (the next list, after that change, is worked out again).
     pub fn list_rows(&self, snap: ListSnap) -> FileList {
-        let ListSnap { files, folders, ids, folder_ids } = snap;
+        let ListSnap { files, folders, ids, folder_ids, disk_full } = snap;
         let mut out = Vec::with_capacity(files.len());
         let mut kept_paths = Vec::with_capacity(files.len());
         for path in &files {
@@ -4684,6 +4760,9 @@ impl Store {
         drop(kept_paths);
         let mut rest = Map::new();
         rest.insert("folders".into(), json!(&folders));
+        if disk_full {
+            rest.insert(DISK_FULL.into(), json!(true));
+        }
         if let Some(ids) = folder_ids {
             let by_path: HashMap<String, String> = ids.into_iter().map(|(id, path)| (path, id)).collect();
             rest.insert("folder_ids".into(), json!(by_path));
@@ -5012,12 +5091,18 @@ impl Store {
                 let new_path = join(&folder, &name);
                 let new_id = random_hex(8);
                 self.at_claimed(index, &new_path, |index, placed| {
-                    let copied = with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&new_path), true);
+                    let copied = carry(&fpath, &sidecar_of(&fpath), &self.full(&new_path), true);
                     // Refused, a part of it may still be there.
                     *placed = copied.is_ok() || !matches!(probe(self.lstat(&new_path)), Probe::Absent);
-                    copied?;
+                    let made = copied?;
                     index.insert(new_id.clone(), new_path.clone());
-                    Ok(self.save_index(index)?)
+                    if let Err(e) = self.save_index(index) {
+                        // Card 547: a copy that failed leaves nothing of its own behind.
+                        made::take_back(&made);
+                        *placed = !matches!(probe(self.lstat(&new_path)), Probe::Absent);
+                        return Err(e.into());
+                    }
+                    Ok(())
                 })?;
                 ok(json!({"id": new_id, "name": name}))
             }
@@ -5186,12 +5271,13 @@ impl Store {
                     self.at_free_place(index, &new, |_, placed| {
                         self.make_top(&new, placed)?;
                         // Nothing gets locked meanwhile: this holds the store lock.
-                        transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default(), Some((self, &locks)))?;
+                        let run = transfer::Run::noting(&self.full(&new));
+                        let copied = transfer::copy_into(&self.full(&path), &self.full(&new), &run, Some((self, &locks)));
                         // Nobody could tell of a picture whether it is locked: asked once more.
-                        if locks.unsure()
-                            && let Err(e) = locks.take_out(self, &self.full(&new))
-                        {
-                            remove_any(&self.full(&new));
+                        let whole = copied.and_then(|()| if locks.unsure() { locks.take_out(self, &self.full(&new)).map(|_| ()) } else { Ok(()) });
+                        // Card 547: a copy that failed leaves nothing of its own behind.
+                        if let Err(e) = whole {
+                            run.take_back();
                             *placed = !matches!(probe(self.lstat(&new)), Probe::Absent);
                             return Err(e.into());
                         }
@@ -5559,8 +5645,12 @@ impl Store {
         let now_s = now() as i64;
         let listing = listed.unwrap_or_else(|| self.list_space_bins(&space));
         let (where_, changed) = self.bin_tidy(&space, &mut bins, now_s, &listing);
-        if changed {
-            self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
+        if changed
+            && let Err(e) = self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))
+            // Card 547: with a full disk the Bin can still be looked at; the next look saves it.
+            && !(method == "GET" && reserve::is_full(&e))
+        {
+            return Err(e.into());
         }
         let present: Vec<String> = where_.keys().cloned().collect();
         let bin_of = |name: &str| -> PathBuf { where_.get(name).cloned().unwrap_or_else(|| self.bin(&space)) };
@@ -6073,7 +6163,12 @@ pub struct ListSnap {
     folders: Vec<String>,
     ids: HashMap<String, String>,
     folder_ids: Option<Index>,
+    /// Files are left out because their new ids can't be saved.
+    disk_full: bool,
 }
+
+/// The list's key that says files are left out of it because the disk is full (Drive shows it).
+pub(crate) const DISK_FULL: &str = "disk_full";
 
 // pub(crate): live.rs tests reuse the walk-failure seam (card 177 follow-up).
 #[cfg(test)]

@@ -49,6 +49,8 @@ mod chosen_folder_tests;
 mod clip_mark_tests;
 #[cfg(test)]
 mod copy_left_tests;
+#[cfg(test)]
+mod disk_full_tests;
 mod drive_move;
 #[cfg(test)]
 mod drive_move_tests;
@@ -1249,6 +1251,11 @@ impl Home {
         self.stars_over(stars, &mut files, &mut folders);
         self.lazy.failed.remove(&folder);
         self.lazy.done.insert(folder.clone());
+        if v["disk_full"] == true {
+            self.lazy.disk_full_in.insert(folder.clone());
+        } else {
+            self.lazy.disk_full_in.remove(&folder);
+        }
         let searched = !v["q"].as_str().unwrap_or("").is_empty();
         if v["capped"].as_bool().unwrap_or(false) {
             self.lazy.capped.insert(v["q"].as_str().unwrap_or("").to_string());
@@ -1352,6 +1359,7 @@ impl Home {
         self.folders = folders.into_iter().filter(|f| !in_extra(&f.path)).chain(kept_folders).collect();
         self.lazy.extra_folders = v["extra_folders"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
         self.lazy.asked.clear();
+        self.lazy.disk_full = v["disk_full"] == true;
         let list = |k: &str| v["shared"][k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>();
         self.shared_folders = list("folders");
         self.shared_roles =

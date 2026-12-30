@@ -51,6 +51,8 @@ pub(super) async fn settled(app: &Shared) {
 
 /// [`settled`] for the whole index only, whoever has an account: after a scan the worker judges the
 /// new files' pairs again, so a test writes its own pairs after this.
+/// Before it a picture can have its thumbnail key but no sketch yet, and the scan's clean-up then
+/// takes the pairs a test wrote for it (card 604: "b.jpg missing").
 pub(super) async fn worker_done(app: &Shared) {
     let svc = service(&app.store).unwrap();
     super::testkit::settle_async(&svc).await;

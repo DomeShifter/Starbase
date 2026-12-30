@@ -217,6 +217,12 @@ async fn a_line_ends_with_its_sign_in() {
             // Found by a look at the list; until then it stands.
             let (_, code) = closes(ann.sock.as_mut().unwrap(), way).await;
             assert_eq!(code, crate::lines::SIGN_IN_OVER);
+            // The look tells one line after the other: the folder line may be a moment later than ann's.
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            while !crate::lines::all_over(&w.app.store, cookie.split_once('=').unwrap().1) {
+                assert!(std::time::Instant::now() < end, "{way}: a line was not told");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         }
         types(&mut ann, "B5", "after").await;
         types(&mut boss, "C5", "of others").await;
