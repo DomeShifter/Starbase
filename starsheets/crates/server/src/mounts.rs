@@ -1124,8 +1124,70 @@ pub(crate) fn below(root: &std::path::Path) -> std::collections::BTreeSet<String
 pub(crate) fn container_place(real: &std::path::Path) -> Option<PathBuf> {
     let table = mount_table();
     let overlay = table.get(std::path::Path::new("/")).is_some_and(|m| m.as_ref().is_some_and(|m| m.fstype == b"overlay"));
-    let inside = overlay || ["/.dockerenv", "/run/.containerenv"].iter().any(|f| std::path::Path::new(f).exists());
-    if inside { crate::chown::nearest(real, table.keys()) } else { None }
+    if overlay || marked() { crate::chown::nearest(real, table.keys()) } else { None }
+}
+
+/// Card 692: why what is written in a folder doesn't last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fleeting {
+    /// On the container's own disk: gone when the container is made again.
+    Container,
+    /// In a volume nobody named (the image's VOLUME line makes one): a new container gets another.
+    Unnamed,
+    /// In the machine's memory: gone at a restart.
+    Memory,
+}
+
+/// Card 692: whether what is written in `dir` (or the folder it would be made in) is lost with the
+/// container. None: it lasts, there is no container, or it can't be told.
+pub(crate) fn fleeting(dir: &std::path::Path) -> Option<Fleeting> {
+    let there = dir.ancestors().find(|a| !matches!(fs::symlink_metadata(a), Err(e) if e.kind() == io::ErrorKind::NotFound))?;
+    // A link that leads nowhere, or a folder that can't be looked into: it can't be told.
+    let real = fs::canonicalize(there).ok()?;
+    let table = mount_table();
+    #[cfg(not(test))]
+    let inside = is_container(marked(), &table);
+    #[cfg(test)]
+    let inside = FAKE_CONTAINERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|c| real.starts_with(c));
+    if inside { fleeting_in(&real, &table) } else { None }
+}
+
+/// The file Docker or Podman puts in every container.
+fn marked() -> bool {
+    ["/.dockerenv", "/run/.containerenv"].iter().any(|f| std::path::Path::new(f).exists())
+}
+
+/// `table` is the one of a Docker or Podman container; `marked`: their marker file is there. The
+/// file alone isn't enough: it comes along when an image is made into a Proxmox container, whose
+/// disk lasts. Docker and Podman also connect their own name files, whatever kind of disk they use.
+fn is_container(marked: bool, table: &MountTable) -> bool {
+    marked && ["/etc/hosts", "/etc/resolv.conf"].iter().any(|f| table.contains_key(std::path::Path::new(f)))
+}
+
+/// The same for a real path in a container with these mounts.
+fn fleeting_in(real: &std::path::Path, table: &MountTable) -> Option<Fleeting> {
+    let (at, mount) = real.ancestors().find_map(|a| Some((a, table.get(a)?)))?;
+    // Two on one place: which of them is seen isn't known here.
+    let mount = mount.as_ref()?;
+    if at.parent().is_none() {
+        return Some(Fleeting::Container);
+    }
+    if matches!(mount.fstype.as_slice(), b"tmpfs" | b"ramfs" | b"rootfs") {
+        return Some(Fleeting::Memory);
+    }
+    // `.../volumes/<64 letters and digits>/_data`: Docker and Podman name such a volume themselves.
+    let volume = mount.source.parent().filter(|_| mount.source.ends_with("_data"))?.file_name()?.to_str()?;
+    (volume.len() == 64 && volume.bytes().all(|b| b.is_ascii_hexdigit())).then_some(Fleeting::Unnamed)
+}
+
+/// Tests: everything in here counts as inside a container. The machine the tests run on never does:
+/// the checks themselves run in one.
+#[cfg(test)]
+static FAKE_CONTAINERS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn fake_container(path: &std::path::Path) {
+    FAKE_CONTAINERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(fs::canonicalize(path).unwrap());
 }
 
 fn read_mounts(parse: fn(&[u8]) -> MountTable) -> MountTable {

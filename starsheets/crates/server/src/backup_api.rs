@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use crate::{App, Shared, auth, backup, drives, driveview, error, log, mounts, send_json, sharing};
+use crate::{App, Shared, auth, backup, drives, driveview, error, lasting, log, mounts, send_json, sharing};
 
 /// /api/backup… (the owner only; anyone with sign-in off): scheduled, encrypted backups in
 /// restic's format (see backup.rs).
@@ -104,6 +104,7 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                         if s.get("to").and_then(Value::as_str) != Some(to.as_str()) {
                             backup::path_makes_sense(&to).map_err(bad)?;
                             backup::refuse_among_the_files(&to, &base, &app.store.root).map_err(bad)?;
+                            lasting::refuse(&to, &base, &app.store.root).map_err(bad)?;
                             outside = true;
                         }
                         // A typed key is for backups that are there: an empty folder is a disk not
@@ -236,7 +237,7 @@ const NO_DRIVE_TO_RESTORE: &str = "That shared drive isn't available to you. Ask
 /// What GET backup answers; `version` is what a save must send back as `If-Match`.
 fn backup_settings(app: &App, base: &Path) -> Value {
     let s = backup::load(base);
-    let suggest = ["/backups", "/backup"].into_iter().find(|d| Path::new(d).is_dir()).unwrap_or("");
+    let suggest = ["/backups", "/backup"].into_iter().find(|d| Path::new(d).is_dir() && mounts::fleeting(Path::new(d)).is_none()).unwrap_or("");
     json!({
         "version": backup_version(&s),
         "set_up": s.get("to").and_then(Value::as_str).is_some_and(|t| !t.is_empty()),
@@ -244,6 +245,7 @@ fn backup_settings(app: &App, base: &Path) -> Value {
         "on": s.get("on").and_then(Value::as_bool).unwrap_or(false),
         "to": s.get("to").cloned().unwrap_or(json!("")),
         "among_files": backup::lies_among_the_files(s.get("to").and_then(Value::as_str).unwrap_or(""), base, &app.store.root),
+        "wont_last": lasting::backup_folder(s.get("to").and_then(Value::as_str).unwrap_or("")),
         "hour": s.get("hour").and_then(Value::as_i64).unwrap_or(3),
         "timezone": jiff::Zoned::now().time_zone().iana_name().unwrap_or("UTC"),
         "running": backup::running(base),

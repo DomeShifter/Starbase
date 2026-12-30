@@ -18,6 +18,8 @@ fn s349g_reason_is_the_servers_words_or_the_status() {
         (404, r#"{"ok":false}"#, "error 404"),
         (502, "<html>Bad Gateway</html>", "error 502"),
         (0, "", "error 0"),
+        (413, r#"{"error":"file too large"}"#, "file too large"),
+        (413, "<html>413 Request Entity Too Large</html>", "too large for the server, or for a proxy in front of it"),
     ] {
         assert_eq!(reason(code, body.as_bytes()), want, "{code} {body}");
     }
