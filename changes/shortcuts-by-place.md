@@ -1,7 +1,7 @@
 ### Fixed
-- All apps: with a Russian, Greek, Hebrew or Arabic keyboard, Ctrl+R no longer reloads the page in Sheets and Docs, and Ctrl+U no longer opens the page's source. Ctrl+B, D, F, G, K, Y and Z go to the app alone too.
-- Slides and Docs: on German and Spanish keyboards, Ctrl+minus and Ctrl+plus zoom the page again, as on other keyboards.
-- Photos: in Firefox, Ctrl+V pastes a picture on those keyboards too.
+- Sheets, Docs and Slides: with a Russian, Greek, Hebrew or Arabic keyboard, the browser no longer acts on the app's letter shortcuts too, such as Ctrl+B, D, F, G, K, U and Y. Ctrl+R in Sheets and Docs no longer reloads the page, and Ctrl+U no longer opens a second tab.
+- On German and Spanish keyboards, Ctrl+minus in Slides and Ctrl+plus in Docs zoom the page again, as on other keyboards.
+- Photos: in Firefox, Ctrl+V pastes a picture with a Russian, Greek, Hebrew or Arabic keyboard too.
 
-Can now: use Ctrl+D, Ctrl+R, Ctrl+B and the other letter shortcuts on a Russian, Greek, Hebrew or Arabic keyboard
+Can now: use Ctrl+U, and in Sheets and Docs Ctrl+R, on a Russian, Greek, Hebrew or Arabic keyboard without the browser acting on it too
 Area: All
