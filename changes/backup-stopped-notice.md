@@ -4,7 +4,8 @@
 ### Fixed
 - Backups: when a backup fails because the disk is full or Starbase can't write in the backup folder, Settings now says so.
 - Backups: a backup that was cut off, for example because the server stopped, is tried again after an hour instead of a minute after every start.
-- Backups: after the server starts, the first daily backup waits five minutes, so that a disk or share that comes up later is there.
+- Backups: after a restart, the daily backup waits five minutes, so that a disk or share that comes up later is there. On a new installation the first backup still starts right after the setup.
+- Backups: a good backup no longer counts as failed when only the old ones couldn't be removed. The server's log says why they stayed.
 - Backups: after the server's clock ran ahead and was set right, backups go on at once instead of waiting for that later date.
 
 Can now: see in Drive that your backups have stopped, and why

@@ -69,7 +69,7 @@ const MADE: &str = "made";
 /// that may take. And a damaged backup before it is written over: its pieces may come back (a share
 /// that was half connected).
 const WAIT_DAYS: i64 = 7;
-/// How long the first backup waits after the server started.
+/// How long a server that has made or tried a backup before waits with the next one after a start.
 const AFTER_START: Duration = Duration::from_secs(300);
 
 pub const DISABLED: &str = "Backups are turned off.";
@@ -896,13 +896,17 @@ fn caught(work: impl FnOnce() -> Result<String, String>) -> Result<String, Strin
 fn run_reserved(base: &Path, root: &Path, why: &str) -> Result<String, String> {
     let started = jiff::Timestamp::now();
     update(base, |s| begin(s, started)).ok();
-    // Extra folders (bind mounts) the owner left out, or on a network share by default: skipped.
-    let store = crate::store::Store { root: root.to_path_buf(), keep: 0, spaces: true };
-    let folders = crate::mounts::extra_folders(&store);
-    // A fresh checked copy of the photo index in the settings folder, for this backup to carry
-    // (the live index is left out: a file copy of a live database may not open; card 196).
-    crate::photolink::copy_index_of(&store);
-    let r = caught(|| run_inner(base, root, why, &crate::mounts::backup_excludes(&folders))).map_err(|e| crate::backup_notice::reason(base, e));
+    let mut folders = Vec::new();
+    let r = caught(|| {
+        // Extra folders (bind mounts) the owner left out, or on a network share by default: skipped.
+        let store = crate::store::Store { root: root.to_path_buf(), keep: 0, spaces: true };
+        folders = crate::mounts::extra_folders(&store);
+        // A fresh checked copy of the photo index in the settings folder, for this backup to carry
+        // (the live index is left out: a file copy of a live database may not open; card 196).
+        crate::photolink::copy_index_of(&store);
+        run_inner(base, root, why, &crate::mounts::backup_excludes(&folders))
+    })
+    .map_err(|e| crate::backup_notice::reason(base, e));
     let finished = jiff::Timestamp::now();
     update(base, |s| {
         s.remove("started");
@@ -992,7 +996,8 @@ fn run_inner(base: &Path, root: &Path, why: &str, left_out: &[String]) -> Result
     if let Err(e) = &listed {
         eprintln!("backup: the settings couldn't be saved, so no old backups are removed: {e}");
     }
-    let gone = if listed.is_ok() { thin_out(&repo, &s, &own, &just_made)? } else { Vec::new() };
+    // The new backup is good even if no old one could go; why is in the log.
+    let gone = if listed.is_ok() { thin_out(&repo, &s, &own, &just_made).unwrap_or_default() } else { Vec::new() };
     let removed = gone.len();
     if removed > 0 {
         cleaned = Some(prune(base, dir, &repo, true));
@@ -1374,8 +1379,9 @@ pub fn due(s: &Map<String, Value>, now: &jiff::Zoned, up: Duration) -> bool {
     if !enabled(s) || !s.get("on").and_then(Value::as_bool).unwrap_or(false) || s.get("to").and_then(Value::as_str).unwrap_or("").is_empty() {
         return false;
     }
-    // After a power cut the disk or share for the backups may come up later than this.
-    if up < AFTER_START {
+    // After a power cut the disk or share for the backups may come up later than this. A new
+    // installation doesn't wait: somebody has just set backups up and looks for the first one.
+    if up < AFTER_START && ["last_ok", "last", "started"].iter().any(|k| s.contains_key(*k)) {
         return false;
     }
     let hour = num(s, "hour", 3);
