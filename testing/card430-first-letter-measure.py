@@ -67,7 +67,8 @@ SHIM_JS = r"""(() => {
  const ours = e => e.isTrusted && e.target === agent();
  window.addEventListener('compositionstart', e => { if (!ours(e)) return; making = true; emptied = false; before = V.get.call(e.target); e.stopImmediatePropagation(); }, true);
  window.addEventListener('input', e => { if (ours(e) && making) e.stopImmediatePropagation(); }, true);
- window.addEventListener('compositionend', e => { if (!ours(e) || !making) return; making = false; e.stopImmediatePropagation();
+ // Chromium marks its own compositionend as not trusted (seen 30 December 2026), so only the element counts here.
+ window.addEventListener('compositionend', e => { if (e.target !== agent() || !making) return; making = false; e.stopImmediatePropagation();
    // Emptied meanwhile: the library remembers nothing of what stood before, so only the new text goes in.
    if (emptied) V.set.call(e.target, V.get.call(e.target).slice(before.length));
    e.target.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: e.data, bubbles: true })); }, true); })();"""
