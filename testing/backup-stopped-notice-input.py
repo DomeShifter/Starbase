@@ -150,7 +150,10 @@ with session() as s:
     said = run(False); set_back(last_ok=old, since=old)
     look("stopped", stopped + said)
 
-    folder("/dev/shm/full"); run(True)
+    # A small disk of its own. Starbase refuses one in memory, so the folder is chosen elsewhere and then moved.
+    folder("/cache/full")
+    in_box("mv /cache/full /dev/shm/full && ln -s /dev/shm/full /cache/full")
+    run(True)
     in_box("head -c 3000000 /dev/urandom > /data/ada/Archive/New.bin; cat /dev/zero > /dev/shm/fill 2>/dev/null; true")
     free = in_box("df -k --output=avail /dev/shm | tail -1").strip()
     if free != "0": invalid(f"the disk isn't full: {free} KB free")
