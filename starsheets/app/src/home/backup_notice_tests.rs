@@ -209,3 +209,18 @@ fn a_clock_set_back_does_not_hold_up_the_question() {
     later(&mut d, -24 * HOUR);
     assert_eq!(asked(&s), 2);
 }
+
+/// The disk of the server first: it says why files are missing on this very page.
+#[test]
+fn a_full_disk_stands_above_stopped_backups() {
+    let (s, _) = server(true, full());
+    s.on_fn(Method::Get, "api/files", |_| {
+        let mut v = list(true);
+        v["disk_full"] = json!(true);
+        Reply::Json(200, v)
+    });
+    let d = Driver::drive(&s);
+    let place = |words: &str| d.h.query_by_label_contains(words).unwrap_or_else(|| panic!("{words:?} isn't shown")).rect();
+    let (disk, backups) = (place(super::items::DISK_FULL), place("Backups stopped. The last good one is from 14 December."));
+    assert!(disk.bottom() < backups.top(), "{disk:?} {backups:?}");
+}

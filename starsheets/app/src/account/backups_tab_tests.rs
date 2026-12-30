@@ -318,3 +318,108 @@ fn c692_a_backup_folder_that_wont_last_is_said_in_the_tab() {
     v["wont_last"] = json!(said);
     assert_eq!(tab(v, Some(list())).query_all_by_label(said).count(), 1);
 }
+
+/// Card 704: Drive's line has a button that opens this page.
+#[test]
+fn stopped_backups_read_as_they_do_in_drive() {
+    let mut v = settings();
+    // 13 December 2026, 12:00 in UTC.
+    v["notice"] = json!({"last_ok": 1_797_163_200, "never": false, "reason": "The backup disk is full."});
+    v["last_ok"] = json!("2026-12-13T12:00:00Z");
+    let said = crate::home::backup_notice::sentence(&v).unwrap();
+    assert!(said.starts_with("Backups stopped.") && said.ends_with("The backup disk is full."), "control: {said}");
+    let h = tab(v, Some(list()));
+    assert!(h.query_by_label(&said).is_some(), "{said}");
+    assert!(h.query_by_label("Last good backup: 2026-12-13 12:00 UTC").is_some());
+    assert!(h.query_by_label_contains("Last backup:").is_none(), "good and stopped at once");
+}
+
+/// The last one that ended was good, the next was cut off: only days later does Drive say so.
+#[test]
+fn a_backup_cut_off_is_told_with_the_last_good_one_under_it() {
+    let good = "Last good backup: 2026-12-23 10:53 UTC";
+    let mut v = settings();
+    let h = tab(v.clone(), Some(list()));
+    assert!(h.query_by_label_contains("Last backup: 2026-12-23 10:53 UTC").is_some(), "control: all is well");
+    assert!(h.query_by_label(good).is_none());
+    v["cut_off"] = json!(true);
+    let h = tab(v.clone(), Some(list()));
+    let cut = h.query_by_label("The last backup was cut off: the server stopped during it.").expect("the warning");
+    assert!(cut.rect().bottom() <= h.get_by_label(good).rect().top());
+    assert!(h.query_by_label_contains("Last backup:").is_none());
+    // The next one goes on: how the one before went no longer matters.
+    v["running"] = json!(true);
+    let h = tab(v, Some(list()));
+    assert!(h.query_by_label("Backing up now\u{2026}").is_some());
+    assert!(h.query_by_label_contains("was cut off").is_none());
+}
+
+#[test]
+fn a_backup_that_runs_for_days_is_told_as_that() {
+    let mut v = settings();
+    v["running"] = json!(true);
+    v["notice"] = json!({"last_ok": null, "never": true, "running": 1_797_163_200});
+    v["last_ok"] = Json::Null;
+    let h = tab(v, Some(list()));
+    assert!(h.query_by_label_contains("The first backup is still running, since ").is_some());
+    assert!(h.query_by_label("Backing up now\u{2026}").is_none());
+    assert!(h.query_by_label_contains("Last good backup").is_none(), "there is none");
+}
+
+/// Without this the page asks for a first set-up, and the old settings are still there.
+#[test]
+fn settings_that_cant_be_read_are_not_taken_for_none() {
+    let mut v = settings();
+    (v["set_up"], v["last"], v["last_ok"]) = (json!(false), Json::Null, Json::Null);
+    let h = tab(v.clone(), None);
+    assert!(h.query_by_label(super::NOT_SET_UP).is_some(), "control: nothing set up");
+    v["notice"] = json!({"last_ok": null, "never": false, "reason": "Starbase can't read its backup settings."});
+    let h = tab(v, None);
+    assert!(h.query_by_label("Backups stopped. Starbase can't read its backup settings.").is_some());
+    assert!(h.query_by_label(super::NOT_SET_UP).is_none());
+}
+
+/// The colour of the words that begin with `start`, and of what is painted behind them.
+fn ink_and_paper(h: &Harness<'static, Tab>, start: &str) -> (egui::Color32, egui::Color32) {
+    fn flat<'a>(s: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| flat(s, out)),
+            s => out.push(s),
+        }
+    }
+    let mut all = Vec::new();
+    h.output().shapes.iter().for_each(|c| flat(&c.shape, &mut all));
+    let words = |s: &egui::Shape| match s {
+        egui::Shape::Text(t) if t.galley.job.text.starts_with(start) => {
+            let ink = t.override_text_color.unwrap_or(t.galley.job.sections[0].format.color);
+            Some((ink, t.pos + t.galley.rect.center().to_vec2()))
+        }
+        _ => None,
+    };
+    let (i, (ink, at)) = all.iter().enumerate().find_map(|(i, s)| Some((i, words(s)?))).expect("the words are painted");
+    let paper = all[..i].iter().rev().find_map(|s| match s {
+        egui::Shape::Rect(r) if r.fill.a() == 255 && r.rect.contains(at) => Some(r.fill),
+        _ => None,
+    });
+    (ink, paper.expect("something behind the words"))
+}
+
+#[test]
+fn how_the_last_backup_went_can_be_read_in_both_looks() {
+    let hex = |c: egui::Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
+    let mut stopped = settings();
+    stopped["cut_off"] = json!(true);
+    for (v, starts) in [(settings(), &["Last backup:"][..]), (stopped, &["The last backup was cut off", "Last good backup:"][..])] {
+        for dark in [false, true] {
+            let mut h = tab(v.clone(), Some(list()));
+            h.state_mut().dark = dark;
+            h.run_steps(3);
+            for start in starts {
+                let (ink, paper) = ink_and_paper(&h, start);
+                assert_eq!(hex(paper) < 0x80_0000, dark, "control: {start} stands on {paper:?}");
+                let ratio = starbase_design::contrast(hex(ink), hex(paper));
+                assert!(ratio >= 4.5, "{start} dark={dark}: {ratio}");
+            }
+        }
+    }
+}

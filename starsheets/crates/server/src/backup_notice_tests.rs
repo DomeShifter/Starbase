@@ -189,6 +189,28 @@ async fn a_first_backup_that_never_works_is_told_after_three_days() {
     assert!(n["reason"].as_str().unwrap().contains("isn't there"), "{n}");
 }
 
+/// Drive's button opens the backup settings: they tell the same, and a cut-off backup from the start.
+#[tokio::test]
+async fn the_settings_say_that_backups_stopped_or_one_was_cut_off() {
+    let (app, ip, boss) = owned().await;
+    let page = async || {
+        let r = send(&app, &ip, "GET", "/api/backup", &boss, &[], vec![]).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        (r.json.get("notice").cloned(), r.json.get("cut_off").cloned())
+    };
+    set(&app, &failing(73));
+    let told = ask(&app, &ip, &boss).await;
+    assert_eq!(told["reason"], "The disk said no.", "control");
+    assert_eq!(page().await, (Some(told), Some(json!(false))));
+    let mut s = failing(20);
+    s["last"] = json!({ "when": s["last_ok"], "ok": true, "message": "Backed up 3 files", "why": "daily" });
+    set(&app, &s);
+    assert_eq!(page().await, (Some(Value::Null), Some(json!(false))), "all is well");
+    s["started"] = ago(2);
+    set(&app, &s);
+    assert_eq!(page().await, (Some(Value::Null), Some(json!(true))), "cut off two hours ago");
+}
+
 // ---- what takes days, or a disk of its own: asked of the rule itself
 
 const DAY: i64 = 86_400;
