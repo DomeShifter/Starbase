@@ -8,7 +8,7 @@ pub(crate) use web::ask_who;
 pub use web::{fetch, fetch_with, go_home, header, keep_copy, now, put_kept, query_param, set_title, sign_in_and_return, sign_out, sign_out_from};
 
 use crate::save_rules::{copy_in_own_files, copy_words};
-pub use crate::saved::FOREIGN;
+pub use crate::saved::{FOREIGN, said_yes};
 pub use crate::settings_sync::tells_who;
 pub use crate::ui::version_client::enc;
 
@@ -74,6 +74,12 @@ pub fn checked<H>(answer: Result<(u16, H, Vec<u8>), String>, needs: &[&str]) -> 
 /// [`checked`] without the headers. `needs`: a file's `version`, a new file's `id`, the `etag` of Notes and Photos.
 pub fn ours(answer: Result<(u16, Vec<u8>), String>, needs: &[&str]) -> Result<(u16, Vec<u8>), String> {
     checked(answer.map(|(code, body)| (code, (), body)), needs).map(|(code, (), body)| (code, body))
+}
+
+/// The answer to a request that changes something: a "yes" that isn't the server's ([`said_yes`]) is a failed
+/// request ([`FOREIGN`]). Every such request of the pages goes through here, whatever its caller reads of the answer.
+pub fn changed<H>(answer: Result<(u16, H, Vec<u8>), String>) -> Result<(u16, H, Vec<u8>), String> {
+    answer.and_then(|r| if said_yes(r.0, &r.2) { Ok(r) } else { Err(FOREIGN.to_string()) })
 }
 
 /// Whether an answer to `api/files/ID/sharing` tells what this person may do (`you`). Else the app asks again.
@@ -160,7 +166,7 @@ pub(crate) fn answer_tells_who(status: u16, body: &[u8]) -> bool {
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{MadeCopy, api, enc, home_address, kept, sign_in_address, title};
+    use super::{MadeCopy, api, changed, enc, home_address, kept, sign_in_address, title};
     use std::future::Future;
     use std::task::Poll;
     use wasm_bindgen::JsCast as _;
@@ -235,7 +241,8 @@ mod web {
         }
         let resp = send(url, &init).await?;
         let buf = JsFuture::from(resp.array_buffer().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("{e:?}"))?;
-        Ok((resp.status(), resp.headers(), js_sys::Uint8Array::new(&buf).to_vec()))
+        let answer = Ok((resp.status(), resp.headers(), js_sys::Uint8Array::new(&buf).to_vec()));
+        if method == "GET" { answer } else { changed(answer) }
     }
 
     /// The one way Docs and Slides make a copy of what is on the page ([`kept`]).

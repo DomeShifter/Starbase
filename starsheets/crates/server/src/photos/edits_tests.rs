@@ -194,6 +194,11 @@ async fn edits_are_saved_in_a_sidecar_by_people_who_may_edit() {
     assert_eq!(turns().await, (before + 3) % 4);
     let r = rot("ann", "right").await;
     assert_eq!((r.status, turns().await), (200, before), "{}", r.json);
+    // Every turn's yes has an etag that is text, also the one that ends without edits.
+    for n in 0..4 {
+        let r = rot("ann", "left").await;
+        assert!(r.status == 200 && r.json["etag"].as_str().is_some_and(|e| !e.is_empty()), "turn {n}: {}", r.json);
+    }
     assert_eq!(rot("ann", "up").await.status, 400);
     assert_eq!(rot("bob", "left").await.status, 403, "not theirs");
 

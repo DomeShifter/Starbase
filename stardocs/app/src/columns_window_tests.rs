@@ -221,6 +221,54 @@ fn the_space_between_columns_of_their_own_widths_shows() {
     assert_eq!(shown(&mut h)["space"], Value::Null, "25 and 15 points");
 }
 
+/// A space that can't be read is about nothing once there is one column.
+#[test]
+fn a_space_that_cannot_be_read_goes_with_the_other_columns() {
+    let mut h = lines("Text");
+    open(&mut h);
+    write(&mut h, "count", "2");
+    save(&mut h);
+    open(&mut h);
+    let space = shown(&mut h)["space"].clone();
+    write(&mut h, "space", "wide");
+    let s = shown(&mut h);
+    assert!(s["note"].is_string() && s["save"] == json!(false), "{s}");
+    write(&mut h, "count", "1");
+    let s = shown(&mut h);
+    assert_eq!((&s["note"], &s["save"]), (&Value::Null, &json!(true)), "{s}");
+    // Two again: the space there was, not the words.
+    write(&mut h, "count", "3");
+    let s = shown(&mut h);
+    assert_eq!((&s["note"], &s["space"], &s["save"]), (&Value::Null, &space, &json!(true)), "{s}");
+    write(&mut h, "count", "1");
+    save(&mut h);
+    assert_eq!(cols(&h)[0].count, 1);
+}
+
+/// While the window is open One is a change of mind and Two brings the line back. Saved as one
+/// column the line is gone: it doesn't turn up again with a later second column.
+#[test]
+fn a_line_saved_away_with_one_column_does_not_come_back() {
+    let mut h = lines("Text");
+    open(&mut h);
+    write(&mut h, "count", "2");
+    click_target(&mut h, "columns:line");
+    save(&mut h);
+    assert!(cols(&h)[0].separator);
+    open(&mut h);
+    write(&mut h, "count", "1");
+    assert_eq!(shown(&mut h)["line"], json!(false));
+    write(&mut h, "count", "2");
+    assert_eq!(shown(&mut h)["line"], json!(true));
+    write(&mut h, "count", "1");
+    save(&mut h);
+    open(&mut h);
+    write(&mut h, "count", "2");
+    assert_eq!(shown(&mut h)["line"], json!(false));
+    save(&mut h);
+    assert_eq!((cols(&h)[0].count, cols(&h)[0].separator), (2, false));
+}
+
 /// Pages of more than one size: widths that go to all of them fill the shortest line of text.
 #[test]
 fn widths_for_the_whole_document_fit_its_narrowest_page() {
@@ -460,6 +508,18 @@ fn a_document_that_changed_underneath_asks_for_another_look() {
     h.state_mut().app.session.set_document(Document::from_text("Another"));
     steps(&mut h, 3);
     assert!(shown(&mut h).is_null());
+}
+
+/// Pressing Save leaves the field: that must not count as another look.
+#[test]
+fn a_document_that_changed_while_typing_asks_for_another_look() {
+    let mut h = lines("Text");
+    open(&mut h);
+    write(&mut h, "count", "3");
+    h.state_mut().app.session.run("layout.columns", &json!({"patch": {"separator": true}})).unwrap();
+    click_target(&mut h, "columns:save");
+    assert_eq!(shown(&mut h)["note"], "The document has changed. Look at the page, then choose again.");
+    assert_eq!(cols(&h)[0].count, 1);
 }
 
 #[test]

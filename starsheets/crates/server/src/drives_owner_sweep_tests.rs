@@ -40,6 +40,7 @@ const NO_DATA: &[(&str, &str)] = &[
     ("/api/photos/map/{x}/{x}/{x}/{x}", "pictures of the world, none in tests"),
     ("/api/photos/people/{person}/alike", "needs a second person who looks alike; faces of one's own library"),
     ("/api/photos/places", "needs places; a drive's pictures never join a library (card 303)"),
+    ("/api/photos/tags/{file}", "words the server gave a picture; that is off in tests"),
     ("/api/photos/tiles/{x}/{x}/{x}", "map pictures, none in tests"),
     ("/api/server-folders", "folders of the machine an installer mounts, none in tests"),
     ("/api/signup/settings", "a code and a yes or no"),

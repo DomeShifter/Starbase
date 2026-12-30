@@ -193,11 +193,11 @@ impl Share {
     pub fn ui(&mut self, ctx: &egui::Context) {
         house::show_toast(ctx);
         if starbase_design::ui::message_bar::take_action(ctx, BAR)
-            && let Some(ShareUndo { url, name, body }) = self.undo.take()
+            && let Some(undo) = self.undo.take()
         {
-            call(&self.inbox, ctx, Method::Post, url, Some(body), |r| match r {
-                Ok(_) => ShareAnswer::Undone(name),
-                Err(e) => ShareAnswer::NotUndone(name, e),
+            call(&self.inbox, ctx, Method::Post, undo.url.clone(), Some(undo.body.clone()), |r| match r {
+                Ok(_) => ShareAnswer::Undone(undo.name),
+                Err(e) => ShareAnswer::NotUndone(undo, e),
             });
         }
         let Some(d) = self.open.dialog.as_mut() else { return };

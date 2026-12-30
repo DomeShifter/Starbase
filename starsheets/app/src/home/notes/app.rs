@@ -220,10 +220,8 @@ impl Notes {
                 "list" | "delete" => Some(LIST_MS),
                 _ => None,
             };
-            let response = match fetch_with_timeout(method, &url, bytes, None, limit).await {
-                Ok((status, _, bytes)) => Response::Reply(what, status, serde_json::from_slice(&bytes).unwrap_or_default()),
-                Err(_) => Response::Reply(what, 0, serde_json::Value::Null),
-            };
+            let answer = fetch_with_timeout(method, &url, bytes, None, limit).await.map(|(status, _, bytes)| (status, bytes));
+            let response = answered(what, answer);
             if what == "item" && opening.strong_count() == 0 {
                 return; // left meanwhile
             }

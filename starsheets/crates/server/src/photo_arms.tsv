@@ -1,0 +1,73 @@
+# Every place under photos/ where a request is sent on by its method or path: file, the code, and the rows
+# of access_table.tsv it answers ("-": it only passes on). Checked by access_photos_tests.rs.
+albums.rs	(Some("albums"), "GET", None, _, 2)	GET /api/photos/albums
+albums.rs	(Some("albums"), "POST", None, _, 2)	POST /api/photos/albums
+albums.rs	(Some("albums"), "GET", Some(id), None, 3)	GET /api/photos/albums/{album}
+albums.rs	(Some("albums"), "POST", Some(id), Some(act @ ("rename" | "add" | "remove" | "delete")), 4)	POST /api/photos/albums/{album}/{x}
+albums.rs	(Some("albums"), "GET", Some(owner), Some(id), 4)	GET /api/photos/albums/{x}/{album}
+albums.rs	(Some("albums"), "POST", Some(owner), Some(id), 5)	POST /api/photos/albums/{x}/{album}/add;POST /api/photos/albums/{x}/{album}/remove;POST /api/photos/albums/{x}/{album}/members;POST /api/photos/albums/{x}/{album}/rename;POST /api/photos/albums/{x}/{album}/delete;POST /api/photos/albums/{x}/{album}/settings;POST /api/photos/albums/{x}/{album}/star
+albums.rs	(Some("places"), "GET", None, _, 2) if q.contains_key("all")	GET /api/photos/places
+albums.rs	(Some("places"), "GET", None, _, 2)	GET /api/photos/places
+albums.rs	(Some("tiles"), "GET", Some(z), Some(x), 5)	GET /api/photos/tiles/{x}/{x}/{x}
+albums.rs	(Some("events"), "GET", None, _, 2)	GET /api/photos/events
+locked.rs	if p.len() < 2 || p[0] != "photos" || p[1] != "locked" || p.len() > 3 {	-
+locked.rs	("GET", None)	GET /api/photos/locked
+locked.rs	("GET", Some("ids"))	GET /api/photos/locked/ids
+locked.rs	("POST", Some("unlock"))	POST /api/photos/locked/unlock
+locked.rs	("POST", Some("lock"))	POST /api/photos/locked/lock
+locked.rs	("POST", Some("add"))	POST /api/photos/locked/add
+locked.rs	("POST", Some("remove"))	POST /api/photos/locked/remove
+lookalike_route.rs	("GET", 2, _)	GET /api/photos/lookalikes
+lookalike_route.rs	("POST", 3, Some(w @ ("dismiss" | "undismiss")))	POST /api/photos/lookalikes/dismiss;POST /api/photos/lookalikes/undismiss
+lookalike_route.rs	("POST", 3, Some("keepall"))	POST /api/photos/lookalikes/keepall
+maproute.rs	let change = m == "POST" && p.len() == 3 && ["download", "stop", "discard", "remove"].contains(&p[2].as_str());	POST /api/photos/map/download;POST /api/photos/map/stop;POST /api/photos/map/discard;POST /api/photos/map/remove
+people.rs	("faces", "GET", 2)	GET /api/photos/faces
+people.rs	("faces", "POST", 2)	POST /api/photos/faces
+people.rs	("faces", "POST", 3) if p[2] == "delete"	POST /api/photos/faces/delete
+people.rs	("faces", "POST", 3) if p[2] == "models"	POST /api/photos/faces/models
+people.rs	("faces", "GET", 3)	GET /api/photos/faces/{file}
+people.rs	("people", "GET", 2)	GET /api/photos/people
+people.rs	("people", "GET", 3)	GET /api/photos/people/{person}
+people.rs	("people", "POST", 3) if p[2] == "merge"	POST /api/photos/people/merge
+people.rs	("people", "POST", 3) if p[2] == "undo"	POST /api/photos/people/undo
+people.rs	("people", "POST", 5) if p[3] == "same" && p[4] == "open"	POST /api/photos/people/{person}/same/open
+people.rs	("people", "POST", 5) if p[2] == "merges" && p[4] == "undo"	POST /api/photos/people/merges/{x}/undo
+people.rs	("people", "GET", 4) if p[3] == "faces" || p[3] == "photos"	GET /api/photos/people/{person}/faces;GET /api/photos/people/{person}/photos
+people.rs	if p[3] == "faces" {	-
+people.rs	("people", "GET", 4) if p[3] == "alike"	GET /api/photos/people/{person}/alike
+people.rs	("people", "POST", 4) if p[2] == "faces"	POST /api/photos/people/faces/{x}
+people.rs	("people", "POST", 4) if p[2] == "marked"	POST /api/photos/people/marked/{x}
+people.rs	("people", "POST", 4)	POST /api/photos/people/{person}/{x}
+routes.rs	if p.len() >= 2 && (p[1] == "albums" || p[1] == "places" || p[1] == "events" || p[1] == "tiles") {	-
+routes.rs	if p.len() >= 2 && p[1] == "map" {	GET /api/photos/map;GET /api/photos/map/{x}/{x}/{x}/{x}
+routes.rs	if m == "GET" && p.len() == 5 && p[1] == "people" && p[2] == "face" {	GET /api/photos/people/face/{x}/{file}
+routes.rs	&& (p[1] == "faces" || p[1] == "info")	-
+routes.rs	&& let Some(r) = super::shared_albums::details(app, me.clone(), album.clone(), p[2].clone(), p[1] == "faces").await	-
+routes.rs	if p.len() == 2 && p[1] == "shared" {	GET /api/photos/shared
+routes.rs	if p.len() >= 2 && (p[1] == "people" || p[1] == "faces") {	-
+routes.rs	if m == "GET" && p.len() == 2 && p[1] == "background" {	GET /api/photos/background
+routes.rs	if p.len() >= 2 && p[1] == "tags" {	-
+routes.rs	if p.len() == 2 && p[1] == "have" {	POST /api/photos/have
+routes.rs	if p.len() == 3 && p[1] == "edits" {	GET /api/photos/edits/{file};PUT /api/photos/edits/{file};DELETE /api/photos/edits/{file}
+routes.rs	if p.len() == 3 && p[1] == "info" {	GET /api/photos/info/{file};PUT /api/photos/info/{file}
+routes.rs	if p.len() == 3 && p[1] == "rotate" {	POST /api/photos/rotate/{file}
+routes.rs	if p.len() == 3 && p[1] == "export" {	POST /api/photos/export/{file}
+routes.rs	if p.len() == 2 && p[1] == "scan" {	GET /api/photos/scan;POST /api/photos/scan
+routes.rs	if p.len() == 3 && p[1] == "duplicates" && matches!(p[2].as_str(), "keepall" | "unkeepall" | "keepmany" | "undomany") {	POST /api/photos/duplicates/keepall;POST /api/photos/duplicates/unkeepall;POST /api/photos/duplicates/keepmany;POST /api/photos/duplicates/undomany
+routes.rs	if p.len() == 3 && p[1] == "duplicates" && (p[2] == "keep" || p[2] == "undo" || p[2] == "preview") {	POST /api/photos/duplicates/keep;POST /api/photos/duplicates/undo;POST /api/photos/duplicates/preview
+routes.rs	if p.len() >= 2 && p[1] == "lookalikes" {	-
+routes.rs	let post = p.len() == 2 && (p[1] == "enable" || p[1] == "disable");	POST /api/photos/enable;POST /api/photos/disable
+routes.rs	1	GET /api/photos
+routes.rs	2 if post	-
+routes.rs	2 if p[1] == "status"	GET /api/photos/status
+routes.rs	2 if p[1] == "duplicates"	GET /api/photos/duplicates
+routes.rs	4 if p[1] == "thumb"	GET /api/photos/thumb/{file}/{x}
+tags_api.rs	("GET", 2)	GET /api/photos/tags
+tags_api.rs	("POST", 2)	POST /api/photos/tags
+tags_api.rs	("POST", 3) if p[2] == "describe"	POST /api/photos/tags/describe
+tags_api.rs	("POST", 3) if p[2] == "delete"	POST /api/photos/tags/delete
+tags_api.rs	("POST", 3) if p[2] == "models"	POST /api/photos/tags/models
+tags_api.rs	("GET", 3)	GET /api/photos/tags/{file}
+tags_api.rs	("POST", 4) if p[3] == "remove"	POST /api/photos/tags/{file}/remove
+tags_api.rs	("POST", 4) if p[3] == "keep"	POST /api/photos/tags/{file}/keep
+tags_api.rs	("GET" | "POST", _)	-

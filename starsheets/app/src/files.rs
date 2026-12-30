@@ -145,6 +145,9 @@ pub struct Files {
     pub history: crate::versions::History,
     /// A rename sent to the server and not answered yet.
     renaming: bool,
+    /// The name asked for last, and until when (egui's seconds) it isn't asked for again: a refused one isn't sent
+    /// over and over.
+    renamed_to: Option<(String, f64)>,
     /// File › Details is showing.
     details: bool,
     /// File › Move to bin (card 679), how far the page is with what was typed, and how often that went into a copy.
@@ -906,6 +909,11 @@ impl Files {
         let Some(l) = self.link.clone() else { return };
         let Some(d) = app.session.active().filter(|d| d.uid == l.doc) else { return };
         let Some(want) = rename_to(d, &l.name) else { return };
+        let now = ctx.input(|i| i.time);
+        if self.renamed_to.as_ref().is_some_and(|(name, until)| *name == want && now < *until) {
+            return;
+        }
+        self.renamed_to = Some((want.clone(), now + 30.0));
         self.renaming = true;
         send(Method::Post, format!("{API}/{}/rename?name={}", l.id, enc(&want)), None, None, self.inbox.clone(), ctx.clone(), |_, _, body| {
             let v: Json = serde_json::from_slice(&body).unwrap_or_default();
@@ -1476,6 +1484,7 @@ fn send(
                 let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
                 Reply::Failed(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))
             }
+            Err(e) if e == FOREIGN => Reply::Failed(no_answer(failed, &e)),
             Err(e) => Reply::Failed(e),
         };
         inbox.borrow_mut().push(reply);
@@ -1561,7 +1570,8 @@ pub(crate) async fn fetch_saying(
     if crate::signin_again::says_other_person(status, &bytes) {
         crate::account::somebody_else();
     }
-    Ok((status, headers, bytes))
+    let answer = Ok((status, headers, bytes));
+    if method == Method::Get { answer } else { starbase_design::browser_file::changed(answer) }
 }
 
 async fn fetch_inner(

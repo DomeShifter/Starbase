@@ -87,6 +87,10 @@ fn press_undo(s: &mut Server, say: &ShareSay) -> String {
     u.name.clone()
 }
 
+fn undo_of(name: &str) -> ShareUndo {
+    ShareUndo { url: PLAN.into(), name: name.into(), body: json!({"people": {"bo": "edit"}}) }
+}
+
 fn roles(w: &ShareOpening) -> Vec<(String, Option<Role>)> {
     let d = w.dialog.as_ref().expect("a window");
     d.people.iter().map(|p| (p.username.clone(), p.role)).collect()
@@ -173,7 +177,7 @@ fn share_answers_a_late_error_goes_to_the_bar_or_nowhere() {
     let say = w.take(ShareAnswer::NotSaved(sent, "Storage is away.".into())).expect("a Save that failed is said");
     assert_eq!((say.words.as_str(), say.undo), ("Sharing \"Plan.xlsx\": Storage is away.", None));
     assert_eq!(error(&w), None);
-    let say = w.take(ShareAnswer::NotUndone("Plan.xlsx".into(), "Storage is away.".into())).expect("said");
+    let say = w.take(ShareAnswer::NotUndone(undo_of("Plan.xlsx"), "Storage is away.".into())).expect("said");
     assert_eq!((say.words.as_str(), error(&w)), ("Sharing \"Plan.xlsx\": Storage is away.", None));
     for a in own {
         w.take(a);
@@ -303,4 +307,42 @@ fn share_answers_kittest_nothing_can_be_picked_while_saving() {
         assert_eq!(h.state().1.options.is_empty(), busy, "bo's menu opens unless a Save is under way ({busy})");
         assert!(h.query_by_label_contains("Share \"Plan.xlsx\"").is_some());
     }
+}
+
+/// What somebody picks in the window.
+type Pick = fn(&mut ShareDialog);
+
+/// Card 349: a page before the server answered a Save: nothing was changed. The window stays with what was picked,
+/// says so, and Save sends the same again.
+#[test]
+fn s349j_share_answers_a_save_a_page_answered_changes_nothing() {
+    let picks: [(&str, Pick); 3] = [
+        ("removed", |d| d.set("bo", None)),
+        ("another role", |d| d.set("bo", Some(Role::Viewer))),
+        ("link off", |d| d.public.as_mut().unwrap().now.on = false),
+    ];
+    for (what, pick) in picks {
+        let s = Server::new();
+        let mut w = opened(&s, PLAN, "Plan.xlsx");
+        pick(w.dialog.as_mut().unwrap());
+        let ev = w.dialog.as_ref().unwrap().changes().expect("something to save");
+        let (sent, body) = w.save(&ev).expect("a request");
+        assert_eq!(w.take(ShareAnswer::NotSaved(sent, FOREIGN.into())), None, "{what}: the window says it");
+        let d = w.dialog.as_ref().expect("the window stays");
+        let said = d.error.clone().unwrap_or_default();
+        assert!(said.starts_with("Not saved: something other than Starbase answered") && said.ends_with('.'), "{what}: {said}");
+        assert!(!d.busy, "{what}: Save can be pressed again");
+        let ev = d.changes().expect("what was picked is still there");
+        assert_eq!(w.save(&ev).expect("a request").1, body, "{what}: the same again");
+    }
+}
+
+/// The same for its Undo: it isn't called restored, and is offered again. Not when the server itself said no.
+#[test]
+fn s349j_share_answers_an_undo_a_page_answered_is_offered_again() {
+    let mut w = ShareOpening::default();
+    let say = w.take(ShareAnswer::NotUndone(undo_of("Plan.xlsx"), FOREIGN.into())).expect("said");
+    assert!(say.words.starts_with("Sharing \"Plan.xlsx\": something other than Starbase answered"), "{}", say.words);
+    assert_eq!(say.undo, Some(undo_of("Plan.xlsx")));
+    assert_eq!(w.take(ShareAnswer::NotUndone(undo_of("Plan.xlsx"), "Not allowed.".into())).expect("said").undo, None);
 }

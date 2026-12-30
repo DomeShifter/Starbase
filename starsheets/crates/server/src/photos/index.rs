@@ -215,12 +215,19 @@ pub fn is_newer(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::ToSqlConversionFailure(b) if b.downcast_ref::<NewerIndex>().is_some())
 }
 
+/// Whether `e` is about the disk or the rights there, not about what the file holds: such a file
+/// may be good, so it is never moved aside or replaced.
+fn is_place(e: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(e.sqlite_error_code(), Some(SystemIoFailure | DiskFull | CannotOpen | PermissionDenied | ReadOnly | DatabaseBusy | DatabaseLocked))
+}
+
 /// The schema version stored in the file's header (bytes 60..64), read without opening it as a
 /// database, so that looking never writes. When a write-ahead log sits beside it, the newest
 /// page-1 frame of that log (made with the log's own salt) says what the version really is: a
 /// newer build that was killed before its last checkpoint leaves its version only there.
-/// None: no file, or not a database header.
-fn file_version(path: &Path) -> Option<i32> {
+/// None: no file, or not a sound database header.
+pub(super) fn file_version(path: &Path) -> Option<i32> {
     use std::io::Read;
     let mut head = [0u8; 100];
     std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
@@ -249,7 +256,9 @@ fn file_version(path: &Path) -> Option<i32> {
             }
         }
     }
-    Some(v)
+    // Bytes that no version writes: a damaged header, not a newer Starbase.
+    let sound = page.is_power_of_two() && page >= 512 && head[21..24] == [64, 32, 32] && head[18..20].iter().all(|b| (1..=2).contains(b));
+    (sound && (0..=SCHEMA + 1000).contains(&v)).then_some(v)
 }
 
 /// Steps the schema up to [`SCHEMA`]. A newer schema than this server knows (a downgrade) is
@@ -474,6 +483,10 @@ impl Index {
         // of its own first (index_copy.rs `PRE_SCHEMA18`). No copy, no step: it stays on 17 (the
         // new tables are unused until card 332's writers arrive) and the next start tries again.
         let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if v > SCHEMA {
+            let bad = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+            return Err(rusqlite::Error::SqliteFailure(bad, Some("its header is damaged".into())));
+        }
         let mut upto = SCHEMA;
         if (1..18).contains(&v)
             && let Err(why) = super::index_copy::pre_schema18_copy(&conn, path)
@@ -494,7 +507,7 @@ impl Index {
     pub fn open_or_rebuild(path: &Path, copies: &[std::path::PathBuf]) -> rusqlite::Result<(Index, Opened)> {
         match Index::open(path) {
             Ok(ix) => Ok((ix, Opened::default())),
-            Err(e) if is_newer(&e) => Err(e),
+            Err(e) if is_newer(&e) || is_place(&e) => Err(e),
             Err(e) => {
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let aside = path.with_extension(format!("sqlite.broken-{stamp}"));
@@ -510,10 +523,28 @@ impl Index {
                 };
                 sides();
                 super::index_copy::prune_broken(path);
-                for c in copies.iter().filter(|c| c.is_file()) {
+                let mut unread = None;
+                let tmp = super::index_copy::tmp_of(path);
+                for c in copies {
+                    match std::fs::metadata(c) {
+                        Ok(m) if m.is_file() => {}
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                            unread = Some(format!("{}: {e}", c.display()));
+                            continue;
+                        }
+                        _ => continue,
+                    }
                     let age = std::fs::metadata(c).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
-                    if std::fs::copy(c, path).is_ok() {
-                        match Index::open(path) {
+                    // Under another name until it says that it is a copy (card 702).
+                    let mut noted = Ok(());
+                    let put = std::fs::copy(c, &tmp).and_then(|_| {
+                        noted = super::index_start::note_copied(&tmp);
+                        std::fs::rename(&tmp, path)
+                    });
+                    if let Err(e) = put {
+                        unread = Some(format!("{}: {e}", c.display()));
+                    } else {
+                        match Index::open(path).and_then(|ix| noted.map(|()| ix)) {
                             Ok(ix) => return Ok((ix, Opened { aside: Some(aside), restored: Some((c.clone(), age)) })),
                             Err(e) if is_newer(&e) => {
                                 // A copy from a newer Starbase: keep it where it is, put the file back, refuse.
@@ -522,11 +553,18 @@ impl Index {
                                 let _ = std::fs::rename(&aside, path);
                                 return Err(e);
                             }
+                            Err(e) if is_place(&e) => unread = Some(format!("{}: {e}", c.display())),
                             Err(_) => {}
                         }
                     }
+                    let _ = std::fs::remove_file(&tmp);
                     let _ = std::fs::remove_file(path);
                     sides();
+                }
+                // Card 702: a copy that is there but can't be read now may be a good one.
+                if let Some(why) = unread {
+                    let _ = std::fs::rename(&aside, path);
+                    return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), Some(why)));
                 }
                 Ok((Index::open(path)?, Opened { aside: Some(aside), restored: None }))
             }
@@ -542,6 +580,7 @@ impl Index {
         // A real switch takes over one made only for a share (card 292): it then stays on when
         // the share goes, and the owner's library shows it.
         if by != SHARE_ON {
+            super::faces::set_setting(self, super::index_start::FILLED, "1")?;
             self.conn.execute("UPDATE folders SET enabled_by = ?2 WHERE path = ?1 AND enabled_by = ?3", params![folder, by, SHARE_ON])?;
         }
         Ok(())

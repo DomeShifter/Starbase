@@ -29,6 +29,7 @@ use super::{
 };
 use crate::Role;
 use crate::current::{space, text};
+use crate::saved::FOREIGN;
 use crate::share_rule::{may_set_general, may_set_person};
 use egui::{Color32, CornerRadius, Frame, Margin, Rect, RichText, vec2};
 
@@ -627,7 +628,7 @@ impl ShareDialog {
     /// The server said no: the window stays, picks kept, red line.
     pub fn failed(&mut self, why: &str) {
         self.busy = false;
-        self.error = Some(why.to_string());
+        self.error = Some(if why == FOREIGN { format!("Not saved: {why}.") } else { why.to_string() });
     }
 
     /// Copy link was done (`ok`) or the browser refused (the link is then shown to copy by hand).

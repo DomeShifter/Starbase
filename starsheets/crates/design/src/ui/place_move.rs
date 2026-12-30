@@ -21,6 +21,7 @@ use serde_json::Value as Json;
 use super::Look;
 use super::folder_browse::Place as Top;
 use super::move_file::{MoveEvent, MoveFlow, MoveFolder};
+use crate::saved::{FOREIGN, said_yes};
 
 /// Where the file is, as the server words it to this person.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -166,7 +167,7 @@ struct St {
     naming: Option<Naming>,
     undo: Option<Undo>,
     /// The file an Undo was sent for (its answer is ignored once another file is open).
-    undoing: Option<String>,
+    undoing: Option<Undo>,
     /// A move done, for the app's own file code (its folder for "keep a copy", its version).
     moved: Option<Moved>,
     names: HashMap<String, String>,
@@ -437,13 +438,19 @@ pub fn apply(ctx: &egui::Context, r: Reply) {
         }
         Reply::Undone(r) => {
             // An answer for a file no longer open says nothing here (S4 review).
-            if s.undoing.take().is_none_or(|id| id != s.id) {
-                return;
-            }
-            s.say = Some(match r {
+            let Some(u) = s.undoing.take().filter(|u| u.id == s.id) else { return };
+            let said = match &r {
                 Ok(()) => "Moved back".to_string(),
                 Err(e) => format!("Couldn't undo: {e}"),
-            });
+            };
+            if r.is_err_and(|e| e == FOREIGN) {
+                // A page before the server answered: the file is still where it was moved to, and Undo stays.
+                let (folder, name) = u.now.rsplit_once('/').unwrap_or(("", &u.now));
+                (s.folder, s.name) = (folder.to_string(), name.to_string());
+                s.moved = Some(Moved { name: s.name.clone(), folder: s.folder.clone(), version: None });
+                s.undo = Some(Undo { said: said.clone(), ..u });
+            }
+            s.say = Some(said);
             s.queue.push(Net::Place(s.id.clone()));
         }
         Reply::FolderMade(Ok(path)) => {
@@ -514,12 +521,12 @@ pub fn ui(ctx: &egui::Context, saved: bool, host: &Host<'_>) {
         let ours = s.undo.as_ref().is_some_and(|u| showing.as_deref() == Some(u.said.as_str()));
         match s.undo.take() {
             Some(u) if ours && clicked => {
-                s.undoing = Some(u.id.clone());
                 // Back where it was: the next move's `from` and the app's copy folder follow.
                 s.folder = u.was.clone();
                 s.name = u.name.clone();
                 s.moved = Some(Moved { name: u.name.clone(), folder: u.was.clone(), version: None });
-                s.queue.push(Net::Undo { id: u.id, to: u.was, from: u.now, name: u.name });
+                s.queue.push(Net::Undo { id: u.id.clone(), to: u.was.clone(), from: u.now.clone(), name: u.name.clone() });
+                s.undoing = Some(u);
                 ctx.request_repaint();
             }
             Some(u) if ours => s.undo = Some(u),
@@ -662,9 +669,11 @@ pub type Answer = Result<(u16, Vec<u8>), String>;
 pub fn replies(n: Net, answers: Vec<Answer>) -> Vec<Reply> {
     let json = |b: &[u8]| serde_json::from_slice::<Json>(b).unwrap_or_default();
     let fail = |s: u16, b: &[u8]| json(b)["error"].as_str().map_or(format!("server said {s}"), str::to_string);
+    let changes = !matches!(n, Net::Place(_) | Net::List);
     let one = |a: Option<&Answer>| -> Result<Json, String> {
         match a {
-            Some(Ok((s, b))) if *s < 400 => Ok(json(b)),
+            Some(Ok((s, b))) if *s < 400 && !(changes && !said_yes(*s, b)) => Ok(json(b)),
+            Some(Ok((s, _))) if *s < 400 => Err(FOREIGN.into()),
             Some(Ok((s, b))) => Err(fail(*s, b)),
             Some(Err(e)) => Err(e.clone()),
             None => Err("no answer".into()),
