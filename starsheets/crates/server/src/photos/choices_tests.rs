@@ -323,7 +323,7 @@ async fn moving_every_file_the_message_names_starts_with_an_empty_list() {
             std::fs::rename(p, away.join(n.to_string())).unwrap();
         }
         assert_eq!(named.contains(FILE), file, "only what is there: {named}");
-        assert!(named.contains("also the list itself"), "{named}");
+        assert!(named.contains("also the list itself, or Photos may not start with an empty list"), "{named}");
         let ph = start_at(&data, Some(&cache));
         assert!(enabled(&ph).is_empty(), "file {file}, behind {behind}: empty");
         ph.stop();

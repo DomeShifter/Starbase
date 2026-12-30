@@ -253,7 +253,8 @@ fn moving_the_named_files_does_what_the_message_says() {
         let said = ready(&index, &meta).unwrap_err();
         assert!(said.contains(&one.display().to_string()), "{said}");
         assert!(said.contains("Photos then takes another good copy if there is one"), "{said}");
-        assert!(said.contains("starts with an empty list"), "{said}");
+        assert_eq!(said.contains("starts with an empty list"), !old_list, "{said}");
+        assert_eq!(said.contains("goes on with the list that is in place"), old_list, "{said}");
         std::fs::rename(&one, meta.join("moved away")).unwrap();
         let taken = ready(&index, &meta).unwrap();
         assert_eq!(taken.is_some(), other);
@@ -358,6 +359,49 @@ fn a_damaged_list_is_repaired_from_the_newest_good_copy() {
     let (ix, opened) = Index::open_or_rebuild(&index, &copies).unwrap();
     assert_eq!(opened.restored.map(|r| r.0).as_ref(), Some(&copies[2]));
     assert_eq!(ix.enabled().unwrap(), ["ada/New"]);
+}
+
+/// Lists from before the mark: the first copy is the newer one, also when copying the folder gave
+/// the second a later file time.
+#[test]
+fn a_repair_takes_the_first_of_two_copies_without_a_mark() {
+    let (index, meta) = dirs("ixs-repair-equal");
+    let copies = index_copy::copies(&index, Some(&meta));
+    list(&copies[0], Some("ada/New"), 0);
+    list(&copies[1], Some("ada/Old"), 0);
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    File::options().write(true).open(&copies[0]).unwrap().set_modified(hour_ago).unwrap();
+    std::fs::write(&index, [5u8; 3000]).unwrap();
+    let (ix, opened) = Index::open_or_rebuild(&index, &copies).unwrap();
+    assert_eq!(opened.restored.map(|r| r.0).as_ref(), Some(&copies[0]));
+    assert_eq!(ix.enabled().unwrap(), ["ada/New"]);
+}
+
+/// The newer copy opens, but its full check can't be done, and it isn't damaged: Photos doesn't go
+/// on with the older list.
+#[test]
+fn a_newer_copy_that_cannot_be_checked_stops_photos() {
+    let (index, meta) = dirs("ixs-unchecked");
+    let [one, _] = index_copy::local_copies(&index);
+    list(&index, Some("ada/Old"), 5);
+    list(&one, Some("ada/New"), 10);
+    // An order of letters SQLite doesn't know: only the full check needs it.
+    let c = open(&one).unwrap();
+    c.execute_batch(
+        "CREATE TABLE t(v TEXT); CREATE INDEX t_v ON t(v COLLATE NOCASE); INSERT INTO t VALUES('a');
+         PRAGMA writable_schema = ON; UPDATE sqlite_master SET sql = replace(sql, 'NOCASE', 'UNKNOWN') WHERE name = 't_v';",
+    )
+    .unwrap();
+    drop(c);
+    assert!(matches!(look(&one), Found::List(_)), "control: it opens");
+    assert!(matches!(index_copy::checked(&one), Err((_, false))), "control: not damaged, not checked: {:?}", index_copy::checked(&one));
+    let was = files(&index, &meta);
+    let said = ready(&index, &meta).expect_err("the older list isn't used");
+    assert!(said.contains(&one.display().to_string()) && said.contains("goes on with the list that is in place"), "{said}");
+    assert!(files(&index, &meta) == was, "every file is as it was");
+    std::fs::rename(&one, meta.join("moved away")).unwrap();
+    assert!(ready(&index, &meta).unwrap().is_none());
+    assert_eq!(folders(&index), ["ada/Old"]);
 }
 
 /// Photos on for a folder only because it was shared: nobody chose anything in that list.
