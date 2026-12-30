@@ -32,6 +32,12 @@ pub fn modal_showing(ctx: &Context) -> bool {
     modal_frame(ctx).is_some_and(|f| f + 1 >= ctx.cumulative_frame_nr())
 }
 
+/// Whether one showed in this frame: asked at the end of it.
+#[cfg(target_arch = "wasm32")]
+pub fn modal_now(ctx: &Context) -> bool {
+    modal_frame(ctx) == Some(ctx.cumulative_frame_nr())
+}
+
 /// The last frame a modal dialog was shown in.
 fn modal_frame(ctx: &Context) -> Option<u64> {
     ctx.data(|d| d.get_temp::<u64>(Id::unique(MODAL_FRAME)))

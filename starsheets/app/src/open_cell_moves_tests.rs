@@ -48,6 +48,8 @@ struct Room {
     q: Queue,
     /// The boxes she got: Enter closes one. What stands in the bar: `crate::arrived::texts`.
     said: Vec<String>,
+    /// The active cell became another one (`opencell::arrived`).
+    lost: bool,
 }
 
 fn session() -> Session {
@@ -132,7 +134,7 @@ impl Room {
         egui_extras::install_image_loaders(&ada.ctx);
         starbase_design::fonts::install_shared_faces(&ada.ctx);
         ada.run_steps(4);
-        Room { server, seq: 1, ben: Tab { s: ben, q: ben_q }, ada, q, said: Vec::new() }
+        Room { server, seq: 1, ben: Tab { s: ben, q: ben_q }, ada, q, said: Vec::new(), lost: false }
     }
 
     fn click(&mut self, at: CellRef) {
@@ -245,7 +247,7 @@ impl Room {
             e.sheet_uid = d.wb.sheets[i].uid.get();
             e.sheet_order = gridcraft_ui_egui::editor::sheet_order(&d.wb);
         }
-        crate::opencell::arrived(app, Some(&shown), change, &heard);
+        self.lost |= crate::opencell::arrived(app, Some(&shown), change, &heard);
     }
 
     fn frame(&mut self) {

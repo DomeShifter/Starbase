@@ -103,6 +103,8 @@ pub struct Live {
     new_file: bool,
     /// Too much was done to a spreadsheet that isn't on the server yet to keep it as steps.
     new_file_full: bool,
+    /// How often the active cell became another one by what others did or the server refused (`opencell::arrived`, `refused`).
+    pub places_lost: u32,
     /// Whether the file is there, in the Bin (saving waits until it is restored) or taken away from this
     /// person: then the page stops connecting, keeps showing what's here and changes nothing.
     place: crate::liveline::Place,
@@ -167,6 +169,7 @@ impl Default for Live {
         Live {
             new_file: false,
             new_file_full: false,
+            places_lost: 0,
             place: Default::default(),
             file: None,
             have: None,
@@ -331,6 +334,7 @@ impl Live {
             && let Some((heard, undone)) = self.queue.drop_too_big(&mut app.session)
         {
             self.act(app, typing_on, &heard);
+            self.places_lost += u32::from(crate::opencell::refused(&undone));
             let why = "That change is too big to send to the server in one go, so it was undone here. Try it in smaller parts.";
             say_undone(app, shown, &undone, why);
             changed = true;
@@ -522,7 +526,7 @@ impl Live {
                         // Everything the server did not get goes (again) on top of what it has.
                         let heard = self.queue.welcome(&mut app.session, seq, wb, &done).since(since);
                         self.act(app, typing_on, &heard);
-                        crate::opencell::arrived(app, shown.as_deref(), None, &heard);
+                        self.places_lost += u32::from(crate::opencell::arrived(app, shown.as_deref(), None, &heard));
                         notes.arrived(app, shown.as_deref(), None, &heard);
                         if heard.draft == Some(true) {
                             notes.cells_moved();
@@ -552,7 +556,7 @@ impl Live {
                 let (typing_on, shown) = (typing_sheet(app), on_screen(app));
                 let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change).undid(undo.as_ref(), &self.you);
                 let changed = self.act(app, typing_on, &heard);
-                crate::opencell::arrived(app, shown.as_deref(), Some(&change), &heard);
+                self.places_lost += u32::from(crate::opencell::arrived(app, shown.as_deref(), Some(&change), &heard));
                 notes.arrived(app, shown.as_deref(), Some(&change), &heard);
                 changed
             }
@@ -560,7 +564,8 @@ impl Live {
                 let (typing_on, shown) = (typing_sheet(app), on_screen(app));
                 let Some((heard, undone)) = self.queue.rejected(&mut app.session, cseq) else { return false };
                 let changed = self.act(app, typing_on, &heard);
-                if undone.draft == Some(true) {
+                if crate::opencell::refused(&undone) {
+                    self.places_lost += 1;
                     notes.cells_moved(); // back, and nobody says how
                 }
                 say_undone(app, shown, &undone, &why);
@@ -586,7 +591,7 @@ impl Live {
                     let typing_on = typing_sheet(app);
                     let heard = self.queue.reset(&mut app.session, seq, Arc::new(wb));
                     self.act(app, typing_on, &heard);
-                    crate::opencell::arrived(app, current.as_deref(), None, &heard);
+                    self.places_lost += u32::from(crate::opencell::arrived(app, current.as_deref(), None, &heard));
                     notes.arrived(app, current.as_deref(), None, &heard);
                 }
                 true
