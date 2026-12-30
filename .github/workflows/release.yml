@@ -106,7 +106,19 @@ jobs:
             python3 changes/assemble.py --unreleased > notes.md
           fi
           [ -s notes.md ] || { echo "no release notes: CHANGELOG.md has no section for $VERSION and changes/ is empty"; exit 1; }
-          printf '\n---\n**Docker:** `docker run -d -p 8080:8080 -v starbase:/data ghcr.io/domeshifter/starbase:%s`. Install guides (Docker, Proxmox, TrueNAS, Unraid): docs/install/.\n' "$VERSION" >> notes.md
+          # First how to update, then a new install: somebody who updates with the second command would
+          # start another server on the same data folder. Full links: a release page has no folder.
+          guides="https://github.com/DomeShifter/Starbase/blob/main/docs/install"
+          {
+            printf '\n---\n\n## Updating from an earlier version\n\n'
+            printf 'Follow [Updating](%s/docker.md#updating), also for Compose, Unraid and TrueNAS. ' "$guides"
+            printf 'Don'"'"'t use the command under "New install": it can start a second server on the same files.\n\n'
+            printf '**From 0.4.0 or older:** first wait until every open spreadsheet says Saved, then close it.\n\n'
+            printf '## New install\n\n```sh\n'
+            printf 'docker run -d --name starbase --restart unless-stopped -p 8080:8080 -v starbase:/data ghcr.io/domeshifter/starbase:%s\n' "$VERSION"
+            printf '```\n\nGuides: [Docker](%s/docker.md), [Proxmox](%s/proxmox.md), ' "$guides" "$guides"
+            printf '[TrueNAS](%s/truenas.md), [Unraid](%s/unraid.md).\n' "$guides" "$guides"
+          } >> notes.md
           cat notes.md
       - uses: actions/download-artifact@v8
         with:
@@ -144,6 +156,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # The image is pushed here, before the release is drafted below, and that order is relied on: who
+      # hears of a new release must be able to pull its image straight away. Keep it.
       - name: Build (amd64 + arm64), pushed only for a version tag
         uses: docker/build-push-action@v7
         with:
