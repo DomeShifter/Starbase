@@ -754,6 +754,8 @@ pub(crate) const PHOTOS_SCAN_DONE: &str = "starbase_photos_scan_done";
 /// What that scan says: `(words, running, Some(face progress 0..1))`, written by
 /// home/photos/scan.rs (run by Settings).
 pub(crate) const PHOTOS_SCAN_SAID: &str = "starbase_photos_scan_said";
+/// Which of the account's windows to open (a `String`, see `account::request`).
+pub(crate) const ACCOUNT_REQUEST: &str = "starsheets_account_request";
 
 /// The shared empty page (design `ui::empty_page`, card 127): centred dim icon, 16 px heading,
 /// one 14 px line, an optional main button and an optional outlined secondary one. Targets

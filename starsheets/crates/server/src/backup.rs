@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use rustic_backend::BackendOptions;
 use rustic_core::{
@@ -54,15 +55,15 @@ const SKIP: &[&str] = &[
 /// is made again, and restic compares a backup with the last one from the same host.
 const HOST: &str = "starbase";
 
-/// The servers (by their data folder) with a backup running, or one being deleted or started again.
-/// A program is one server; the tests run many side by side.
-static RUNNING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// The servers (by their data folder) with a backup running (true), or one being deleted or started
+/// again (false). A program is one server; the tests run many side by side.
+static RUNNING: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
 /// Settings file reads and writes, one at a time.
 static FILE: Mutex<()> = Mutex::new(());
 /// By data folder, what couldn't be saved (a full disk, card 703): how the last run went, and the
 /// backups made. Saved with the next change; until then a full disk isn't a backup a minute.
 static UNSAVED: Mutex<BTreeMap<PathBuf, Map<String, Value>>> = Mutex::new(BTreeMap::new());
-const REMEMBERED: &[&str] = &["last", "last_ok", MADE];
+const REMEMBERED: &[&str] = &["last", "last_ok", "started", "cut", "since", MADE];
 /// The settings' list of when this server's own backups were made.
 const MADE: &str = "made";
 /// Days before anything goes that can't be brought back. Pieces no backup uses: another server may
@@ -70,6 +71,8 @@ const MADE: &str = "made";
 /// that may take. And a damaged backup before it is written over: its pieces may come back (a share
 /// that was half connected).
 const WAIT_DAYS: i64 = 7;
+/// How long a server that has made or tried a backup before waits with the next one after a start.
+const AFTER_START: Duration = Duration::from_secs(300);
 
 pub const DISABLED: &str = "Backups are turned off.";
 
@@ -78,7 +81,12 @@ pub fn settings_path(base: &Path) -> PathBuf {
 }
 
 pub fn running(base: &Path) -> bool {
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(base)
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains_key(base)
+}
+
+/// A backup is being made, by this process: not one being deleted.
+pub fn backing_up(base: &Path) -> bool {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).get(base) == Some(&true)
 }
 
 pub fn load(base: &Path) -> Map<String, Value> {
@@ -89,8 +97,18 @@ pub fn load(base: &Path) -> Map<String, Value> {
 /// Whether the settings can be read, or what to do about it: asked before a folder is set up with
 /// a key that then couldn't be saved.
 pub fn settings_readable(base: &Path) -> Result<(), String> {
+    settings_or_why(base).map(|_| ())
+}
+
+/// The settings, or why they can't be read ([`load`] takes those for none).
+pub fn settings_or_why(base: &Path) -> Result<Map<String, Value>, String> {
     let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    read_settings(base).map(|_| ())
+    read_settings(base)
+}
+
+/// A time in the settings. One still to come (over an hour: a clock that ran ahead) is no time at all.
+pub fn moment(v: Option<&Value>, now: jiff::Timestamp) -> Option<jiff::Timestamp> {
+    v.and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok()).filter(|t| (*t - now).get_seconds() <= 3600)
 }
 
 pub fn enabled(settings: &Map<String, Value>) -> bool {
@@ -121,12 +139,20 @@ fn read_settings(base: &Path) -> Result<Map<String, Value>, String> {
 pub fn update(base: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> std::io::Result<()> {
     let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = read_settings(base).map_err(std::io::Error::other)?;
+    let was = s.clone();
     change(&mut s);
     let saved = write_settings(base, &s);
     let mut unsaved = UNSAVED.lock().unwrap_or_else(|e| e.into_inner());
     if saved.is_ok() {
         unsaved.remove(base);
     } else {
+        // A choice that isn't kept starts no new count either (count_anew in backup_notice.rs).
+        if ["to", "on", "enabled"].iter().any(|k| s.get(*k) != was.get(*k)) {
+            match was.get("since") {
+                Some(t) => s.insert("since".into(), t.clone()),
+                None => s.remove("since"),
+            };
+        }
         s.retain(|k, _| REMEMBERED.contains(&k.as_str()));
         unsaved.insert(base.to_path_buf(), s);
     }
@@ -600,9 +626,15 @@ fn look(base: &Path, to: &str, key: &str) -> Result<(usize, Vec<SnapshotFile>, R
 
 /// Takes the one backup slot for work other than a backup (delete, start again).
 fn reserve(base: &Path, busy: &str) -> Result<Run, String> {
-    if !RUNNING.lock().unwrap_or_else(|e| e.into_inner()).insert(base.to_path_buf()) {
+    take_slot(base, busy, false)
+}
+
+fn take_slot(base: &Path, busy: &str, backup: bool) -> Result<Run, String> {
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if running.contains_key(base) {
         return Err(busy.into());
     }
+    running.insert(base.to_path_buf(), backup);
     Ok(Run { reserved: base.to_path_buf() })
 }
 
@@ -836,7 +868,7 @@ pub fn start(base: &Path) -> Result<Run, String> {
     if !enabled(&read_settings(base)?) {
         return Err(DISABLED.into());
     }
-    reserve(base, "A backup is running already.")
+    take_slot(base, "A backup is running already.", true)
 }
 
 impl Run {
@@ -846,22 +878,41 @@ impl Run {
     }
 }
 
+/// A backup begins. One that never came to its end is remembered as `cut` until one does: else each
+/// night's backup would hide that the one before it was cut off.
+fn begin(s: &mut Map<String, Value>, started: jiff::Timestamp) {
+    if let Some(before) = s.insert("started".into(), json!(started.to_string())) {
+        s.insert("cut".into(), before);
+    }
+    // Never a good one, and settings from before `since`: the notice (backup_notice.rs) counts from here.
+    if moment(s.get("last_ok"), started).or_else(|| moment(s.get("since"), started)).is_none() {
+        s.insert("since".into(), json!(started.to_string()));
+    }
+}
+
+/// A backup that panics has failed, like any other: without this it would seem cut off by the server.
+fn caught(work: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err(failed("backup", "it panicked")))
+}
+
 fn run_reserved(base: &Path, root: &Path, why: &str) -> Result<String, String> {
     let started = jiff::Timestamp::now();
-    update(base, |s| {
-        s.insert("started".into(), json!(started.to_string()));
+    update(base, |s| begin(s, started)).ok();
+    let mut folders = Vec::new();
+    let r = caught(|| {
+        // Extra folders (bind mounts) the owner left out, or on a network share by default: skipped.
+        let store = crate::store::Store { root: root.to_path_buf(), keep: 0, spaces: true };
+        folders = crate::mounts::extra_folders(&store);
+        // A fresh checked copy of the photo index in the settings folder, for this backup to carry
+        // (the live index is left out: a file copy of a live database may not open; card 196).
+        crate::photolink::copy_index_of(&store);
+        run_inner(base, root, why, &crate::mounts::backup_excludes(&folders))
     })
-    .ok();
-    // Extra folders (bind mounts) the owner left out, or on a network share by default: skipped.
-    let store = crate::store::Store { root: root.to_path_buf(), keep: 0, spaces: true };
-    let folders = crate::mounts::extra_folders(&store);
-    // A fresh checked copy of the photo index in the settings folder, for this backup to carry
-    // (the live index is left out: a file copy of a live database may not open; card 196).
-    crate::photolink::copy_index_of(&store);
-    let r = run_inner(base, root, why, &crate::mounts::backup_excludes(&folders));
+    .map_err(|e| crate::backup_notice::reason(base, e));
     let finished = jiff::Timestamp::now();
     update(base, |s| {
         s.remove("started");
+        s.remove("cut");
         let mut last =
             json!({ "when": finished.to_string(), "ok": r.is_ok(), "message": r.as_ref().map_or_else(|e| e.clone(), Clone::clone), "why": why });
         // Card 303 review 4 (L5): a drive's `+<id>` is for its members only, never in "last".
@@ -947,7 +998,8 @@ fn run_inner(base: &Path, root: &Path, why: &str, left_out: &[String]) -> Result
     if let Err(e) = &listed {
         eprintln!("backup: the settings couldn't be saved, so no old backups are removed: {e}");
     }
-    let gone = if listed.is_ok() { thin_out(&repo, &s, &own, &just_made)? } else { Vec::new() };
+    // The new backup is good even if no old one could go; why is in the log.
+    let gone = if listed.is_ok() { thin_out(&repo, &s, &own, &just_made).unwrap_or_default() } else { Vec::new() };
     let removed = gone.len();
     if removed > 0 {
         cleaned = Some(prune(base, dir, &repo, true));
@@ -1115,9 +1167,12 @@ fn unreadable(what: &str, e: impl std::fmt::Display) -> String {
     went_wrong("That backup couldn't be read.", what, e)
 }
 
+/// How a failure begins that says nothing about its cause.
+pub const DIDNT_WORK: &str = "The backup didn't work.";
+
 /// `unreadable` for making a backup (the line at the top of Settings > Backups).
 fn failed(what: &str, e: impl std::fmt::Display) -> String {
-    went_wrong("The backup didn't work.", what, e)
+    went_wrong(DIDNT_WORK, what, e)
 }
 
 /// `said` for people, rustic's own words (`e`) only in the server's log.
@@ -1320,16 +1375,24 @@ pub fn restore_skipping(
 }
 
 /// Is a backup due? Once a day at the hour chosen (server time), and straight away if the last
-/// good one is more than a day and a bit old (the server was off at that hour).
-pub fn due(s: &Map<String, Value>, now: &jiff::Zoned) -> bool {
+/// good one is more than a day and a bit old (the server was off at that hour). A time still to come
+/// counts as none. `up`: how long the server has been running.
+pub fn due(s: &Map<String, Value>, now: &jiff::Zoned, up: Duration) -> bool {
     if !enabled(s) || !s.get("on").and_then(Value::as_bool).unwrap_or(false) || s.get("to").and_then(Value::as_str).unwrap_or("").is_empty() {
         return false;
     }
+    // After a power cut the disk or share for the backups may come up later than this. A new
+    // installation doesn't wait: somebody has just set backups up and looks for the first one.
+    if up < AFTER_START && ["last_ok", "last", "started"].iter().any(|k| s.contains_key(*k)) {
+        return false;
+    }
     let hour = num(s, "hour", 3);
-    let last = s.get("last_ok").and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok());
-    // A failed run is tried again an hour later, not every minute.
-    let last_try = s.get("last").and_then(|l| l.get("when")).and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok());
-    if last_try.is_some_and(|t| (now.timestamp() - t).get_seconds() < 3600) {
+    let known = |v| moment(v, now.timestamp());
+    let last = known(s.get("last_ok"));
+    // A failed run is tried again an hour later, not every minute; one cut off (`started` is still
+    // there) an hour after it began.
+    let tries = [known(s.get("last").and_then(|l| l.get("when"))), known(s.get("started"))];
+    if tries.into_iter().flatten().any(|t| (now.timestamp() - t).get_seconds() < 3600) {
         return false;
     }
     let Some(last) = last else { return true };

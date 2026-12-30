@@ -34,6 +34,9 @@ mod auth;
 mod avatar;
 mod backup;
 mod backup_api;
+mod backup_notice;
+#[cfg(test)]
+mod backup_notice_tests;
 #[cfg(test)]
 mod bin_roles_tests;
 #[cfg(test)]

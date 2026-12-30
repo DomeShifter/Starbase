@@ -1207,7 +1207,7 @@ fn dir_bytes(dir: &Path, depth: u32) -> u64 {
 }
 
 /// Free bytes on the disk holding `path` (None if it can't be told).
-fn free_bytes(path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
