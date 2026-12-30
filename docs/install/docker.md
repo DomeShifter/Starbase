@@ -656,8 +656,9 @@ Starbase says nothing when it can't tell, for example in Kubernetes.
 Put it behind your reverse proxy with HTTPS (browsers only allow full clipboard use on secure
 pages) and set:
 
-- `STARBASE_PUBLIC_URL=https://office.example.com`: the address people use from outside. From then on Starbase
-  answers only to that name and to IP addresses.
+- `STARBASE_PUBLIC_URL=https://office.example.com`: the address people use from outside, as the browser shows it.
+  Is there a port in it? Then here too: `https://office.example.com:8443`. From then on Starbase answers only to
+  that name and to IP addresses.
 - `STARBASE_ALLOWED_HOSTS=nas,nas.lan`: the other names you use for it at home, if any.
 - `STARBASE_TRUSTED_PROXY=172.17.0.1`: your proxy's address as Starbase sees it (a range such as `172.16.0.0/12`
   works too). Then the limit on sign-in tries counts each visitor on their own.
@@ -705,6 +706,9 @@ It sends the other lines from the nginx block by itself, so don't paste those.
 **"Too large for the server, or for a proxy in front of it"** when you upload or save something, while it
 works by the address at home? Then the size line is missing in the proxy, or in a second one in front of it.
 
+**"Refused: this page's address isn't the one this server knows"** when you sign in? Then `STARBASE_PUBLIC_URL`
+is missing, or its port is: most proxies don't pass the port on. Set it and make the container again.
+
 More settings for proxies: [deploy.md, Security settings](../../starsheets/docs/deploy.md).
 
 ## Other settings
@@ -714,7 +718,7 @@ More settings for proxies: [deploy.md, Security settings](../../starsheets/docs/
 | `STARBASE_PASSWORD` | Your own setup code for the owner's account (12+ characters) |
 | `STARBASE_AUTH=off` | No sign-in at all, for a private network you trust |
 | `STARBASE_OIDC_*` | Single sign-on through your own sign-in service ([details](../../starsheets/docs/oidc.md)) |
-| `STARBASE_PUBLIC_URL` | The address people use from outside, e.g. `https://office.example.com` |
+| `STARBASE_PUBLIC_URL` | The address people use from outside, with its port if it has one, e.g. `https://office.example.com` |
 | `STARBASE_LANGUAGETOOL_URL` | Grammar checking on the server by LanguageTool, e.g. `http://languagetool:8010` (see below). Not set: off |
 | `STARBASE_MAP_DIR` | Another folder for the world map of Photos > Places. Not needed: the map is in the image. Only the map files this version knows are used. A larger map the owner downloads (Settings › Photos › **Map detail**) is kept with Photos' previews, in `/cache` when that is mounted |
 | `TZ` | Time zone for the backup hour, e.g. `Europe/London` (default UTC) |
