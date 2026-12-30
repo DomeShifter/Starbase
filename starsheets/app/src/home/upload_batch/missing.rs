@@ -43,7 +43,7 @@ impl Item {
     }
 
     /// Why it is not there, for a file that failed or waits to go on.
-    fn missing(&self) -> Option<String> {
+    pub(super) fn missing(&self) -> Option<String> {
         match &self.status {
             Status::Failed(e) if self.maybe_there.is_some() => Some(format!("failed ({}; it may be there already)", e.trim_end_matches('.'))),
             Status::Failed(e) => Some(format!("failed ({e})")),
