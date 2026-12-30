@@ -305,7 +305,7 @@ def main(group):
             def gone():
                 """The cell a word was begun in goes away: the word is not written into the one that is there now."""
                 for how in ["accent"] + (["word"] if cdp else []):
-                    for what, name, k in (("row", "home.deleteRows", {"rows": "21:21"}), ("column", "home.deleteColumns", {"cols": "C:C"}), ("cell by a drag", "range.move", {"range": "C21", "to": "M40", "overwrite": True}), ("sheet", "home.deleteSheet", {})):
+                    for what, name, k in (("row", "home.deleteRows", {"rows": "21:21"}), ("column", "home.deleteColumns", {"cols": "C:C"}), ("cell by a drag", "range.move", {"range": "C21", "to": "G23", "overwrite": True}), ("sheet", "home.deleteSheet", {})):
                         if what == "sheet": run("home.insertSheet", name="Gone " + how); sel("C21")
                         else:
                             for a in ("C20", "C21", "C22", "D21"): run("cell.set", cell=a, input="keep " + a)
