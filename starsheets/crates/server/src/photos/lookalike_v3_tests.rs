@@ -324,6 +324,34 @@ async fn app_with_leaves_the_look_alike_worker_nothing_to_do() {
     }
 }
 
+/// A close check that began while its pair waited, and ends after the pair got its answer, leaves
+/// that answer: the background worker, still walking a list of pairs a test had finished meanwhile,
+/// wrote its own labels over the pairs r906 M2 had just set.
+#[tokio::test]
+async fn a_late_close_check_leaves_a_finished_pair_alone() {
+    use super::lookalike::{CHECK_VERSION, Pending, SAME, TIER_SKETCH};
+    let (app, th) = app_with("lookalike-late-check", &["ada"], &[("ada/T/a.jpg", (80, 60)), ("ada/T/b.jpg", (72, 54))]).await;
+    let svc = service(&app.store).unwrap();
+    let (a, b) = (th["ada/T/a.jpg"].clone(), th["ada/T/b.jpg"].clone());
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    let row = || -> (i64, i64, String) {
+        let q = "SELECT verdict, version, COALESCE(reason, '') FROM lookalike_pair WHERE a = ?1 AND b = ?2";
+        svc.with_db(|ix| ix.conn().query_row(q, [&a, &b], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap())
+    };
+    let late = Pending { a: a.clone(), b: b.clone(), turn: 0, tier: TIER_SKETCH, flat: false };
+    let set = [("ada/T/a.jpg", "ada/T/b.jpg", "colours")];
+    // The search doesn't list these two by itself: the test does.
+    pairs(&app, &th, &set);
+    // Control: on a waiting pair the same check writes its answer, and it is not "colours".
+    svc.with_db(|ix| ix.conn().execute("UPDATE lookalike_pair SET verdict = 0, reason = NULL WHERE a = ?1 AND b = ?2", [&a, &b]).unwrap());
+    assert!(svc.check_pair(&late), "both thumbnails are kept");
+    let own = row();
+    assert!(own.0 == SAME && own.1 == CHECK_VERSION && own.2 != "colours", "{own:?}");
+    pairs(&app, &th, &set);
+    assert!(svc.check_pair(&late));
+    assert_eq!(row(), (SAME, CHECK_VERSION, "colours".to_string()), "the late check wrote over the finished pair");
+}
+
 /// James's group (11 Dec): A and B look the same, C is A with its colours changed and D is a
 /// re-save of C. A and B have a date and camera, C and D none. A keep, B bin, C keep, D bin.
 /// Then: a star never keeps a copy; a late date read on D keeps D ("adds the date") and changes
