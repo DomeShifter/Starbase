@@ -290,3 +290,110 @@ fn s349h_the_focus_catch_up_with_a_page_that_is_not_the_servers_keeps_the_copy()
         assert!(!l.pending().is_empty(), "{answer}: still to be sent");
     }
 }
+
+/// Card 518: what counts as no answer. It is never "no settings": nothing is made up, stored or sent from it.
+#[test]
+fn s518_a_page_opened_at_a_busy_server_knows_nothing_until_the_server_itself_answers() {
+    let kept = || Some(json!({"owner": "ann", "known": {"compact": {"v": true, "t": 10}}, "pending": {}}).to_string());
+    let mut copy = None;
+    for none in [None, Some(json!({"error": "starting"})), Some(json!("hello")), Some(Value::Null)] {
+        assert!(!take_answer(&mut copy, none.as_ref(), kept), "{none:?}: ask again");
+        assert_eq!(copy, None, "{none:?}");
+    }
+    assert!(take_answer(&mut copy, Some(&info(Some("ann"), json!({"scheme": {"v": "dark", "t": 20}}))), kept));
+    let l = copy.as_ref().unwrap();
+    assert!(l.is_fresh() && l.owner() == "ann" && l.pending().is_empty());
+    assert_eq!((l.get("scheme"), l.get("compact")), (Some(json!("dark")), None), "the server's answer, whole");
+
+    let mut nobody = None;
+    assert!(take_answer(&mut nobody, Some(&info(None, Value::Null)), kept), "nobody signed in is an answer");
+    assert_eq!(nobody, None);
+}
+
+/// The answer names the person but holds no readable settings: the browser's copy is used, the question is asked
+/// again, and nothing is sent.
+#[test]
+fn s518_an_answer_without_readable_settings_is_asked_again_and_not_taken_for_none() {
+    let kept = || Some(json!({"owner": "ann", "known": {"compact": {"v": true, "t": 10}}, "pending": {}}).to_string());
+    let mut copy = None;
+    assert!(!take_answer(&mut copy, Some(&info(Some("ann"), Value::Null)), kept), "ask again");
+    let l = copy.as_mut().unwrap();
+    assert!(!l.is_fresh(), "what waits for the server's answer still waits");
+    assert_eq!(l.get("compact"), Some(json!(true)));
+    assert_eq!(l.save_due(99_999, true), None, "nothing is written back");
+    // Chosen before the next try, by a clock that is behind the server's.
+    l.set("scheme", json!("light"), 500).unwrap();
+    assert!(take_answer(&mut copy, Some(&info(Some("ann"), json!({"scheme": {"v": "dark", "t": 9000}}))), || None));
+    let l = copy.unwrap();
+    assert!(l.is_fresh());
+    assert_eq!((l.get("scheme"), l.get("compact")), (Some(json!("light")), None));
+}
+
+#[test]
+fn s518_a_late_answer_never_undoes_what_was_chosen_since_the_question() {
+    let mut l = Local::new("ann");
+    l.fetched(&json!({"compact": {"v": true, "t": 10}})).unwrap();
+    l.set("drive.view", json!("grid"), 100).unwrap();
+    l.asking();
+    l.set("scheme", json!("light"), 200).unwrap();
+    let mut copy = Some(l);
+    // The first try fails; more is chosen before the second, which is still the same question.
+    assert!(!take_answer(&mut copy, None, || None));
+    let l = copy.as_mut().unwrap();
+    l.set("compact", json!(false), 300).unwrap();
+    l.asking();
+    let server = json!({"scheme": {"v": "dark", "t": 5000}, "compact": {"v": true, "t": 5001}, "drive.view": {"v": "list", "t": 5002}});
+    assert!(take_answer(&mut copy, Some(&info(Some("ann"), server)), || None));
+    let l = copy.as_mut().unwrap();
+    assert_eq!((l.get("scheme"), l.get("compact")), (Some(json!("light")), Some(json!(false))));
+    assert_eq!(l.get("drive.view"), Some(json!("list")), "chosen before the question: the newer one wins, as always");
+    let changes = &l.save_due(9000, false).expect("saved now")["changes"];
+    assert_eq!(
+        *changes,
+        json!({"scheme": {"v": "light", "t": 5001}, "compact": {"v": false, "t": 5002}}),
+        "newer than the server's, so it takes them"
+    );
+    // The question is closed: the next answer goes by the times again.
+    l.sent(0, None, 9000);
+    l.fetched(&json!({"scheme": {"v": "dark", "t": 6000}})).unwrap();
+    assert_eq!(l.get("scheme"), Some(json!("dark")));
+}
+
+#[test]
+fn s518_a_failed_question_leaves_an_open_page_as_it_is_and_another_persons_answer_ends_it() {
+    let mut l = Local::new("ann");
+    l.fetched(&json!({"scheme": {"v": "dark", "t": 10}})).unwrap();
+    l.set("compact", json!(true), 100).unwrap();
+    l.asking();
+    let before = l.clone();
+    let mut copy = Some(l);
+    for none in [None, Some(json!({"error": "busy"})), Some(info(Some("ann"), Value::Null))] {
+        assert!(!take_answer(&mut copy, none.as_ref(), || None), "{none:?}");
+        assert_eq!(copy.as_ref(), Some(&before), "{none:?}");
+    }
+    assert!(take_answer(&mut copy, Some(&info(Some("bob"), json!({}))), || None));
+    assert!(copy.unwrap().dropped());
+}
+
+#[test]
+fn s518_the_question_is_asked_again_ever_slower_until_it_is_answered() {
+    let mut q = Question::OPENED;
+    let mut now = 1_000_000;
+    for wait in [1.0, 2.0, 4.0, 8.0, 15.0, 15.0] {
+        assert!(q.due(now));
+        assert_eq!(q.heard(false, now), Some(wait));
+        let next = now + (wait * 1000.0) as u64;
+        assert!(!q.due(next - 1), "{wait}");
+        now = next;
+    }
+    assert!(q.due(now));
+    assert_eq!(q.heard(true, now), None);
+    assert!(!q.due(now + 3_600_000), "answered: not asked again by itself");
+    q.ask();
+    assert!(q.due(now), "focus came back");
+    let now = 9_000_000;
+    assert_eq!(q.heard(false, now), Some(1.0), "and the waits start again from 1 s");
+    assert!(!q.due(now) && q.due(now - 3_600_000), "a clock set back an hour is not an hour's wait");
+    q.ask();
+    assert!(q.due(now), "focus doesn't wait for the next try");
+}

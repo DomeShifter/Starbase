@@ -374,7 +374,8 @@ impl eframe::App for WebShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::bundled_fonts::fetch_emoji_if_met(ctx);
         // Settings that follow the account (card 142): send due saves, catch up on focus.
-        starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused));
+        let wake = ctx.clone();
+        starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused), move || wake.request_repaint());
         // Spelling follows the account once it answers (card 142 slice 6b): another computer's
         // choice, Reset or Undo takes effect in this open document.
         let picked = crate::settings_window::take_picked().map(Some);
