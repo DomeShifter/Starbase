@@ -1843,3 +1843,7 @@ mod perm_cache_tests;
 #[cfg(test)]
 #[path = "share_access_tests.rs"]
 mod share_access_tests;
+
+#[cfg(test)]
+#[path = "save_view_tests.rs"]
+mod save_view_tests;
