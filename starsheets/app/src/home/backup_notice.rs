@@ -65,6 +65,11 @@ pub(crate) fn sentence(answer: &Json) -> Option<String> {
     Told::read(answer).map(|t| t.words(filters::now_unix()))
 }
 
+/// The day of a moment as the server writes it, in the same words.
+pub(crate) fn day_of(iso: &str) -> Option<String> {
+    day_words(starbase_design::ui::version_client::iso_secs(iso)?, filters::now_unix())
+}
+
 /// "14 December", where the person is; a day in another year than this one with its year.
 fn day_words(t: i64, now: i64) -> Option<String> {
     let (y, m, d) = days::ymd(grouping::local_day(t)?);

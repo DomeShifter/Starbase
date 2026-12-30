@@ -88,9 +88,12 @@ pub(crate) fn at_work(base: &Path) -> Option<bool> {
     RUNNING.lock().unwrap_or_else(|e| e.into_inner()).get(base).copied()
 }
 
-/// What `read` reads, and what is at work (`ask`) beside it.
+/// What `read` reads, and what was at work (`ask`) before or after: a backup that ends or begins in
+/// between is still open in what was read, and isn't one cut off.
 pub(crate) fn beside<T>(ask: impl Fn() -> Option<bool>, read: impl FnOnce() -> T) -> (T, Option<bool>) {
-    (read(), ask())
+    let before = ask();
+    let read = read();
+    (read, before.max(ask()))
 }
 
 pub fn load(base: &Path) -> Map<String, Value> {

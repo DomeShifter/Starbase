@@ -20,9 +20,11 @@ const BACKUPS_OFF_RESTORE: &str = "Existing backups can still be restored.";
 
 /// Beside "Back up now" while a change on the tab isn't saved yet.
 const SAVE_FIRST: &str = "You changed something here. Press Save first, then back up.";
-/// Above the folder, before the first set-up.
+/// Above the folder, when Drive has nothing to tell yet.
 const CUT_OFF: &str = "The last backup was cut off: the server stopped during it.";
+/// Above the folder, before the first set-up.
 const NOT_SET_UP: &str = "Backups are not set up yet. Check the folder below, then press Set up backups.";
+const BACKING_UP: &str = "Backing up now\u{2026}";
 /// While the server hasn't answered a save.
 const SAVING: &str = "Saving\u{2026}";
 
@@ -150,14 +152,20 @@ impl Backups {
                     ui.set_width(width);
                     if let Some(words) = &warning {
                         starbase_design::ui::notice_strip(ui, theme::look(), crate::icons::icon("warning"), words);
-                        if let Some(good) = v["last_ok"].as_str() {
+                        // Drive's words have the day in them.
+                        let good = v["last_ok"].as_str().filter(|_| v["notice"].is_null());
+                        if let Some(day) = good.and_then(crate::home::backup_notice::day_of) {
                             ui.add_space(house::S);
-                            house::note(ui, &format!("Last good backup: {}", when(good)));
+                            house::note(ui, &format!("Last good backup: {day}"));
+                        }
+                        if running {
+                            ui.add_space(house::S);
+                            house::text(ui, BACKING_UP);
                         }
                     } else if !set_up {
                         house::text(ui, NOT_SET_UP);
                     } else if running {
-                        house::text(ui, "Backing up now…");
+                        house::text(ui, BACKING_UP);
                     } else if let Some(w) = last["when"].as_str() {
                         let ok = last["ok"].as_bool().unwrap_or(false);
                         let msg = last["message"].as_str().unwrap_or("");
@@ -434,13 +442,10 @@ fn said_height(ui: &Ui, said: &[(Option<&str>, Color32)]) -> f32 {
     said.iter().filter_map(|(l, _)| *l).map(|l| tall(l) + ui.spacing().item_spacing.y).sum()
 }
 
-/// What Drive says when backups have stopped, or that the last one was cut off. Not while the next
-/// one runs, unless that one takes days.
+/// What Drive says when backups have stopped, or that the last one was cut off, until the next one runs.
 fn warning(settings: &Json) -> Option<String> {
-    if settings["running"] == true && settings["notice"]["running"].is_null() {
-        return None;
-    }
-    crate::home::backup_notice::sentence(settings).or_else(|| (settings["cut_off"] == true).then(|| CUT_OFF.to_string()))
+    let cut = settings["cut_off"] == true && settings["running"] != true;
+    crate::home::backup_notice::sentence(settings).or_else(|| cut.then(|| CUT_OFF.to_string()))
 }
 
 /// "Try again", where something couldn't be read.

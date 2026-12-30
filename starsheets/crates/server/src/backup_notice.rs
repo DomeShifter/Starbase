@@ -55,13 +55,13 @@ pub fn count_anew(was: &Map<String, Value>, s: &mut Map<String, Value>) {
 }
 
 /// Whether the last backup was cut off. One that `runs` isn't; one before it is, until one comes to
-/// its end.
+/// its end. Not one from before these settings, nor with backups off, when none comes to end it.
 pub(crate) fn cut_off(s: &Map<String, Value>, now: Timestamp, runs: bool) -> bool {
     let time = |v| backup::moment(v, now);
     let from = time(s.get("last_ok")).max(time(s.get("since")));
     let ended = time(s.get("last").and_then(|l| l.get("when")));
-    let open = |t: &Timestamp| ended.is_none_or(|e| *t > e);
-    time(s.get("cut")).is_some_and(|c| open(&c) && from.is_none_or(|f| c >= f)) || (!runs && time(s.get("started")).is_some_and(|b| open(&b)))
+    let open = |t: Timestamp| ended.is_none_or(|e| t > e) && from.is_none_or(|f| t >= f);
+    wanted(s) && (time(s.get("cut")).is_some_and(open) || (!runs && time(s.get("started")).is_some_and(open)))
 }
 
 /// `up`: seconds the server has been running. `runs`: it is making a backup now.
@@ -110,11 +110,12 @@ pub fn reason(base: &Path, said: String) -> String {
 }
 
 pub(crate) fn cause(free: Option<u64>, written: &std::io::Result<()>) -> Option<&'static str> {
-    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    use std::io::ErrorKind::{AlreadyExists, QuotaExceeded, StorageFull};
     match written {
         Err(e) if matches!(e.kind(), StorageFull | QuotaExceeded) => Some(DISK_FULL),
-        Err(_) => Some(CANT_WRITE),
-        Ok(()) => free.is_some_and(|f| f < FULL).then_some(DISK_FULL),
+        // In the way is only the file of an earlier try, where nothing can be deleted.
+        Err(e) if e.kind() != AlreadyExists => Some(CANT_WRITE),
+        _ => free.is_some_and(|f| f < FULL).then_some(DISK_FULL),
     }
 }
 
