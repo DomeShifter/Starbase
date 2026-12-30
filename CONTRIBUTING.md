@@ -27,8 +27,10 @@ Don't edit [CHANGELOG.md](CHANGELOG.md) in a pull request. Add one file instead:
 At release time the fragments become the new version's section:
 `changes/assemble.py --version X.Y.Z --write` (in the release-preparation pull request) moves them
 into `## [X.Y.Z] - <date>` and deletes them; `changes/assemble.py --unreleased` shows what the next
-release would say. The `Release` workflow (`vX.Y.Z` tag) runs the same script on its own copy, so
-fragments that are still in `changes/` are in the release notes even if nobody ran it first.
+release would say. The release page itself is short: the same pull request adds `docs/releases/X.Y.Z.md`,
+written by hand, with what is new for somebody who uses Starbase. The `Release` workflow (`vX.Y.Z` tag) puts
+how to update, how to install and a link to CHANGELOG.md at that tag under it. It stops before it pushes an image
+when that file is missing, the text is over 100,000 characters, or the changes aren't in CHANGELOG.md yet.
 
 Entries only about the desktop programs wait in `changes/desktop/` while releases are server only
 (`assemble.py` reads only the files directly in `changes/`); move them back up for the first
