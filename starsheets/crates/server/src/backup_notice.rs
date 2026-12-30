@@ -20,7 +20,6 @@ const FULL: u64 = 200_000_000;
 const DISK_FULL: &str = "The backup disk is full.";
 const CANT_WRITE: &str = "Starbase can't write in the backup folder.";
 const CUT_OFF: &str = "The server stopped during the backup.";
-const NEVER_ENDS: &str = "A backup has been running for more than a day.";
 const NOT_TRIED: &str = "No backup has started for more than a day.";
 
 static STARTED: OnceLock<Instant> = OnceLock::new();
@@ -31,11 +30,12 @@ pub fn mark_start() {
 }
 
 /// What GET backup/notice answers: null, or `last_ok` (seconds since 1970, null when there is none
-/// or its time isn't known), `never` (there never was a good one) and the `reason`, a sentence.
+/// or its time isn't known), `never` (there never was a good one) and the `reason`, a sentence. For
+/// a backup that has been going on for over a day, `running` (since when) instead of a reason.
 pub fn now(base: &Path) -> Value {
     let up = STARTED.get().map_or(0, |t| t.elapsed().as_secs() as i64);
     match backup::settings_or_why(base) {
-        Ok(s) => notice(&s, Timestamp::now(), up, backup::running(base)),
+        Ok(s) => notice(&s, Timestamp::now(), up, backup::backing_up(base)),
         Err(why) => json!({ "last_ok": null, "never": false, "reason": why }),
     }
 }
@@ -53,8 +53,8 @@ pub fn count_anew(was: &Map<String, Value>, s: &mut Map<String, Value>) {
     }
 }
 
-/// `up`: seconds the server has been running. `busy`: a backup runs, or something else holds its place.
-pub(crate) fn notice(s: &Map<String, Value>, now: Timestamp, up: i64, busy: bool) -> Value {
+/// `up`: seconds the server has been running. `runs`: it is making a backup now.
+pub(crate) fn notice(s: &Map<String, Value>, now: Timestamp, up: i64, runs: bool) -> Value {
     let time = |v| backup::moment(v, now);
     let age = |t: Timestamp| (now - t).get_seconds();
     let last_ok = time(s.get("last_ok"));
@@ -67,11 +67,14 @@ pub(crate) fn notice(s: &Map<String, Value>, now: Timestamp, up: i64, busy: bool
     let last = s.get("last").unwrap_or(&Value::Null);
     let ended = time(last.get("when"));
     let began = time(s.get("started")).filter(|b| ended.is_none_or(|e| *b > e));
-    // Began before this server did: that one was cut off, whatever holds the place now.
-    let runs = busy && began.is_some_and(|b| age(b) <= up);
-    let reason = if runs && began.is_some_and(|b| age(b) > DAY) {
-        NEVER_ENDS
-    } else if began.is_some() && !runs {
+    // An earlier one that was cut off: known until one comes to its end.
+    let cut = time(s.get("cut")).filter(|c| *c >= from && ended.is_none_or(|e| *c > e));
+    let (last_ok, never) = (last_ok.map(Timestamp::as_second), s.get("last_ok").is_none());
+    if let Some(b) = began.filter(|b| runs && age(*b) > DAY) {
+        // A big one that works or one that hangs: nobody can tell, so it isn't said to have stopped.
+        return json!({ "last_ok": last_ok, "never": never, "running": b.as_second() });
+    }
+    let reason = if cut.is_some() || (began.is_some() && !runs) {
         CUT_OFF
     } else if last["ok"] == false && ended.is_none_or(|e| e >= from) {
         last["message"].as_str().unwrap_or(backup::DIDNT_WORK)
@@ -80,7 +83,7 @@ pub(crate) fn notice(s: &Map<String, Value>, now: Timestamp, up: i64, busy: bool
     } else {
         return Value::Null;
     };
-    json!({ "last_ok": last_ok.map(Timestamp::as_second), "never": s.get("last_ok").is_none(), "reason": reason })
+    json!({ "last_ok": last_ok, "never": never, "reason": reason })
 }
 
 /// Why a backup failed, when what it said doesn't tell: is the disk full, can Starbase write there?
@@ -106,9 +109,11 @@ pub(crate) fn cause(free: Option<u64>, written: &std::io::Result<()>) -> Option<
     }
 }
 
+/// Only ever into a file it makes itself: others may write in that folder too, and leave a link there.
 pub(crate) fn try_to_write(to: &Path) -> std::io::Result<()> {
     let probe = to.join(".starbase-write-test");
-    let written = std::fs::File::create(&probe).and_then(|mut f| {
+    let _ = std::fs::remove_file(&probe);
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).and_then(|mut f| {
         std::io::Write::write_all(&mut f, &[0; 65_536])?;
         f.sync_all()
     });

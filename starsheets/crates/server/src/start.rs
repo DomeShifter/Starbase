@@ -68,7 +68,8 @@ async fn bin_purge_schedule(app: Shared) {
 
 /// Checks once a minute whether a scheduled backup is due (backup::due) and makes it.
 async fn backup_schedule(app: Shared) {
-    let mut tick = tokio::time::interval(Duration::from_secs(60));
+    // Not at once: after a power cut the disk or share for the backups may come up later than this.
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(300), Duration::from_secs(60));
     loop {
         tick.tick().await;
         let app2 = app.clone();

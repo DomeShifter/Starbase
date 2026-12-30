@@ -1581,3 +1581,23 @@ fn deleting_one_of_two_copies_keeps_the_mark() {
     let got = restore_skipping(&fx.base, &left, "james", &fx.base.join("r"), &|_| None);
     assert_eq!(got, Ok((2, vec!["james/f2.bin".to_string()], 0)));
 }
+
+/// Card 704: night after night cut off, and each night's backup keeps the one before it in mind.
+#[test]
+fn a_backup_that_begins_remembers_the_one_cut_off() {
+    let at = |t: &str| t.parse::<jiff::Timestamp>().unwrap();
+    let mut s = Map::new();
+    begin(&mut s, at("2026-12-20T03:00:00Z"));
+    assert_eq!(s.get("cut"), None, "nothing came before it");
+    begin(&mut s, at("2026-12-21T03:00:00Z"));
+    begin(&mut s, at("2026-12-22T03:00:00Z"));
+    assert_eq!((&s["started"], &s["cut"]), (&json!("2026-12-22T03:00:00Z"), &json!("2026-12-21T03:00:00Z")));
+}
+
+/// Card 704: else it would look as if the server had stopped.
+#[test]
+fn a_backup_that_panics_has_failed() {
+    let e = caught(|| panic!("in a test")).unwrap_err();
+    assert!(e.starts_with(DIDNT_WORK), "{e}");
+    assert_eq!(caught(|| Ok("done".into())), Ok("done".to_string()));
+}

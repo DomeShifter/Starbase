@@ -52,15 +52,15 @@ const SKIP: &[&str] = &[
 /// is made again, and restic compares a backup with the last one from the same host.
 const HOST: &str = "starbase";
 
-/// The servers (by their data folder) with a backup running, or one being deleted or started again.
-/// A program is one server; the tests run many side by side.
-static RUNNING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// The servers (by their data folder) with a backup running (true), or one being deleted or started
+/// again (false). A program is one server; the tests run many side by side.
+static RUNNING: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
 /// Settings file reads and writes, one at a time.
 static FILE: Mutex<()> = Mutex::new(());
 /// By data folder, what couldn't be saved (a full disk, card 703): how the last run went, and the
 /// backups made. Saved with the next change; until then a full disk isn't a backup a minute.
 static UNSAVED: Mutex<BTreeMap<PathBuf, Map<String, Value>>> = Mutex::new(BTreeMap::new());
-const REMEMBERED: &[&str] = &["last", "last_ok", "started", "since", MADE];
+const REMEMBERED: &[&str] = &["last", "last_ok", "started", "cut", "since", MADE];
 /// The settings' list of when this server's own backups were made.
 const MADE: &str = "made";
 /// Days before anything goes that can't be brought back. Pieces no backup uses: another server may
@@ -76,7 +76,12 @@ pub fn settings_path(base: &Path) -> PathBuf {
 }
 
 pub fn running(base: &Path) -> bool {
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(base)
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains_key(base)
+}
+
+/// A backup is being made, by this process: not one being deleted.
+pub fn backing_up(base: &Path) -> bool {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).get(base) == Some(&true)
 }
 
 pub fn load(base: &Path) -> Map<String, Value> {
@@ -129,12 +134,20 @@ fn read_settings(base: &Path) -> Result<Map<String, Value>, String> {
 pub fn update(base: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> std::io::Result<()> {
     let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = read_settings(base).map_err(std::io::Error::other)?;
+    let was = s.clone();
     change(&mut s);
     let saved = write_settings(base, &s);
     let mut unsaved = UNSAVED.lock().unwrap_or_else(|e| e.into_inner());
     if saved.is_ok() {
         unsaved.remove(base);
     } else {
+        // A choice that isn't kept starts no new count either (count_anew in backup_notice.rs).
+        if ["to", "on", "enabled"].iter().any(|k| s.get(*k) != was.get(*k)) {
+            match was.get("since") {
+                Some(t) => s.insert("since".into(), t.clone()),
+                None => s.remove("since"),
+            };
+        }
         s.retain(|k, _| REMEMBERED.contains(&k.as_str()));
         unsaved.insert(base.to_path_buf(), s);
     }
@@ -608,9 +621,15 @@ fn look(base: &Path, to: &str, key: &str) -> Result<(usize, Vec<SnapshotFile>, R
 
 /// Takes the one backup slot for work other than a backup (delete, start again).
 fn reserve(base: &Path, busy: &str) -> Result<Run, String> {
-    if !RUNNING.lock().unwrap_or_else(|e| e.into_inner()).insert(base.to_path_buf()) {
+    take_slot(base, busy, false)
+}
+
+fn take_slot(base: &Path, busy: &str, backup: bool) -> Result<Run, String> {
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if running.contains_key(base) {
         return Err(busy.into());
     }
+    running.insert(base.to_path_buf(), backup);
     Ok(Run { reserved: base.to_path_buf() })
 }
 
@@ -844,7 +863,7 @@ pub fn start(base: &Path) -> Result<Run, String> {
     if !enabled(&read_settings(base)?) {
         return Err(DISABLED.into());
     }
-    reserve(base, "A backup is running already.")
+    take_slot(base, "A backup is running already.", true)
 }
 
 impl Run {
@@ -854,26 +873,37 @@ impl Run {
     }
 }
 
+/// A backup begins. One that never came to its end is remembered as `cut` until one does: else each
+/// night's backup would hide that the one before it was cut off.
+fn begin(s: &mut Map<String, Value>, started: jiff::Timestamp) {
+    if let Some(before) = s.insert("started".into(), json!(started.to_string())) {
+        s.insert("cut".into(), before);
+    }
+    // Never a good one, and settings from before `since`: the notice (backup_notice.rs) counts from here.
+    if moment(s.get("last_ok"), started).or_else(|| moment(s.get("since"), started)).is_none() {
+        s.insert("since".into(), json!(started.to_string()));
+    }
+}
+
+/// A backup that panics has failed, like any other: without this it would seem cut off by the server.
+fn caught(work: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err(failed("backup", "it panicked")))
+}
+
 fn run_reserved(base: &Path, root: &Path, why: &str) -> Result<String, String> {
     let started = jiff::Timestamp::now();
-    update(base, |s| {
-        s.insert("started".into(), json!(started.to_string()));
-        // Never a good one, and settings from before `since`: the notice (backup_notice.rs) counts from here.
-        if moment(s.get("last_ok"), started).or_else(|| moment(s.get("since"), started)).is_none() {
-            s.insert("since".into(), json!(started.to_string()));
-        }
-    })
-    .ok();
+    update(base, |s| begin(s, started)).ok();
     // Extra folders (bind mounts) the owner left out, or on a network share by default: skipped.
     let store = crate::store::Store { root: root.to_path_buf(), keep: 0, spaces: true };
     let folders = crate::mounts::extra_folders(&store);
     // A fresh checked copy of the photo index in the settings folder, for this backup to carry
     // (the live index is left out: a file copy of a live database may not open; card 196).
     crate::photolink::copy_index_of(&store);
-    let r = run_inner(base, root, why, &crate::mounts::backup_excludes(&folders)).map_err(|e| crate::backup_notice::reason(base, e));
+    let r = caught(|| run_inner(base, root, why, &crate::mounts::backup_excludes(&folders))).map_err(|e| crate::backup_notice::reason(base, e));
     let finished = jiff::Timestamp::now();
     update(base, |s| {
         s.remove("started");
+        s.remove("cut");
         let mut last =
             json!({ "when": finished.to_string(), "ok": r.is_ok(), "message": r.as_ref().map_or_else(|e| e.clone(), Clone::clone), "why": why });
         // Card 303 review 4 (L5): a drive's `+<id>` is for its members only, never in "last".

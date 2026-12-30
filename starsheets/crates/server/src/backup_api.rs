@@ -117,17 +117,20 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                         }
                         said = backup::prepare(&to, &key).map_err(bad)?;
                     }
+                    // Asked before the settings are held: a sleeping disk or a dead share takes its time.
+                    let outside = outside.then(|| backup::outside_now(&to));
+                    let dev = backup::device(Path::new(&to));
                     backup::update(&base, |s| {
                         let was = s.clone();
                         s.insert("to".into(), json!(to));
-                        if outside {
-                            s.insert(backup::OUTSIDE.into(), backup::outside_now(&to));
+                        if let Some(o) = outside {
+                            s.insert(backup::OUTSIDE.into(), o);
                         }
                         s.insert("key".into(), json!(key));
                         s.insert("hour".into(), json!(hour));
                         s.insert("on".into(), json!(on));
                         // The disk the folder is on: an emptied folder starts again only there (card 212).
-                        if let Some(d) = backup::device(std::path::Path::new(&to)) {
+                        if let Some(d) = dev {
                             s.insert("dev".into(), json!(d));
                         }
                         if said == "made" {
