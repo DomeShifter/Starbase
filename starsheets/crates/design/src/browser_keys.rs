@@ -245,4 +245,140 @@ mod tests {
         }
         assert!(bad.is_empty(), "browser-reserved shortcuts in use:\n{}", bad.join("\n"));
     }
+
+    /// Ctrl held, and with Shift.
+    const CTRL: Held = Held { command: true, alt: false, shift: false, alt_graph: false };
+    const CTRL_SHIFT: Held = Held { shift: true, ..CTRL };
+    const ALT: Held = Held { alt: true, command: false, ..CTRL };
+    const ALT_SHIFT: Held = Held { shift: true, ..ALT };
+
+    /// (keyboard, a letter it typed before, held, what the browser says: key and code, what it means: key and code,
+    /// whether it is sent again). The presses are as Chromium and Firefox sent them for real key presses (card 697).
+    type Case = (&'static str, &'static str, Held, (&'static str, &'static str), (&'static str, &'static str), bool);
+    const PRESSES: &[Case] = &[
+        ("us", "a", CTRL, ("d", "KeyD"), ("d", "KeyD"), false),
+        ("us", "a", CTRL, ("/", "Slash"), ("/", "Slash"), false),
+        ("us", "a", CTRL_SHIFT, ("+", "Equal"), ("+", "Equal"), false),
+        ("us", "a", CTRL, ("-", "Minus"), ("-", "Minus"), false),
+        ("us", "a", CTRL_SHIFT, ("%", "Digit5"), ("5", "Digit5"), true),
+        ("us", "a", CTRL_SHIFT, ("&", "Digit7"), ("7", "Digit7"), true),
+        ("us", "a", CTRL_SHIFT, ("L", "KeyL"), ("L", "KeyL"), false),
+        ("ru", "ф", CTRL, ("в", "KeyD"), ("d", "KeyD"), false),
+        ("ru", "ф", CTRL, ("к", "KeyR"), ("r", "KeyR"), false),
+        ("ru", "ф", CTRL, ("ы", "KeyS"), ("s", "KeyS"), false),
+        ("ru", "ф", CTRL, ("и", "KeyB"), ("b", "KeyB"), false),
+        ("ru", "ф", CTRL_SHIFT, ("Д", "KeyL"), ("L", "KeyL"), false),
+        ("ru", "ф", CTRL_SHIFT, ("?", "Digit7"), ("7", "Digit7"), true),
+        ("ru", "ф", CTRL, ("/", "IntlBackslash"), ("/", "Slash"), true),
+        ("ru", "ф", ALT, ("/", "IntlBackslash"), ("/", "Slash"), true),
+        ("ru", "ф", CTRL, (".", "Slash"), (".", "Period"), false),
+        ("gr", "α", CTRL, ("δ", "KeyD"), ("d", "KeyD"), false),
+        ("gr", "α", CTRL, ("ρ", "KeyR"), ("r", "KeyR"), false),
+        ("gr", "α", CTRL_SHIFT, ("Ζ", "KeyZ"), ("Z", "KeyZ"), false),
+        ("gr", "α", CTRL, (";", "KeyQ"), ("q", "KeyQ"), true),
+        ("il", "ש", CTRL, ("ג", "KeyD"), ("d", "KeyD"), false),
+        ("il", "ש", CTRL, ("ר", "KeyR"), ("r", "KeyR"), false),
+        ("il", "ש", CTRL_SHIFT, ("L", "KeyL"), ("L", "KeyL"), false),
+        ("il", "ש", CTRL, ("/", "KeyQ"), ("/", "Slash"), true),
+        ("il", "ש", CTRL, (".", "Slash"), (".", "Period"), false),
+        ("ara", "ش", CTRL, ("ي", "KeyD"), ("d", "KeyD"), false),
+        ("ara", "ش", CTRL, ("ﻻ", "KeyB"), ("b", "KeyB"), false),
+        ("ara", "ش", CTRL_SHIFT, ("ُ", "KeyE"), ("E", "KeyE"), false),
+        ("ara", "ش", CTRL_SHIFT, ("[", "KeyF"), ("F", "KeyF"), true),
+        ("ara", "ش", CTRL_SHIFT, ("~", "KeyZ"), ("Z", "KeyZ"), true),
+        // One press, two shortcuts: what it types wins.
+        ("ara", "ش", CTRL_SHIFT, ("/", "KeyL"), ("/", "Slash"), true),
+        ("de", "a", CTRL, ("z", "KeyY"), ("z", "KeyZ"), false),
+        ("de", "a", CTRL, ("y", "KeyZ"), ("y", "KeyY"), false),
+        ("de", "a", CTRL_SHIFT, ("/", "Digit7"), ("/", "Slash"), true),
+        ("de", "a", ALT_SHIFT, ("/", "Digit7"), ("/", "Slash"), true),
+        ("de", "a", CTRL, ("+", "BracketRight"), ("+", "Equal"), false),
+        ("de", "a", CTRL, ("-", "Slash"), ("-", "Minus"), false),
+        ("es", "a", CTRL_SHIFT, ("/", "Digit7"), ("/", "Slash"), true),
+        ("es", "a", ALT_SHIFT, ("/", "Digit7"), ("/", "Slash"), true),
+        ("fr", "q", CTRL, ("a", "KeyQ"), ("a", "KeyA"), false),
+        ("fr", "q", CTRL, ("z", "KeyW"), ("z", "KeyZ"), false),
+        ("fr", "q", CTRL_SHIFT, ("5", "Digit5"), ("5", "Digit5"), false),
+        ("fr", "q", CTRL_SHIFT, ("/", "Period"), ("/", "Slash"), true),
+        ("fr", "q", ALT_SHIFT, ("/", "Period"), ("/", "Slash"), true),
+        ("fr", "q", CTRL_SHIFT, (".", "Comma"), (".", "Period"), false),
+        ("fr", "q", CTRL, ("-", "Digit6"), ("-", "Minus"), false),
+    ];
+
+    #[test]
+    fn a_shortcut_works_where_a_person_expects_it_on_every_keyboard() {
+        for (name, before, held, (key, code), (want_key, want_code), again) in PRESSES {
+            let mut keyboard = Keyboard::new(true);
+            keyboard.read(before, "KeyA", Held::default());
+            let got = keyboard.read(key, code, *held).unwrap_or_else(|| panic!("{name}: {key} at {code} is no shortcut"));
+            assert_eq!((got.key.as_str(), got.code.as_str(), got.again), (*want_key, *want_code, *again), "{name}: {key} at {code}");
+            // The Shift that only helped to type "/" is not part of the shortcut.
+            assert_eq!(got.shift, held.shift && *want_key != "/", "{name}: {key} at {code}, Shift");
+        }
+    }
+
+    #[test]
+    fn only_an_app_that_asks_for_it_gets_the_digit_sent_again() {
+        let got = Keyboard::new(false).read("%", "Digit5", CTRL_SHIFT).unwrap();
+        assert_eq!((got.key.as_str(), got.code.as_str(), got.again), ("5", "Digit5", false));
+    }
+
+    #[test]
+    fn text_typed_with_alt_gr_is_never_a_shortcut() {
+        // de { [ ] } \ @ €, es @ {, fr @ \, pl ę ó, cz { }.
+        let typed = [("{", "Digit7"), ("[", "Digit8"), ("]", "Digit9"), ("}", "Digit0"), ("\\", "Minus"), ("@", "KeyQ"), ("€", "KeyE")];
+        let more = [("@", "Digit2"), ("@", "Digit0"), ("\\", "Digit8"), ("ę", "KeyE"), ("ó", "KeyO"), ("{", "KeyB"), ("/", "KeyQ")];
+        for (key, code) in typed.into_iter().chain(more) {
+            for shift in [false, true] {
+                // Linux says AltGr alone; Windows may say Ctrl and Alt with it.
+                let linux = Held { alt_graph: true, shift, ..Held::default() };
+                let windows = Held { command: true, alt: true, ..linux };
+                assert_eq!(Keyboard::new(true).read(key, code, linux), None, "{key}");
+                assert_eq!(Keyboard::new(true).read(key, code, windows), None, "{key}");
+            }
+            // A browser that names only Ctrl and Alt: the sign stays what it is, and is not sent again.
+            let got = Keyboard::new(true).read(key, code, Held { alt: true, ..CTRL }).unwrap();
+            assert_eq!((got.key.as_str(), got.again), (key, false));
+        }
+    }
+
+    #[test]
+    fn plain_typing_and_named_keys_pass_as_they_are() {
+        for (key, code) in [("в", "KeyD"), ("/", "Digit7"), ("F3", "F3")] {
+            let got = Keyboard::new(true).read(key, code, Held::default()).unwrap();
+            assert_eq!((got.key.as_str(), got.code.as_str(), got.again), (key, code, false));
+        }
+        for (key, code) in [("Dead", "KeyJ"), ("Process", "KeyD"), ("ArrowUp", "ArrowUp"), ("Control", "ControlLeft")] {
+            let got = Keyboard::new(true).read(key, code, CTRL).unwrap();
+            assert_eq!((got.key.as_str(), got.code.as_str(), got.again), (key, code, false));
+        }
+        // Without Ctrl the numpad's "/" is a "/" already.
+        assert!(!Keyboard::new(true).read("/", "NumpadDivide", CTRL).unwrap().again);
+    }
+
+    #[test]
+    fn the_clipboard_keys_are_never_sent_again() {
+        // The browser's own copy, cut and paste come with them.
+        for (key, code) in [("}", "KeyC"), ("{", "KeyV"), ("ْ", "KeyX")] {
+            let mut keyboard = Keyboard::new(true);
+            keyboard.read("ش", "KeyA", Held::default());
+            assert!(!keyboard.read(key, code, CTRL_SHIFT).unwrap().again, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_keyboard_switched_half_way_is_noticed_by_the_next_letter() {
+        let mut keyboard = Keyboard::new(true);
+        keyboard.read("ش", "KeyA", Held::default());
+        assert_eq!(keyboard.read("[", "KeyF", CTRL_SHIFT).unwrap().code, "KeyF");
+        // Hebrew's Shift types Latin capitals: they say nothing about the keyboard.
+        keyboard.read("L", "KeyL", Held { shift: true, ..Held::default() });
+        assert_eq!(keyboard.read("[", "KeyF", CTRL_SHIFT).unwrap().code, "KeyF");
+        keyboard.read("a", "KeyA", Held::default());
+        assert_eq!(keyboard.read(",", "KeyM", CTRL).unwrap().code, "Comma");
+        // A Latin letter with an accent is no other alphabet (Turkish has one where I is).
+        keyboard.read("ı", "KeyI", Held::default());
+        assert_eq!(keyboard.read(",", "KeyM", CTRL).unwrap().code, "Comma");
+        assert_eq!(keyboard.read("ı", "KeyI", CTRL).unwrap().key, "i");
+    }
 }
