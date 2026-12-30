@@ -4456,11 +4456,7 @@ impl Store {
         if (method == "POST" && p.len() == 1 && p[0] == "files") || pieces {
             let path = self.index_path();
             let mut index = snap::take(&path, || self.read_ids(&path));
-            let r = if pieces {
-                self.route_uploads(asked, &mut index)
-            } else {
-                self.route_files(asked, if_match, &mut index)
-            };
+            let r = if pieces { self.route_uploads(asked, &mut index) } else { self.route_files(asked, if_match, &mut index) };
             // A failed upload may have added an id it never saved: the next read loads the file.
             if r.is_ok() {
                 snap::put(&path, index);

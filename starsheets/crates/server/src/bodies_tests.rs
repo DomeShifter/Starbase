@@ -73,8 +73,7 @@ impl Team {
 
     /// The names in boss/Up: (shown, hidden).
     fn names(&self) -> (Vec<String>, Vec<String>) {
-        let mut all: Vec<String> =
-            std::fs::read_dir(self.up()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        let mut all: Vec<String> = std::fs::read_dir(self.up()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         all.sort();
         all.into_iter().partition(|n| !n.starts_with('.'))
     }

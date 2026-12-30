@@ -48,14 +48,7 @@ pub(crate) struct Places {
 impl Default for Places {
     fn default() -> Self {
         let of = |n| Arc::new(Semaphore::new(n));
-        Places {
-            saves: of(SAVES_MB),
-            uploads: of(UPLOADS_MB),
-            whole: of(1),
-            line: of(UPLOADS_AT_ONCE),
-            turns: Mutex::default(),
-            patience: PATIENCE,
-        }
+        Places { saves: of(SAVES_MB), uploads: of(UPLOADS_MB), whole: of(1), line: of(UPLOADS_AT_ONCE), turns: Mutex::default(), patience: PATIENCE }
     }
 }
 
