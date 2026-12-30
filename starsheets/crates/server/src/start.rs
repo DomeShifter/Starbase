@@ -276,7 +276,7 @@ pub(crate) fn accounts_said(store: &Store) -> (String, bool) {
         Err(_) => (
             format!(
                 "Sign-in is on. The accounts can't be read right now: nobody can sign in until they can. If this stays, put a good copy of {} back, for example from a backup.",
-                store.meta().join("users.json").display()
+                auth::users_path(store).display()
             ),
             false,
         ),

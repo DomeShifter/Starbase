@@ -77,7 +77,7 @@ fn make(store: &Store, who: Option<&str>) -> Result<(String, String), String> {
     })?;
     let damaged = || format!("The list of accounts in {folder} is damaged.");
     let all: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
-    if !crate::store::usable(&store.meta().join("users.json"), &all) {
+    if !crate::store::usable(&auth::users_path(store), &all) {
         return Err(damaged());
     }
     let users = auth::accounts(&all);

@@ -52,7 +52,7 @@ pub fn fingerprint(parts: &[&str]) -> String {
     format!("{h:016x}")
 }
 
-fn users_path(store: &Store) -> std::path::PathBuf {
+pub(crate) fn users_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("users.json")
 }
 
