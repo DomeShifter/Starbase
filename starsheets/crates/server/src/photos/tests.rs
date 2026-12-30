@@ -803,6 +803,9 @@ mod info_tests;
 mod keep_merge_tests;
 #[path = "library_cache_tests.rs"]
 mod library_cache_tests;
+
+#[path = "switched_on_tests.rs"]
+mod switched_on_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
 #[path = "locked_copy_tests.rs"]
