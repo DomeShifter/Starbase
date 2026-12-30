@@ -1113,3 +1113,320 @@ fn queue_once_a_change_given_up_is_said_to_the_server() {
     assert!(matches!(a.q.need_state(1).send[..], [ToServer::Dropped { cseq: 1 }]), "not here any more");
     assert!(a.q.too_big(&ToServer::Resync).is_none());
 }
+
+/// Card 518: a new spreadsheet, not joined yet, with a row put in above "x"; then it is saved whole, as its page is left.
+fn saved_before_joining() -> (Ada, Arc<Workbook>) {
+    let mut a = Ada { s: session(), q: Queue::default() };
+    a.run("cell.set", typed("A1", "x"), false);
+    a.run("home.insertRows", json!({"rows": "1:1"}), false);
+    let sent = wb(&a.s);
+    (a, sent)
+}
+
+/// The tab joins the file that was saved as `file`: it has that version, and what waits goes out.
+fn joins_saved(a: &mut Ada, file: &Arc<Workbook>) -> Server {
+    let mut server = Server { s: session(), seq: 10 };
+    crate::restore_workbook(&mut server.s, file);
+    a.q.opened_at(10);
+    let h = a.q.welcome(&mut a.s, 10, file.clone(), &Done::default());
+    for m in &h.send {
+        let ToServer::Change { change, .. } = m else { panic!("not a change: {m:?}") };
+        crate::apply(&mut server.s, change).unwrap();
+    }
+    server
+}
+
+#[test]
+fn queue_saved_whole_is_not_sent_again() {
+    let (mut a, sent) = saved_before_joining();
+    a.q.saved_whole(&a.s, &sent);
+    assert!(!a.q.unsaved(), "all of it is in the file");
+    let server = joins_saved(&mut a, &sent);
+    assert_eq!([cell(&server.s, "A2"), cell(&server.s, "A3")], ["x", ""], "one row, not two");
+    assert_eq!([cell(&a.s, "A2"), cell(&a.s, "A3")], ["x", ""]);
+}
+
+#[test]
+fn queue_saved_whole_keeps_what_was_done_after_it() {
+    let (mut a, sent) = saved_before_joining();
+    a.run("cell.set", typed("B1", "later"), false);
+    a.run("cell.set", typed("B2", "and later"), false);
+    a.q.saved_whole(&a.s, &sent);
+    assert_eq!(a.waits(), [3, 4]);
+    let server = joins_saved(&mut a, &sent);
+    for s in [&server.s, &a.s] {
+        assert_eq!([cell(s, "A2"), cell(s, "A3"), cell(s, "B1"), cell(s, "B2")], ["x", "", "later", "and later"]);
+    }
+}
+
+/// The spreadsheet as this tab opened it, with "x" in A1, and "mine" typed in B1 before it ever joined.
+fn typed_before_joining() -> (Ada, Arc<Workbook>) {
+    let mut a = Ada { s: session(), q: Queue::default() };
+    step(&mut a.s, "cell.set", typed("A1", "x"));
+    let opened = wb(&a.s);
+    a.run("cell.set", typed("B1", "mine"), false);
+    (a, opened)
+}
+
+/// `file` after somebody else typed in it.
+fn changed_by_ben(file: &Arc<Workbook>) -> Arc<Workbook> {
+    let mut ben = session();
+    crate::restore_workbook(&mut ben, file);
+    step(&mut ben, "cell.set", typed("C1", "ben"));
+    wb(&ben)
+}
+
+#[test]
+fn queue_made_on_the_file_as_it_was_opened() {
+    let (mut a, opened) = typed_before_joining();
+    assert!(a.q.made_on(&a.s, 10, &opened, None, None), "saved again, with the same in it");
+    let h = a.q.welcome(&mut a.s, 10, opened, &Done::default());
+    assert!(matches!(h.send[..], [ToServer::Change { base: 10, .. }]), "{:?}", h.send);
+    // This tab reads the file a little differently than the server, which gave its fingerprint for the version opened here.
+    let (mut a, opened) = typed_before_joining();
+    let theirs = changed_by_ben(&opened);
+    assert!(a.q.made_on(&a.s, 10, &theirs, Some((10, &fingerprint(&theirs))), None));
+    let (mut a, _) = typed_before_joining();
+    assert!(!a.q.made_on(&a.s, 11, &theirs, Some((10, &fingerprint(&theirs))), None), "somebody did something since, perhaps a comment");
+}
+
+/// Before this the server refused what was typed, and it was only in a message on the screen.
+#[test]
+fn queue_made_on_another_version_than_the_servers() {
+    let (mut a, opened) = typed_before_joining();
+    let theirs = changed_by_ben(&opened);
+    assert!(!a.q.made_on(&a.s, 10, &theirs, None, None));
+    assert!(!a.q.made_on(&a.s, 10, &theirs, Some((10, &fingerprint(&opened))), None), "changed since its fingerprint was given");
+    assert!(a.q.unsaved(), "nothing is dropped here");
+    assert_eq!([cell(&a.s, "A1"), cell(&a.s, "B1")], ["x", "mine"]);
+    // Nothing waits: whatever the server has is taken.
+    let mut idle = Ada { s: session(), q: Queue::default() };
+    assert!(idle.q.made_on(&idle.s, 10, &theirs, None, None));
+}
+
+#[test]
+fn queue_made_on_what_was_saved_whole_though_the_answer_was_lost() {
+    let (mut a, sent) = saved_before_joining();
+    a.run("cell.set", typed("B1", "later"), false);
+    assert!(a.q.made_on(&a.s, 10, &sent, None, Some(&sent)));
+    let server = joins_saved(&mut a, &sent);
+    for s in [&server.s, &a.s] {
+        assert_eq!([cell(s, "A2"), cell(s, "A3"), cell(s, "B1")], ["x", "", "later"], "one row, not two");
+    }
+}
+
+/// The answer was lost, somebody else changed the file after that save, and more was typed here.
+#[test]
+fn queue_made_on_a_lost_save_that_somebody_else_changed() {
+    let (mut a, sent) = saved_before_joining();
+    let theirs = changed_by_ben(&sent);
+    a.run("cell.set", typed("B1", "later"), false);
+    assert!(!a.q.made_on(&a.s, 10, &theirs, None, Some(&sent)));
+    assert_eq!([cell(&a.s, "A2"), cell(&a.s, "B1")], ["x", "later"], "all of it goes into the copy");
+}
+
+fn comments(s: &Session) -> usize {
+    wb(s).sheets.iter().map(|sh| sh.comments.len()).sum()
+}
+
+fn comment(at: &str) -> Json {
+    json!({"cell": at, "text": "look", "author": "Ada"})
+}
+
+/// A comment is not in the fingerprint. The save with it never arrived: the file is still as it was opened, and the comment goes out.
+#[test]
+fn queue_made_on_a_save_that_never_arrived_keeps_the_comment() {
+    let (mut a, opened) = (Ada { s: session(), q: Queue::default() }, wb(&session()));
+    a.run("review.newComment", comment("B2"), false);
+    let sent = wb(&a.s);
+    assert_eq!(fingerprint(&sent), fingerprint(&opened), "or this proves nothing");
+    assert!(a.q.made_on(&a.s, 10, &opened, None, Some(&sent)));
+    let server = joins_saved(&mut a, &opened);
+    assert_eq!([comments(&server.s), comments(&a.s)], [1, 1]);
+}
+
+/// The words arrived with a save whose answer was lost, the comment after them was in a save that did not: a copy with both.
+#[test]
+fn queue_made_on_an_earlier_save_than_the_last_goes_into_a_copy() {
+    let (mut a, words) = saved_before_joining();
+    a.run("review.newComment", comment("B2"), false);
+    let sent = wb(&a.s);
+    assert!(!a.q.made_on(&a.s, 10, &words, None, Some(&sent)));
+    assert!(a.q.unsaved() && comments(&a.s) == 1, "nothing is dropped here");
+}
+
+/// Somebody else's comment on the file as it was opened: made on another file all the same.
+#[test]
+fn queue_made_on_a_file_with_a_comment_since() {
+    let (mut a, opened) = typed_before_joining();
+    let mut ben = session();
+    crate::restore_workbook(&mut ben, &opened);
+    step(&mut ben, "review.newComment", comment("C1"));
+    assert!(!a.q.made_on(&a.s, 10, &wb(&ben), None, None));
+}
+
+/// The file as the server reads it back from what was sent is what was sent.
+#[test]
+fn queue_made_on_what_was_saved_whole_as_the_server_reads_it() {
+    let (mut a, _) = saved_before_joining();
+    a.run("cell.set", typed("C3", "=1+2"), false);
+    a.run("review.newComment", comment("B2"), false);
+    let sent = wb(&a.s);
+    a.run("cell.set", typed("B1", "later"), false);
+    let bytes = gridcraft_engine::io::save_bytes(&sent, "t.xlsx").unwrap();
+    let file = workbook_from_json(&workbook_json(&gridcraft_engine::io::open_bytes("t.xlsx", &bytes).unwrap().0), None).unwrap();
+    assert!(a.q.made_on(&a.s, 10, &file, None, Some(&sent)));
+    assert_eq!(a.waits(), [5], "only what came after the save");
+}
+
+/// `wb` as a tab opens it from the file it was saved in.
+fn from_file(wb: &Workbook) -> Workbook {
+    let bytes = gridcraft_engine::io::save_bytes(wb, "t.xlsx").unwrap();
+    gridcraft_engine::io::open_bytes("t.xlsx", &bytes).unwrap().0
+}
+
+/// The server's copy as a tab that has `ours` gets it when it joins.
+fn over_the_wire(server: &Workbook, ours: &Workbook) -> Workbook {
+    workbook_from_json(&workbook_json(server), Some(ours)).unwrap()
+}
+
+/// Ben has the file open, changed it, and all of it is saved. This tab opens that version and types before it joined. The server
+/// sends the workbook Ben worked in, which was never read back from the file: its row is a little lower than the saved one.
+#[test]
+fn queue_made_on_a_file_a_colleague_has_open() {
+    let mut ben = session();
+    step(&mut ben, "cell.set", typed("A1", "x"));
+    step(&mut ben, "cell.set", typed("A3", "=SUM(1, 2)*2"));
+    step(&mut ben, "home.bold", json!({"range": "A1:B1"}));
+    step(&mut ben, "home.fillColor", json!({"range": "B2:C2", "color": "#FFCC00"}));
+    step(&mut ben, "review.newComment", comment("B2"));
+    let mut room = (*wb(&ben)).clone();
+    let row = room.sheet_mut(0).unwrap().rows.entry(0).or_default();
+    (row.size, row.custom) = (Some(33.33), true);
+    let opened = Arc::new(from_file(&room));
+    let joins = |server: &Workbook| {
+        let mut a = Ada { s: session(), q: Queue::default() };
+        crate::restore_workbook(&mut a.s, &opened);
+        a.run("cell.set", typed("D1", "mine"), false);
+        a.q.made_on(&a.s, 10, &over_the_wire(server, &opened), None, None)
+    };
+    assert!(!crate::same_content(&opened, &over_the_wire(&room, &opened)), "or this doesn't show that reading back counts");
+    assert!(joins(&room), "nobody did anything since: no copy");
+    // Ben did something after that save.
+    for (id, params) in [("cell.set", typed("A1", "y")), ("cell.set", typed("C1", "ben")), ("review.newComment", comment("C1"))] {
+        let mut ben = session();
+        crate::restore_workbook(&mut ben, &Arc::new(room.clone()));
+        step(&mut ben, id, params);
+        assert!(!joins(&wb(&ben)), "{id}");
+    }
+}
+
+/// Reading a big file back takes seconds: not when the two are the same at once, and not when somebody typed something else.
+#[test]
+fn queue_same_file_reads_back_only_when_it_can_help() {
+    let mut s = session();
+    step(&mut s, "cell.set", typed("A1", "x"));
+    let ours = wb(&s);
+    let read_back = |server: &Workbook| {
+        let back = Default::default();
+        let same = crate::same_file(&ours, &over_the_wire(server, &ours), &back);
+        (same, back.get().is_some())
+    };
+    assert_eq!(read_back(&ours), (true, false), "the same");
+    for (at, text) in [("A1", "y"), ("A1", "=1+2"), ("C1", "ben")] {
+        let mut ben = session();
+        crate::restore_workbook(&mut ben, &ours);
+        step(&mut ben, "cell.set", typed(at, text));
+        assert_eq!(read_back(&wb(&ben)), (false, false), "{at} {text}");
+    }
+    let mut room = (*ours).clone();
+    let row = room.sheet_mut(0).unwrap().rows.entry(0).or_default();
+    (row.size, row.custom) = (Some(33.33), true);
+    assert!(read_back(&room).1, "a row's height can be settled by a save");
+}
+
+/// What a workbook doesn't have after a trip over the wire (the lookup of its styles, parsed formulas, macros in place) is no
+/// difference; another style or macro is.
+#[test]
+fn queue_same_content_after_a_trip_over_the_wire() {
+    let mut s = session();
+    step(&mut s, "cell.set", typed("A1", "=SUM(1, 2)*2"));
+    step(&mut s, "home.bold", json!({"range": "A1:B1"}));
+    let mut ours = (*wb(&s)).clone();
+    let named = |name: &str| vec![gridcraft_engine::model::Macro { name: name.into(), ..Default::default() }];
+    ours.macros = named("Tidy").into();
+    let same = |server: &Workbook| {
+        let file = over_the_wire(server, &ours);
+        assert_eq!(crate::same_content(&ours, &file), crate::same_content(&file, &ours));
+        crate::same_file(&ours, &file, &Default::default())
+    };
+    assert!(crate::same_content(&ours, &over_the_wire(&ours, &ours)) && same(&ours));
+    let mut other = ours.clone();
+    other.macros = named("Other").into();
+    assert!(!same(&other), "another macro");
+    crate::restore_workbook(&mut s, &Arc::new(ours.clone()));
+    step(&mut s, "home.fillColor", json!({"range": "A1:B1", "color": "#FFCC00"}));
+    assert!(!same(&wb(&s)), "another style");
+}
+
+/// The comment was undone while the save with it was on its way: the file must lose it too, though its fingerprint says nothing.
+#[test]
+fn queue_saved_whole_then_an_undone_comment_leaves_the_file() {
+    let mut a = Ada { s: session(), q: Queue::default() };
+    a.run("cell.set", typed("A1", "x"), false);
+    a.run("review.newComment", comment("B2"), false);
+    let sent = wb(&a.s);
+    a.run("edit.undo", json!({}), false);
+    assert_eq!(comments(&a.s), 0);
+    a.q.saved_whole(&a.s, &sent);
+    let server = joins_saved(&mut a, &sent);
+    assert_eq!([comments(&server.s), comments(&a.s)], [0, 0]);
+}
+
+/// What `same_content` tells apart, and what it lets differ.
+#[test]
+fn queue_same_content_covers_what_the_fingerprint_leaves_out() {
+    let mut s = session();
+    step(&mut s, "cell.set", typed("A1", "=1+2"));
+    let was = wb(&s);
+    let with = |f: &dyn Fn(&mut Workbook)| {
+        let mut wb = (*was).clone();
+        f(&mut wb);
+        wb
+    };
+    let sheet = |f: &dyn Fn(&mut gridcraft_engine::model::Sheet)| with(&|wb| f(wb.sheet_mut(0).unwrap()));
+    let differ = [
+        ("freeze", sheet(&|sh| sh.freeze = Some((1, 0)))),
+        ("gridlines", sheet(&|sh| sh.show_gridlines = !sh.show_gridlines)),
+        ("title", with(&|wb| wb.props.title = "other".into())),
+    ];
+    for (what, other) in &differ {
+        assert_eq!(fingerprint(&was), fingerprint(other), "{what}: or this proves nothing");
+        assert!(!crate::same_content(&was, other) && !crate::same_content(other, &was), "{what}");
+    }
+    let mut other = session();
+    crate::restore_workbook(&mut other, &was);
+    step(&mut other, "cell.set", typed("C3", "y"));
+    assert!(!crate::same_content(&was, &wb(&other)));
+    let at = CellRef::new(4, 4);
+    let selected = sheet(&|sh| (sh.view_active, sh.view_top_left) = (at, at));
+    let result = sheet(&|sh| {
+        let mut cell = sh.cells.get(CellRef::new(0, 0)).unwrap().clone();
+        cell.value = gridcraft_engine::core::Value::Number(9.0);
+        sh.cells.set(CellRef::new(0, 0), cell);
+    });
+    assert!(crate::same_content(&was, &selected) && crate::same_content(&was, &result), "a selection, a formula's result");
+}
+
+/// An undo while the save was on its way took back what is in the file by now: the file must lose it too.
+#[test]
+fn queue_saved_whole_then_an_undo_is_done_in_the_file() {
+    let (mut a, sent) = saved_before_joining();
+    a.run("edit.undo", json!({}), false);
+    a.run("cell.set", typed("B1", "later"), false);
+    a.q.saved_whole(&a.s, &sent);
+    let server = joins_saved(&mut a, &sent);
+    for s in [&server.s, &a.s] {
+        assert_eq!([cell(s, "A1"), cell(s, "A2"), cell(s, "B1")], ["x", "", "later"]);
+    }
+}

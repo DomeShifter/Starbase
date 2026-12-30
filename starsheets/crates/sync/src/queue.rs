@@ -5,6 +5,7 @@
 //! When a change from someone else arrives before ours are confirmed, the tab goes back to the
 //! server's copy, applies it and replays its own unconfirmed changes on top.
 
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -270,6 +271,59 @@ impl Queue {
     /// The workbook as it was before what waits here. None: nothing does.
     pub fn before_ours(&self) -> Option<Arc<Workbook>> {
         self.pending.front().map(|p| &p.before).or(self.held.as_ref().map(|(st, _)| &st.before)).cloned()
+    }
+
+    /// Before this tab ever joined, the file was saved whole, as `sent` (a new spreadsheet whose page was being left): what
+    /// waits and is in it doesn't go out any more, or an inserted row would be there twice. What was done after it does.
+    pub fn saved_whole(&mut self, s: &Session, sent: &Arc<Workbook>) {
+        let Some(now) = s.active().map(|d| d.wb.clone()).filter(|_| self.confirmed.is_none()) else { return };
+        if let Some(at) = self.pending.iter().position(|p| Arc::ptr_eq(&p.before, sent)) {
+            self.pending.drain(..at);
+        } else if self.held.as_ref().is_some_and(|(st, _)| Arc::ptr_eq(&st.before, sent)) {
+            self.pending.clear();
+        } else {
+            // An undo since then took back something that is in the file, or a drag was half way: what differs goes as one
+            // finished state.
+            (self.held, self.pending) = (None, VecDeque::new());
+            self.taken_back.clear();
+            if !Arc::ptr_eq(&now, sent) && !crate::same_content(&now, sent) {
+                self.cseq += 1;
+                let id = crate::NEW_FILE_STATE.to_string();
+                self.pending.push_back(Pending {
+                    cseq: self.cseq,
+                    change: crate::state_change(&id, sent, &now),
+                    id,
+                    base: 0,
+                    made: 0,
+                    typed: None,
+                    hidden: false,
+                    pasted: None,
+                    before: sent.clone(),
+                    after: now,
+                    kept: None,
+                    sent: false,
+                });
+            }
+        }
+    }
+
+    /// This tab never joined, and the server's copy is `wb` at `seq`: whether what waits here was made on that file, and can go
+    /// out. `opened`: the revision and fingerprint the server gave of the version this tab opened. `whole`: the file as this tab
+    /// last sent it whole. False: somebody else changed the file, or it can't be told, and what waits belongs in a copy of it.
+    pub fn made_on(&mut self, s: &Session, seq: u64, wb: &Workbook, opened: Option<(u64, &str)>, whole: Option<&Arc<Workbook>>) -> bool {
+        if self.confirmed.is_some() || !self.unsaved() {
+            return true;
+        }
+        // Never by the fingerprint: it leaves things out (a comment, a rule), and differs when a save only settled a row's height.
+        let back = OnceCell::new();
+        let holds = |ours: &Workbook| crate::same_file(ours, wb, &back);
+        if let Some(sent) = whole.filter(|sent| holds(sent)) {
+            self.saved_whole(s, sent);
+        } else if opened != Some((seq, crate::fingerprint(wb).as_str())) && !self.before_ours().is_some_and(|b| holds(&b)) {
+            return false;
+        }
+        self.opened_at(seq);
+        true
     }
 
     /// Drag-resizing a column or row runs the width command every frame. Those steps are held and
