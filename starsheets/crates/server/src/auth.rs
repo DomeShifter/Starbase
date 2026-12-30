@@ -52,7 +52,7 @@ pub fn fingerprint(parts: &[&str]) -> String {
     format!("{h:016x}")
 }
 
-fn users_path(store: &Store) -> std::path::PathBuf {
+pub(crate) fn users_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("users.json")
 }
 
@@ -456,8 +456,8 @@ fn has_link(u: &Map<String, Value>, iss: &str, sub: &str) -> bool {
 /// The account linked to a provider's sign-in (issuer and subject: never by email or username,
 /// which anyone could set to someone else's at their provider). The link is kept on the account
 /// itself, so it goes when the account is removed.
-pub fn linked(store: &Store, iss: &str, sub: &str) -> Option<User> {
-    load(store).iter().find(|u| has_link(u, iss, sub)).map(to_user)
+pub fn linked(store: &Store, iss: &str, sub: &str) -> std::io::Result<Option<User>> {
+    Ok(accounts(&*records(store)?).iter().find(|u| has_link(u, iss, sub)).map(to_user))
 }
 
 /// Whether `username` has a single sign-on link.
@@ -501,7 +501,7 @@ pub(crate) fn link_in(u: &Map<String, Value>) -> Option<Link> {
 pub fn note_link_names(store: &Store, username: &str, iss: &str, sub: &str, email: &str, at_provider: &str) -> Result<(), String> {
     let clean = |s: &str| s.trim().chars().filter(|c| !c.is_control()).take(200).collect::<String>();
     let (email, at_provider) = (clean(email), clean(at_provider));
-    let mut users = load(store);
+    let mut users = load_to_change(store)?;
     let Some(l) = users
         .iter_mut()
         .find(|u| u.get("username").and_then(Value::as_str) == Some(username))
@@ -534,7 +534,7 @@ pub fn drop_links(store: &Store, username: &str) -> Result<(), String> {
 
 /// Links `username` to a provider's sign-in (one link per account; a new one replaces it).
 pub fn link(store: &Store, username: &str, iss: &str, sub: &str) -> Result<User, String> {
-    let mut users = load(store);
+    let mut users = load_to_change(store)?;
     if users.iter().any(|u| has_link(u, iss, sub) && u.get("username").and_then(Value::as_str) != Some(username)) {
         return Err("That sign-in is already linked to another account.".into());
     }
@@ -568,7 +568,7 @@ pub fn unlink(store: &Store, username: &str) -> Result<(), String> {
 /// sign-in they link is in (so linking can't lock them out). Never takes it from the last owner
 /// (nobody could manage the server then). Unchanged: the account as it is.
 pub fn set_owner_by_group(store: &Store, username: &str, owner: bool) -> Result<User, String> {
-    let mut users = load(store);
+    let mut users = load_to_change(store)?;
     let owners = users.iter().filter(|u| u.get("owner").and_then(Value::as_bool) == Some(true)).count();
     let u = users.iter_mut().find(|u| u.get("username").and_then(Value::as_str) == Some(username)).ok_or("No such person.")?;
     let was = u.get("owner").and_then(Value::as_bool).unwrap_or(false);

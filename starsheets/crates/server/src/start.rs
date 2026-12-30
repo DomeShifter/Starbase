@@ -273,7 +273,13 @@ pub(crate) fn accounts_said(store: &Store) -> (String, bool) {
             )
         }
         Ok(users) => (format!("Sign-in is on ({} accounts).", users.len()), false),
-        Err(_) => ("Sign-in is on. The accounts can't be read right now: nobody can sign in until they can.".into(), false),
+        Err(_) => (
+            format!(
+                "Sign-in is on. The accounts can't be read right now: nobody can sign in until they can. If this stays, put a good copy of {} back, for example from a backup.",
+                auth::users_path(store).display()
+            ),
+            false,
+        ),
     }
 }
 
@@ -286,6 +292,10 @@ fn into_own_folders(store: &Store) {
     match moved {
         Ok(0) => {}
         Ok(n) => println!("Moved {n} files and folders into people's own folders (once, for accounts)."),
+        Err(e) if e.to_string() == spaces::ACCOUNTS_UNREAD => {
+            eprintln!("Starbase can't start: {}", spaces::both_lists(store));
+            std::process::exit(1);
+        }
         Err(e) => {
             eprintln!("Starbase can't start: the files from before accounts can't go into people's own folders. {e}");
             std::process::exit(1);
@@ -362,6 +372,7 @@ pub(crate) async fn serve() {
         imports: import_index,
         oidc,
         github: updatecheck::GitHub::real(),
+        bodies: Default::default(),
         #[cfg(test)]
         tmp: None,
     });

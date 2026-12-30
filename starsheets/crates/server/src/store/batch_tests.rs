@@ -707,6 +707,46 @@ fn cross_disk_items_become_transfer_jobs_two_at_a_time() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// Card 552: a link took the place of a known file, and its id is still there. A move of many files to another
+/// disk neither follows nor moves it: that file is said not to have moved, no empty file stays behind.
+#[test]
+fn a_link_in_the_place_of_a_file_is_not_followed_across_disks() {
+    let (dir, store, ids) = library(3);
+    fs::create_dir_all(store.full("ann/Box")).unwrap();
+    let outside = crate::testapp::temp_folder("starsheets-552move").join("secret.xlsx");
+    fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    fs::write(&outside, b"secret").unwrap();
+    let was = store.load_index()[&ids[1]].clone();
+    fs::remove_file(store.full(&was)).unwrap();
+    std::os::unix::fs::symlink(&outside, store.full(&was)).unwrap();
+    let id = move_job(&store, &ids, "ann/Box");
+    FORCE_CROSS.with(|c| c.set(true));
+    let t = std::time::Instant::now();
+    while {
+        let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.batch_step(&id).unwrap()
+    } {
+        assert!(t.elapsed().as_secs() < 60, "the job never ends");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    FORCE_CROSS.with(|c| c.set(false));
+    while store.load_transfers().values().any(|r| r["state"] != json!("closed")) {
+        assert!(t.elapsed().as_secs() < 60, "transfers still running");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut rec = job(&store, &id);
+    store.settle_moves(&mut rec);
+    assert!(rec["failed"][&ids[1]].is_string() && rec["results"].get(&ids[1]).is_none(), "{rec}");
+    assert_eq!(store.load_index()[&ids[1]], was, "its place is as before");
+    assert!(fs::symlink_metadata(store.full(&was)).unwrap().is_symlink());
+    assert_eq!(fs::read(&outside).unwrap(), b"secret");
+    let there: Vec<_> = fs::read_dir(store.full("ann/Box")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(there.len(), 2, "{there:?}");
+    assert!(there.iter().all(|p| fs::read(p).unwrap() != b"secret"));
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(outside.parent().unwrap());
+}
+
 /// Card 189: the server ran out of memory on a 6000-file job because every chunk and every status
 /// poll parsed the whole job file (all jobs' ids and results) again. Now it is read once and kept.
 #[test]

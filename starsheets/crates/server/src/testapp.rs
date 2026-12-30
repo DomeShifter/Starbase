@@ -92,6 +92,7 @@ impl TestApp {
             imports: Default::default(),
             oidc: self.oidc.map(|c| Arc::new(oidc::Oidc::new(c))),
             github: self.github,
+            bodies: Default::default(),
             tmp: Some(tmp),
         })
     }
@@ -195,6 +196,7 @@ impl AppBuilder {
             imports: Default::default(),
             oidc: None,
             github: no_github(),
+            bodies: Default::default(),
             tmp: None,
         }
     }
