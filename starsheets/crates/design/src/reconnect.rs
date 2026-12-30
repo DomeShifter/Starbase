@@ -26,22 +26,50 @@ pub fn load_retry_secs(failures: u32) -> f64 {
     2f64.powi(failures.saturating_sub(1).min(10) as i32).min(LOAD_RETRY_MAX)
 }
 
+/// A wait of `secs`, made up to half shorter by `r` (0 to 1).
+pub fn spread_by(secs: f64, r: f64) -> f64 {
+    secs * (1.0 - r.clamp(0.0, 1.0) / 2.0)
+}
+
+/// [`spread_by`] with the browser's own random number: a hundred pages that lost the same server don't all ask at the
+/// same moment. Outside a browser the whole wait, so tests can count on it.
+pub fn spread(secs: f64) -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    let secs = spread_by(secs, js_sys::Math::random());
+    secs
+}
+
 /// What `ask` gets, asked again with [`load_retry_secs`] in between until there is an answer: for what a page asks
 /// once, when it opens.
 #[cfg(target_arch = "wasm32")]
 pub async fn until_answered<T, F: Future<Output = Option<T>>>(ask: impl Fn() -> F) -> T {
+    until_answered_with(ask, pause).await
+}
+
+/// Waits `secs` seconds, also in a tab that is not on screen.
+#[cfg(target_arch = "wasm32")]
+pub async fn pause(secs: f64) {
+    let pause = js_sys::Promise::new(&mut |done, _| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&done, (secs * 1000.0) as i32);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(pause).await;
+}
+
+/// [`until_answered`] with the waiting given, so that tests can run it.
+pub async fn until_answered_with<T, F, P>(ask: impl Fn() -> F, pause: impl Fn(f64) -> P) -> T
+where
+    F: Future<Output = Option<T>>,
+    P: Future<Output = ()>,
+{
     let mut failures = 0;
     loop {
         if let Some(answer) = ask().await {
             return answer;
         }
         failures += 1;
-        let pause = js_sys::Promise::new(&mut |done, _| {
-            if let Some(w) = web_sys::window() {
-                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&done, (load_retry_secs(failures) * 1000.0) as i32);
-            }
-        });
-        let _ = wasm_bindgen_futures::JsFuture::from(pause).await;
+        pause(spread(load_retry_secs(failures))).await;
     }
 }
 
@@ -80,7 +108,7 @@ impl<T> Reconnect<T> {
         }
         if probe || self.failures == 0 {
             self.failures += 1;
-            self.next_at = now + load_retry_secs(self.failures);
+            self.next_at = now + spread(load_retry_secs(self.failures));
         }
         (self.next_at - now).max(0.0)
     }
@@ -158,6 +186,12 @@ mod tests {
         assert_eq!(waits, [1.0, 2.0, 4.0, 8.0, 15.0, 15.0, 15.0]);
         assert_eq!(load_retry_secs(u32::MAX), LOAD_RETRY_MAX, "no overflow");
         assert_eq!(load_retry_secs(0), 0.0);
+    }
+
+    #[test]
+    fn the_random_part_makes_a_wait_at_most_half_shorter() {
+        assert_eq!([0.0, 0.5, 1.0].map(|r| spread_by(8.0, r)), [8.0, 6.0, 4.0]);
+        assert_eq!(spread_by(8.0, 7.0), 4.0, "never less than half");
     }
 
     #[test]

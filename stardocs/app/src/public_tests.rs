@@ -196,7 +196,9 @@ fn the_tab_coming_back_asks_meta_at_once() {
     let mut h = open(true);
     assert!(h.state_mut().due(5.0, false).is_empty(), "too soon");
     assert_eq!(h.state_mut().due(5.0, true), [Req::Meta], "visible again");
-    assert_eq!(h.state_mut().due(61.0, false), [Req::Meta], "a minute later");
+    assert!(h.state_mut().due(66.0, true).is_empty(), "not asked twice while the answer is on its way");
+    h.state_mut().reply(Reply::Meta(200, meta(true)), 66.0);
+    assert_eq!(h.state_mut().due(127.0, false), [Req::Meta], "a minute later");
 }
 
 #[test]
@@ -261,4 +263,35 @@ fn a_public_link_has_no_accept_all_or_reject_all() {
     let mut h = open_with(false, docx_with_suggestion());
     assert_eq!(h.state_mut().app.canvas.pane_suggestion_rows.len(), 1, "control: the suggestion is listed");
     assert!(h.query_by_label("Accept all").is_none() && h.query_by_label("Reject all").is_none());
+}
+
+#[test]
+fn a_busy_server_is_asked_again_until_the_document_shows() {
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+        |ui, d: &mut PublicDocs| {
+            d.logic(ui.ctx());
+            d.ui(ui);
+        },
+        docs(),
+    );
+    let d = h.state_mut();
+    assert_eq!(d.due(0.0, false), [Req::Meta, Req::Content]);
+    assert!((1..20).all(|t| d.due(f64::from(t), false).is_empty()), "not asked again while the answers are on their way");
+    d.reply(Reply::Meta(503, String::new()), 20.0);
+    d.reply(Reply::Content(503, Vec::new()), 20.0);
+    assert!(d.due(20.1, false).is_empty() && d.wake_in(20.1) <= 1.0, "a short wait, and the page wakes for it");
+    assert_eq!(d.due(21.2, false), [Req::Meta]);
+    d.reply(Reply::Meta(200, meta(false)), 21.3);
+    assert_eq!(d.due(21.4, false), [Req::Content]);
+    d.reply(Reply::Content(0, Vec::new()), 21.5);
+    assert!(d.due(21.6, false).is_empty());
+    h.run_steps(2);
+    assert!(h.query_by_label("This can't be shown right now. Trying again.").is_some());
+    let d = h.state_mut();
+    assert_eq!(d.due(23.7, false), [Req::Meta, Req::Content]);
+    d.reply(Reply::Meta(200, meta(false)), 23.8);
+    d.reply(Reply::Content(200, docx()), 23.9);
+    h.run_steps(6);
+    assert_eq!(h.state().state(), State::Shown);
+    assert!(h.state_mut().due(50.0, false).is_empty());
 }

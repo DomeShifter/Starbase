@@ -40,6 +40,10 @@ mod account_removal_words;
 #[path = "account/set_password.rs"]
 mod account_set_password;
 #[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[path = "account/start.rs"]
+mod account_start;
+#[cfg(any(target_arch = "wasm32", test))]
 mod aitags;
 mod appearance;
 #[cfg(any(target_arch = "wasm32", test))]

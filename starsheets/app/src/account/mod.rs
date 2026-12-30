@@ -786,6 +786,8 @@ pub struct Account {
     inbox: Rc<RefCell<Vec<Reply>>>,
     sign_out: starbase_design::half_written::SignOutQuestion,
     booted: bool,
+    /// The page's first question, until the server answers it.
+    start: Rc<RefCell<crate::account_start::Start>>,
     auth: bool,
     /// The server lets people make their own account (and whether that needs a code).
     signup: bool,
@@ -1060,6 +1062,11 @@ fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, can_save: bool, bod
 }
 
 impl Account {
+    /// On the plain page, while the server has not said yet who is signed in.
+    pub fn start_ui(&self, ui: &mut Ui) {
+        self.start.borrow().ui(ui);
+    }
+
     pub fn logic(&mut self, ctx: &egui::Context) {
         if !self.booted {
             self.booted = true;
@@ -1070,15 +1077,23 @@ impl Account {
                 let _ = js_sys::Reflect::set(&w, &"__ssNext".into(), &next);
             }
             self.last_input = now_ms();
-            call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::Info {
-                auth: v["auth"].as_bool().unwrap_or(false),
-                setup: v["setup"].as_bool().unwrap_or(false),
-                had_accounts: v["had_accounts"].as_bool().unwrap_or(false),
-                signup: v["signup"].as_bool().unwrap_or(false),
-                signup_code: v["signup_code"].as_bool().unwrap_or(false),
-                signed_in: v["signed_in"].as_bool().unwrap_or(true),
-                user: me_from(&v["user"]),
-                sso: sso_from(&v["sso"]),
+            let (inbox, start, woken) = (self.inbox.clone(), self.start.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                let v = crate::account_start::until_answered(&start, crate::files::ask_info, starbase_design::reconnect::pause, || {
+                    woken.request_repaint()
+                })
+                .await;
+                inbox.borrow_mut().push(Reply::Info {
+                    auth: v["auth"].as_bool().unwrap_or(false),
+                    setup: v["setup"].as_bool().unwrap_or(false),
+                    had_accounts: v["had_accounts"].as_bool().unwrap_or(false),
+                    signup: v["signup"].as_bool().unwrap_or(false),
+                    signup_code: v["signup_code"].as_bool().unwrap_or(false),
+                    signed_in: v["signed_in"].as_bool().unwrap_or(true),
+                    user: me_from(&v["user"]),
+                    sso: sso_from(&v["sso"]),
+                });
+                woken.request_repaint();
             });
         }
         self.photos_scan.tick(ctx, &crate::store::Backend::default());
