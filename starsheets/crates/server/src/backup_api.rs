@@ -245,7 +245,7 @@ const NO_DRIVE_TO_RESTORE: &str = "That shared drive isn't available to you. Ask
 
 /// What GET backup answers; `version` is what a save must send back as `If-Match`.
 fn backup_settings(app: &App, base: &Path) -> Value {
-    let s = backup::load(base);
+    let (s, at_work) = backup::beside(|| backup::at_work(base), || backup::load(base));
     let suggest = ["/backups", "/backup"].into_iter().find(|d| Path::new(d).is_dir() && mounts::fleeting(Path::new(d)).is_none()).unwrap_or("");
     json!({
         "version": backup_version(&s),
@@ -257,12 +257,12 @@ fn backup_settings(app: &App, base: &Path) -> Value {
         "wont_last": lasting::backup_folder(s.get("to").and_then(Value::as_str).unwrap_or("")),
         "hour": s.get("hour").and_then(Value::as_i64).unwrap_or(3),
         "timezone": jiff::Zoned::now().time_zone().iana_name().unwrap_or("UTC"),
-        "running": backup::running(base),
+        "running": at_work.is_some(),
         "last": s.get("last").cloned().unwrap_or(Value::Null),
         "last_ok": s.get("last_ok").cloned().unwrap_or(Value::Null),
         // Card 704: what Drive tells the owner, and a cut-off backup from the start.
         "notice": backup_notice::now(base),
-        "cut_off": backup_notice::cut_off(&s, jiff::Timestamp::now(), backup::running(base)),
+        "cut_off": backup_notice::cut_off(&s, jiff::Timestamp::now(), at_work == Some(true)),
         "suggest": suggest,
         // Card 303: never a folder inside a shared drive (its `+<id>` is for members only).
         "folders": mounts::extra_folders(&app.store).into_iter().filter(|f| !sharing::drive_top(&f.path)).collect::<Vec<_>>(),

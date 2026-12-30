@@ -211,6 +211,40 @@ async fn the_settings_say_that_backups_stopped_or_one_was_cut_off() {
     assert_eq!(page().await, (Some(Value::Null), Some(json!(true))), "cut off two hours ago");
 }
 
+/// The settings are read while a backup comes to its end or begins: in what was read it is still open.
+#[test]
+fn a_backup_that_ends_while_the_settings_are_read_is_not_one_cut_off() {
+    let now = std::cell::Cell::new(None);
+    let read = |before, after| {
+        now.set(before);
+        backup::beside(|| now.get(), || now.set(after)).1
+    };
+    assert_eq!(read(None, None), None);
+    assert_eq!(read(Some(true), Some(true)), Some(true));
+    assert_eq!(read(None, Some(true)), Some(true), "it begins");
+    assert_eq!(read(Some(true), None), Some(true), "it ends");
+    assert_eq!(read(Some(true), Some(false)), Some(true), "it ends, and an old one is deleted");
+}
+
+/// The settings page warns of the last backup, not of one from before the settings of now.
+#[test]
+fn a_backup_cut_off_counts_for_the_settings_it_was_made_with() {
+    let cut = |s: &Value| notice::cut_off(s.as_object().unwrap(), jiff::Timestamp::now(), false);
+    let mut s = failing(20);
+    s["last"] = json!({ "when": s["last_ok"], "ok": true });
+    s["started"] = ago(5);
+    assert!(cut(&s), "control");
+    s["since"] = ago(4);
+    assert!(!cut(&s), "another folder was chosen after it");
+    s["since"] = ago(6);
+    assert!(cut(&s), "and before it");
+    for switch in ["on", "enabled"] {
+        s[switch] = json!(false);
+        assert!(!cut(&s), "{switch} is off: no backup comes to end the warning");
+        s[switch] = json!(true);
+    }
+}
+
 // ---- what takes days, or a disk of its own: asked of the rule itself
 
 const DAY: i64 = 86_400;
@@ -268,6 +302,9 @@ fn a_failed_backup_says_if_the_disk_is_full_or_locked() {
     assert_eq!(notice::cause(Some(1000), &Ok(())), Some("The backup disk is full."));
     assert_eq!(notice::cause(Some(1 << 40), &no(ErrorKind::QuotaExceeded)), Some("The backup disk is full."));
     assert_eq!(notice::cause(Some(1 << 40), &no(ErrorKind::ReadOnlyFilesystem)), Some("Starbase can't write in the backup folder."));
+    assert_eq!(notice::cause(Some(1 << 40), &no(ErrorKind::PermissionDenied)), Some("Starbase can't write in the backup folder."));
+    assert_eq!(notice::cause(None, &no(ErrorKind::AlreadyExists)), None, "an earlier try is in the way: nothing was tried");
+    assert_eq!(notice::cause(Some(1000), &no(ErrorKind::AlreadyExists)), Some("The backup disk is full."));
 
     let base = crate::testapp::temp_folder("starbase-backup-notice");
     let to = base.join("backups");
@@ -281,7 +318,7 @@ fn a_failed_backup_says_if_the_disk_is_full_or_locked() {
     assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0, "the try leaves nothing behind");
     // A folder in the place of the file it tries with.
     std::fs::create_dir(to.join(".starbase-write-test")).unwrap();
-    assert_eq!(notice::reason(&base, vague.clone()), "Starbase can't write in the backup folder.");
+    assert_eq!(notice::reason(&base, vague.clone()), vague, "that tells nothing");
     assert_eq!(notice::reason(&base, "It knew why.".into()), "It knew why.");
     std::fs::remove_dir_all(&to).unwrap();
     assert_eq!(notice::reason(&base, vague.clone()), vague, "no folder: nothing to try");

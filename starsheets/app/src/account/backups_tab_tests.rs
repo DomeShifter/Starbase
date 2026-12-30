@@ -323,22 +323,30 @@ fn c692_a_backup_folder_that_wont_last_is_said_in_the_tab() {
 #[test]
 fn stopped_backups_read_as_they_do_in_drive() {
     let mut v = settings();
-    // 13 December 2026, 12:00 in UTC.
     v["notice"] = json!({"last_ok": 1_797_163_200, "never": false, "reason": "The backup disk is full."});
     v["last_ok"] = json!("2026-12-13T12:00:00Z");
     let said = crate::home::backup_notice::sentence(&v).unwrap();
     assert!(said.starts_with("Backups stopped.") && said.ends_with("The backup disk is full."), "control: {said}");
-    let h = tab(v, Some(list()));
+    let h = tab(v.clone(), Some(list()));
     assert!(h.query_by_label(&said).is_some(), "{said}");
-    assert!(h.query_by_label("Last good backup: 2026-12-13 12:00 UTC").is_some());
+    assert!(h.query_by_label_contains("Last good backup:").is_none(), "its day is in the words already");
     assert!(h.query_by_label_contains("Last backup:").is_none(), "good and stopped at once");
+    // Drive goes on saying it until one is good, so this page does too.
+    v["running"] = json!(true);
+    let h = tab(v, Some(list()));
+    let stopped = h.query_by_label(&said).expect("the same while the next one runs");
+    assert!(stopped.rect().bottom() <= h.get_by_label("Backing up now\u{2026}").rect().top());
 }
 
 /// The last one that ended was good, the next was cut off: only days later does Drive say so.
 #[test]
 fn a_backup_cut_off_is_told_with_the_last_good_one_under_it() {
-    let good = "Last good backup: 2026-12-23 10:53 UTC";
     let mut v = settings();
+    // The day as Drive says it: 23 December 2026, 10:53 in UTC.
+    let drive = json!({"notice": {"last_ok": 1_798_023_192, "never": false, "reason": ""}});
+    let drive = crate::home::backup_notice::sentence(&drive).unwrap();
+    let day = drive.strip_prefix("Backups stopped. The last good one is from ").and_then(|w| w.strip_suffix(". ")).expect("a day");
+    let good = &format!("Last good backup: {day}");
     let h = tab(v.clone(), Some(list()));
     assert!(h.query_by_label_contains("Last backup: 2026-12-23 10:53 UTC").is_some(), "control: all is well");
     assert!(h.query_by_label(good).is_none());
@@ -362,7 +370,7 @@ fn a_backup_that_runs_for_days_is_told_as_that() {
     v["last_ok"] = Json::Null;
     let h = tab(v, Some(list()));
     assert!(h.query_by_label_contains("The first backup is still running, since ").is_some());
-    assert!(h.query_by_label("Backing up now\u{2026}").is_none());
+    assert!(h.query_by_label("Backing up now\u{2026}").is_some());
     assert!(h.query_by_label_contains("Last good backup").is_none(), "there is none");
 }
 

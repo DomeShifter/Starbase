@@ -34,8 +34,9 @@ pub fn mark_start() {
 /// a backup that has been going on for over a day, `running` (since when) instead of a reason.
 pub fn now(base: &Path) -> Value {
     let up = STARTED.get().map_or(0, |t| t.elapsed().as_secs() as i64);
-    match backup::settings_or_why(base) {
-        Ok(s) => notice(&s, Timestamp::now(), up, backup::backing_up(base)),
+    let (settings, at_work) = backup::beside(|| backup::at_work(base), || backup::settings_or_why(base));
+    match settings {
+        Ok(s) => notice(&s, Timestamp::now(), up, at_work == Some(true)),
         Err(why) => json!({ "last_ok": null, "never": false, "reason": why }),
     }
 }
