@@ -389,7 +389,12 @@ async fn an_upload_under_way_is_never_the_copy_that_is_there_already() {
     assert_eq!(std::fs::read(t.up().join("photo.jpg")).unwrap(), b"photo");
     // The same photo again: said to be there, under the name people see, and nothing is left behind.
     let again = t.ask("POST", &uri, &t.ben, b"photo".to_vec()).await;
-    assert_eq!((again.status, again.json["duplicate"].as_bool(), again.json["name"].as_str()), (200, Some(true), Some("photo.jpg")), "{:?}", again.json);
+    assert_eq!(
+        (again.status, again.json["duplicate"].as_bool(), again.json["name"].as_str()),
+        (200, Some(true), Some("photo.jpg")),
+        "{:?}",
+        again.json
+    );
     assert_eq!(again.json["existing"], g.json["id"], "{:?}", again.json);
     assert_eq!(t.names(), (vec!["photo.jpg".to_string()], vec![other.file_name().unwrap().to_string_lossy().to_string()]));
 }
