@@ -296,6 +296,10 @@ fn into_own_folders(store: &Store) {
             eprintln!("Starbase can't start: {}", spaces::both_lists(store));
             std::process::exit(1);
         }
+        Err(e) if e.to_string().starts_with(spaces::OWN_FOLDERS) => {
+            eprintln!("Starbase can't start: {e}");
+            std::process::exit(1);
+        }
         Err(e) => {
             eprintln!("Starbase can't start: the files from before accounts can't go into people's own folders. {e}");
             std::process::exit(1);
