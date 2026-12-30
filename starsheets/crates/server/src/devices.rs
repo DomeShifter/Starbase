@@ -21,6 +21,7 @@ use std::sync::{LazyLock, Mutex};
 
 use serde_json::{Map, Value, json};
 
+use crate::ended;
 use crate::store::{Store, now, random_hex};
 
 /// How long a sign-in request waits for approval.
@@ -231,11 +232,17 @@ pub fn hash(token: &str) -> String {
 }
 
 fn load(store: &Store) -> Map<String, Value> {
-    store.load_json(&path(store)).get("devices").and_then(Value::as_object).cloned().unwrap_or_default()
+    let path = path(store);
+    let mut devices = store.load_json(&path).get("devices").and_then(Value::as_object).cloned().unwrap_or_default();
+    ended::without(&path, &mut devices);
+    devices
 }
 
 fn save(store: &Store, devices: Map<String, Value>) -> std::io::Result<()> {
-    store.save_json(&path(store), &json!({ "devices": devices }))
+    let path = path(store);
+    store.save_json(&path, &json!({ "devices": &devices }))?;
+    ended::saved(&path, &devices);
+    Ok(())
 }
 
 /// How long a device may go unused before it is removed (seconds; None: never).
@@ -306,18 +313,25 @@ pub fn list(store: &Store, username: &str, current: Option<&str>) -> Vec<Value> 
     out
 }
 
+/// Removes the devices `keep` doesn't want: how many. They stop working even when the list can't be
+/// saved without them ([`ended`]), which is an error.
 fn remove_where(store: &Store, keep: impl Fn(&str, &Value) -> bool) -> std::io::Result<usize> {
     let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
     // Card 514: unreadable is an error, never "no devices, so nothing to remove".
     let mut devices = store.try_load_json(&path(store))?.get("devices").and_then(Value::as_object).cloned().unwrap_or_default();
-    let before = devices.len();
-    devices.retain(|h, d| keep(h, d));
-    let gone = before - devices.len();
-    if gone > 0 {
-        save(store, devices)?;
-        REVOKED.send_modify(|n| *n += 1);
+    let gone: Vec<String> = devices.iter().filter(|(h, d)| !keep(h, d)).map(|(h, _)| h.clone()).collect();
+    if gone.is_empty() {
+        return Ok(0);
     }
-    Ok(gone)
+    devices.retain(|h, d| keep(h, d));
+    ended::without(&path(store), &mut devices);
+    let _room = store.making_room();
+    let saved = save(store, devices);
+    if saved.is_err() {
+        ended::add(&path(store), gone.iter().cloned());
+    }
+    REVOKED.send_modify(|n| *n += 1);
+    saved.map(|()| gone.len())
 }
 
 /// Removes `username`'s device `id`. False: they have no such device.

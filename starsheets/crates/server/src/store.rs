@@ -888,7 +888,7 @@ mod purge_unlocked_tests;
 mod read_steady_tests;
 mod reserve;
 #[cfg(test)]
-mod reserve_tests;
+pub(crate) mod reserve_tests;
 #[cfg(test)]
 mod rewalk_unlocked_tests;
 mod snap;
@@ -1641,13 +1641,13 @@ fn event(_e: &'static str) {
 /// file still in the page cache can leave an empty file after a power cut).
 pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    #[cfg(test)]
-    reserve_tests::no_room(path)?;
-    let done = fs::File::create(path).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
-    if let Err(e) = done {
-        let _ = fs::remove_file(path);
-        return Err(e);
-    }
+    reserve::with_room(|| {
+        #[cfg(test)]
+        reserve_tests::no_room(path)?;
+        fs::File::create(path).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all())).inspect_err(|_| {
+            let _ = fs::remove_file(path);
+        })
+    })?;
     #[cfg(test)]
     index_unlocked_tests::on_sync(path);
     event("sync tmp");
@@ -1817,7 +1817,7 @@ impl Store {
     /// The bin folder `rel_bin`, made if missing, refused if any part of it is a link.
     fn plain_bin(&self, rel_bin: &str) -> io::Result<PathBuf> {
         let bin = self.full(rel_bin);
-        fs::create_dir_all(&bin)?;
+        reserve::with_room(|| fs::create_dir_all(&bin))?;
         if !self.plain_dir(&bin) {
             return Err(io::Error::other("the Bin folder there isn't a plain folder"));
         }
@@ -4253,6 +4253,7 @@ impl Store {
     /// [`Self::to_bin_many`] for the person `who`; `job`: the id of the job that does it ("" = none), which the
     /// records keep, so that after a stop it knows its own.
     pub(crate) fn to_bin_many_by(&self, relpaths: &[String], index: &mut Index, who: &str, job: &str) -> Vec<io::Result<String>> {
+        let _room = self.making_room();
         let listed: BTreeSet<&str> = relpaths.iter().map(String::as_str).collect();
         let mut seen = BTreeSet::new();
         let mut out: Vec<io::Result<String>> = Vec::with_capacity(relpaths.len());
@@ -4376,7 +4377,7 @@ impl Store {
         let mut gone = BTreeSet::new();
         let mut unrecorded = false;
         for it in items {
-            if let Err(e) = fs::rename(&it.src, it.bin.join(&it.target)) {
+            if let Err(e) = reserve::with_room(|| fs::rename(&it.src, it.bin.join(&it.target))) {
                 bins.remove(&it.key);
                 unrecorded = true;
                 out[it.i] = Err(e);
@@ -4388,7 +4389,9 @@ impl Store {
             }
             let side = sidecar_of(&it.src);
             out[it.i] = if it.was_file && fs::symlink_metadata(&side).is_ok_and(|m| m.is_file()) {
-                fs::create_dir_all(it.bin.join(".sidecars")).and_then(|()| fs::rename(&side, binned_sidecar(&it.bin, &it.target))).map(|()| it.target)
+                reserve::with_room(|| fs::create_dir_all(it.bin.join(".sidecars")))
+                    .and_then(|()| reserve::with_room(|| fs::rename(&side, binned_sidecar(&it.bin, &it.target))))
+                    .map(|()| it.target)
             } else {
                 Ok(it.target)
             };
@@ -4559,6 +4562,9 @@ impl Store {
         // Card 514: refused before anything changes when this request (the look at who asks, the
         // names hidden from them) already failed to read the records it would write.
         let changes = method != "GET";
+        // Card 547: what deletes may use the room kept for it.
+        let deletes = method == "DELETE" && matches!(p.first().map(String::as_str), Some("files" | "folders" | "bin"));
+        let _room = deletes.then(|| self.making_room());
         if changes {
             self.records_read()?;
         }
@@ -6122,7 +6128,7 @@ impl Store {
     /// tombstone that can't be deleted stays and is retried by the hourly job.
     fn forget_aside(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<(PathBuf, Vec<PathBuf>)> {
         let aside = bin.join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6)));
-        fs::rename(bin.join(name), &aside)?;
+        reserve::with_room(|| fs::rename(bin.join(name), &aside))?;
         purge::mark(&aside);
         #[cfg(test)]
         crash_point();
@@ -6133,7 +6139,7 @@ impl Store {
         {
             for id in ids.values().filter_map(Value::as_str) {
                 let (v, t) = (self.versions().join(id), self.versions().join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6))));
-                let moved = fs::rename(&v, &t);
+                let moved = reserve::with_room(|| fs::rename(&v, &t));
                 match moved {
                     Ok(()) => {
                         purge::mark(&t);
