@@ -362,6 +362,8 @@ pub(crate) async fn serve() {
         imports: import_index,
         oidc,
         #[cfg(test)]
+        github: crate::updatecheck::GitHub::real(),
+        #[cfg(test)]
         tmp: None,
     });
     rewalk_in_background(app.clone());

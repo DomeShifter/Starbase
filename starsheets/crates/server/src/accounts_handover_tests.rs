@@ -321,12 +321,13 @@ async fn settings(app: &crate::Shared, cookie: &str) -> Value {
 #[tokio::test]
 async fn module_rows_still_need_sign_in() {
     let (app, _, boss) = owned().await;
-    // One request per module owner of the signed-in stage (Notes, Drives, Backup, ShareNotices,
+    // One request per module owner of the signed-in stage (Notes, Drives, Backup, Updates, ShareNotices,
     // StorageWatch, AddSheets, Media): [method, path].
     for (m, p) in [
         ("GET", "/api/drives"),
         ("GET", "/api/notes"),
         ("GET", "/api/backup"),
+        ("GET", "/api/updates"),
         ("GET", "/api/share-notices"),
         ("GET", "/api/storage/watch"),
         ("POST", "/api/files/nofile/add-sheets"),
