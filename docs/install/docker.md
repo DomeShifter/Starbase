@@ -383,6 +383,20 @@ and other settings. Lost it? `docker inspect starbase` shows them, but only unti
 "No such container"? `docker ps` says what yours is called: use that name below. For Compose, Unraid and
 TrueNAS, see under the commands.
 
+Finish the cell you are typing in, and close every open Starbase tab before you update.
+
+**First look where your files are.** With `docker run` or Compose (`docker ps` says the name of the container):
+
+```sh
+docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Name}} {{.Source}}{{end}}{{end}}' starbase
+```
+
+- It shows `bind` and a folder of your machine, or `volume` and a name that you chose, such as `starbase`: go on.
+- It shows nothing, or `volume` and a long row of letters and digits? **Stop here.** No folder was connected at
+  `/data`, and the new container would start empty. Don't stop, update or remove the old one, as that can lose your
+  files, and don't clean up Docker volumes. Copy your files out first; not sure how, then
+  [ask](https://github.com/DomeShifter/Starbase/issues) before you go on.
+
 Coming from 0.4.0 or older: first wait until every open spreadsheet says Saved, then close it. From 0.5.0
 on, Starbase saves open spreadsheets itself when it is stopped.
 

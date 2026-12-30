@@ -2,8 +2,8 @@
 # A suite version tag (vX.Y.Z) rebuilds the apps (the StarSheets, StarDocs and Starbase Slides
 # workflows, called from here, tests included), puts StarSheets' site at /, StarDocs' at /docs/ and
 # Slides' at /slides/ next to the file server, pushes ghcr.io/domeshifter/starbase:<version> and
-# :latest (amd64 + arm64) and drafts a GitHub release with the notes from CHANGELOG.md's section
-# for that version, with the changelog files still in changes/ added (changes/assemble.py).
+# :latest (amd64 + arm64) and drafts a GitHub release with the notes from docs/releases/X.Y.Z.md,
+# how to update and install, and a link to CHANGELOG.md.
 # Run by hand (Actions › Release › Run workflow) it does the same build without pushing or
 # releasing, and keeps an amd64 image as the `starbase-image` artifact for trying it out:
 #   docker load -i starbase-amd64.tar && docker run -p 8080:8080 ghcr.io/domeshifter/starbase:test
@@ -94,31 +94,45 @@ jobs:
         run: |
           if [ "$RELEASE" = true ]; then v="${GITHUB_REF_NAME#v}"; else v="test"; fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
-      # Each pull request adds a changes/<topic>.md file instead of editing CHANGELOG.md
-      # (CONTRIBUTING.md, "Changelog"). Here they are gathered into this version's section (on
-      # this runner's copy only; the release-preparation pull request commits it for good).
-      - name: Release notes from CHANGELOG.md
+      # A release page is short: docs/releases/<version>.md (written by hand), how to update, a new
+      # install, and a link to CHANGELOG.md at this tag. Every stop here comes before the login and the
+      # push further down in this same job. A run by hand shows what changes/ holds (CONTRIBUTING.md,
+      # "Changelog").
+      - name: Release notes
         run: |
           if [ "$RELEASE" = true ]; then
-            python3 changes/assemble.py --version "$VERSION" --write --keep > /dev/null
-            awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on && !/^\[[^]]*\]: http/ {print}' CHANGELOG.md > notes.md
+            new="docs/releases/$VERSION.md"
+            [ -s "$new" ] || { echo "::error::$new is missing or empty: write what is new in $VERSION there"; exit 1; }
+            # The page links to CHANGELOG.md at this tag, so everything has to be in it already.
+            grep -qF "## [$VERSION]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for $VERSION: run changes/assemble.py --version $VERSION --write"; exit 1; }
+            left=$(find changes -maxdepth 1 -name '*.md' ! -name README.md)
+            [ -z "$left" ] || { echo "::error::not in CHANGELOG.md yet, run changes/assemble.py --version $VERSION --write:" $left; exit 1; }
+            cat "$new" > notes.md
           else
             python3 changes/assemble.py --unreleased > notes.md
+            [ -s notes.md ] || { echo "no release notes: changes/ is empty"; exit 1; }
           fi
-          [ -s notes.md ] || { echo "no release notes: CHANGELOG.md has no section for $VERSION and changes/ is empty"; exit 1; }
           # First how to update, then a new install: somebody who updates with the second command would
           # start another server on the same data folder. Full links: a release page has no folder.
           guides="https://github.com/DomeShifter/Starbase/blob/main/docs/install"
           {
-            printf '\n---\n\n## Updating from an earlier version\n\n'
+            printf '\n## Updating from an earlier version\n\n'
             printf 'Follow [Updating](%s/docker.md#updating), also for Compose, Unraid and TrueNAS. ' "$guides"
             printf 'Don'"'"'t use the command under "New install": it can start a second server on the same files.\n\n'
+            printf 'Finish the cell you are typing in, and close every open Starbase tab before you update.\n\n'
             printf '**From 0.4.0 or older:** first wait until every open spreadsheet says Saved, then close it.\n\n'
             printf '## New install\n\n```sh\n'
             printf 'docker run -d --name starbase --restart unless-stopped -p 8080:8080 -v starbase:/data ghcr.io/domeshifter/starbase:%s\n' "$VERSION"
             printf '```\n\nGuides: [Docker](%s/docker.md), [Proxmox](%s/proxmox.md), ' "$guides" "$guides"
             printf '[TrueNAS](%s/truenas.md), [Unraid](%s/unraid.md).\n' "$guides" "$guides"
+            if [ "$RELEASE" = true ]; then
+              printf '\nEverything that changed: <https://github.com/DomeShifter/Starbase/blob/%s/CHANGELOG.md>\n' "$GITHUB_REF_NAME"
+            fi
           } >> notes.md
+          # GitHub refuses a release text over 125,000 characters, and would do so after the push.
+          if [ "$RELEASE" = true ] && [ "$(wc -m < notes.md)" -gt 100000 ]; then
+            echo "::error::the release notes are over 100,000 characters: shorten docs/releases/$VERSION.md"; exit 1
+          fi
           cat notes.md
       - uses: actions/download-artifact@v8
         with:
