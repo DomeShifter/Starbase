@@ -321,12 +321,13 @@ fn s518_an_answer_without_readable_settings_is_asked_again_and_not_taken_for_non
     assert!(!l.is_fresh(), "what waits for the server's answer still waits");
     assert_eq!(l.get("compact"), Some(json!(true)));
     assert_eq!(l.save_due(99_999, true), None, "nothing is written back");
-    // Chosen before the next try, by a clock that is behind the server's.
+    // Chosen before the next try: the times decide.
     l.set("scheme", json!("light"), 500).unwrap();
+    l.asking();
     assert!(take_answer(&mut copy, Some(&info(Some("ann"), json!({"scheme": {"v": "dark", "t": 9000}}))), || None));
     let l = copy.unwrap();
     assert!(l.is_fresh());
-    assert_eq!((l.get("scheme"), l.get("compact")), (Some(json!("light")), None));
+    assert_eq!((l.get("scheme"), l.get("compact")), (Some(json!("dark")), None));
 }
 
 #[test]
@@ -335,28 +336,45 @@ fn s518_a_late_answer_never_undoes_what_was_chosen_since_the_question() {
     l.fetched(&json!({"compact": {"v": true, "t": 10}})).unwrap();
     l.set("drive.view", json!("grid"), 100).unwrap();
     l.asking();
-    l.set("scheme", json!("light"), 200).unwrap();
     let mut copy = Some(l);
-    // The first try fails; more is chosen before the second, which is still the same question.
     assert!(!take_answer(&mut copy, None, || None));
+    // Every try is a new question: only what is chosen after the last one is newer than its answer.
     let l = copy.as_mut().unwrap();
-    l.set("compact", json!(false), 300).unwrap();
+    l.set("scheme", json!("light"), 200).unwrap();
     l.asking();
+    l.set("compact", json!(false), 300).unwrap();
     let server = json!({"scheme": {"v": "dark", "t": 5000}, "compact": {"v": true, "t": 5001}, "drive.view": {"v": "list", "t": 5002}});
     assert!(take_answer(&mut copy, Some(&info(Some("ann"), server)), || None));
     let l = copy.as_mut().unwrap();
-    assert_eq!((l.get("scheme"), l.get("compact")), (Some(json!("light")), Some(json!(false))));
-    assert_eq!(l.get("drive.view"), Some(json!("list")), "chosen before the question: the newer one wins, as always");
+    assert_eq!(l.get("compact"), Some(json!(false)), "chosen while the question was out");
+    assert_eq!((l.get("scheme"), l.get("drive.view")), (Some(json!("dark")), Some(json!("list"))), "chosen before it: the newer one wins");
     let changes = &l.save_due(9000, false).expect("saved now")["changes"];
-    assert_eq!(
-        *changes,
-        json!({"scheme": {"v": "light", "t": 5001}, "compact": {"v": false, "t": 5002}}),
-        "newer than the server's, so it takes them"
-    );
+    assert_eq!(*changes, json!({"compact": {"v": false, "t": 5002}}), "newer than the server's, so it takes it");
     // The question is closed: the next answer goes by the times again.
     l.sent(0, None, 9000);
-    l.fetched(&json!({"scheme": {"v": "dark", "t": 6000}})).unwrap();
-    assert_eq!(l.get("scheme"), Some(json!("dark")));
+    l.fetched(&json!({"compact": {"v": true, "t": 6000}})).unwrap();
+    assert_eq!(l.get("compact"), Some(json!(true)));
+}
+
+/// This computer is offline while something is chosen on it, and another one chooses too: the later choice wins, whichever
+/// it is, however often this page asked in between.
+#[test]
+fn s518_the_later_choice_wins_when_a_computer_comes_back() {
+    for (here, there, wins) in [(1_000, 5_000, "dark"), (5_000, 1_000, "light")] {
+        let mut l = Local::new("ann");
+        l.fetched(&json!({"scheme": {"v": "system", "t": 10}})).unwrap();
+        l.asking();
+        let mut copy = Some(l);
+        assert!(!take_answer(&mut copy, None, || None));
+        copy.as_mut().unwrap().set("scheme", json!("light"), here).unwrap();
+        copy.as_mut().unwrap().asking();
+        assert!(!take_answer(&mut copy, None, || None));
+        copy.as_mut().unwrap().asking();
+        assert!(take_answer(&mut copy, Some(&info(Some("ann"), json!({"scheme": {"v": "dark", "t": there}}))), || None));
+        let mut l = copy.unwrap();
+        assert_eq!(l.get("scheme"), Some(json!(wins)), "here {here}, there {there}");
+        assert_eq!(l.save_due(9_000, false).is_some(), wins == "light", "only the later one is sent");
+    }
 }
 
 #[test]
