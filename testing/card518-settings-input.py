@@ -113,9 +113,9 @@ def on_account(**values):
 
 
 def refocus(p):
-    p.evaluate("() => { window.had = document.activeElement; window.dispatchEvent(new Event('blur')); window.had?.blur(); document.querySelector('canvas')?.blur(); }")
-    p.wait_for_timeout(1500)
-    p.evaluate("() => { window.dispatchEvent(new Event('focus')); (window.had && window.had !== document.body ? window.had : document.querySelector('canvas'))?.focus(); }"); p.bring_to_front()
+    """The focus goes to another field and back: Docs takes it back at once when nothing else has it."""
+    p.evaluate("() => { const f = document.createElement('input'); f.id = 'away'; f.style = 'position:fixed;bottom:0;right:0'; document.body.append(f); f.focus(); }")
+    p.wait_for_timeout(1500); p.evaluate("() => { document.querySelector('canvas').focus(); document.getElementById('away').remove(); }")
 
 
 def shot(p, name): f = os.path.join(S.shots, f"card518-{BR}-{name}.png"); p.screenshot(path=f); print("shot", f, flush=True)
