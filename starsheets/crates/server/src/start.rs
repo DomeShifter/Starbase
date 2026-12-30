@@ -361,6 +361,7 @@ pub(crate) async fn serve() {
         rooms: live::Rooms::default(),
         imports: import_index,
         oidc,
+        bodies: Default::default(),
         #[cfg(test)]
         tmp: None,
     });

@@ -7,6 +7,8 @@
 //! file in place and gives it its id (one journal line, card 276), answering like `POST api/files`.
 //! With `once=<token>` a start whose file is already in place (the last answer was lost) answers
 //! as that last piece did, with the file's `id` (card 701, once.rs).
+//! A piece's bytes are written before the store lock is taken (card 693, ahead.rs); all else is judged
+//! and written down under it.
 //! `GET` tells how far it got; `DELETE` gives it up. `GET api/files/uploads` lists the person's
 //! own unfinished ones (card 193 S4: "n uploads waiting to resume" after a page reload).
 //!
@@ -395,15 +397,8 @@ impl Store {
 
     /// `api/files/uploads[/ID]` (see the module notes). `by.who` comes from the sign-in
     /// ([`Caller`]), never from the request.
-    pub(super) fn route_uploads(
-        &self,
-        method: &str,
-        p: &[String],
-        q: &HashMap<String, String>,
-        by: &Caller,
-        body: &[u8],
-        index: &mut Index,
-    ) -> R<Reply> {
+    pub(super) fn route_uploads(&self, asked: Asked, index: &mut Index) -> R<Reply> {
+        let Asked { method, p, q, by, body, ahead } = asked;
         let who = by.who.as_str();
         let tab = qs(q, "tab").unwrap_or("");
         match (p.len(), method) {
@@ -438,7 +433,7 @@ impl Store {
                         let (_, have) = self.open_part(&u)?;
                         ok(json!({"upload": u.id, "offset": have, "size": u.size}))
                     }
-                    "PUT" => self.add_piece(u, tab, q, body, index),
+                    "PUT" => self.add_piece(u, tab, q, (body, ahead), index),
                     "DELETE" if held_by_other(&u, tab) => Err(busy_tab()),
                     "DELETE" => {
                         self.drop_upload(&u);
@@ -584,7 +579,35 @@ impl Store {
         Ok((f, have))
     }
 
-    fn add_piece(&self, mut u: Upload, tab: &str, q: &HashMap<String, String>, body: &[u8], index: &mut Index) -> R<Reply> {
+    /// Writes a piece that goes right after the bytes counted, without the store lock (ahead.rs).
+    /// Anything else (a range to check, a piece sent twice, an upload in doubt) is [`Self::add_piece`]'s.
+    pub(super) fn piece_ahead(&self, id: &str, who: &str, q: &HashMap<String, String>, body: &[u8]) -> Option<ahead::Ahead> {
+        let u = self.upload_record(id).filter(|u| u.who == who && u.tab == qs(q, "tab").unwrap_or(""))?;
+        let end = u.done + body.len() as u64;
+        let next = qs(q, "check") != Some("1") && qs(q, "offset")?.parse::<u64>() == Ok(u.done);
+        if !next || end > u.size || u.placed.is_some() || !u.checks.is_empty() {
+            return None;
+        }
+        self.not_busy_into(&u.folder).ok()?;
+        let (mut f, have) = self.open_part(&u).ok()?;
+        if have != u.done {
+            return None;
+        }
+        self.room_for(&self.full(&u.folder), u.size - have, &u.id).ok()?;
+        f.seek(SeekFrom::Start(have)).ok()?;
+        f.write_all(body).and_then(|()| f.sync_data()).ok()?;
+        Some(ahead::Ahead::piece(self.part_path(&u), f, have, end))
+    }
+
+    /// `ahead`: these very bytes, if they are in the part file already.
+    fn add_piece(
+        &self,
+        mut u: Upload,
+        tab: &str,
+        q: &HashMap<String, String>,
+        (body, ahead): (&[u8], Option<&ahead::Ahead>),
+        index: &mut Index,
+    ) -> R<Reply> {
         // Only the tab that started (claimed) it adds to it; another one starts again (and waits).
         if u.tab != tab {
             return Err(busy_tab());
@@ -594,7 +617,14 @@ impl Store {
             return Ok(r);
         }
         let offset: u64 = qs(q, "offset").and_then(|s| s.parse().ok()).ok_or_else(|| Bad::new(400, "offset needed"))?;
-        let (mut f, have) = self.open_part(&u)?;
+        let next = offset == u.done && u.checks.is_empty() && qs(q, "check") != Some("1");
+        let written = next && ahead.is_some_and(|a| a.holds(&self.part_path(&u), offset, offset + body.len() as u64));
+        let (mut f, have) = if written {
+            self.need_folder(&u.folder)?;
+            (fs::File::open(self.part_path(&u))?, u.done)
+        } else {
+            self.open_part(&u)?
+        };
         if qs(q, "check") == Some("1") {
             return self.check_piece(u, offset, have, &mut f, body);
         }
@@ -625,11 +655,13 @@ impl Store {
             }
         }
         if overlap < body.len() {
-            // Room for the rest of this file beside what the other open uploads still need.
-            self.room_for(&self.full(&u.folder), u.size - have, &u.id)?;
-            f.seek(SeekFrom::Start(have))?;
-            f.write_all(&body[overlap..])?;
-            f.sync_data()?;
+            if !written {
+                // Room for the rest of this file beside what the other open uploads still need.
+                self.room_for(&self.full(&u.folder), u.size - have, &u.id)?;
+                f.seek(SeekFrom::Start(have))?;
+                f.write_all(&body[overlap..])?;
+                f.sync_data()?;
+            }
             u.done = end;
             u.seen = now_secs();
             self.save_upload(&u)?;
