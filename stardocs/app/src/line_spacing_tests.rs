@@ -247,7 +247,7 @@ fn space_before_and_after_and_the_paragraph_dialog_are_in_both_places() {
         }
         open(&mut h, place);
         click(&mut h, "Paragraph…");
-        assert!(h.state().app.dialog.is_some(), "{place:?}: the paragraph window opens");
+        assert!(h.state_mut().state()["dialogs"]["paragraph"].is_object(), "{place:?}: the paragraph window opens");
     }
 }
 

@@ -59,6 +59,7 @@ mod output_tests;
 mod own_windows;
 mod page_setup;
 mod paper_marks;
+mod paragraph_window;
 mod pasting;
 #[cfg(any(target_arch = "wasm32", test))]
 mod pdf_wait;
@@ -162,6 +163,8 @@ mod menus_tests;
 mod page_dark_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod page_units_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod paragraph_window_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod word_count_tests;
 // Card 626: Insert > Special characters.
