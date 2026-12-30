@@ -333,7 +333,7 @@ fn a_drag_taken_back() {
 /// deletes her sheet; or something beside her.
 #[test]
 fn a_word_half_composed_stays_in_its_cell() {
-    let drag = |from: &str, to: &str| ("range.move", json!({"range": from, "to": to}));
+    let drag = |from: &str, to: &str| ("range.move", json!({"range": from, "to": to, "overwrite": true}));
     let cut = |from: &str, to: &str| vec![("edit.cut", json!({"range": from})), ("edit.paste", json!({"at": to}))];
     for (what, ops, lost) in [
         ("her cell dragged away", vec![drag("B5", "F9")], true),
@@ -343,6 +343,7 @@ fn a_word_half_composed_stays_in_its_cell() {
         ("another cut and pasted", cut("A7", "F9"), false),
         ("another pasted over hers", cut("A7", "B5"), false),
         ("a value typed over hers", vec![("cell.set", json!({"cell": "B5", "input": "x"}))], false),
+        ("her row deleted", vec![("home.deleteRows", rows("5:5"))], true),
         ("her sheet deleted", vec![("home.insertSheet", json!({"name": "Two"})), ("home.deleteSheet", json!({"sheet": 0}))], true),
         ("another sheet deleted", vec![("home.insertSheet", json!({"name": "Two"})), ("home.deleteSheet", json!({"sheet": 1}))], false),
         (
