@@ -624,7 +624,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         .collect();
     result["moving"] = Value::Object(moving);
     result["extra_folders"] = json!(extra);
-    for key in ["lazy", "q", "capped"] {
+    for key in ["lazy", "q", "capped", store::DISK_FULL] {
         if let Some(x) = v.get(key) {
             result[key] = x.clone();
         }

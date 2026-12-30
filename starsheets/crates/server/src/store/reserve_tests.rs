@@ -81,10 +81,14 @@ fn id_of(store: &Store, path: &str) -> String {
     store.load_index().iter().find(|(_, p)| *p == path).map(|(id, _)| id.clone()).unwrap_or_else(|| panic!("no id for {path}"))
 }
 
+fn whole_list(store: &Store) -> Value {
+    let snap = store.list_snapshot(&mut store.load_index()).unwrap_or_else(|e| panic!("the list failed: {}", e.msg));
+    store.list_rows(snap).to_value()
+}
+
 /// The names in the full list, as a person's page asks for it.
 fn listed(store: &Store) -> Vec<String> {
-    let snap = store.list_snapshot(&mut store.load_index()).unwrap_or_else(|e| panic!("the list failed: {}", e.msg));
-    let rows = store.list_rows(snap).to_value();
+    let rows = whole_list(store);
     let mut names: Vec<String> = rows["files"]
         .as_array()
         .unwrap()
@@ -144,6 +148,28 @@ fn one_folder_is_still_listed_when_new_ids_cannot_be_saved() {
     assert_eq!(names(&store), ["c.txt"]);
     room_again();
     assert_eq!(names(&store).len(), 2, "there once there is room");
+    done(store);
+}
+
+/// Both lists say that files are left out, and only then.
+#[test]
+fn a_list_says_when_files_are_left_out() {
+    let store = with_music();
+    let one_folder = |store: &Store| match call(store, "GET", "files", &[("folder", MUSIC)]) {
+        Ok(Reply::Json(v, 200)) => v,
+        _ => panic!("no list"),
+    };
+    let says = |store: &Store| (whole_list(store).get(DISK_FULL).cloned(), one_folder(store).get(DISK_FULL).cloned());
+    fill_up(&store, libc::ENOSPC);
+    assert_eq!(says(&store), (None, None), "full, but nothing is new");
+    fs::remove_file(store.root.join("ann/b.txt")).unwrap();
+    assert_eq!(says(&store), (None, None), "a file that is gone isn't left out");
+    fs::write(store.root.join("bob/new.txt"), b"new").unwrap();
+    assert_eq!(says(&store), (Some(json!(true)), None), "each list for itself");
+    fs::write(store.root.join(MUSIC).join("new.txt"), b"new").unwrap();
+    assert_eq!(says(&store), (Some(json!(true)), Some(json!(true))));
+    room_again();
+    assert_eq!(says(&store), (None, None), "there is room again");
     done(store);
 }
 

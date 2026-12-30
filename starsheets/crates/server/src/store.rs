@@ -3460,13 +3460,15 @@ impl Store {
             add_notebook_count(&mut row, path, &self.full(path), &version, m.len());
             out.push(row);
         }
+        let mut disk_full = false;
         if changed && let Err(e) = self.save_index(index) {
             // Card 547: as in [`Self::list_apply`].
             if !reserve::is_full(&e) {
                 return Err(e.into());
             }
-            let saved = self.raw_index();
+            let (saved, all) = (self.raw_index(), out.len());
             out.retain(|row| row["id"].as_str().is_some_and(|id| saved.contains_key(id)));
+            disk_full = out.len() < all;
         }
         let mut ids = self.load_folders();
         let mut folder_ids: HashMap<String, String> = ids.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
@@ -3490,7 +3492,11 @@ impl Store {
         listed.push(folder.to_string());
         let folder_ids: Map<String, Value> = listed.iter().filter_map(|p| Some((p.clone(), json!(folder_ids.get(p)?)))).collect();
         let folder_dates = self.folder_dates(&listed);
-        ok(json!({"files": out, "folders": listed, "folder_ids": folder_ids, "folder_dates": folder_dates, "lazy": folder, "q": q, "capped": capped}))
+        let mut v = json!({"files": out, "folders": listed, "folder_ids": folder_ids, "folder_dates": folder_dates, "lazy": folder, "q": q, "capped": capped});
+        if disk_full {
+            v[DISK_FULL] = json!(true);
+        }
+        ok(v)
     }
 
     /// Every file and folder below `folder` (an extra folder, which `walk` never enters), for a
@@ -4561,7 +4567,7 @@ impl Store {
                         files.retain(|path| !crate::mounts::private_path(path));
                         folders.retain(|path| !crate::mounts::private_path(path));
                     }
-                    Ok(ListSnap { files, folders, ids, folder_ids })
+                    Ok(ListSnap { files, folders, ids, folder_ids, disk_full: false })
                 }
                 _ => self.list_apply(&mut self.load_index(), files, folders, complete),
             };
@@ -4634,16 +4640,17 @@ impl Store {
         }
         let by_path: HashMap<String, String> = index.iter().filter(|(k, _)| !self.held('f', k)).map(|(k, v)| (v.clone(), k.clone())).collect();
         let folder_ids = folder_ids.map(|ids| ids.into_iter().filter(|(k, _)| !self.held('d', k)).collect());
+        let all = files.len();
         if no_room {
             files.retain(|path| by_path.contains_key(path));
         }
-        Ok(ListSnap { files, folders, ids: by_path, folder_ids })
+        Ok(ListSnap { disk_full: files.len() < all, files, folders, ids: by_path, folder_ids })
     }
 
     /// The full file list, step 2 (no lock needed): one row per file. A file removed since the
     /// walk is left out (the next list, after that change, is worked out again).
     pub fn list_rows(&self, snap: ListSnap) -> FileList {
-        let ListSnap { files, folders, ids, folder_ids } = snap;
+        let ListSnap { files, folders, ids, folder_ids, disk_full } = snap;
         let mut out = Vec::with_capacity(files.len());
         let mut kept_paths = Vec::with_capacity(files.len());
         for path in &files {
@@ -4667,6 +4674,9 @@ impl Store {
         drop(kept_paths);
         let mut rest = Map::new();
         rest.insert("folders".into(), json!(&folders));
+        if disk_full {
+            rest.insert(DISK_FULL.into(), json!(true));
+        }
         if let Some(ids) = folder_ids {
             let by_path: HashMap<String, String> = ids.into_iter().map(|(id, path)| (path, id)).collect();
             rest.insert("folder_ids".into(), json!(by_path));
@@ -6067,7 +6077,12 @@ pub struct ListSnap {
     folders: Vec<String>,
     ids: HashMap<String, String>,
     folder_ids: Option<Index>,
+    /// Files are left out because their new ids can't be saved.
+    disk_full: bool,
 }
+
+/// The list's key that says files are left out of it because the disk is full (Drive shows it).
+pub(crate) const DISK_FULL: &str = "disk_full";
 
 // pub(crate): live.rs tests reuse the walk-failure seam (card 177 follow-up).
 #[cfg(test)]
