@@ -7,10 +7,13 @@
 //!   one save. Until the server has answered it stays "pending" and wins locally.
 //! - Coming back to the page (focus) asks the server again, so a choice made on another computer
 //!   shows here; anything still pending is sent again at the same time.
+//! - A server that is starting or busy, or that doesn't answer in time, is asked again by itself ([`Question`]).
+//!   No answer is never "no settings", and a late one never undoes what was chosen here meanwhile.
 //! - Every answer is read with the same rules as the server ([`crate::settings`]); an answer that
 //!   is not what the server sends (or a cache from another account) is thrown away, never guessed
 //!   at. Signing out forgets the copy ([`forget`]).
 
+use crate::reconnect::{LOAD_RETRY_MAX, load_retry_secs, spread};
 use crate::saved::FOREIGN;
 use crate::settings::{Entry, check, tidy};
 use serde_json::{Map, Value, json};
@@ -26,6 +29,59 @@ pub const RETRY_MS: u64 = 30_000;
 /// Here and not in `browser_file`, which the server's build leaves out.
 pub fn tells_who(info: &serde_json::Value) -> bool {
     info["signed_in"].is_boolean()
+}
+
+const UNREADABLE: &str = "The settings answer did not read cleanly.";
+
+/// When the question who is signed in, and what their settings are (`api/info`), goes out: when the page opens, when
+/// its focus comes back, and after each failure again ([`load_retry_secs`]) until the server itself has answered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    open: bool,
+    failures: u32,
+    next_at: u64,
+}
+
+impl Question {
+    /// The page has just opened.
+    pub const OPENED: Question = Question { open: true, failures: 0, next_at: 0 };
+
+    /// Ask now, also while waiting after a failure.
+    pub fn ask(&mut self) {
+        (self.open, self.next_at) = (true, 0);
+    }
+
+    /// Whether to ask at `now` (millis). A clock that was set back never makes the wait longer.
+    pub fn due(&self, now: u64) -> bool {
+        self.open && (now >= self.next_at || self.next_at - now > (LOAD_RETRY_MAX * 1000.0) as u64)
+    }
+
+    /// The question was `answered`, or not: then how many seconds to wait before the next try.
+    pub fn heard(&mut self, answered: bool, now: u64) -> Option<f64> {
+        if answered {
+            (self.open, self.failures) = (false, 0);
+            return None;
+        }
+        self.failures = self.failures.saturating_add(1);
+        let wait = spread(load_retry_secs(self.failures));
+        (self.open, self.next_at) = (true, now + (wait * 1000.0) as u64);
+        Some(wait)
+    }
+}
+
+/// Takes the `answer` to the question into `copy` (`None` = nobody known yet; then `kept` is the browser's own text).
+/// False = ask again: no answer, something other than the server, or settings the server couldn't read just now. The
+/// copy then stays as it is; without one there still is none, or only what the browser kept for this person.
+pub fn take_answer(copy: &mut Option<Local>, answer: Option<&Value>, kept: impl FnOnce() -> Option<String>) -> bool {
+    let Some(info) = answer.filter(|info| tells_who(info)) else { return false };
+    if copy.is_none() {
+        let Some(who) = info["user"]["username"].as_str().filter(|u| !u.is_empty()) else { return true };
+        // Another person's (or a damaged) text reads as empty and is written over.
+        *copy = Some(Local::from_cache(kept().as_deref(), who));
+    }
+    let Some(l) = copy else { return true };
+    let taken = l.caught_up(info).is_ok();
+    taken || l.dropped()
 }
 
 /// This browser's copy of one person's settings.
@@ -46,6 +102,8 @@ pub struct Local {
     fresh: bool,
     /// The server didn't take the last save.
     failed: bool,
+    /// What was pending the question last went out: anything else was chosen since.
+    asked: Option<Map<String, Value>>,
 }
 
 /// Reads `{name: {"v", "t"}}` strictly: `None` if anything in it is not a valid entry.
@@ -179,6 +237,13 @@ impl Local {
         Some(json!({ "for": self.owner, "changes": self.pending }))
     }
 
+    /// When (millis) what waits here can be saved: a frame must be drawn then, also on a page nobody touches. `None`:
+    /// nothing waits, or its save is on its way.
+    pub fn save_at(&self) -> Option<u64> {
+        let waits = !self.pending.is_empty() && self.sending.is_none();
+        waits.then(|| self.retry_after.max(self.last_edit + DEBOUNCE_MS))
+    }
+
     /// Checks the copy still belongs to `who`, the person this browser last knew to be signed in.
     /// If not, the copy and everything pending is dropped at once (nothing is sent for them).
     pub fn owned_by(&mut self, who: &str) -> bool {
@@ -213,13 +278,35 @@ impl Local {
     /// The server's answer to a read (`GET api/me/settings`, or `api/info`'s `settings`). An
     /// answer that does not read cleanly changes nothing (`Err`).
     pub fn fetched(&mut self, settings: &Value) -> Result<(), String> {
-        let area = read_area(settings).ok_or("The settings answer did not read cleanly.")?;
+        let area = read_area(settings).ok_or(UNREADABLE)?;
         self.known = area;
         self.fresh = true;
         // A pending choice the server already has something as new as stays only if newer.
         let known = &self.known;
         self.pending.retain(|n, e| Entry::read(e).is_some_and(|e| time_of(known, n).is_none_or(|k| e.t > k)));
         Ok(())
+    }
+
+    /// The question goes out; each try is a new one. Only what is chosen after it is surely newer than its answer: a
+    /// choice made before, on a computer that was offline, may be older than one made elsewhere, so there the times decide.
+    pub fn asking(&mut self) {
+        self.asked = Some(self.pending.clone());
+    }
+
+    /// [`Local::fetched`] for the answer to the question: what was chosen here since it was asked stays, also when this
+    /// computer's clock is behind and the server's own choice looks newer.
+    fn answered(&mut self, settings: &Value) -> Result<(), String> {
+        let area = read_area(settings).ok_or(UNREADABLE)?;
+        if let Some(asked) = self.asked.take() {
+            for (name, e) in self.pending.iter_mut().filter(|(name, e)| asked.get(*name) != Some(&**e)) {
+                if let (Some(mine), Some(t)) = (Entry::read(e), time_of(&area, name))
+                    && mine.t <= t
+                {
+                    *e = Entry { v: mine.v, t: t + 1 }.to_value();
+                }
+            }
+        }
+        self.fetched(settings)
     }
 
     /// The focus catch-up's answer (`GET api/info`): its `settings` are taken only once the reply
@@ -238,7 +325,7 @@ impl Local {
         if !self.owned_by(who) {
             return Err("Someone else is signed in now.".into());
         }
-        self.fetched(&info["settings"])
+        self.answered(&info["settings"])
     }
 
     /// The server's answer to the save on its way: `status` and its JSON. 200: the server's merge
@@ -419,12 +506,13 @@ pub fn set(name: &str, v: Value) -> Result<(), String> {
 
 /// Call every frame from each app: `base` is the way to the server's `api/` from this page
 /// (`""` for Drive/Sheets, `"../"` for Docs and Slides); `focused` is whether the page has focus.
-/// Learns who is signed in (once), sends due saves and asks again when focus comes back.
-pub fn tick(base: &str, focused: bool) {
+/// Learns who is signed in, sends due saves and asks again when focus comes back or the server didn't answer.
+/// `wake` draws a frame: after an answer, and when it is time to save or to ask again.
+pub fn tick(base: &str, focused: bool, wake: impl Fn() + 'static) {
     #[cfg(target_arch = "wasm32")]
-    web::tick(base, focused);
+    web::tick(base, focused, wake);
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = (base, focused);
+    let _ = (base, focused, wake);
 }
 
 /// Test hook support (`?test` pages only): `settings:set` `{name, value}` chooses a setting as
@@ -458,16 +546,24 @@ pub fn test_state(snapshot: &mut Value) {
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{CACHE_KEY, Local, tells_who};
+    use super::{CACHE_KEY, Local, Question, take_answer};
     use serde_json::Value;
     use std::cell::{Cell, RefCell};
     use wasm_bindgen::JsCast;
+
+    /// How long the question may take, and a save (a busy server may still be writing it).
+    const QUESTION_MS: i32 = 10_000;
+    const SAVE_MS: i32 = 30_000;
 
     thread_local! {
         static LOCAL: RefCell<Option<Local>> = const { RefCell::new(None) };
         /// A request (who am I, a read, a save) is on its way.
         static BUSY: Cell<bool> = const { Cell::new(false) };
-        static STARTED: Cell<bool> = const { Cell::new(false) };
+        static QUESTION: RefCell<Question> = const { RefCell::new(Question::OPENED) };
+        /// How often somebody signed out here: an answer to a question from before that is not used.
+        static SIGNED_OUT: Cell<u32> = const { Cell::new(0) };
+        /// The time ([`Local::save_at`]) a frame has been asked for.
+        static SAVE_WAKE: Cell<u64> = const { Cell::new(0) };
         static WAS_FOCUSED: Cell<bool> = const { Cell::new(true) };
         /// Who `api/info` last said is signed in here.
         static KNOWN: RefCell<String> = const { RefCell::new(String::new()) };
@@ -488,6 +584,7 @@ mod web {
     }
 
     pub fn forget() {
+        SIGNED_OUT.with(|n| n.set(n.get() + 1));
         LOCAL.with(|l| *l.borrow_mut() = None);
         KNOWN.with(|k| k.borrow_mut().clear());
         if let Some(s) = storage() {
@@ -518,7 +615,7 @@ mod web {
         if !ok {
             LOCAL.with(|l| *l.borrow_mut() = None);
             KNOWN.with(|k| k.borrow_mut().clear());
-            STARTED.with(|s| s.set(false));
+            QUESTION.with(|q| q.borrow_mut().ask());
             if let Some(s) = storage() {
                 let _ = s.remove_item(CACHE_KEY);
             }
@@ -560,15 +657,34 @@ mod web {
         Ok(out)
     }
 
-    async fn call(method: &str, url: String, body: Option<String>) -> Result<(u16, Option<Value>), String> {
+    /// The answer, or `Err` when there is none within `limit_ms`: then the request is ended.
+    async fn call(method: &str, url: String, body: Option<String>, limit_ms: i32) -> Result<(u16, Option<Value>), String> {
+        let w = web_sys::window().ok_or("no window")?;
         let init = web_sys::RequestInit::new();
+        let ending = web_sys::AbortController::new().map_err(|e| format!("{e:?}"))?;
+        init.set_signal(Some(&ending.signal()));
+        let end = wasm_bindgen::closure::Closure::once_into_js(move || ending.abort());
+        let timer = w.set_timeout_with_callback_and_timeout_and_arguments_0(end.unchecked_ref(), limit_ms).map_err(|e| format!("{e:?}"))?;
+        let answer = send(&w, &init, method, url, body).await;
+        w.clear_timeout_with_handle(timer);
+        answer
+    }
+
+    async fn send(
+        w: &web_sys::Window,
+        init: &web_sys::RequestInit,
+        method: &str,
+        url: String,
+        body: Option<String>,
+    ) -> Result<(u16, Option<Value>), String> {
         init.set_method(method);
         init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+        // Chromium lets a question wait for the answer to an earlier one for the same address, in case it can be kept.
+        let _ = js_sys::Reflect::set(init, &"cache".into(), &"no-store".into());
         if let Some(b) = &body {
             init.set_body(&b.into());
         }
-        let req = web_sys::Request::new_with_str_and_init(&url, &init).map_err(|e| format!("{e:?}"))?;
-        let w = web_sys::window().ok_or("no window")?;
+        let req = web_sys::Request::new_with_str_and_init(&url, init).map_err(|e| format!("{e:?}"))?;
         let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req))
             .await
             .map_err(|_| "offline".to_string())?
@@ -581,74 +697,87 @@ mod web {
         Ok((resp.status(), serde_json::from_str(&text).ok()))
     }
 
-    fn spawn(f: impl std::future::Future<Output = ()> + 'static) {
+    /// Runs one request; it gives how many seconds to wait before the question is asked again, if it is.
+    fn spawn(f: impl Future<Output = Option<f64>> + 'static, wake: impl Fn() + 'static) {
         BUSY.with(|b| b.set(true));
         wasm_bindgen_futures::spawn_local(async move {
-            f.await;
+            let wait = f.await;
+            // Saves go on while the question waits.
             BUSY.with(|b| b.set(false));
+            wake();
+            if let Some(secs) = wait {
+                // A little longer, so that it is time by then.
+                crate::reconnect::pause(secs + 0.05).await;
+                wake();
+            }
         });
     }
 
-    pub fn tick(base: &str, focused: bool) {
+    /// Who is signed in, and their settings: `api/info` and not `api/me/settings`, because the answer must say whose
+    /// settings these are before they are stored (card 142 step 2 review, item 2).
+    async fn ask(url: String) -> Option<f64> {
+        with(Local::asking);
+        let before = SIGNED_OUT.with(Cell::get);
+        let answer = match call("GET", url, None, QUESTION_MS).await {
+            Ok((200, info)) => info,
+            _ => None,
+        };
+        if SIGNED_OUT.with(Cell::get) != before {
+            // Whose answer this is says nothing any more. The question stays open and goes out again.
+            return None;
+        }
+        let mut copy = LOCAL.with(|l| l.borrow_mut().take());
+        let first = copy.is_none();
+        let answered = take_answer(&mut copy, answer.as_ref(), || storage()?.get_item(CACHE_KEY).ok().flatten());
+        if first && let Some(l) = &copy {
+            KNOWN.with(|k| *k.borrow_mut() = l.owner().to_string());
+        }
+        let known = copy.is_some();
+        LOCAL.with(|l| *l.borrow_mut() = copy);
+        UNANSWERED.with(|u| u.set(!answered));
+        let wait = QUESTION.with(|q| q.borrow_mut().heard(answered, now()));
+        if known && answer.is_some() {
+            // Someone else's answer dropped the copy: forget it here and ask again.
+            keep();
+        }
+        wait
+    }
+
+    pub fn tick(base: &str, focused: bool, wake: impl Fn() + 'static) {
+        if !WAS_FOCUSED.with(|w| w.replace(focused)) && focused {
+            QUESTION.with(|q| q.borrow_mut().ask());
+        }
         if BUSY.with(Cell::get) {
             return;
         }
-        // Not started, or the first "who is signed in" failed: try again when focus comes back.
-        let back_now = focused && !WAS_FOCUSED.with(|w| w.replace(focused));
-        if LOCAL.with(|l| l.borrow().is_none()) && back_now {
-            STARTED.with(|s| s.set(false));
-        }
-        if !STARTED.with(|s| s.replace(true)) {
-            // Who is signed in, and their settings for the first answer.
-            let url = format!("{base}api/info");
-            spawn(async move {
-                let answer = match call("GET", url, None).await {
-                    Ok((200, info)) => info.filter(tells_who),
-                    _ => None,
-                };
-                UNANSWERED.with(|u| u.set(answer.is_none()));
-                let Some(info) = answer else { return };
-                let Some(owner) = info["user"]["username"].as_str().filter(|u| !u.is_empty()) else { return };
-                let cached = storage().and_then(|s| s.get_item(CACHE_KEY).ok().flatten());
-                // Another person's (or a damaged) copy reads as empty and is written over now.
-                KNOWN.with(|k| *k.borrow_mut() = owner.to_string());
-                let mut l = Local::from_cache(cached.as_deref(), owner);
-                let _ = l.fetched(&info["settings"]);
-                LOCAL.with(|x| *x.borrow_mut() = Some(l));
-                keep();
-            });
-            return;
-        }
         // The copy must be the known person's before anything is sent.
-        if LOCAL.with(|l| l.borrow().is_some()) && !check_owner() {
-            return;
+        if LOCAL.with(|l| l.borrow().is_some()) {
+            check_owner();
         }
         let t = now();
-        let Some((back, save)) = with(|l| {
-            let back = l.focus(focused);
-            (back, l.save_due(t, !focused))
-        }) else {
-            return;
-        };
-        if let Some(body) = save {
+        let save = with(|l| {
+            l.focus(focused);
+            l.save_due(t, !focused)
+        });
+        if let Some(body) = save.flatten() {
             let url = format!("{base}api/me/settings");
-            spawn(async move {
-                let r = call("POST", url, Some(body.to_string())).await;
+            let save = async move {
+                let r = call("POST", url, Some(body.to_string()), SAVE_MS).await;
                 let (status, json) = r.unwrap_or((0, None));
                 with(|l| l.sent(status, json.as_ref(), now()));
                 // A 409 dropped the copy: forget it here too and ask who is signed in again.
                 keep();
-            });
-        } else if back {
-            // api/info, not api/me/settings: the answer must say whose settings these are before
-            // they are stored under this copy's owner (card 142 step 2 review, item 2).
-            let url = format!("{base}api/info");
-            spawn(async move {
-                if let Ok((200, Some(info))) = call("GET", url, None).await {
-                    let _ = with(|l| l.caught_up(&info));
-                    // Someone else's answer dropped the copy: forget it here and ask again.
-                    keep();
-                }
+                None
+            };
+            spawn(save, wake);
+        } else if QUESTION.with(|q| q.borrow().due(t)) {
+            spawn(ask(format!("{base}api/info")), wake);
+        } else if let Some(at) = with(|l| l.save_at()).flatten()
+            && SAVE_WAKE.with(|w| w.replace(at)) != at
+        {
+            wasm_bindgen_futures::spawn_local(async move {
+                crate::reconnect::pause(at.saturating_sub(t) as f64 / 1000.0 + 0.05).await;
+                wake();
             });
         }
     }
