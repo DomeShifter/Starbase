@@ -35,6 +35,8 @@ mod avatar;
 mod backup;
 mod backup_api;
 #[cfg(test)]
+mod backup_notice_tests;
+#[cfg(test)]
 mod bin_roles_tests;
 #[cfg(test)]
 mod binpurge_route_tests;

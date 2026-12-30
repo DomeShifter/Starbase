@@ -314,6 +314,38 @@ fn due_once_a_day_at_the_hour() {
     assert!(!due(&s, &at("2026-11-26T09:00:00+00:00[UTC]")), "failed 30 min ago: wait an hour");
 }
 
+/// Card 704: a run that took the server down with it leaves only its start. A minute after each
+/// restart the next one began, and took it down again.
+#[test]
+fn a_run_cut_off_is_tried_again_after_an_hour() {
+    let at = |s: &str| s.parse::<jiff::Zoned>().unwrap();
+    let mut s = json!({ "on": true, "to": "/backups", "hour": 3, "last_ok": "2026-11-24T03:01:00Z" }).as_object().unwrap().clone();
+    let now = at("2026-11-26T09:00:00+00:00[UTC]");
+    assert!(due(&s, &now), "control: a day was missed");
+    s.insert("started".into(), json!("2026-11-26T08:30:00Z"));
+    assert!(!due(&s, &now));
+    assert!(due(&s, &at("2026-11-26T09:31:00+00:00[UTC]")));
+}
+
+/// Card 704: the clock ran a year ahead for a while. Backups don't wait for that year.
+#[test]
+fn times_that_are_still_to_come_hold_up_no_backup() {
+    let now = "2026-11-26T09:00:00+00:00[UTC]".parse::<jiff::Zoned>().unwrap();
+    let ahead = json!("2027-11-26T03:00:00Z");
+    let mut s = json!({ "on": true, "to": "/backups", "hour": 3, "last_ok": ahead }).as_object().unwrap().clone();
+    assert!(due(&s, &now), "the last good one");
+    s.insert("last_ok".into(), json!("2026-11-24T03:01:00Z"));
+    s.insert("last".into(), json!({ "when": ahead, "ok": false }));
+    assert!(due(&s, &now), "the last try");
+    s.insert("started".into(), ahead);
+    assert!(due(&s, &now), "the start of a run cut off");
+    // A clock set back by minutes isn't one that ran ahead.
+    s.insert("last_ok".into(), json!("2026-11-26T09:10:00Z"));
+    s.remove("last");
+    s.remove("started");
+    assert!(!due(&s, &now));
+}
+
 #[test]
 fn time_zones_work_without_the_systems_list() {
     // Slim Docker images have no /usr/share/zoneinfo: the built-in copy still knows TZ names.
