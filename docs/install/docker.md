@@ -87,7 +87,7 @@ username and password kept on your server.
 ### The owner can't sign in
 
 Forgotten the owner's password, or lost the phone for two-step sign-in? Make a one-time code on the
-server. This needs a version newer than 0.5.0, so [update](#updating) first: an older one doesn't know
+server. This needs 0.6.0 or newer, so [update](#updating) first: an older one doesn't know
 the command and would start a second server on your files.
 
 1. On the server:
@@ -280,12 +280,12 @@ folders).
 The restored `starbase` folder is a complete data folder: use it as the new `/data` and everyone's
 accounts, passwords and files come back.
 
-**Don't connect the new server to the old backups folder while you still need what is in it.** After
-each backup Starbase thins out *every* backup in the folder, also those another server made: of each day
-only the newest stays, then the last 7 days, 4 weeks and 12 months. So the first backup of a new, nearly
-empty server can delete the good one from that morning, for good. Starbase 0.5.0, the newest version, and all
-versions before it do this; the release notes will say when it has changed. Until then, give the new
-server a new, empty backups folder, as in step 4.
+**With Starbase 0.5.0 or older, don't connect the new server to the old backups folder while you still need
+what is in it.** After each backup those versions thin out *every* backup in the folder, also those another
+server made: of each day only the newest stays, then the last 7 days, 4 weeks and 12 months. So the first
+backup of a new, nearly empty server can delete the good one from that morning, for good. From 0.6.0 on, a
+backup only thins out the backups of its own server. A new, empty backups folder, as in step 4, is right with
+every version.
 
 1. On the new machine, install Docker and restic, and reach the old backups folder (the disk or
    share). Don't start Starbase yet.
@@ -386,7 +386,8 @@ and other settings. Lost it? `docker inspect starbase` shows them, but only unti
 "No such container"? `docker ps` says what yours is called: use that name below. For Compose, Unraid and
 TrueNAS, see under the commands.
 
-Finish the cell you are typing in, and close every open Starbase tab before you update.
+Finish the cell you are typing in, and close every open Starbase tab before you update. Reload any tab that was
+still open afterwards.
 
 **First look where your files are.** With `docker run` or Compose (`docker ps` says the name of the container):
 
@@ -423,7 +424,7 @@ file names a version, change it there first.
 On [Unraid](unraid.md#updating) and [TrueNAS](truenas.md#updating) you update on their own pages. What stands
 above about 0.4.0 or older holds there too.
 
-To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.5.0` instead of `latest`.
+To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.6.0` instead of `latest`.
 
 To go back to an earlier version, make a backup first (**Back up now** in Settings › Backups), then do the same
 steps with the older tag. Going back from 0.5.0 to 0.4.0 keeps accounts, files, sharing and backups.

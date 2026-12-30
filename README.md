@@ -66,31 +66,26 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 | <img src="starsheets/app/starkanban.svg" alt="" width="24" height="24"> **Kanban** | Boards with columns, cards and checklists |
 | <img src="starsheets/app/starnotes.svg" alt="" width="24" height="24"> **Notes** | Quick notes and checklists, with labels, colours and pins |
 
-### New in 0.5.0
+### New in 0.6.0
 
-This release is mostly about keeping your work safe when a connection drops, two people work in one
-file, or the server restarts.
+- **Running a server:** fuller install guides, a log that says what is wrong when Starbase can't start, and a way
+  back in for an owner who forgot the password. With a full disk you can still sign in and delete files.
+- **Safer work:** a file you upload keeps its original in Version history, a value typed on a slow line no longer
+  lands in another row, a `.csv` keeps its numbers and dates as they were written, and Notes are saved while you write.
+- **Backups:** a server connected to a folder with older backups no longer removes them.
+- **Docs:** templates of your own, borders and shading, columns with a preview, a spelling and grammar panel,
+  colour emoji, dark pages, and downloads without the names a file carries.
+- **Sheets and Slides:** a print screen that shows the pages first, and one Find bar.
+- **Docs and Slides** show who else has the file open.
+- **Drive:** group files by date, type or owner.
+- **Photos:** a detailed world map that needs no internet, and copies of shared pictures in your own files.
+- **Kanban:** fields of your own, with coloured tags on the cards.
 
-- **Safer shared spreadsheets:** a dropped connection no longer puts a row in twice, a paste or undo no
-  longer goes over what somebody else just did, and what you are typing in a cell is no longer written into
-  another row when somebody else inserts, deletes or sorts.
-- **Restarts and late saves:** Sheets saves every open spreadsheet before the server stops, and a save in Docs or
-  Slides that is tried again never replaces a newer version.
-- **Signing in again keeps what you typed**, and a message says when a copy didn't reach the clipboard.
-- **Storage hiccups:** shares and accounts are no longer lost when the server can't read its own lists for a moment.
-- **Docs:** click a suggestion to accept or reject it, open old `.doc` and `.rtf` files, and paste
-  tables and lists from Word, Excel or a web page with their layout.
-- **Sheets:** a short explanation on almost every menu row, a searchable Settings window, and Smart Fill
-  that only speaks up when there is a pattern.
-- **Drive:** deleting for good is refused when the Bin has changed since you opened it.
-- **Photos:** less memory on big libraries, faster Look-alikes, and People names that come back if the
-  photo index is lost.
-- **Backups:** one Save button, and a restore of everyone's files leaves out shared drives you are not in.
-
-The full list is in the [0.5.0 release notes](https://github.com/DomeShifter/Starbase/releases/tag/v0.5.0).
-Coming from 0.4.0? Wait until every open spreadsheet says Saved, then close it (from 0.5.0 on, Starbase saves
-them itself when it stops). Then pull the new image and start it with the same command: no settings to change
-([Updating](docs/install/docker.md#updating)).
+The full list is in the [0.6.0 release notes](https://github.com/DomeShifter/Starbase/releases/tag/v0.6.0).
+To update, finish the cell you are typing in, close every open Starbase tab, and follow
+[Updating](docs/install/docker.md#updating). Reload any tab that was still open afterwards. Coming from 0.4.0 or older?
+First wait until every open spreadsheet says Saved, then close it (from 0.5.0 on, Starbase saves them itself when it
+stops).
 
 ### Standout features
 
@@ -144,7 +139,7 @@ them itself when it stops). Then pull the new image and start it with the same c
 - **Albums and shared albums**, favourites, events grouped by time and place, and a world map
   of where pictures were taken.
 - A picture editor (crop, rotate, light and colour with a tone curve and Colour mix, Auto, red
-  eye) that never changes the original, and a password-protected Locked folder.
+  eye) that never changes the original.
 - **Duplicates** across the whole library: exact copies and look-alikes, with a best copy chosen
   for you and plain Keep and Bin choices (pictures in albums or starred are never ticked).
 - A Shared with me page for folders, albums and single pictures others share with you.
@@ -312,8 +307,8 @@ Bug reports, ideas and pull requests are all welcome. Please read
 [code of conduct](starsheets/CODE_OF_CONDUCT.md) first.
 
 Pull requests and `main` are built and tested on GitHub Actions (workflows `StarSheets`, `StarDocs` and `Starbase Slides`); a version
-tag (`vX.Y.Z`) runs `Release`, which builds the Docker image and drafts the release notes from the
-[changelog](CHANGELOG.md). To build Starbase Docs yourself:
+tag (`vX.Y.Z`) runs `Release`, which builds the Docker image and drafts the release page from
+`docs/releases/X.Y.Z.md`, with a link to the [changelog](CHANGELOG.md). To build Starbase Docs yourself:
 
 ```sh
 cd stardocs
@@ -338,8 +333,8 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
 
 - **Sheets, several people in one file:** when somebody else inserts, deletes or sorts rows or columns while you are
   typing in a cell, Sheets may not be able to tell where your text belongs. It then shows it to you instead of
-  entering it. A value you entered while offline or on a slow connection, or a cell that was still open when the
-  page was reloaded, can still land in the wrong row or column, so check those afterwards. Check a formula you were
+  entering it. A cell that was still open when the page was reloaded can still land in the wrong row or column, so
+  check it afterwards. Check a formula you were
   in the middle of typing too if somebody moved cells (cut and paste, or dragging), inserted copied rows or undid
   something meanwhile, or if your connection dropped: it may still point at the old cells.
 - **Docs, suggestions:** a PDF or print has the text as it was before the open suggestions; every other format, and
