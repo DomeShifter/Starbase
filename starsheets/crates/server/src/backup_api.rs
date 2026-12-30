@@ -7,7 +7,8 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use crate::{App, Shared, auth, backup, backup_notice, drives, driveview, error, lasting, log, mounts, send_json, sharing};
+use crate::restored_to::{Gets, Names};
+use crate::{App, Shared, auth, backup, backup_notice, drives, driveview, error, lasting, log, mounts, send_json, sharing, spaces};
 
 /// /api/backup… (the owner only; anyone with sign-in off): scheduled, encrypted backups in
 /// restic's format (see backup.rs).
@@ -20,9 +21,10 @@ use crate::{App, Shared, auth, backup, backup_notice, drives, driveview, error, 
 /// (GET backup lists them as `folders`). POST backup/run: one now. GET backup/people: whose folders the backups hold. POST
 /// backup/restore {id, whose?}: copies a folder out of backup ID into a new folder "Restored from
 /// backup <when>" (backup::whose_folder, restore_into): the asker's own, or (the owner) anyone's
-/// or "" everyone's. Shared drives the asker is not in are left out, and counted (card 407, James
-/// 22 Dec); one drive on its own (`whose` = `+<id>`) only for its Managers, who need not be the
-/// server's owner: for that they may also GET backup/list (when the backups were made, no more).
+/// or "" everyone's; the answer's `to` says into whose files. For a person in that backup's `choose`
+/// (GET backup/list) `give` says who gets them: their name, or without it whoever asks. Shared
+/// drives the asker is not in are left out, and counted (card 407, James 22 Dec); one drive on its
+/// own (`whose` = `+<id>`) only for its Managers, who need not be the server's owner: for that they may also GET backup/list (when the backups were made, no more).
 pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, body: &[u8], if_match: Option<String>) -> Response<Body> {
     let owner = !app.auth || me.as_ref().is_some_and(|u| u.owner);
     let act = (m, p.get(1).map(String::as_str).unwrap_or(""));
@@ -72,7 +74,16 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                     Ok(json!({ "ok": true, "folder": folder }))
                 }
                 ("GET", "key") => Ok(json!({ "key": backup::load(&base).get("key").cloned().unwrap_or(Value::Null) })),
-                ("GET", "list") => backup::list_naming(&base, &|n| !view.hides(n)).map(|l| json!(l)).map_err(bad),
+                ("GET", "list") => {
+                    let mut all = backup::list_naming(&base, &|n| !view.hides(n)).map_err(bad)?;
+                    if let Some(me) = &me {
+                        let names = Names::read(&app.store);
+                        for b in &mut all {
+                            b["choose"] = json!(names.to_choose(made_at(b), &me.username));
+                        }
+                    }
+                    Ok(json!(all))
+                }
                 ("POST", "") if json.get("enabled").is_some() => {
                     backup_unchanged(&base, &if_match)?;
                     let enabled = json["enabled"].as_bool().ok_or_else(|| bad("Expected a boolean backup setting.".into()))?;
@@ -169,7 +180,24 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                     // Past the checks above, someone else's choice is a drive they manage.
                     let whose = backup::whose_folder(asker, true, whose).map_err(|e| (403, e))?;
                     let label = snap["label"].as_str().unwrap_or("");
-                    let rel = backup::restore_into(label, &whose, asker, |p| app.store.full(p).exists());
+                    let there = |p: &str| app.store.full(p).exists();
+                    let theirs = match asker {
+                        Some(me) if !whose.is_empty() && !drives::is_drive_space(&whose) => {
+                            // One person's files: theirs, or the asker's (restored_to.rs).
+                            match Names::read(&app.store).who_gets(&whose, made_at(snap), me) {
+                                Gets::Them => true,
+                                Gets::Asker => false,
+                                Gets::AskerChooses => json.get("give").and_then(Value::as_str) == Some(whose.as_str()),
+                            }
+                        }
+                        _ => !whose.is_empty() && there(&whose),
+                    };
+                    if theirs && asker.is_some() && !drives::is_drive_space(&whose) {
+                        spaces::ensure_space(&app.store, &whose).map_err(|e| (500, e.to_string()))?;
+                    }
+                    let rel = backup::restore_into(label, &whose, theirs, asker, there);
+                    // Whose files they are in now: nobody's own in a shared drive, or with sign-in off.
+                    let to = asker.map(|_| crate::store::space_of(&rel)).filter(|to| !drives::is_drive_space(to));
                     let closed = |path: &str| access.unseen_drive(path).map(str::to_string);
                     let (files, skipped, drives) = backup::restore_skipping(&base, &id, &whose, &app.store.full(&rel), &closed).map_err(bad)?;
                     log::note(
@@ -178,7 +206,7 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                     );
                     let named: Vec<&String> = skipped.iter().take(10).collect();
                     Ok(json!({
-                        "ok": true, "folder": rel, "files": files,
+                        "ok": true, "folder": rel, "files": files, "to": to, "yours": to.is_some() && to == asker,
                         "skipped": named, "skipped_count": skipped.len(), "drives_left_out": drives,
                     }))
                 }
@@ -234,6 +262,11 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
         Ok(Err((code, why))) => error(code, &why),
         Err(_) => error(500, "server error"),
     }
+}
+
+/// When a backup in the list was made.
+fn made_at(b: &Value) -> Option<jiff::Timestamp> {
+    b["time"].as_str()?.parse().ok()
 }
 
 const OWNER_BACKUPS: &str = "Only the owner of this server can look after backups.";

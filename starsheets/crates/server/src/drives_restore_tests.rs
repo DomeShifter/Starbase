@@ -321,3 +321,7 @@ async fn a_drives_manager_is_not_told_where_the_backups_are() {
         assert_eq!((r.status, r.json["error"].as_str()), (400, Some(said)), "{}", r.json);
     }
 }
+
+// Into whose files one person's go.
+#[path = "restored_to_tests.rs"]
+mod restored_to;

@@ -145,10 +145,11 @@ fn two_people() -> (PathBuf, PathBuf, String, String) {
     (base, root, key, id)
 }
 
-/// What the restore route does: whose files, where they go, then the copy.
+/// Whose files, where they go (to the person, when their folder is there), then the copy.
 fn restore_as(base: &Path, root: &Path, id: &str, asker: &str, owner: bool, whose: Option<&str>) -> Result<(String, u64), String> {
     let whose = whose_folder(Some(asker), owner, whose)?;
-    let rel = restore_into("2026-11-24 03.00", &whose, Some(asker), |p| root.join(p).exists());
+    let theirs = !whose.is_empty() && root.join(&whose).exists();
+    let rel = restore_into("2026-11-24 03.00", &whose, theirs, Some(asker), |p| root.join(p).exists());
     let n = restore(base, id, &whose, &root.join(&rel))?;
     Ok((rel, n))
 }
