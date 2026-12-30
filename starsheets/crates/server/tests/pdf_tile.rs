@@ -206,4 +206,7 @@ fn the_server_has_it_drawn_by_its_own_program() {
     std::fs::remove_file(&exe).unwrap();
     assert_eq!(picture("Two.pdf"), Err(404), "nobody to draw it");
     near(picture("One.pdf").unwrap(), RED);
+    // That was not the file's fault: drawn as soon as somebody can.
+    std::fs::copy(env!("CARGO_BIN_EXE_starsheets-server"), &exe).unwrap();
+    near(picture("Two.pdf").unwrap(), RED);
 }
