@@ -187,6 +187,15 @@ pub struct Held {
     pub alt_graph: bool,
 }
 
+impl Held {
+    /// From what a browser reports. Firefox on a Mac says AltGr whenever Option is down, and Option is Alt here. AltGr
+    /// itself never comes with Alt alone: Linux says it without Alt, Windows without Alt or with Ctrl and Alt.
+    pub fn of(ctrl: bool, meta: bool, alt: bool, shift: bool, alt_graph: bool) -> Self {
+        let option = alt && !ctrl;
+        Self { command: ctrl || meta, alt, shift, alt_graph: alt_graph && !option }
+    }
+}
+
 /// What a press means, said as a US keyboard would have said it ([`Keyboard::read`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Press {
@@ -195,6 +204,19 @@ pub struct Press {
     pub shift: bool,
     /// The app's toolkit would take the press for another key: it needs to hear this one instead.
     pub again: bool,
+}
+
+impl Press {
+    /// The key code to send it again with, `said` being the browser's own. It stays what it was (229 is a key inside a
+    /// Japanese or Chinese word being typed), but never 0: a text box of the toolkit drops such a press.
+    pub fn key_code(&self, said: u32) -> u32 {
+        match self.key.as_bytes() {
+            _ if said != 0 => said,
+            b"/" => 191,
+            [c] if c.is_ascii_alphanumeric() => u32::from(c.to_ascii_uppercase()),
+            _ => 0,
+        }
+    }
 }
 
 /// Whether an app has a command on Shift and this digit, with the keys held.
@@ -473,6 +495,38 @@ mod tests {
             // A browser that names only Ctrl and Alt: the sign stays what it is, and is not sent again.
             let got = Keyboard::new(NO_COMMANDS).read(key, code, Held { alt: true, ..CTRL }).unwrap();
             assert_eq!((got.key.as_str(), got.again), (key, false));
+        }
+    }
+
+    #[test]
+    fn option_on_a_mac_is_alt_and_alt_gr_elsewhere_types_text() {
+        // As browsers report them: Ctrl, Cmd, Alt, Shift, AltGraph.
+        for (cmd, shift) in [(false, true), (true, true), (true, false), (false, false)] {
+            let firefox = Held::of(false, cmd, true, shift, true);
+            assert_eq!(firefox, Held { command: cmd, alt: true, shift, alt_graph: false });
+            assert_eq!(firefox, Held::of(false, cmd, true, shift, false), "as Chrome and Safari say it");
+        }
+        // Option+Shift+7 types a sign there; the app hears the 7.
+        let got = Keyboard::new(NO_COMMANDS).read("‡", "Digit7", Held::of(false, false, true, true, true)).expect("a shortcut");
+        assert_eq!((got.key.as_str(), got.code.as_str(), got.shift, got.again), ("7", "Digit7", true, true));
+        for shift in [false, true] {
+            let linux = Held::of(false, false, false, shift, true);
+            let windows = Held::of(true, false, true, shift, true);
+            for held in [linux, windows] {
+                assert!(held.alt_graph, "{held:?}");
+                assert_eq!(Keyboard::new(NO_COMMANDS).read("{", "Digit7", held), None, "{held:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_sent_again_has_a_key_code() {
+        let press = |key: &str| Press { key: key.into(), code: String::new(), shift: false, again: true };
+        // German Shift+7 is key 55, a key in a word being composed 229: as the browser said.
+        assert_eq!(press("/").key_code(55), 55);
+        assert_eq!(press("7").key_code(229), 229);
+        for (key, code) in [("/", 191), ("7", 55), ("q", 81), ("Q", 81)] {
+            assert_eq!(press(key).key_code(0), code, "{key}");
         }
     }
 

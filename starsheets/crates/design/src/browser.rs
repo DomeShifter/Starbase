@@ -125,7 +125,7 @@ mod web {
     /// The modifier keys of a press.
     pub fn held(e: &web_sys::KeyboardEvent) -> crate::browser_keys::Held {
         let alt_graph = e.get_modifier_state("AltGraph");
-        crate::browser_keys::Held { command: e.ctrl_key() || e.meta_key(), alt: e.alt_key(), shift: e.shift_key(), alt_graph }
+        crate::browser_keys::Held::of(e.ctrl_key(), e.meta_key(), e.alt_key(), e.shift_key(), alt_graph)
     }
 
     /// See [`super::install_shortcuts`]. In the capture phase on the window: eframe stops a key at its own text input.
@@ -158,9 +158,18 @@ mod web {
                 return;
             }
             e.stop_immediate_propagation();
+            // A held key opens the shortcut list once. The toolkit works out repeats from the keys that are down, and this
+            // one is let go below.
+            if e.repeat() && press.key == "/" {
+                return;
+            }
             let init = web_sys::KeyboardEventInit::new();
             init.set_key(&press.key);
             init.set_code(&press.code);
+            // Without these the toolkit's text box, which has the focus while text is edited, drops the press.
+            init.set_key_code(press.key_code(e.key_code()));
+            init.set_is_composing(e.is_composing());
+            init.set_repeat(e.repeat());
             init.set_shift_key(press.shift);
             init.set_ctrl_key(e.ctrl_key());
             init.set_meta_key(e.meta_key());
