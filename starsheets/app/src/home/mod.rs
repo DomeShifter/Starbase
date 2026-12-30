@@ -3632,8 +3632,21 @@ mod search_speed_tests {
         assert!(under("ada/d1/x", "ada/d1") && under("ada", "ada") && !under("ada/d10", "ada/d1") && !under("ad", "ada"));
     }
 
+    /// The processor time this thread has had: waiting for a busy machine is not in it. The real
+    /// clock where the system doesn't say.
+    fn worked() -> std::time::Duration {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let start = START.get_or_init(std::time::Instant::now);
+        std::fs::read_to_string("/proc/thread-self/schedstat")
+            .ok()
+            .and_then(|s| s.split(' ').next()?.parse().ok())
+            .map_or_else(|| start.elapsed(), std::time::Duration::from_nanos)
+    }
+
     /// Card 184 bench: the 33,000-file account drawn in a real egui frame. Prints (a) one key
     /// typed, (b) a frame while results show, (c) an idle frame after; `--nocapture` to read them.
+    /// The pause in the typing is given by the test, not by the clock: on a busy machine the frames
+    /// took longer than `TEXT_ASK_MS`, and the question then sent made one more search (card 604).
     fn frames(q: &str) -> [std::time::Duration; 3] {
         let mut home = big();
         home.view = Some(View::Mine("ada".into()));
@@ -3645,33 +3658,48 @@ mod search_speed_tests {
         h.step();
         h.step();
         let time = |h: &mut egui_kittest::Harness<'_, Home>| {
-            let t = std::time::Instant::now();
+            let t = worked();
             h.step();
-            t.elapsed()
+            worked().saturating_sub(t)
         };
-        h.state_mut().finder.search = q[..q.len() - 1].into();
+        // Words in the box, the typing going on until the test says it stopped.
+        let still_typing = |h: &mut egui_kittest::Harness<'_, Home>, q: &str| {
+            h.state_mut().finder.search = q.into();
+            h.state_mut().typed = (q.into(), 1e12);
+        };
+        let searches = |h: &egui_kittest::Harness<'_, Home>| h.state().memo.borrow().search_runs;
+        still_typing(&mut h, &q[..q.len() - 1]);
         h.step();
-        h.state_mut().finder.search = q.into();
+        let before = searches(&h);
+        still_typing(&mut h, q);
         let key = time(&mut h);
+        assert_eq!(searches(&h), before + 1, "{q}: one key = one search");
         let results = time(&mut h);
-        let runs = h.state().memo.borrow().search_runs;
         let idle = (0..5).map(|_| time(&mut h)).min().unwrap_or_default();
-        assert_eq!(h.state().memo.borrow().search_runs, runs, "{q}: frames with nothing new do not search again");
-        h.state_mut().finder.search.push('0');
+        assert_eq!(searches(&h), before + 1, "{q}: frames with nothing new do not search again");
+        let more = format!("{q}0");
+        still_typing(&mut h, &more);
         h.step();
-        assert_eq!(h.state().memo.borrow().search_runs, runs + 1, "{q}: one more key = one more search");
+        assert_eq!(searches(&h), before + 2, "{q}: one more key = one more search");
+        // The typing stopped: the server is asked, and that is one more search, not one per frame.
+        h.state_mut().typed.1 = -1e9;
+        for _ in 0..4 {
+            h.step();
+        }
+        assert_eq!(h.state().asked, more, "the pause asks the server");
+        assert_eq!(searches(&h), before + 3, "{q}: a pause = one more search");
         println!("card184 bench {q:?}: key {key:?}, results frame {results:?}, idle frame {idle:?}");
         [key, results, idle]
     }
 
     /// Card 184: a frame drawn while results show does no search work again (it was the whole
     /// search and sort once per item drawn, so 9 s a frame for "f" in a debug build). Generous
-    /// bounds: debug build on a shared box.
+    /// bounds of processor time: debug build on a shared box.
     #[test]
     fn frames_with_33k_files_stay_quick() {
         for q in ["f", "f07", "d00"] {
             let [key, results, idle] = frames(q);
-            assert!(key < std::time::Duration::from_secs(3) && results < std::time::Duration::from_secs(2), "{q}");
+            assert!(key < std::time::Duration::from_secs(3) && results < std::time::Duration::from_secs(2), "{q}: key {key:?}, results {results:?}");
             assert!(idle < std::time::Duration::from_millis(500), "{q}: idle frame {idle:?}");
         }
     }
