@@ -7,7 +7,6 @@
 - Docs: when a second person changes the formatting of words whose formatting was already a suggestion, the first suggestion is no longer accepted by itself.
 - Docs: formatting you change with Suggesting off, over formatting somebody suggested, stays when that suggestion is rejected. It was undone with it.
 - Docs: after "Next suggestion" or "Previous suggestion" has selected changed formatting, "Accept suggestion" and "Reject suggestion" settle that formatting, not suggested words in the same place.
-- Docs: accepting or rejecting a moved paragraph no longer changes the style of the paragraph after it.
 - Docs: Accept all and Reject all are in the Comments panel as long as they have something to do. A document with only changed formatting said "No comments or suggestions yet".
 - Docs: after the folder of an open document has been moved, you go on in the mode you were in. Suggesting used to be switched off, for the document too.
 
