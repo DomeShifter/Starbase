@@ -77,6 +77,7 @@ impl TestApp {
             rooms: live::Rooms::default(),
             imports: Default::default(),
             oidc: self.oidc.map(|c| Arc::new(oidc::Oidc::new(c))),
+            bodies: Default::default(),
             tmp: Some(tmp),
         })
     }
@@ -179,6 +180,7 @@ impl AppBuilder {
             rooms: live::Rooms::default(),
             imports: Default::default(),
             oidc: None,
+            bodies: Default::default(),
             tmp: None,
         }
     }
