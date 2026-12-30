@@ -226,7 +226,10 @@ use serde_json::{Value, json};
 use backup_api::backup_api;
 use cookies::{cookie_reply, json_with_cookies, named_cookie, oidc_cookie, see_other, session_cookies};
 use gate::gate;
-use respond::{error, field, json_ascii, opt_field, reply, send_json, send_json_bytes, send_json_parts, too_many, wrong};
+use respond::{
+    NO_RECORDS, NO_SIGN_INS, error, field, json_ascii, opt_field, refused, reply, send_json, send_json_bytes, send_json_parts, too_many, unread,
+    wrong,
+};
 use site::serve_site;
 use storage_api::{chosen_root, storage};
 use store::{Bad, Reply, Store};
@@ -434,10 +437,14 @@ pub(crate) async fn slow<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stat
     crate::lockstat::spawn_blocking(f).await.ok()
 }
 
-fn session_reply(app: &App, user: &auth::User, secure: bool) -> Response<Body> {
+/// `code_used`: a two-step code was used up for this sign-in, so the same one won't work again.
+fn session_reply(app: &App, user: &auth::User, secure: bool, code_used: bool) -> Response<Body> {
     match auth::new_session(&app.store, &user.username) {
         Ok(t) => cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "ok": true, "user": user.json() }), secure),
-        Err(e) if store::failed_reads::is_not_saved(&e) => error(503, store::failed_reads::NOT_SAVED),
+        Err(_) if code_used => {
+            unread("Your code was right, but Starbase couldn't save the sign-in. Try again in a moment, with the next code or another backup code.")
+        }
+        Err(e) if store::failed_reads::is_not_saved(&e) => unread(store::failed_reads::NOT_SAVED),
         Err(_) => error(500, "storage error"),
     }
 }
@@ -1622,6 +1629,8 @@ mod notes_tests;
 mod nothing_lost_tests;
 #[cfg(test)]
 mod page_account_tests;
+#[cfg(test)]
+mod signin_unread_tests;
 #[cfg(test)]
 #[path = "storage_watch_tests.rs"]
 mod storage_watch_tests;

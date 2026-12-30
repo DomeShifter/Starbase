@@ -9,7 +9,9 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use crate::{Ask, Shared, auth, blocking, driveview, error, field, guard, log, mounts, same, send_json, store, storemove, too_many, wrong};
+use crate::{
+    Ask, NO_RECORDS, Shared, auth, blocking, driveview, error, field, guard, log, mounts, same, send_json, store, storemove, too_many, unread, wrong,
+};
 
 /// The folder (inside the base folder) chosen to keep files in, from `<base>/.starsheets-root`;
 /// None or "" = the base folder itself.
@@ -66,7 +68,11 @@ fn has_starsheets(dir: &Path) -> bool {
 /// while a spreadsheet is open. The server then restarts itself (exit; Docker starts it again)
 /// so nothing still points at the old place.
 pub(crate) async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: &HashMap<String, String>, ask: Ask) -> Response<Body> {
-    let setting_up = app.auth && !auth::any_users(&app.store);
+    let setting_up = match app.auth.then(|| auth::any_users(&app.store)) {
+        None => false,
+        Some(Ok(any)) => !any,
+        Some(Err(_)) => return unread(NO_RECORDS),
+    };
     if app.auth && !setting_up && !me.as_ref().is_some_and(|u| u.owner) {
         return error(403, "Only the owner of this server can choose where files are kept.");
     }
@@ -131,7 +137,7 @@ pub(crate) async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body:
         std::fs::create_dir_all(&new).map_err(|e| e.to_string())?;
         match mode.as_str() {
             "use" => {
-                if !has_starsheets(&new) && auth::any_users(&app2.store) {
+                if !has_starsheets(&new) && auth::any_users(&app2.store).map_err(|e| e.to_string())? {
                     return Err("There are no Starbase files in that folder to switch to. Choose \"Move my files there\" instead.".into());
                 }
                 // Card 702: the next start takes a folder without it for a disk that isn't connected.

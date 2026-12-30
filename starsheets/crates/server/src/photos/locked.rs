@@ -220,9 +220,9 @@ async fn unlock(app: &Shared, me: auth::User, ip: Option<IpAddr>, b: &Value) -> 
         return crate::too_many();
     }
     let name = me.username.clone();
-    let found = blocking(app, move |a| auth::login_hash(&a.store, &name)).await.flatten();
-    let hash = found.map(|(_, h)| h);
-    let right = crate::slow(move || auth::verify(&password, hash.as_deref())).await.unwrap_or(false);
+    // Card 518: "nobody can tell" is not a wrong password, and no try is counted for it.
+    let Some(Ok(hash)) = blocking(app, move |a| auth::password_now(&a.store, &name)).await else { return crate::unread(crate::NO_RECORDS) };
+    let Some(right) = crate::slow(move || auth::verify(&password, hash.as_deref())).await else { return crate::unread(crate::NO_RECORDS) };
     if !right {
         guard::LIMITS.take(&user_key, guard::LOGIN_USER);
         return crate::wrong(401, "That password isn't right.").await;

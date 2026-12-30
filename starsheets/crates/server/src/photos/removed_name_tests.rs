@@ -304,7 +304,7 @@ fn two_accounts_never_share_a_file() {
         all["users"].as_array_mut().unwrap().push(json!({"username": u, "name": "Zoe", "hash": "h", "id": u}));
     }
     s.save_json(&users, &Value::Object(all)).unwrap();
-    assert!(auth::login_hash(&s, "zoe.words").is_some() && auth::update_hashed(&s, "zoe.words", Some("Z"), None, None).is_ok());
+    assert!(auth::login_hash(&s, "zoe.words").unwrap().is_some() && auth::update_hashed(&s, "zoe.words", Some("Z"), None, None).is_ok());
     write(&s.meta().join("people/zoe.words.json"), "{\"starred\": [\"f:x\"]}");
     let why = refused(&s, "zoe").expect("zoe's dictionary would be zoe.words' settings");
     assert!(!why.contains(".json"), "a living person's file is never named to be taken away: {why}");

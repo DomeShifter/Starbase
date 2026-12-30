@@ -325,7 +325,7 @@ async fn owner_group_promotes_and_demotes_but_keeps_the_last_owner() {
     let app = server(cfg);
     let g = sign_in(&app, &f, &person("sub-x", "x", &["users"])).await;
     assert_eq!(g.location, "/folder?x=1&sso=setup-first");
-    assert!(!auth::any_users(&app.store));
+    assert!(!auth::any_users(&app.store).unwrap());
     // Keycloak's full group path, and groups only in userinfo (Authelia).
     let boss = Person { groups_in_userinfo_only: true, ..person("sub-boss", "boss", &["/admins"]) };
     let g = sign_in(&app, &f, &boss).await;
@@ -697,6 +697,53 @@ async fn single_sign_on_sessions_are_short_and_renewed_at_the_provider() {
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
+/// Card 518: a renewal ends a session that is over, never one nobody can look up just now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renewal_keeps_a_session_that_cannot_be_looked_up() {
+    let f = provider().await;
+    let app = server(config(&f.issuer));
+    auth::add(&app.store, "boss", "Boss", "bosspassword").unwrap();
+    let s = session(&sign_in(&app, &f, &person("sub-ann", "ann", &[])).await);
+    for name in ["users.json", "sessions.json"] {
+        let file = app.store.meta().join(name);
+        crate::store::UNKEPT.lock().unwrap().insert(file.clone());
+        let g = send(&app, "GET", "/api/oidc/login?silent=1&next=/x", &s, Value::Null).await;
+        let q: HashMap<String, String> = Url::parse(&g.location).unwrap().query_pairs().into_owned().collect();
+        let back = format!("/api/oidc/callback?error=login_required&state={}", q["state"]);
+        crate::store::fail_read_anywhere(&file, 0);
+        send(&app, "GET", &back, &g.cookie(HOST_COOKIE).unwrap(), Value::Null).await;
+        assert!(crate::store::end_fail_anywhere(&file), "{name} was read");
+        assert_eq!(me(&app, &s).await["signed_in"], true, "{name}: still signed in");
+    }
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
+/// Card 518: the accounts file is put back slowly, and single sign-on waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_accounts_file_that_is_put_back_in_parts_is_waited_for() {
+    let f = provider().await;
+    let mut cfg = config(&f.issuer);
+    cfg.owner_group = Some("admins".into());
+    let app = server(cfg);
+    let (boss, eve) = (person("sub-boss", "boss", &["admins"]), person("sub-eve", "eve", &["admins"]));
+    let s = session(&sign_in(&app, &f, &boss).await);
+    let users = app.store.meta().join("users.json");
+    let whole = std::fs::read(&users).unwrap();
+    for part in [&whole[..0], &whole[..whole.len() / 2]] {
+        std::fs::write(&users, part).unwrap();
+        for who in [&eve, &boss] {
+            let g = sign_in(&app, &f, who).await;
+            assert!(g.location.contains("sso="), "{}", g.location);
+            assert_eq!(std::fs::read(&users).unwrap(), part, "nothing is written over it");
+        }
+        std::fs::write(&users, &whole).unwrap();
+        assert_eq!(me(&app, &s).await["user"]["username"], "boss");
+        assert_eq!(me(&app, &session(&sign_in(&app, &f, &boss).await)).await["user"]["username"], "boss");
+        // Back to the same start.
+        std::fs::write(&users, &whole).unwrap();
+    }
+}
+
 /// Card 702: a disk with files in it stands in the way of the first owner's folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_owner_waits_for_files_in_the_way() {
@@ -711,7 +758,7 @@ async fn the_first_owner_waits_for_files_in_the_way() {
     let boss = person("sub-boss", "boss", &["admins"]);
     let g = sign_in(&app, &f, &boss).await;
     assert_eq!(g.location, "/folder?x=1&sso=files-in-the-way");
-    assert!(film.is_file() && !auth::any_users(&app.store));
+    assert!(film.is_file() && !auth::any_users(&app.store).unwrap());
     let page = include_str!("../../../app/index.html");
     assert!(page.contains("'files-in-the-way': \""), "the sign-in box has words for it");
     crate::mounts::fake_unmount(&app.store, "films");
@@ -734,7 +781,7 @@ async fn the_first_owner_waits_for_files_in_the_way_of_their_folder() {
     let boss = person("sub-boss", "boss", &["admins"]);
     let g = sign_in(&app, &f, &boss).await;
     assert_eq!(g.location, "/folder?x=1&sso=files-in-the-way");
-    assert!(note.is_file() && !auth::any_users(&app.store));
+    assert!(note.is_file() && !auth::any_users(&app.store).unwrap());
     crate::mounts::fake_unmount(&app.store, "boss");
     let g = sign_in(&app, &f, &boss).await;
     assert_eq!(me(&app, &session(&g)).await["user"]["owner"], true);
@@ -1058,7 +1105,10 @@ async fn an_account_made_through_single_sign_on_sets_a_password_then_unlinks() {
     assert_eq!(send(&app, "POST", "/api/me", &s, json!({"password": "short"})).await.status, 400, "still a good password");
     let g = send(&app, "POST", "/api/me", &s, json!({"password": "a long password"})).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
-    assert!(auth::has_password(&app.store, "ann") && auth::is_linked(&app.store, "ann"), "set through single sign-on: the link stays");
+    assert!(
+        auth::password_now(&app.store, "ann").unwrap().is_some() && auth::is_linked(&app.store, "ann"),
+        "set through single sign-on: the link stays"
+    );
     let s = g.cookie(crate::COOKIE).unwrap();
     // Now the link can go, and the password signs in.
     assert_eq!(send(&app, "POST", "/api/oidc/unlink", &s, Value::Null).await.status, 200);
@@ -1105,7 +1155,7 @@ async fn a_new_password_is_refused_where_it_could_not_be_used() {
         auth::set_owner_by_group(&app.store, "olga", true).unwrap();
         let ann = session(&sign_in(&app, &f, &person("sub-ann", "ann", &[])).await);
         let boss = send(&app, "POST", "/api/login", "", json!({"username": "boss", "password": "bosspassword"})).await.cookie(crate::COOKIE).unwrap();
-        let hash = |who: &str| auth::login_hash(&app.store, who).map(|(_, h)| h);
+        let hash = |who: &str| auth::login_hash(&app.store, who).unwrap().map(|(_, h)| h);
         let before = hash("ann");
         assert!(before.is_some());
         let g = send(&app, "POST", "/api/users/password", &boss, json!({"username": "ann", "password": "a brand new one"})).await;
@@ -1145,13 +1195,13 @@ async fn your_own_new_password_ends_the_link_only_where_the_password_can_be_used
         auth::add(&app.store, "ann", "Ann", "the old password").unwrap();
         for (who, stays) in [("ann", only), ("boss", false)] {
             auth::link(&app.store, who, &f.issuer, &format!("sub-{who}")).unwrap();
-            let before = auth::login_hash(&app.store, who).map(|(_, h)| h);
+            let before = auth::login_hash(&app.store, who).unwrap().map(|(_, h)| h);
             // Made with the password, before the server was told "single sign-on only".
             let made = || format!("{}={}", crate::COOKIE, auth::new_session(&app.store, who).unwrap());
             let (s, other) = (made(), made());
             let g = send(&app, "POST", "/api/me", &s, json!({"current_password": "the old password", "password": "a brand new one"})).await;
             assert_eq!(g.status, 200, "{who}, only={only}: {:?}", g.json);
-            assert_ne!(auth::login_hash(&app.store, who).map(|(_, h)| h), before, "{who}, only={only}: the password is the new one");
+            assert_ne!(auth::login_hash(&app.store, who).unwrap().map(|(_, h)| h), before, "{who}, only={only}: the password is the new one");
             assert_eq!(auth::is_linked(&app.store, who), stays, "{who}, only={only}: the link");
             assert!(me(&app, &other).await["user"].is_null(), "{who}, only={only}: signed out elsewhere");
         }

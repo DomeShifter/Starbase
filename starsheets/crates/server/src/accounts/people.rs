@@ -13,7 +13,10 @@ use std::collections::HashMap;
 
 use super::sso;
 use crate::guard::{self, LIMITS};
-use crate::{Shared, auth, blocking, error, field, oidc, please_sign_in, removal, send_json, slow, spaces, too_many, twostep, wrong};
+use crate::twostep::{self, No};
+use crate::{
+    NO_RECORDS, Shared, auth, blocking, error, field, oidc, please_sign_in, refused, removal, send_json, slow, spaces, too_many, unread, wrong,
+};
 
 /// `signup/settings`, `me/2fa/<what>`, `users/2fa`, `me/settings`, `me/appearance`, `users`,
 /// `users/removal`, `users/sso` and `users/password`. `me` is the request's person.
@@ -58,7 +61,8 @@ pub(crate) async fn route(
             match *what {
                 "start" => match blocking(app, move |app| twostep::start(&app.store, &who, "Starbase")).await {
                     Some(Ok(s)) => send_json(&json!({ "ok": true, "secret": s.secret, "uri": s.uri, "qr": s.qr }), 200),
-                    Some(Err(why)) => error(400, &why),
+                    Some(Err(No::Refused(why))) => error(400, &why),
+                    Some(Err(No::Unsure(why))) => unread(&why),
                     None => error(500, "server error"),
                 },
                 "on" | "off" => {
@@ -70,18 +74,16 @@ pub(crate) async fn route(
                         if on {
                             return twostep::turn_on(&app.store, &who, &code).map(Some);
                         }
-                        if !twostep::check(&app.store, &who, &code) {
-                            return Err("That code isn't right.".to_string());
-                        }
-                        twostep::turn_off(&app.store, &who).map(|_| None)
+                        twostep::turn_off(&app.store, &who, Some(&code)).map(|()| None)
                     })
                     .await;
                     match r {
                         Some(Ok(codes)) => send_json(&json!({ "ok": true, "backup_codes": codes }), 200),
-                        Some(Err(why)) => {
+                        Some(Err(No::Refused(why))) => {
                             LIMITS.take(&user_key, guard::LOGIN_USER);
                             wrong(400, &why).await
                         }
+                        Some(Err(No::Unsure(why))) => unread(&why),
                         None => error(500, "server error"),
                     }
                 }
@@ -93,9 +95,10 @@ pub(crate) async fn route(
                 return Some(error(403, "Only the owner can do that."));
             }
             let who = q.get("username").cloned().unwrap_or_default();
-            match blocking(app, move |app| twostep::turn_off(&app.store, &who)).await {
+            match blocking(app, move |app| twostep::turn_off(&app.store, &who, None)).await {
                 Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
-                Some(Err(why)) => error(400, &why),
+                Some(Err(No::Refused(why))) => error(400, &why),
+                Some(Err(No::Unsure(why))) => unread(&why),
                 None => error(500, "server error"),
             }
         }
@@ -151,27 +154,32 @@ pub(crate) async fn route(
             let owner = me.as_ref().is_some_and(|u| u.owner);
             let (issuer, provider) = app.oidc.as_ref().map(|o| (o.cfg.issuer.clone(), o.cfg.provider.clone())).unwrap_or_default();
             let list = blocking(app, move |app| {
-                auth::users(&app.store)
+                let users = auth::accounts(&*auth::records(&app.store)?);
+                let list = users
                     .iter()
                     .map(|u| {
-                        let mut v = u.json();
-                        if owner && let Some(l) = auth::link_of(&app.store, &u.username) {
+                        let mut v = auth::to_user(u).json();
+                        if owner && let Some(l) = auth::link_in(u) {
                             let name = if l.iss == issuer { provider.clone() } else { oidc::host_of(&l.iss) };
                             v["sso"] = json!({ "issuer": l.iss, "subject": l.sub, "provider": name, "who": l.known() });
                         }
                         if owner {
                             // Which account, whatever its username is called: a removal is for this one only.
-                            v["id"] = json!(auth::account_id(&app.store, &u.username));
-                            v["password"] = json!(auth::has_password(&app.store, &u.username));
-                            v["two_step"] = json!(twostep::is_on(&app.store, &u.username));
+                            v["id"] = json!(auth::id_of(u));
+                            v["password"] = json!(auth::password_in(u).is_some());
+                            v["two_step"] = json!(twostep::is_on(u));
                         }
                         v
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                Ok::<_, std::io::Error>(list)
             })
-            .await
-            .unwrap_or_default();
-            send_json(&Value::Array(list), 200)
+            .await;
+            match list {
+                Some(Ok(list)) => send_json(&Value::Array(list), 200),
+                // Card 518: never "there is nobody".
+                _ => unread(NO_RECORDS),
+            }
         }
         (["users", "removal"], "GET") => removal::preview(app, me, q).await,
         (["users", "removal"], "POST") => removal::put_away(app, me, q).await,
@@ -181,11 +189,12 @@ pub(crate) async fn route(
             }
             let who = q.get("username").cloned().unwrap_or_default();
             let r = blocking(app, move |app| {
-                let target = auth::users(&app.store).into_iter().find(|u| u.username == who);
-                if let Some(u) = &target {
-                    sso::may_lose_link(app, u, false)?;
+                let users = auth::load_to_change(&app.store)?;
+                let target = auth::entry(&users, &who);
+                if let Some(u) = target {
+                    sso::may_lose_link(app, &auth::to_user(u), false)?;
                 }
-                if target.is_some() && !auth::has_password(&app.store, &who) {
+                if target.is_some_and(|u| auth::password_in(u).is_none()) {
                     return Err(format!(
                         "{who} has no password, so they sign in only through single sign-on: removing the link would lock them out. They can set a password themselves first (your picture › Sign-in and security › Set a password), then the link can go."
                     ));
@@ -195,7 +204,7 @@ pub(crate) async fn route(
             .await;
             match r {
                 Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
-                Some(Err(why)) => error(400, &why),
+                Some(Err(why)) => refused(400, &why),
                 None => error(500, "server error"),
             }
         }
@@ -225,8 +234,8 @@ pub(crate) async fn route(
                     if who == me.username {
                         return Err("Change your own password under your picture, in Sign-in and security: it asks for the current one.".to_string());
                     }
-                    if let Some(u) = auth::users(&app.store).iter().find(|u| u.username == who) {
-                        sso::may_lose_link(app, u, false)?;
+                    if let Some(u) = auth::entry(&auth::load_to_change(&app.store)?, &who) {
+                        sso::may_lose_link(app, &auth::to_user(u), false)?;
                     }
                     let u = auth::update_hashed(&app.store, &who, None, None, Some(hash))?;
                     auth::sign_out_after_password(&app.store, &u.username, false)?;
@@ -241,7 +250,7 @@ pub(crate) async fn route(
             .await;
             match r {
                 Some(Ok(v)) => send_json(&v, 200),
-                Some(Err(why)) => error(400, &why),
+                Some(Err(why)) => refused(400, &why),
                 None => error(500, "server error"),
             }
         }

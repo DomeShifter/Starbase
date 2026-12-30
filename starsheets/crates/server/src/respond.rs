@@ -62,6 +62,24 @@ pub(crate) fn error(code: u16, msg: &str) -> Response<Body> {
     send_json(&json!({"error": msg}), code)
 }
 
+/// Card 518: said when nobody can tell whether a sign-in is right.
+pub(crate) const NO_SIGN_INS: &str = "Starbase can't check sign-ins right now. Try again in a moment. If this stays, look in the server's log.";
+/// Card 518: said when what was asked for can't be looked up.
+pub(crate) const NO_RECORDS: &str =
+    "Starbase can't read its records right now. Your files are safe. Try again in a moment. If this stays, look in the server's log.";
+
+/// Card 518: the answer when a record can't be read just now: 503, and never a guess at what is in it.
+pub(crate) fn unread(why: &str) -> Response<Body> {
+    let mut r = send_json(&json!({ "error": why, "unread": true }), 503);
+    r.headers_mut().insert(header::RETRY_AFTER, header::HeaderValue::from_static("5"));
+    r
+}
+
+/// Why a change was refused: [`unread`] when the records couldn't be read, else `code`.
+pub(crate) fn refused(code: u16, why: &str) -> Response<Body> {
+    if code == 503 || why == crate::store::failed_reads::NOT_SAVED { unread(why) } else { error(code, why) }
+}
+
 pub(crate) fn reply(r: Result<Reply, Bad>) -> Response<Body> {
     match r {
         Ok(Reply::Json(v, code)) => send_json(&v, code),

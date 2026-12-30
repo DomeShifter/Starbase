@@ -67,6 +67,17 @@ pub(crate) fn load(store: &Store) -> Vec<Map<String, Value>> {
     accounts(&store.load_json_kept(&users_path(store)))
 }
 
+/// What users.json holds, for an answer that must not be a guess: an error = it can't be read just
+/// now, never "no accounts" (card 518).
+pub(crate) fn records(store: &Store) -> std::io::Result<std::sync::Arc<Map<String, Value>>> {
+    store.try_load_json_kept(&users_path(store))
+}
+
+/// The account called `username`.
+pub(crate) fn entry<'a>(users: &'a [Map<String, Value>], username: &str) -> Option<&'a Map<String, Value>> {
+    users.iter().find(|u| u.get("username").and_then(Value::as_str) == Some(username))
+}
+
 /// The accounts for a change: unreadable is an error, never "no accounts" (card 514).
 pub(crate) fn load_to_change(store: &Store) -> Result<Vec<Map<String, Value>>, String> {
     store.try_load_json(&users_path(store)).map(|all| accounts(&all)).map_err(|e| e.to_string())
@@ -93,7 +104,11 @@ pub struct Signup {
 }
 
 pub fn signup(store: &Store) -> Signup {
-    let all = store.load_json_kept(&users_path(store));
+    signup_in(&store.load_json_kept(&users_path(store)))
+}
+
+/// [`signup`] in `all`, what users.json holds.
+pub(crate) fn signup_in(all: &Map<String, Value>) -> Signup {
     let s = all.get("signup");
     Signup {
         on: s.and_then(|s| s.get("on")).and_then(Value::as_bool).unwrap_or(false),
@@ -125,8 +140,9 @@ pub fn set_link_preview(store: &Store, on: bool) -> Result<bool, String> {
 /// Whether sign-up may make an account now, with this code: only when the owner allows it
 /// (never the owner's account).
 pub fn signup_allowed(store: &Store, code: &str) -> Result<(), (u16, String)> {
-    let s = signup(store);
-    if !any_users(store) || !s.on {
+    let all = records(store).map_err(|e| (503, e.to_string()))?;
+    let s = signup_in(&all);
+    if accounts(&all).is_empty() || !s.on {
         return Err((403, "This server doesn't let people make their own account. Ask the person who runs it to add you.".into()));
     }
     if !s.code.is_empty() && !crate::same(code.trim().as_bytes(), s.code.as_bytes()) {
@@ -183,8 +199,9 @@ pub fn users(store: &Store) -> Vec<User> {
     load(store).iter().map(to_user).collect()
 }
 
-pub fn any_users(store: &Store) -> bool {
-    !load(store).is_empty()
+/// Whether the server has accounts. An error: nobody can tell now (card 518).
+pub fn any_users(store: &Store) -> std::io::Result<bool> {
+    Ok(!accounts(&*records(store)?).is_empty())
 }
 
 /// Card 702, for a server without accounts: whether it had some. Only what nothing but an account
@@ -242,24 +259,30 @@ pub fn verify(password: &str, stored: Option<&str>) -> bool {
     ok && !too_long && stored.is_some()
 }
 
-/// Someone's account and password hash, for checking a password outside the store lock.
-pub fn login_hash(store: &Store, username: &str) -> Option<(User, String)> {
-    let username = username.trim().to_lowercase();
-    let users = load(store);
-    let u = users.iter().find(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str()))?;
-    Some((to_user(u), u.get("hash").and_then(Value::as_str)?.to_string()))
+/// Someone's account and password hash, for checking a password outside the store lock. An error:
+/// nobody can tell now, which is never "no such person" (card 518).
+pub fn login_hash(store: &Store, username: &str) -> std::io::Result<Option<(User, String)>> {
+    let users = accounts(&*records(store)?);
+    let hash_of = |u: &Map<String, Value>| Some((to_user(u), u.get("hash").and_then(Value::as_str)?.to_string()));
+    Ok(entry(&users, &username.trim().to_lowercase()).and_then(hash_of))
 }
 
 /// The hash of `username`'s password, None without one. A new password always gives another hash:
 /// comparing two tells whether what was checked outside the store lock still holds inside it.
-pub fn password_now(store: &Store, username: &str) -> Option<String> {
-    login_hash(store, username).map(|(_, h)| h).filter(|h| !h.is_empty())
+/// An error: nobody can tell now.
+pub fn password_now(store: &Store, username: &str) -> std::io::Result<Option<String>> {
+    Ok(entry(&accounts(&*records(store)?), username).and_then(password_in))
+}
+
+/// [`password_now`] in the account `u`.
+pub(crate) fn password_in(u: &Map<String, Value>) -> Option<String> {
+    u.get("hash").and_then(Value::as_str).filter(|h| !h.is_empty()).map(str::to_string)
 }
 
 /// Checks a username and password (slow on purpose: Argon2).
 #[cfg(test)]
 pub fn check(store: &Store, username: &str, password: &str) -> Option<User> {
-    let found = login_hash(store, username);
+    let found = login_hash(store, username).ok()?;
     if verify(password, found.as_ref().map(|(_, h)| h.as_str())) { found.map(|(u, _)| u) } else { None }
 }
 
@@ -309,11 +332,12 @@ pub fn add(store: &Store, username: &str, name: &str, password: &str) -> Result<
 pub fn check_new(store: &Store, username: &str, name: &str) -> Result<(), String> {
     let username = clean_username(username)?;
     clean_display(name)?;
-    if load(store).iter().any(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str())) {
+    let users = load_to_change(store)?;
+    if entry(&users, &username).is_some() {
         return Err("That username is taken.".into());
     }
     kept_by_name::new_name(store, &username)?;
-    if any_users(store) { kept_by_name::no_left_overs(store, &username) } else { Ok(()) }
+    if !users.is_empty() { kept_by_name::no_left_overs(store, &username) } else { Ok(()) }
 }
 
 /// Adds an account with a password hash from hash_new (the first account is the owner's).
@@ -361,7 +385,7 @@ pub fn update(store: &Store, username: &str, name: Option<&str>, colour: Option<
 /// Changes someone's name, colour or password hash (from hash_new; `None` leaves it). After a
 /// new password the caller also signs them out ([`sign_out_after_password`]).
 pub fn update_hashed(store: &Store, username: &str, name: Option<&str>, colour: Option<&str>, hash: Option<String>) -> Result<User, String> {
-    let mut users = load(store);
+    let mut users = load_to_change(store)?;
     let u = users.iter_mut().find(|u| u.get("username").and_then(Value::as_str) == Some(username)).ok_or("No such person.")?;
     if let Some(n) = name {
         u.insert("name".into(), json!(clean_display(n)?));
@@ -437,6 +461,7 @@ pub fn linked(store: &Store, iss: &str, sub: &str) -> Option<User> {
 }
 
 /// Whether `username` has a single sign-on link.
+#[cfg(test)]
 pub fn is_linked(store: &Store, username: &str) -> bool {
     link_of(store, username).is_some()
 }
@@ -461,8 +486,12 @@ impl Link {
 
 /// The provider's sign-in `username` is linked to.
 pub fn link_of(store: &Store, username: &str) -> Option<Link> {
-    let users = load(store);
-    let l = users.iter().find(|u| u.get("username").and_then(Value::as_str) == Some(username))?.get("oidc")?.as_array()?.first()?.clone();
+    link_in(entry(&load(store), username)?)
+}
+
+/// [`link_of`] in the account `u`.
+pub(crate) fn link_in(u: &Map<String, Value>) -> Option<Link> {
+    let l = u.get("oidc")?.as_array()?.first()?;
     let s = |k: &str| l.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     Some(Link { iss: l.get("iss")?.as_str()?.to_string(), sub: l.get("sub")?.as_str()?.to_string(), email: s("email"), username: s("username") })
 }
@@ -490,11 +519,6 @@ pub fn note_link_names(store: &Store, username: &str, iss: &str, sub: &str, emai
     l["email"] = json!(email);
     l["username"] = json!(at_provider);
     save(store, &users).map_err(|e| e.to_string())
-}
-
-/// Whether `username` has a password (accounts made through single sign-on have none).
-pub fn has_password(store: &Store, username: &str) -> bool {
-    password_now(store, username).is_some()
 }
 
 /// Removes `username`'s single sign-on link, whatever it is (a new password was set, so the
@@ -527,7 +551,7 @@ pub const NO_PASSWORD_UNLINK: &str = "This account has no password, so it signs 
 /// Removes `username`'s single sign-on link. An account with no password keeps its link: it
 /// couldn't sign in at all otherwise.
 pub fn unlink(store: &Store, username: &str) -> Result<(), String> {
-    let mut users = load(store);
+    let mut users = load_to_change(store)?;
     let u = users.iter_mut().find(|u| u.get("username").and_then(Value::as_str) == Some(username)).ok_or("No such person.")?;
     if u.get("hash").and_then(Value::as_str).is_none_or(str::is_empty) {
         return Err(NO_PASSWORD_UNLINK.into());
@@ -789,13 +813,26 @@ pub fn end_sso_sessions(store: &Store, username: &str) -> std::io::Result<()> {
 
 /// Who a session cookie belongs to.
 pub fn session_user(store: &Store, token: &str) -> Option<User> {
-    let sessions = look_sessions(store);
-    let s = sessions.get(&token_hash(token))?;
-    if s.get("expires").and_then(Value::as_f64).unwrap_or(0.0) <= now() {
-        return None;
-    }
-    let username = s.get("user").and_then(Value::as_str)?;
+    let username = session_name(&look_sessions(store), token)?;
     users(store).into_iter().find(|u| u.username == username)
+}
+
+/// Whose session it is, by the list `sessions`; None when it has ended.
+fn session_name(sessions: &Map<String, Value>, token: &str) -> Option<String> {
+    let s = sessions.get(&token_hash(token)).filter(|s| s.get("expires").and_then(Value::as_f64).unwrap_or(0.0) > now())?;
+    s.get("user").and_then(Value::as_str).map(str::to_string)
+}
+
+/// Whether a session is over: its time is up, or its account is gone. An error: nobody can tell
+/// now, and then nothing may be ended for it (card 518).
+pub(crate) fn session_over(store: &Store, token: &str) -> std::io::Result<bool> {
+    let Some(username) = session_name(&store.try_load_json(&sessions_path(store))?, token) else { return Ok(true) };
+    Ok(entry(&accounts(&*records(store)?), &username).is_none())
+}
+
+/// Whether the list of sign-ins can be read now: a code is used up only when a sign-in can follow.
+pub(crate) fn sessions_readable(store: &Store) -> bool {
+    store.try_load_json(&sessions_path(store)).is_ok()
 }
 
 // ---------------------------------------------------------------- the setup code

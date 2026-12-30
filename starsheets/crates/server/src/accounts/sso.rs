@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 use crate::{
-    App, Ask, LINK_FRESH_SECS, Shared, auth, blocking, cookie_token, error, field, guard, json_with_cookies, named_cookie, oidc, oidc_cookie,
-    please_sign_in, see_other, send_json, session_cookies, slow, store, too_many, wrong,
+    App, Ask, LINK_FRESH_SECS, NO_RECORDS, Shared, auth, blocking, cookie_token, error, field, guard, json_with_cookies, named_cookie, oidc,
+    oidc_cookie, please_sign_in, refused, see_other, send_json, session_cookies, slow, store, too_many, unread, wrong,
 };
 
 /// With STARBASE_OIDC_ONLY only owners may sign in with a password: anyone else without their link
@@ -113,12 +113,13 @@ async fn sso(
                 (hash, fresh)
             })
             .await;
-            let Some((hash, fresh)) = found else { return error(500, "server error") };
+            let Some((Ok(hash), fresh)) = found else { return unread(NO_RECORDS) };
             let started_with = hash.clone();
             match hash {
                 Some(h) => {
                     let current = field(json, "current_password");
-                    if !slow(move || auth::verify(&current, Some(&h))).await.unwrap_or(false) {
+                    let Some(right) = slow(move || auth::verify(&current, Some(&h))).await else { return unread(NO_RECORDS) };
+                    if !right {
                         LIMITS.take(&user_key, guard::LOGIN_USER);
                         return wrong(400, "Your current password isn't right.").await;
                     }
@@ -151,10 +152,10 @@ async fn sso(
             let binding = named_cookie(headers, if secure { oidc::HOST_COOKIE } else { oidc::COOKIE }).unwrap_or_default();
             let Some(pending) = o.take(&state, &binding) else { return back(&home, "expired") };
             // Renewing: the ended session goes, whatever the provider answers (a new one is
-            // made if it says yes).
+            // made if it says yes). Only one that is over for certain (card 518).
             if let Some(t) = pending.start.renew.clone() {
                 blocking(app, move |app| {
-                    if auth::session_user(&app.store, &t).is_none() {
+                    if auth::session_over(&app.store, &t).unwrap_or(false) {
                         auth::end_session(&app.store, &t);
                     }
                 })
@@ -193,7 +194,9 @@ async fn sso(
             let cfg = o.cfg.clone();
             let r = blocking(app, move |app| {
                 // A link belongs to the password it was started with.
-                if link.as_deref().is_some_and(|name| auth::password_now(&app.store, name) != link_password) {
+                if let Some(name) = link.as_deref()
+                    && auth::password_now(&app.store, name).map_err(|_| "failed")? != link_password
+                {
                     return Err("expired");
                 }
                 let user = oidc::account(&app.store, &cfg, &who, link.as_deref())?;
@@ -224,7 +227,7 @@ async fn sso(
             }
             match blocking(app, move |app| auth::unlink(&app.store, &me.username)).await {
                 Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
-                Some(Err(why)) => error(400, &why),
+                Some(Err(why)) => refused(400, &why),
                 None => error(500, "server error"),
             }
         }

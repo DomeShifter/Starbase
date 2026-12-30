@@ -136,7 +136,7 @@ async fn a_name_with_left_overs_of_a_removed_account_is_refused() {
     // Somebody else's records are no reason, and accounts that exist are never refused anything.
     std::fs::write(&comments, "{\"owned\": {\"f1\": {\"bob\": {}}}, \"runs\": {\"f1\": {\"by\": \"bob\"}}}").unwrap();
     std::fs::write(people.join("bob.json"), "{\"starred\": []}").unwrap();
-    assert!(auth::login_hash(s, "bob").is_some() && auth::update_hashed(s, "bob", Some("Bobby"), None, None).is_ok());
+    assert!(auth::login_hash(s, "bob").unwrap().is_some() && auth::update_hashed(s, "bob", Some("Bobby"), None, None).is_ok());
     let r = post(&app, "/api/users", "boss", new).await;
     assert_eq!((r.status, has()), (200, true), "{}", r.json);
 }
