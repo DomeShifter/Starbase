@@ -205,10 +205,12 @@ fn typed(e: &EditState) -> bool {
 pub fn composed(app: &SheetApp, place: &str, text: &str) {
     let here = app.session.active().map(|d| d.uid.to_string());
     if here.is_some() && here.as_deref() == place.split(' ').next() {
-        crate::arrived::say(app, NOT_ENTERED, not_entered(MOVED, text), None);
+        crate::arrived::say(app, NOT_ENTERED, not_entered(GONE_OR_COVERED, text), None);
     }
 }
 
+/// Also when her sheet was deleted, or Drive, a print preview or the version history came over the cells.
+const GONE_OR_COVERED: &str = "Your cell changed or went out of view while you were typing";
 const MOVED: &str = "Somebody may have changed the rows or columns while you were typing";
 
 fn not_entered(why: &str, text: &str) -> String {

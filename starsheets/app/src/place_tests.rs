@@ -853,7 +853,8 @@ fn a_word_composed_for_a_cell_that_is_gone_is_in_the_bar() {
     crate::opencell::composed(app, "", "nowhere");
     assert_eq!(crate::arrived::texts(), Vec::<String>::new());
     crate::opencell::composed(app, &format!("{uid} 3"), "\u{65e5}\u{672c}");
-    assert_eq!(crate::arrived::texts(), [moved("\u{65e5}\u{672c}")]);
+    let text = "Your cell changed or went out of view while you were typing, so this was not entered:\n\n\u{65e5}\u{672c}";
+    assert_eq!(crate::arrived::texts(), [text]);
 }
 
 /// Ben takes her cell, or the filled part of her row, somewhere else. What she types next is for the
