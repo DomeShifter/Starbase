@@ -782,21 +782,32 @@ async fn a_failed_read_of_the_accounts_is_never_another_reason() {
     let users = app.store.meta().join("users.json");
     crate::store::UNKEPT.lock().unwrap().insert(users.clone());
     let whole = std::fs::read(&users).unwrap();
-    // Known already, new here, and no longer in the group.
-    for (who, right) in [(ann, ""), (person("sub-eve", "eve", &["staff"]), ""), (person("sub-ann", "ann", &[]), "sso=not-allowed")] {
+    let gone = person("sub-ann", "ann", &[]);
+    for case in ["known", "new", "left the group"] {
         for n in 0.. {
-            assert!(n < 60, "the reads never ended");
+            assert!(n < 60, "{case}: the reads never ended");
             std::fs::write(&users, &whole).unwrap();
+            let before = session(&sign_in(&app, &f, &ann).await);
+            std::fs::write(&users, &whole).unwrap();
+            // A name of its own each time: the folder of the last one is still there.
+            let new = person(&format!("sub-new{n}"), &format!("new{n}"), &["staff"]);
+            let (who, right) = match case {
+                "known" => (&ann, ""),
+                "new" => (&new, ""),
+                _ => (&gone, "sso=not-allowed"),
+            };
             crate::store::fail_read_anywhere(&users, n);
-            let g = sign_in(&app, &f, &who).await;
+            let g = sign_in(&app, &f, who).await;
             let failed = crate::store::end_fail_anywhere(&users);
-            let said = g.location.split('&').find(|q| q.starts_with("sso=")).unwrap_or("");
-            assert!(said == right || failed && said == "sso=failed", "read {n}: {}", g.location);
+            let said = g.location.split(['&', '?']).find(|q| q.starts_with("sso=")).unwrap_or("");
+            assert!(said == right || failed && said == "sso=failed", "{case}, read {n}: {}", g.location);
+            if said == "sso=not-allowed" {
+                assert_eq!(me(&app, &before).await["signed_in"], false, "read {n}: said, so their sign-ins ended");
+            }
             if !failed {
                 assert!(n > 0);
                 break;
             }
-            assert!(right.is_empty() || n > 0 || said == "sso=failed", "whose sign-ins end can't be told: {}", g.location);
         }
     }
 }
