@@ -1,5 +1,4 @@
-//! Card 547: sign-ins and desktop apps that have ended while their list (sessions.json,
-//! devices.json) couldn't be saved. They count for nothing here until the list is saved without them.
+//! Card 547: changes to sessions.json and devices.json that wait until the disk has room.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -10,14 +9,14 @@ use serde_json::{Map, Value};
 /// Most of them for one list.
 const MOST: usize = 10_000;
 
-/// By list, the hashes that have ended.
+/// By list, the hashes that wait.
 static ENDED: LazyLock<Mutex<HashMap<PathBuf, HashSet<String>>>> = LazyLock::new(Mutex::default);
 
 fn all() -> MutexGuard<'static, HashMap<PathBuf, HashSet<String>>> {
     ENDED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// These have ended, whatever the list at `path` says.
+/// These wait until the list at `path` is saved.
 pub(crate) fn add(path: &Path, hashes: impl IntoIterator<Item = String>) {
     let mut all = all();
     let ended = all.entry(path.to_path_buf()).or_default();

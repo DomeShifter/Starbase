@@ -65,7 +65,7 @@ async fn only_a_right_code_uses_the_kept_room() {
 }
 
 #[tokio::test]
-async fn signing_out_on_a_full_disk() {
+async fn a_full_disk_uses_the_kept_room() {
     let (app, _, boss) = owned().await;
     let store = &app.store;
     let token = boss.split_once('=').unwrap().1;
@@ -80,7 +80,7 @@ async fn signing_out_on_a_full_disk() {
 }
 
 #[tokio::test]
-async fn signing_out_with_no_room_kept() {
+async fn a_full_disk_with_no_room_kept() {
     let (app, ip, boss) = owned().await;
     let signed_in = async || send(&app, &ip, "GET", "/api/info", &boss, &[], vec![]).await.json["signed_in"].clone();
     assert_eq!(signed_in().await, true);
@@ -103,7 +103,7 @@ async fn signing_out_with_no_room_kept() {
 }
 
 #[tokio::test]
-async fn signing_out_everywhere_with_no_room_kept() {
+async fn a_full_disk_with_no_room_kept_for_many() {
     let (app, _, boss) = owned().await;
     let store = &app.store;
     let boss = boss.split_once('=').unwrap().1;
@@ -124,7 +124,7 @@ async fn signing_out_everywhere_with_no_room_kept() {
 }
 
 #[tokio::test]
-async fn removing_a_desktop_app_with_no_room_kept() {
+async fn a_full_disk_with_no_room_kept_for_devices() {
     let (app, ip, boss) = owned().await;
     let device = devices::new_token(&app.store, "boss", "Laptop", false).unwrap();
     let id = devices::list(&app.store, "boss", None)[0]["id"].as_str().unwrap().to_string();
