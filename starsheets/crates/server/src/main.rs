@@ -206,6 +206,7 @@ mod user_once_tests;
 mod watcher_leak_tests;
 mod way_in;
 mod words;
+mod xmldoc;
 mod zipdl;
 
 use std::collections::HashMap;
