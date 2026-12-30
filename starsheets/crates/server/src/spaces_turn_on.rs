@@ -425,8 +425,10 @@ pub(crate) fn left_behind(store: &Store, known: &[PathBuf]) -> Vec<String> {
     let Ok(all) = fs::read_dir(&store.root) else { return Vec::new() };
     let mut names: Vec<OsString> = all.flatten().map(|e| e.file_name()).collect();
     names.sort();
-    // After the names: the folder of an account made meanwhile is known then.
-    let users = crate::auth::users(store);
+    // After the names: the folder of an account made meanwhile is known then. Unread accounts: whose
+    // folder it is can't be told, so none is named (the start says they can't be read).
+    let Ok(users) = crate::auth::load_to_change(store) else { return Vec::new() };
+    let users: Vec<User> = users.iter().map(crate::auth::to_user).collect();
     let mounts = crate::mounts::below(&store.root);
     let (mut files, mut said) = (Vec::new(), Vec::new());
     for name in names {
