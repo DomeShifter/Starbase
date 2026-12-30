@@ -4,7 +4,9 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 const html = readFileSync(process.argv[2] || new URL('../starsheets/app/index.html', import.meta.url), 'utf8');
-const from = html.indexOf('window.__ssText = 0'), to = html.indexOf('// Sheets shortcuts that Firefox/Chrome also use');
+// What comes after it in the page: the F3 listener, and in pages from before card 697 the Ctrl listener first.
+const ends = ['// Sheets shortcuts that Firefox/Chrome also use', '// F3 steps through what the Find bar found'].map(s => html.indexOf(s)).filter(i => i >= 0);
+const from = html.indexOf('window.__ssText = 0'), to = ends.length ? Math.min(...ends) : -1;
 if (from < 0 || to < 0) { console.log('the script is not in index.html any more'); process.exit(3); }
 
 class Page {
