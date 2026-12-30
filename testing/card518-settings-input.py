@@ -118,6 +118,9 @@ def refocus(p):
     p.evaluate("() => { window.dispatchEvent(new Event('focus')); (window.had && window.had !== document.body ? window.had : document.querySelector('canvas'))?.focus(); }"); p.bring_to_front()
 
 
+def shot(p, name): f = os.path.join(S.shots, f"card518-{BR}-{name}.png"); p.screenshot(path=f); print("shot", f, flush=True)
+
+
 def make(kind):
     r = own.post(f"{S.base}/api/new?kind={kind}&name={S.unique('c518' + kind)}&folder=&token=t{secrets.token_hex(5)}")
     setup(r.ok, f"make a {kind}", r.status); return r.json()["id"]
