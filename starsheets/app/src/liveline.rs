@@ -3,6 +3,9 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use std::sync::Arc;
+
+use gridcraft_engine::model::Workbook;
 use starbase_design::saved::Facts;
 use starbase_design::to_bin::Saves;
 
@@ -19,6 +22,88 @@ pub(crate) fn cut_on_opening(session: &gridcraft_engine::Session, name: Option<&
 /// 682), changes nothing here, so nothing of theirs is saved again.
 pub(crate) fn back_again(can_edit: bool) -> &'static str {
     if can_edit { "This spreadsheet is back, so your changes are being saved again." } else { "This spreadsheet is back." }
+}
+
+/// Whether the server has live editing at all, while this tab has never got in. A refused connection doesn't say why, so
+/// after each one the server is asked something every Starbase answers. Only one that answers and still lets nobody in,
+/// [`JOINS`] times in a row, has none; one that is starting or busy is tried again (card 518).
+#[derive(Default)]
+pub(crate) struct FirstJoin {
+    /// A connection failed and the server has not been asked since; and: asked, no answer yet.
+    due: bool,
+    asking: bool,
+    answered: u32,
+}
+
+const JOINS: u32 = 3;
+
+impl FirstJoin {
+    pub(crate) fn failed(&mut self) {
+        self.due = true;
+    }
+
+    /// Whether to ask the server now (once for each failure, one question at a time).
+    pub(crate) fn ask(&mut self) -> bool {
+        let now = self.due && !self.asking;
+        if now {
+            (self.due, self.asking) = (false, true);
+        }
+        now
+    }
+
+    /// A question is out: no new connection before its answer, which may be the one that says there is no live editing.
+    pub(crate) fn asking(&self) -> bool {
+        self.asking
+    }
+
+    /// `answered`: the server itself did, not a proxy before it.
+    pub(crate) fn heard(&mut self, answered: bool) {
+        self.asking = false;
+        self.answered = if answered { self.answered + 1 } else { 0 };
+    }
+
+    pub(crate) fn none_here(&self) -> bool {
+        self.answered >= JOINS
+    }
+}
+
+/// The workbook this tab last sent as the whole of an open file, and what the answer to that very request was. A tab that
+/// has not joined live editing yet must know which version has what in it (card 518).
+#[derive(Default)]
+pub(crate) struct WholeSave {
+    /// With its document.
+    sent: Option<(u64, Arc<Workbook>)>,
+    out: bool,
+    version: Option<String>,
+}
+
+impl WholeSave {
+    pub(crate) fn send(&mut self, doc: u64, sent: Arc<Workbook>) {
+        *self = WholeSave { sent: Some((doc, sent)), out: true, version: None };
+    }
+
+    /// The answer to the save of `sent`: the version it made, or none (it failed, or the answer was lost: the file may have
+    /// it or not, and only the file itself can tell).
+    pub(crate) fn heard(&mut self, sent: &Arc<Workbook>, version: Option<String>) {
+        if self.sent.as_ref().is_some_and(|(_, wb)| Arc::ptr_eq(wb, sent)) {
+            (self.out, self.version) = (false, version);
+        }
+    }
+
+    /// Its answer is still to come.
+    pub(crate) fn out(&self) -> bool {
+        self.out
+    }
+
+    /// What was sent for `doc`, whatever came of it.
+    pub(crate) fn sent(&self, doc: u64) -> Option<&Arc<Workbook>> {
+        self.sent.as_ref().filter(|(d, _)| *d == doc).map(|(_, wb)| wb)
+    }
+
+    /// What is in `version` of the file of `doc`, when that save made it.
+    pub(crate) fn made(&self, doc: u64, version: &str) -> Option<&Arc<Workbook>> {
+        self.sent(doc).filter(|_| self.version.as_deref() == Some(version))
+    }
 }
 
 /// What the title row says of a file this tab saves by itself: one that was `cut` on opening is never saved, so it is to
@@ -296,5 +381,62 @@ mod tests {
         assert_eq!(line(false, true, true).0, SaveState::Offline);
         assert_eq!(line(true, false, false).0, SaveState::Saved);
         assert_eq!(save_line(true, false, true, true, false, None, Some("disk full")).0, SaveState::ViewOnly);
+    }
+
+    /// Plays failed first connections: after each one `answered` is what `api/info` gave.
+    fn gives_up(answered: &[bool]) -> bool {
+        let mut first = FirstJoin::default();
+        for a in answered {
+            assert!(!first.ask(), "nothing to ask before a connection failed");
+            first.failed();
+            assert!(first.ask() && !first.ask(), "asked once for each failure");
+            first.heard(*a);
+        }
+        first.none_here()
+    }
+
+    #[test]
+    fn live_stays_wanted_while_the_server_is_busy() {
+        assert!(!gives_up(&[false; 50]), "however long it takes");
+        assert!(!gives_up(&[false, false, false, true]), "it is back: the next connection may get in");
+        assert!(!gives_up(&[true, true, false, true, true]), "a restart in between");
+        assert!(!gives_up(&[true, true]));
+    }
+
+    #[test]
+    fn a_server_without_live_editing_is_found_out_after_three_tries() {
+        assert!(gives_up(&[true; 3]));
+        assert!(gives_up(&[false, false, true, true, true]));
+    }
+
+    /// Card 518: a later version, or one that another request brought, is not what this save made.
+    #[test]
+    fn a_whole_save_counts_only_with_its_own_answer() {
+        let (one, two) = (Arc::new(Workbook::new()), Arc::new(Workbook::new()));
+        let mut whole = WholeSave::default();
+        whole.send(7, one.clone());
+        assert!(whole.out() && whole.made(7, "v1").is_none(), "no answer yet");
+        whole.heard(&two, Some("v1".into()));
+        assert!(whole.out() && whole.made(7, "v1").is_none(), "the answer of another save");
+        whole.heard(&one, Some("v2".into()));
+        assert!(!whole.out() && whole.made(7, "v2").is_some_and(|wb| Arc::ptr_eq(wb, &one)));
+        assert!(whole.made(7, "v3").is_none() && whole.made(8, "v2").is_none());
+        // The next one fails: neither its own version nor the one before counts, but what was sent is still known.
+        whole.send(7, two.clone());
+        whole.heard(&two, None);
+        assert!(!whole.out() && whole.made(7, "v2").is_none());
+        assert!(whole.sent(7).is_some_and(|wb| Arc::ptr_eq(wb, &two)) && whole.sent(8).is_none());
+    }
+
+    #[test]
+    fn a_connection_that_fails_during_the_question_is_asked_about_afterwards() {
+        let mut first = FirstJoin::default();
+        first.failed();
+        assert!(first.ask());
+        first.failed();
+        assert!(!first.ask() && first.asking(), "one question at a time");
+        first.heard(true);
+        assert!(!first.asking());
+        assert!(first.ask());
     }
 }
