@@ -1283,6 +1283,16 @@ fn file_stamp(path: &std::path::Path) -> Result<(u64, i64, i64, u64), io::ErrorK
 /// the mount table (`/proc`, local) is still read per request. Starbase's own saves move
 /// `access_gen` at once, so only a HAND edit waits for the next refresh (about 1 s).
 pub(crate) fn table_stamp(store: &Store) -> u64 {
+    stamp_with(store, files_stamp)
+}
+
+/// [`table_stamp`] with the settings files stat'ed now, whenever that was last done (card 364): for a
+/// save, where a hand edit may not wait for the next refresh.
+pub(crate) fn table_stamp_now(store: &Store) -> u64 {
+    stamp_with(store, files_stamp_now)
+}
+
+fn stamp_with(store: &Store, files: fn(&Store) -> u64) -> u64 {
     use std::hash::{Hash, Hasher};
     // Tests: held whole, the machine's mount table too, which other jobs on the box move at any
     // moment (see `hold_files_stamp`).
@@ -1292,7 +1302,7 @@ pub(crate) fn table_stamp(store: &Store) -> u64 {
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     fs::read("/proc/self/mountinfo").unwrap_or_default().hash(&mut h);
-    files_stamp(store).hash(&mut h);
+    files(store).hash(&mut h);
     #[cfg(test)]
     {
         // Only this test's own fake mounts: another test's never moves this one's stamp.
@@ -1422,16 +1432,25 @@ fn files_stamp(store: &Store) -> u64 {
             s.refreshing = true;
         }
     }
-    let stamp = {
-        let _done = Refreshing(&store.root);
-        stat_files(store)
-    };
+    let _done = Refreshing(&store.root);
+    files_stamp_now(store)
+}
+
+/// A stat round now, kept for the requests after it.
+fn files_stamp_now(store: &Store) -> u64 {
+    let at = std::time::Instant::now();
+    let stamp = stat_files(store);
     let mut stamps = FILES_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // Tests make many server folders; a server has one. Keep the map small either way.
     if stamps.len() >= 64 && !stamps.contains_key(&store.root) {
         stamps.clear();
     }
-    stamps.insert(store.root.clone(), FilesStamp { at: std::time::Instant::now(), stamp, refreshing: false });
+    // Two rounds can be under way at once: the one that began last has seen the most.
+    match stamps.get_mut(&store.root) {
+        Some(kept) if kept.at > at => {}
+        Some(kept) => (kept.at, kept.stamp) = (at, stamp),
+        None => drop(stamps.insert(store.root.clone(), FilesStamp { at, stamp, refreshing: false })),
+    }
     stamp
 }
 
