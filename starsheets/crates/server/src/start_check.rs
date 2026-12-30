@@ -126,8 +126,10 @@ fn records(root: &Path, unseen: Option<io::Error>, auth: bool, said: &mut Vec<St
 
 /// `.starsheets` can't be made in the data folder.
 fn cant_make(root: &Path, e: &io::Error) -> String {
-    let near = root.ancestors().find(|a| a.try_exists().unwrap_or(true)).unwrap_or(root);
-    cant("write in", near, near, e)
+    if root.try_exists().unwrap_or(true) {
+        return cant("write in", root, root, e);
+    }
+    format!("can't make its data folder {} ({e}).{}", root.display(), crate::chown::connect(root, root))
 }
 
 /// Really writes a small file: a NAS can refuse what the rights allow.

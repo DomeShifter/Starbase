@@ -336,29 +336,37 @@ pub(crate) fn getting_ready(store: &Store) -> Option<&'static str> {
     busy.then_some("Photos is getting its list of pictures ready. This can take some minutes; your photos are safe.")
 }
 /// The owner's words when the cache folder can't be written: where, and what to do. `at`: what in it
-/// (or the folder it would be made in) was refused.
-fn cache_fault_words(cache: &Path, _connect: &Path, at: &Path, e: &std::io::Error) -> String {
-    // What there is of it: that is what has an owner.
-    let at = at.ancestors().find(|a| a.exists()).unwrap_or(at);
+/// was refused, or couldn't be made. `connect`: where a folder of the machine is connected for it.
+fn cache_fault_words(cache: &Path, connect: &Path, at: &Path, e: &std::io::Error) -> String {
+    // What there is of it: that is what has an owner. Above the cache folder it is the machine's, or
+    // has everyone's files: never to be given away.
+    let Some(at) = at.ancestors().find(|a| a.exists()).filter(|a| a.starts_with(cache) || a.starts_with(connect)) else {
+        return format!(
+            "Photos can't write its cache folder {}: it isn't there and can't be made ({e}).{}",
+            cache.display(),
+            crate::chown::connect(connect, cache)
+        );
+    };
     let whole = if cache.starts_with(at) { at } else { cache };
-    let what = if at != cache && at.starts_with(cache) && at.is_file() {
+    let what = if at != cache && at.starts_with(cache) {
         format!("{} in its cache folder", at.display())
     } else {
         format!("its cache folder {}", cache.display())
     };
     format!("Photos can't write {what} ({e}).{}", crate::chown::mend(at, whole, e))
 }
-/// What of an existing cache folder may not be used: it was made as another user, or its rights are closed.
+/// What of an existing cache folder may not be used: it was made as another user, or its rights are
+/// closed. The previews come last: without new ones Photos still works.
 fn cache_shut(cache: &Path) -> Option<(PathBuf, std::io::Error)> {
     let dir = libc::W_OK | libc::X_OK;
-    [(cache.to_path_buf(), dir), (cache.join("thumbs"), dir), (cache.join("index.sqlite"), libc::R_OK | libc::W_OK)]
+    [(cache.to_path_buf(), dir), (cache.join("index.sqlite"), libc::R_OK | libc::W_OK), (cache.join("thumbs"), dir)]
         .into_iter()
         .find_map(|(at, how)| crate::start_check::may(&at, how).err().map(|e| (at, e)))
 }
 /// The same when no folder was connected for it and the files are on a network share.
 fn no_cache_words(cache: &Path, e: &std::io::Error, (user, group): (u32, u32)) -> String {
     format!(
-        "Photos has no place for its list of pictures. Your files are on a network share (or Unraid's /mnt/user), where that list can't be kept, and {} can't be made ({e}). Connect a folder on a disk of the machine itself: add -v /your/folder:/cache to your Docker command (Compose: a line under volumes, Unraid: a Path) and make the container again. The folder must belong to the user Starbase runs as, {user}:{group}.",
+        "Photos has no place for its list of pictures. Your files are on a network share or a folder of that kind (such as Unraid's /mnt/user), where that list can't be kept, and {} can't be made ({e}). Connect a folder on a disk of the machine itself: add -v /your/folder:/cache to your Docker command (Compose: a line under volumes, Unraid: a Path) and make the container again. The folder must belong to the user Starbase runs as, {user}:{group}.",
         cache.display()
     )
 }
@@ -881,11 +889,16 @@ impl Photos {
         let (cache, why) = cache_for(cfg.cache.clone(), store);
         eprintln!("Photos: index and thumbnails in {} ({why})", cache.display());
         let thumbs = cache.join("thumbs");
-        let made = std::fs::create_dir_all(&thumbs).map_err(|e| (thumbs, e));
-        if let Err((at, e)) = made.and_then(|()| cache_shut(&cache).map_or(Ok(()), Err)) {
+        let made = std::fs::create_dir_all(&thumbs).map_err(|e| (thumbs.clone(), e));
+        let connect = cfg.cache.as_deref().unwrap_or(Path::new("/cache"));
+        let mut shut = made.err().or_else(|| cache_shut(&cache));
+        if let Some((at, e)) = shut.take_if(|(at, _)| *at == thumbs && thumbs.is_dir()) {
+            eprintln!("{} Until then there are no new previews.", cache_fault_words(&cache, connect, &at, &e));
+        }
+        if let Some((at, e)) = shut {
             let chosen = cfg.cache.is_some() || is_mount(Path::new("/cache"));
             let said = if chosen || !on_network(&store.root) {
-                cache_fault_words(&cache, &cache, &at, &e)
+                cache_fault_words(&cache, connect, &at, &e)
             } else {
                 no_cache_words(&cache, &e, crate::chown::me())
             };
