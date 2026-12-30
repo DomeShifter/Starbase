@@ -155,7 +155,7 @@ fn every_other_part_is_the_same_bytes() {
 fn author_dates_and_tracking_are_fresh() {
     let out = made(&file(&[]), false);
     let core = part(&out, "docProps/core.xml");
-    let d = roxmltree::Document::parse(&core).unwrap();
+    let d = parse(&core).unwrap();
     let all = |name: &str| d.descendants().filter(|n| n.tag_name().name() == name).map(|n| n.text().unwrap_or("").to_string()).collect::<Vec<_>>();
     assert_eq!((all("creator"), all("lastModifiedBy")), (vec!["Ann <Lee>".to_string()], vec!["Ann <Lee>".to_string()]));
     assert_eq!((all("created"), all("modified"), all("title")), (vec![NOW.to_string()], vec![NOW.to_string()], vec!["Plan".to_string()]));
@@ -167,7 +167,7 @@ fn author_dates_and_tracking_are_fresh() {
         r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"></cp:coreProperties>"#,
     ] {
         let core = part(&made(&file(&[("docProps/core.xml", empty)]), false), "docProps/core.xml");
-        let d = roxmltree::Document::parse(&core).unwrap();
+        let d = parse(&core).unwrap();
         assert_eq!(d.root_element().children().filter(|n| n.is_element()).count(), 4, "{core}");
         assert!(core.contains("Ann &lt;Lee&gt;") && core.contains(NOW), "{core}");
     }
@@ -339,4 +339,44 @@ fn the_list_of_content_types_loses_the_comments_whatever_their_case() {
     let gone = BTreeSet::from(["word/Comments.xml".to_string()]);
     let out = fresh_types(&types(MAIN), "word/document.xml", true, &gone).unwrap_or_default();
     assert!(!out.contains("comments.xml") && out.contains("people"), "the part's own name has the capital: {out}");
+}
+
+/// A part nested beyond any document is met as a damaged one: no copy is made of what has to be read, and a
+/// part that isn't read goes over as it is. Never a copy with less in it.
+#[test]
+fn a_part_nested_beyond_any_document_is_met_as_a_damaged_one() {
+    use crate::xmldoc::tests::{broken, deeper, nested_by_hand};
+    let all = parts(&file(&[]));
+    let xml: Vec<&String> = all.iter().filter(|(_, b)| b.starts_with(b"<")).map(|(n, _)| n).collect();
+    let refused = |change: fn(&str) -> String| -> Vec<&str> {
+        let mut out = Vec::new();
+        for name in &xml {
+            let odd = change(std::str::from_utf8(&all[*name]).unwrap());
+            match make(&file(&[(name.as_str(), &odd)]), "Ann", NOW, true) {
+                Err(why) => {
+                    assert_eq!(why, No::Damaged, "{name}");
+                    out.push(name.as_str());
+                }
+                Ok(copy) => assert!([String::new(), odd].contains(&part(&copy, name)), "{name} came out changed"),
+            }
+        }
+        out
+    };
+    let read = [
+        "[Content_Types].xml",
+        "_rels/.rels",
+        "docProps/core.xml",
+        "word/_rels/comments.xml.rels",
+        "word/_rels/document.xml.rels",
+        "word/document.xml",
+        "word/footnotes.xml",
+        "word/header1.xml",
+        "word/settings.xml",
+    ];
+    assert_eq!(refused(broken), read);
+    assert_eq!(refused(deeper), read);
+    let by_hand = doc(&nested_by_hand("kangaroo"));
+    let marked = by_hand.replace("<w:r><w:t>", r#"<w:commentRangeStart w:id="5"/><w:r><w:t>"#);
+    assert_ne!(marked, by_hand);
+    assert_eq!(part(&made(&file(&[("word/document.xml", &marked)]), true), "word/document.xml"), by_hand, "only the mark goes");
 }

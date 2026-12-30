@@ -6,7 +6,7 @@
 //!
 //! - Text comes out of the Word, Excel and PowerPoint kinds the apps open (templates and files with
 //!   macros too; `starbase_templates::kinds`) and .odt/.ods/.odp (the zip's XML, read with the same
-//!   zip and roxmltree the server already uses) and out of plain-text files (.txt, .md, .csv,
+//!   zip and XML readers the server already uses) and out of plain-text files (.txt, .md, .csv,
 //!   .tsv, .json). PDF is not searched: there is no pure-Rust text extractor among the server's
 //!   dependencies.
 //! - The text of a file is kept (compressed; `kept.rs`) from the first search that looks at the file and
@@ -36,10 +36,9 @@ use axum::http::{HeaderMap, Response};
 use serde_json::{Value, json};
 
 use crate::auth::User;
-use crate::photolink::{XmlLimits, odd_xml};
 use crate::sharing::{Access, Role};
 use crate::store::{Store, failed_reads};
-use crate::{App, Shared, error, listcache, lockstat, send_json};
+use crate::{App, Shared, error, listcache, lockstat, send_json, xmldoc};
 
 mod kept;
 
@@ -51,8 +50,6 @@ const MAX_HITS: usize = 50;
 const PART: Duration = Duration::from_secs(2);
 /// Characters of context kept each side of the match.
 const AROUND: usize = 45;
-/// A document's XML has far less of each: Word nests some 30 deep, and names its namespaces again at each picture.
-const LIMITS: XmlLimits = XmlLimits { attrs_per_element: 1_000, attrs: 4_000_000, depth: 256, ns_per_element: 100, ns: 50_000 };
 
 /// One file is unpacked at a time, whoever searches: up to 25 MB of file and 16 MB of XML in memory. (Tokio's
 /// lock, for its order: who came first goes first.)
@@ -336,10 +333,7 @@ fn zip_text(file: impl Read + Seek, family: Family, mut budget: u64) -> Option<S
             continue;
         }
         let Ok(xml) = String::from_utf8(bytes) else { continue };
-        if odd_xml(xml.as_bytes(), &LIMITS) {
-            continue;
-        }
-        let Ok(doc) = roxmltree::Document::parse(&xml) else { continue };
+        let Some(doc) = xmldoc::parse(&xml) else { continue };
         // Each piece of text once, under the nearest paragraph around it.
         let mut last = None;
         for t in doc.descendants().filter(|n| n.is_text()) {
@@ -557,7 +551,7 @@ pub(crate) mod tests {
         std::fs::File::open(full).unwrap()
     }
 
-    /// The XML reader goes one call deeper for each level: such a part is left out, the rest is read.
+    /// Such a part is left out, the rest is read.
     #[test]
     fn a_part_nested_beyond_any_document_is_left_out() {
         let dir = crate::testapp::temp_folder("starsheets-cs-deep");
@@ -569,6 +563,16 @@ pub(crate) mod tests {
         let parts = [slide(20_000, "wombat"), slide(200, "kangaroo")];
         zipped(&dir.join("a.pptx"), &[("ppt/slides/slide1.xml", &parts[0]), ("ppt/slides/slide2.xml", &parts[1])]);
         assert_eq!(words(&dir.join("a.pptx")), "kangaroo");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn words_nested_by_hand_are_found() {
+        let dir = crate::testapp::temp_folder("starsheets-cs-by-hand");
+        std::fs::create_dir_all(&dir).unwrap();
+        let xml = crate::template_copy::tests::doc(&crate::xmldoc::tests::nested_by_hand("kangaroo"));
+        zipped(&dir.join("a.docx"), &[("word/document.xml", &xml)]);
+        assert_eq!(words(&dir.join("a.docx")), "kangaroo");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

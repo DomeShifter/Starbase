@@ -1123,3 +1123,68 @@ fn only_as_many_names_as_a_document_has() {
         "names times uses"
     );
 }
+
+/// A part nested beyond any document is met as a damaged one: the save is refused when the part has to be
+/// read, and a part of the server's file that isn't stays as it is.
+#[test]
+fn a_part_nested_beyond_any_document_is_met_as_a_damaged_one() {
+    use crate::xmldoc::tests::{broken, deeper, nested_by_hand};
+    type Save<'a> = &'a dyn Fn(&[u8]) -> Result<Option<Merged>, String>;
+    let link = |id: u8, ty: &str, to: &str| format!(r#"<Relationship Id="rId{id}" Type="{ty}" Target="{to}"/>"#);
+    let rels =
+        DOC_RELS.replace("</Rel", &format!("{}{}</Rel", link(2, REL_COMMENTS, "comments.xml"), link(3, REL_COMMENTS_EX, "commentsExtended.xml")));
+    let theirs = comment(0, "Ann", "Hers", "10000009");
+    let ext = |list: &str| format!(r#"<w15:commentsEx xmlns:w15="{W15}">{list}</w15:commentsEx>"#);
+    let state = |pid: &str| format!(r#"<w15:commentEx w15:paraId="{pid}" w15:done="0"/>"#);
+    let s = server(
+        PLAIN,
+        &[
+            ("word/_rels/document.xml.rels", &rels),
+            ("word/comments.xml", &format!("<w:comments {NS}>{theirs}</w:comments>")),
+            ("word/commentsExtended.xml", &ext(&state("10000009"))),
+        ],
+    );
+    let u = sent(MARKED, &format!("{theirs}{}", comment(5, "Mal", "Nice", "10000001")), &format!("{}{}", state("10000009"), state("10000001")), &[]);
+    assert!(part(&merged(&s, &u), "word/comments.xml").contains("Nice"), "control");
+    let refused = |of: &[u8], change: fn(&str) -> String, save: Save| -> Vec<String> {
+        let all = parts(of);
+        let mut out = Vec::new();
+        for (name, b) in all.iter().filter(|(_, b)| b.windows(2).any(|w| w == b"</")) {
+            let odd = change(std::str::from_utf8(b).unwrap());
+            let file =
+                zip_of(&all.iter().map(|(n, b)| (n.as_str(), if n == name { odd.clone().into_bytes() } else { b.clone() })).collect::<Vec<_>>());
+            match save(&file) {
+                Err(why) => {
+                    assert_eq!(why, "a part isn't readable XML", "{name}");
+                    out.push(name.clone());
+                }
+                Ok(m) => {
+                    let m = m.expect("the comment is kept").bytes;
+                    assert!(part(&m, "word/comments.xml").contains("Hers") && part(&m, "word/comments.xml").contains("Nice"), "{name}");
+                    // The server's part, or the sent one that was not looked at.
+                    assert!(part(&m, name) == odd || part(&m, name) == part(&merged(&s, &u), name), "{name} came out changed");
+                }
+            }
+        }
+        out
+    };
+    for change in [broken as fn(&str) -> String, deeper] {
+        assert_eq!(
+            refused(&s, change, &|file| merge(file, &u, &me())),
+            ["word/_rels/document.xml.rels", "word/comments.xml", "word/commentsExtended.xml", "word/document.xml"],
+            "the server's file"
+        );
+        assert_eq!(
+            refused(&u, change, &|file| merge(&s, file, &me())),
+            ["word/comments.xml", "word/commentsExtended.xml", "word/document.xml"],
+            "the sent file"
+        );
+        // The first comment of a file: the list of content types is read too.
+        let first = server(PLAIN, &[("[Content_Types].xml", &change(CT))]);
+        assert!(merge(&first, &u, &me()).is_err());
+    }
+    // Tables, a text box and content controls inside each other: a comment lands beside them.
+    let by_hand = nested_by_hand("kangaroo");
+    let (s, u) = (server(&format!("{PLAIN}{by_hand}"), &[]), sent(&format!("{MARKED}{by_hand}"), &comment(5, "Mal", "Nice", "10000001"), "", &[]));
+    assert!(part(&merged(&s, &u), "word/document.xml").contains(&by_hand), "all of it is still there");
+}
