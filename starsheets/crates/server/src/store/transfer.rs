@@ -73,6 +73,8 @@ pub(crate) struct Run {
     pub slot_to: AtomicU64,
     /// The library (store root) whose copy places it uses.
     root: PathBuf,
+    /// What the copy made, for one that takes it back when it fails ([`Run::noting`]).
+    made: Option<Mutex<Vec<made::Made>>>,
     /// Its place in the queue: a waiting job never takes a place before an earlier one (card 177 B3).
     ticket: u64,
     /// The disk (st_dev) copied onto: other jobs to it count in the free-space check.
@@ -85,6 +87,26 @@ pub(crate) struct Run {
 }
 
 impl Run {
+    /// For a small copy into the folder `top`, just made: it notes what it makes.
+    pub(super) fn noting(top: &Path) -> Run {
+        let run = Run { made: Some(Mutex::default()), ..Run::default() };
+        run.note_folder(top);
+        run
+    }
+
+    fn note_folder(&self, path: &Path) {
+        if let (Some(made), Ok(m)) = (&self.made, fs::symlink_metadata(path)) {
+            lock(made).push(made::Made::new(path, &m));
+        }
+    }
+
+    /// The copy failed: what it made goes again, and nothing else.
+    pub(super) fn take_back(&self) {
+        if let Some(made) = &self.made {
+            made::take_back(&lock(made));
+        }
+    }
+
     pub fn phase(&self) -> &'static str {
         let p = *lock(&self.phase);
         if p.is_empty() { "waiting" } else { p }
@@ -253,7 +275,12 @@ fn copy_file(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
 fn copy_open(r: &mut fs::File, meta: &fs::Metadata, dst: &Path, run: &Run) -> Result<(), (bool, io::Error)> {
     use std::io::{Read, Write};
     let write = |e| (false, e);
-    let mut w = fs::File::create(dst).map_err(write)?;
+    // A copy that takes back what it made never writes over a file that came there meanwhile.
+    let mut w = if run.made.is_some() { fs::File::create_new(dst) } else { fs::File::create(dst) }.map_err(write)?;
+    if let Some(made) = &run.made {
+        let m = w.metadata().map_err(write)?;
+        lock(made).push(made::Made::new(dst, &m));
+    }
     let mut buf = vec![0u8; 1 << 20];
     let mut unflushed = 0u64;
     loop {
@@ -283,6 +310,9 @@ fn copy_open(r: &mut fs::File, meta: &fs::Metadata, dst: &Path, run: &Run) -> Re
     let _ = fs::set_permissions(dst, meta.permissions());
     if let Ok(t) = meta.modified() {
         let _ = fs::File::options().write(true).open(dst).and_then(|f| f.set_modified(t));
+    }
+    if let Some(file) = run.made.as_ref().map(lock).as_mut().and_then(|made| made.last_mut()) {
+        file.ready();
     }
     run.files_done.fetch_add(1, Relaxed);
     #[cfg(test)]
@@ -374,6 +404,7 @@ pub(crate) fn copy_run(src: &Path, dst: &Path, run: &Run, without: Without) -> i
     }
     if m.is_dir() {
         fs::create_dir(dst)?;
+        run.note_folder(dst);
         copy_into(src, dst, run, without)
     } else {
         copy_file(src, dst, run)

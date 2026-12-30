@@ -686,8 +686,8 @@ fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
     carry(src, side, dst, copy).map(|_| ())
 }
 
-/// [`with_sidecar`]; the answer is the sidecar it put beside `dst`, if any.
-fn carry(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<Option<PathBuf>> {
+/// [`with_sidecar`]; the answer is what a copy made: the sidecar, if there was one, and `dst`.
+fn carry(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<Vec<made::Made>> {
     let drop_claim = || {
         // The empty placeholder claim_name made, so a failed move leaves no stray file.
         if fs::symlink_metadata(dst).is_ok_and(|m| m.is_file() && m.len() == 0) {
@@ -695,10 +695,18 @@ fn carry(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<Option<PathBuf>> 
         }
     };
     let mut carried = None;
+    let mut made = Vec::new();
     if fs::symlink_metadata(side).is_ok_and(|m| m.is_file()) {
         let to = sidecar_of(dst);
         match if copy { copy_new(side, &to) } else { move_new(side, &to) } {
-            Ok(()) => carried = Some(to),
+            Ok(()) => {
+                if copy && let Ok(m) = fs::symlink_metadata(&to) {
+                    let mut edits = made::Made::new(&to, &m);
+                    edits.ready();
+                    made.push(edits);
+                }
+                carried = Some(to);
+            }
             Err(e) => {
                 drop_claim();
                 return Err(if e.kind() == io::ErrorKind::AlreadyExists {
@@ -710,27 +718,40 @@ fn carry(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<Option<PathBuf>> 
         }
     }
     // Never a copy across disks here: callers send those to a transfer job ([`crosses`]).
-    let moved = if copy { copy_over(src, dst) } else { rename(src, dst) };
+    let moved = if copy { copy_over(src, dst).map(|file| made.push(file)) } else { rename(src, dst) };
     if let Err(e) = moved {
-        if copy {
-            // Card 547: the part that was copied, in the caller's own claim.
-            let _ = fs::remove_file(dst);
-        }
-        if let Some(to) = carried {
-            let _ = if copy { fs::remove_file(&to) } else { move_new(&to, side) };
+        // Card 547: a copy that failed took back what it wrote at `dst`; its edits go too.
+        made::take_back(&made);
+        if let Some(to) = carried.filter(|_| !copy) {
+            let _ = move_new(&to, side);
         }
         drop_claim();
         return Err(e.into());
     }
-    Ok(carried)
+    Ok(made)
 }
 
-/// `src` into the file claimed at `dst`.
-fn copy_over(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::copy(src, dst)?;
+/// `src` into the empty file claimed at `dst`, with its permissions. Whatever else is there by now
+/// is somebody else's and stays. After an error nothing this copy wrote is left.
+fn copy_over(src: &Path, dst: &Path) -> io::Result<made::Made> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut from = fs::File::open(src)?;
+    let mode = from.metadata()?.permissions();
+    let mut to = fs::File::options().write(true).create(true).truncate(false).custom_flags(libc::O_NOFOLLOW).open(dst)?;
+    let there = to.metadata()?;
+    if there.len() > 0 {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    let mut file = made::Made::new(dst, &there);
+    let copied = to.set_permissions(mode).and_then(|()| io::copy(&mut from, &mut to)).map(drop);
     #[cfg(test)]
-    reserve_tests::no_room_for_copy()?;
-    Ok(())
+    let copied = copied.and_then(|()| reserve_tests::no_room_for_copy());
+    if let Err(e) = copied {
+        file.take_back();
+        return Err(e);
+    }
+    file.ready();
+    Ok(file)
 }
 
 /// Renames `from` back to `to`, where it was a moment ago; never over something there now.
@@ -837,6 +858,7 @@ mod folder_id;
 #[cfg(test)]
 mod folder_id_tests;
 mod free_place;
+mod made;
 pub use file_list::{FileList, FileRow};
 #[cfg(test)]
 mod fold_unlocked_tests;
@@ -5008,15 +5030,11 @@ impl Store {
                     let copied = carry(&fpath, &sidecar_of(&fpath), &self.full(&new_path), true);
                     // Refused, a part of it may still be there.
                     *placed = copied.is_ok() || !matches!(probe(self.lstat(&new_path)), Probe::Absent);
-                    let edits = copied?;
+                    let made = copied?;
                     index.insert(new_id.clone(), new_path.clone());
                     if let Err(e) = self.save_index(index) {
-                        // Card 547: a copy that failed leaves nothing behind, nor the edits it
-                        // brought. Edits it did not bring are somebody else's file.
-                        if let Some(edits) = edits {
-                            let _ = fs::remove_file(edits);
-                        }
-                        let _ = fs::remove_file(self.full(&new_path));
+                        // Card 547: a copy that failed leaves nothing of its own behind.
+                        made::take_back(&made);
                         *placed = !matches!(probe(self.lstat(&new_path)), Probe::Absent);
                         return Err(e.into());
                     }
@@ -5189,12 +5207,13 @@ impl Store {
                     self.at_free_place(index, &new, |_, placed| {
                         self.make_top(&new, placed)?;
                         // Nothing gets locked meanwhile: this holds the store lock.
-                        let copied = transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default(), Some((self, &locks)));
+                        let run = transfer::Run::noting(&self.full(&new));
+                        let copied = transfer::copy_into(&self.full(&path), &self.full(&new), &run, Some((self, &locks)));
                         // Nobody could tell of a picture whether it is locked: asked once more.
                         let whole = copied.and_then(|()| if locks.unsure() { locks.take_out(self, &self.full(&new)).map(|_| ()) } else { Ok(()) });
-                        // Card 547: a copy that failed leaves nothing behind.
+                        // Card 547: a copy that failed leaves nothing of its own behind.
                         if let Err(e) = whole {
-                            remove_any(&self.full(&new));
+                            run.take_back();
                             *placed = !matches!(probe(self.lstat(&new)), Probe::Absent);
                             return Err(e.into());
                         }
