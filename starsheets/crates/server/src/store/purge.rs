@@ -60,6 +60,11 @@ pub(crate) fn unmark_under(root: &Path) {
     REMOVING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| !p.starts_with(root));
 }
 
+/// The name of a tombstone: deleted for good already, no longer shown, put back or counted.
+pub(crate) fn is_tombstone(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().starts_with(".purging-")
+}
+
 /// Notes a tombstone as being deleted (so nothing else starts on it).
 pub(crate) fn mark(p: &Path) {
     REMOVING.lock().unwrap_or_else(|e| e.into_inner()).insert(p.to_path_buf());
