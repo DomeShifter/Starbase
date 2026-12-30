@@ -305,7 +305,7 @@ def main(group):
             def gone():
                 """The cell a word was begun in goes away: the word is not written into the one that is there now."""
                 for how in ["accent"] + (["word"] if cdp else []):
-                    for what, name, k in (("row", "home.deleteRows", {"rows": "21:21"}), ("column", "home.deleteColumns", {"cols": "C:C"}), ("sheet", "home.deleteSheet", {})):
+                    for what, name, k in (("row", "home.deleteRows", {"rows": "21:21"}), ("column", "home.deleteColumns", {"cols": "C:C"}), ("cell by a drag", "range.move", {"range": "C21", "to": "M40", "overwrite": True}), ("sheet", "home.deleteSheet", {})):
                         if what == "sheet": run("home.insertSheet", name="Gone " + how); sel("C21")
                         else:
                             for a in ("C20", "C21", "C22", "D21"): run("cell.set", cell=a, input="keep " + a)
@@ -319,9 +319,9 @@ def main(group):
                         if how == "accent": xdo("key", "e")
                         else: cdp.send("Input.insertText", {"text": "日本"})
                         time.sleep(0.8); open_now = state().get("typing"); key("Return"); time.sleep(0.8); key("Escape"); got = cells()  # Enter opens a cell with a value
-                        check(not open_now and not set(got.values()) & {"e", "ê", "^", "日本", "にほ"}, f"Bob deletes the {what} while the {how} waits: it goes nowhere", (open_now, got, was, state().get("bar") or state().get("message")))
+                        check(not open_now and not set(got.values()) & {"e", "ê", "^", "日本", "にほ"}, f"Bob takes the {what} away while the {how} waits: it goes nowhere", (open_now, got, was, state().get("bar") or state().get("message")))
                         s.shot(f"gone-{what}-{how}")
-                        if what != "sheet": check(all(("keep " + a) in got.values() for a in (("C20", "C22") if what == "row" else ("D21",))), f"and the cells around it keep their values: {what}, {how}", got)
+                        if what != "sheet": check(all(("keep " + a) in got.values() for a in {"row": ("C20", "C22"), "column": ("D21",)}.get(what, ("C20", "C21", "C22", "D21"))), f"and the cells around it keep their values: {what}, {how}", got)
                         sel("H1"); xdo("key", "--delay", 90, "34", "e", "t", "Return"); time.sleep(0.6); check(cells().get("H1") == "êt", f"and the next accent goes in: {what}, {how}", cells().get("H1")); run("cell.set", cell="H1", input="")
                         if what != "sheet": run("edit.clearContents", range="A19:H23")
             try:
