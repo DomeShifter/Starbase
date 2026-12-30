@@ -112,6 +112,8 @@ mod unload_guard;
 mod continueto;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+#[cfg(any(target_arch = "wasm32", test))]
+mod copyjob;
 #[cfg(target_arch = "wasm32")]
 mod copyto;
 mod currency;

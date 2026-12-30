@@ -457,6 +457,7 @@ fn a_disk_error_is_no_lost_connection() {
 fn the_browser_is_not_asked_to_keep_uploads_going() {
     use crate::store::outlives_page;
     assert!(outlives_page("api/files/f9", 100) && outlives_page("api/photos/person", 100));
+    assert!(outlives_page("api/files?name=a.xlsx&folder=x&once=copy.1a2b", 100), "a copy of what is open");
     assert!(!outlives_page("api/files/f9", 60_000));
     for url in ["api/files/uploads/u1?offset=0", "api/files?name=a.txt&folder=x&as_is=1&once=f1.t1", "api/photos/have"] {
         assert!(!outlives_page(url, 100), "{url}");

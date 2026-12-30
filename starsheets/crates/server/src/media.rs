@@ -248,7 +248,10 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
                     (Box::new(draw), v)
                 }
                 Got::Photo(path, v) => (Box::new(move |a| thumbs::tile(&photos::drive_thumb(&a.store, &path)?)), v),
-                Got::Pdf(full, v) => (Box::new(move |_| thumbs::from_pdf(read(&full)?)), v),
+                Got::Pdf(full, v) => {
+                    let open = move || std::fs::File::open(&full).map_err(|_| "no such file".to_string());
+                    (Box::new(move |a: &App| thumbs::from_pdf(&a.store, open()?)), v)
+                }
                 Got::Have(..) | Got::Video(..) | Got::Turn { .. } => unreachable!(),
             };
             let v2 = v.clone();
