@@ -154,6 +154,33 @@ async fn a_change_from_outside_is_in_the_next_list_once_the_room_shows_it() {
     assert_eq!(names, ["Other.csv"]);
 }
 
+/// While a folder can't be read no id is dropped, so nothing is saved when a file is gone, or there again.
+#[tokio::test]
+async fn a_file_gone_and_back_is_news_also_while_a_folder_cannot_be_read() {
+    if !alone(module_path!(), "a_file_gone_and_back_is_news_also_while_a_folder_cannot_be_read") {
+        return;
+    }
+    let d = Desk::new().await;
+    // Folders in folders until their place is longer than the system takes (4096), put together from two halves.
+    let (name, top) = ("d".repeat(200), d.app.store.full("boss"));
+    let half = |first: &str| (0..11).fold(top.join(first), |p, _| p.join(&name));
+    std::fs::create_dir_all(half("Deep")).unwrap();
+    std::fs::create_dir_all(half("Low")).unwrap();
+    std::fs::rename(top.join("Low"), half("Deep").join("Low")).unwrap();
+    assert!(!d.app.store.walk_checked().2, "every folder could be read");
+    let mut t = d.open();
+    d.rounds();
+    for (from, to, gone) in [("Plan.csv", ".away", true), (".away", "Plan.csv", false)] {
+        d.list().await;
+        let (count, ids) = (listcache::start(), d.app.store.ids_gen());
+        std::fs::rename(top.join(from), top.join(to)).unwrap();
+        hears(&mut t, |m| matches!(m, ToClient::Moved { binned, .. } if *binned == gone));
+        assert_eq!(d.app.store.ids_gen(), ids, "no id was saved");
+        assert!(listcache::start() > count, "gone: {gone}");
+        assert_eq!(d.list().await.iter().any(|(name, _)| name == "Plan.csv"), !gone);
+    }
+}
+
 #[tokio::test]
 async fn a_copy_the_room_makes_is_in_the_very_next_list() {
     if !alone(module_path!(), "a_copy_the_room_makes_is_in_the_very_next_list") {
