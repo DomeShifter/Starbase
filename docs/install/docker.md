@@ -571,8 +571,9 @@ sudo find "$NEW/data" -type f | wc -l               # how many were copied
 ```
 
 Go on only if `.starsheets` and your files are there, step 3 gave no error, and the two numbers are the same
-or a few apart (Starbase keeps records of its own meanwhile; a folder you left out counts too). `file changed as we read it` is no error when it is about something in
-`.starsheets`; about a file of yours, close that file and copy again. If anything else is wrong,
+or a few apart (Starbase keeps records of its own meanwhile; a folder you left out counts too).
+`file changed as we read it` is no error when it is about something in `.starsheets`; about a file of yours,
+close that file and copy again. If anything else is wrong,
 nothing is lost, as the container still runs: put it right and copy again, to another new folder.
 
 **5. Make the container again with the copy.**
