@@ -156,6 +156,7 @@ mod icons;
 mod images;
 mod importbar;
 mod input;
+mod kept_keys;
 #[cfg(any(target_arch = "wasm32", test))]
 mod notopen;
 // `?test` click-by-label: AccessKit labels as test-hook targets (label_targets.rs).

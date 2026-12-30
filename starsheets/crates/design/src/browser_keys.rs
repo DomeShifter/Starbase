@@ -178,6 +178,109 @@ pub fn clash(keys: &str) -> Option<&'static str> {
     None
 }
 
+/// The keys held with a press. `command` is Ctrl or the Mac's Cmd, `alt_graph` AltGr, which types more signs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub command: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub alt_graph: bool,
+}
+
+/// What a press means, said as a US keyboard would have said it ([`Keyboard::read`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Press {
+    pub key: String,
+    pub code: String,
+    pub shift: bool,
+    /// The app's toolkit would take the press for another key: it needs to hear this one instead.
+    pub again: bool,
+}
+
+/// Reads shortcuts from the browser's key presses (card 697), so that every app's keys work on every keyboard. Without
+/// a list of keyboards: a sign and a Latin letter count as typed, any other letter by the place of its key.
+#[derive(Debug, Default)]
+pub struct Keyboard {
+    /// The last letter was of another alphabet than ours.
+    other_letters: bool,
+    /// The app wants Ctrl+Shift+5 as "5", not as the sign Shift makes of it.
+    digits_again: bool,
+}
+
+impl Keyboard {
+    pub fn new(digits_again: bool) -> Self {
+        Self { digits_again, ..Self::default() }
+    }
+
+    /// `key` and `code` as the browser's `KeyboardEvent` has them. `None`: AltGr is typing text. Without Ctrl, Cmd or Alt
+    /// a press stays what it was.
+    pub fn read(&mut self, key: &str, code: &str, held: Held) -> Option<Press> {
+        let typed = key.chars().next().unwrap_or_default();
+        self.notice(key, code);
+        if held.alt_graph {
+            return None;
+        }
+        let press = |key: &str, code: &str, again: bool| Some(Press { key: key.into(), code: code.into(), shift: held.shift, again });
+        let as_it_is = press(key, code, false);
+        let named = key.len() > 1 && key.bytes().all(|b| b.is_ascii_alphanumeric());
+        if named || key.is_empty() || !(held.command || held.alt) {
+            return as_it_is;
+        }
+        let place = code.strip_prefix("Key").filter(|l| l.len() == 1);
+        if typed.is_ascii_alphabetic() {
+            return press(key, &format!("Key{}", typed.to_ascii_uppercase()), false);
+        }
+        // Without AltGr's own name, Ctrl+Alt is how some keyboards type a sign or a letter.
+        if held.command && held.alt && !held.shift {
+            return as_it_is;
+        }
+        if key == "/" {
+            // Shift was only there to type it (German Shift+7).
+            let again = !matches!(code, "Slash" | "NumpadDivide");
+            return Some(Press { key: "/".into(), code: "Slash".into(), shift: held.shift && !again, again });
+        }
+        if let Some(letter) = place.filter(|_| held.command && !held.alt && (!typed.is_ascii() || self.other_letters)) {
+            let key = if held.shift { letter.to_string() } else { letter.to_ascii_lowercase() };
+            // The toolkit goes by the place too when it knows no key for what was typed. Copy, cut and paste come with
+            // the browser's own press.
+            return press(&key, code, typed.is_ascii() && !matches!(letter, "C" | "V" | "X"));
+        }
+        if let Some(digit) = code.strip_prefix("Digit").filter(|_| held.shift) {
+            return press(digit, code, self.digits_again && key != digit);
+        }
+        press(key, place_of(typed).unwrap_or(code), false)
+    }
+
+    /// Learns from a letter key whether the keyboard has another alphabet. Capitals say nothing: Shift types Latin ones
+    /// on a Hebrew keyboard. Accented Latin letters are no other alphabet.
+    fn notice(&mut self, key: &str, code: &str) {
+        let Some(c) = key.chars().next().filter(|_| code.starts_with("Key")) else { return };
+        if key.len() == 1 && c.is_ascii_lowercase() {
+            self.other_letters = false;
+        } else if c.is_alphabetic() && c >= '\u{250}' && !('\u{1e00}'..='\u{1eff}').contains(&c) {
+            self.other_letters = true;
+        }
+    }
+}
+
+/// Where a US keyboard has a sign.
+fn place_of(sign: char) -> Option<&'static str> {
+    Some(match sign {
+        '-' | '_' => "Minus",
+        '=' | '+' => "Equal",
+        '[' | '{' => "BracketLeft",
+        ']' | '}' => "BracketRight",
+        ';' | ':' => "Semicolon",
+        '\'' | '"' => "Quote",
+        '`' | '~' => "Backquote",
+        '\\' | '|' => "Backslash",
+        ',' | '<' => "Comma",
+        '.' | '>' => "Period",
+        '?' => "Slash",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

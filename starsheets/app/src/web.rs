@@ -13,6 +13,8 @@ const LOADING_ID: &str = "starsheets_loading";
 
 /// Starts the eframe web runner. A public link (`?view=public#pl=…`) starts the read-only viewer instead (public.rs).
 pub fn start() {
+    // Before eframe listens: it must hear a press sent again, not the first one.
+    starbase_design::browser::install_shortcuts(true, crate::kept_keys::ours);
     // Card 355 S3f: a public link is decided before anything else starts, so none of the editor's
     // start-up (host bridge, preferences, sign-in) can run in it.
     if let Some(token) = public_token() {
