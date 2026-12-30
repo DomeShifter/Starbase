@@ -2,7 +2,7 @@
 """Card 631, real mouse and keys: Docs > Format > Columns > More options. The columns are read from the saved file.
  1. A new document in centimetres: nothing to save at first; typed text goes to the window only; three columns with a
     line saved with Enter, there after a reload, one Undo takes them back; Cancel and Escape change nothing.
- 2. Narrow left, and widths of one's own: a typed width takes from its neighbour.
+ 2. Narrow left, and widths of one's own: a typed width takes from its neighbour. Text running on fills the wide column.
  3. A selected paragraph gets a part of its own.
  4. A file from Word with five parts: two columns for one part leave the others' as they were; everything selected says
     Mixed, and a line for all of it keeps each part's number and widths.
@@ -101,7 +101,7 @@ def run(base, testn):
                 show(); w = win(); res["there after a reload"] = (w["count"], w["line"]) == (3, True)
                 press("fewer"); s.key("Escape"); res["escape closes"] = bool(shut()); time.sleep(3)
                 res["and changes nothing"] = saved(three, 5)
-                show(); write("count", "1"); press("save"); shut(); res["one again"] = saved([(1, True, [])]) or saved(one, 2)
+                show(); write("count", "1"); press("save"); shut(); res["one again, without the line"] = saved(one)
                 s.key("ctrl+z"); res["one undo"] = saved(three)
                 # 2
                 show(); write("count", "2"); press("options"); pick("widths", "Left"); shot("4-narrow-left")
@@ -112,6 +112,10 @@ def run(base, testn):
                 write("width:1", "4"); a, b = win()["rows"]
                 res["and takes"] = abs(a[0] + a[1] + b[0] - room) < 0.2 and abs(a[0] - 113.4) < 0.2
                 press("save"); shut(); time.sleep(1); shot("6-own-result")
+                # The text fills the wide column, and a click at the end of a line there lands there.
+                s.click_xy(860, 420); typ("QQ"); shot("6b-typed-in-the-wide-column")
+                at = s.snapshot("text").find("QQ"); print(f"  typed at {at}", flush=True)
+                res["a click in the wide column"] = at > 600
                 s.wait_for(lambda: len(cols_of(s.pg.request.get(f"{api}/{fid()}").body())[0][2]) == 2, 30)
                 n, line, own = cols_of(s.pg.request.get(f"{api}/{fid()}").body())[0]
                 res["own widths in the file"] = n == 2 and line and len(own) == 2 and abs(own[0] - 2268) <= 2
