@@ -816,6 +816,9 @@ pub(crate) mod failed_reads;
 mod file_list;
 #[cfg(test)]
 pub(crate) mod file_list_tests;
+mod folder_id;
+#[cfg(test)]
+mod folder_id_tests;
 mod free_place;
 pub use file_list::{FileList, FileRow};
 #[cfg(test)]
@@ -5060,9 +5063,7 @@ impl Store {
         {
             return Err(Bad::new(403, "The deployment manages this mount folder."));
         }
-        let folder_ids = self.synced_folders()?;
-        // The last one, as the lists give it, where an id was left behind at this path (card 535).
-        let fid = folder_ids.iter().rev().find(|(_, p)| **p == path).map(|(k, _)| k.clone()).unwrap_or_default();
+        let fid = self.folder_id_at(&path)?.unwrap_or_default();
         // ?id=<the folder's id> (an Undo): the folder at `path` must still be the one the action
         // being undone moved or renamed, not another that has taken its name since.
         if qs(q, "id").is_some_and(|want| want != fid) {
