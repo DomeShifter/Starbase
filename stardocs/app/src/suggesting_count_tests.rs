@@ -197,8 +197,8 @@ fn the_count_is_kept_until_the_document_changes() {
     let first = h.state().app.open_changes();
     steps(&mut h, 5);
     assert!(Arc::ptr_eq(&first, &h.state().app.open_changes()), "the same answer frame after frame");
-    select(&mut h, 0, 4);
-    run(&mut h, "format.italic", json!({}));
+    select(&mut h, 0, 0);
+    run(&mut h, "text.insert", json!({"text": "Do "}));
     let second = h.state().app.open_changes();
     assert_eq!((first.total(), second.total()), (1, 2), "an edit is seen");
     run(&mut h, "edit.undo", json!({}));
