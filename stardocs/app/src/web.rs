@@ -45,7 +45,7 @@ pub fn start() {
         if let Err(e) = send_preview_on_leave() {
             log::error!("no preview send on leaving: {e}");
         }
-        starbase_design::browser::install_shortcuts(false, is_app_shortcut);
+        starbase_design::browser::install_shortcuts(None, is_app_shortcut);
         // WebGL2 through glow: no WebGPU path, a smaller download (docs/research/wordcraft-trim.md).
         let options = eframe::WebOptions::default();
         let runner = eframe::WebRunner::new();

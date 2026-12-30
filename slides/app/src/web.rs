@@ -40,7 +40,7 @@ pub fn start() {
             return;
         }
         starbase_design::page_person::install();
-        starbase_design::browser::install_shortcuts(false, crate::menu_keys::ours);
+        starbase_design::browser::install_shortcuts(None, crate::menu_keys::ours);
         // Opened from the Starbase home screen (`?file=` / `?new=`): the server keeps the file
         // (server.rs); the presenter popup is not.
         let popup = crate::presenter::token().is_some();

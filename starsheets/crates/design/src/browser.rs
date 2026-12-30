@@ -129,9 +129,9 @@ mod web {
     }
 
     /// See [`super::install_shortcuts`]. In the capture phase on the window: eframe stops a key at its own text input.
-    pub fn install_shortcuts(digits_again: bool, ours: super::Ours) {
+    pub fn install_shortcuts(on_digit: Option<crate::browser_keys::OnDigit>, ours: super::Ours) {
         let Some(win) = web_sys::window() else { return };
-        let mut keyboard = crate::browser_keys::Keyboard::new(digits_again);
+        let mut keyboard = crate::browser_keys::Keyboard::new(on_digit);
         let on_key = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
             // A press sent again below comes by here too.
             if !e.is_trusted() {
@@ -310,12 +310,13 @@ pub type Ours = fn(&str, &str, bool, bool, bool) -> bool;
 
 /// Makes an app's shortcuts work on every keyboard (card 697), called once as the page starts: the browser leaves the
 /// keys that are `ours` alone, and a press the app's toolkit would misread is sent to it as a US keyboard's.
-/// `digits_again`: also Ctrl+Shift+5 as "5". Nothing off the browser.
-pub fn install_shortcuts(digits_again: bool, ours: Ours) {
+/// `on_digit`: the app hears Ctrl+Shift+5 as "5", and a digit it has a command on wins from a "/" typed there. Nothing
+/// off the browser.
+pub fn install_shortcuts(on_digit: Option<crate::browser_keys::OnDigit>, ours: Ours) {
     #[cfg(target_arch = "wasm32")]
-    web::install_shortcuts(digits_again, ours);
+    web::install_shortcuts(on_digit, ours);
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = (digits_again, ours);
+    let _ = (on_digit, ours);
 }
 
 /// A press as a US keyboard would have sent it, for a page with its own listener; `None` while AltGr types text.

@@ -197,19 +197,22 @@ pub struct Press {
     pub again: bool,
 }
 
+/// Whether an app has a command on Shift and this digit, with the keys held.
+pub type OnDigit = fn(&str, Held) -> bool;
+
 /// Reads shortcuts from the browser's key presses (card 697), so that every app's keys work on every keyboard. Without
 /// a list of keyboards: a sign and a Latin letter count as typed, any other letter by the place of its key.
 #[derive(Debug, Default)]
 pub struct Keyboard {
     /// The last letter was of another alphabet than ours.
     other_letters: bool,
-    /// The app wants Ctrl+Shift+5 as "5", not as the sign Shift makes of it.
-    digits_again: bool,
+    /// Set by an app that wants Ctrl+Shift+5 as "5", not as the sign Shift makes of it.
+    on_digit: Option<OnDigit>,
 }
 
 impl Keyboard {
-    pub fn new(digits_again: bool) -> Self {
-        Self { digits_again, ..Self::default() }
+    pub fn new(on_digit: Option<OnDigit>) -> Self {
+        Self { on_digit, ..Self::default() }
     }
 
     /// `key` and `code` as the browser's `KeyboardEvent` has them. `None`: AltGr is typing text. Without Ctrl, Cmd or Alt
@@ -234,7 +237,10 @@ impl Keyboard {
         if held.command && held.alt && !held.shift {
             return as_it_is;
         }
-        if key == "/" {
+        let digit = code.strip_prefix("Digit").filter(|_| held.shift);
+        // Shift+7 types "/" on a German keyboard: a command the app has on that digit keeps its key.
+        let taken = digit.is_some_and(|digit| self.on_digit.is_some_and(|has| has(digit, held)));
+        if key == "/" && !taken {
             // Shift was only there to type it (German Shift+7).
             let again = !matches!(code, "Slash" | "NumpadDivide");
             return Some(Press { key: "/".into(), code: "Slash".into(), shift: held.shift && !again, again });
@@ -245,8 +251,8 @@ impl Keyboard {
             // the browser's own press.
             return press(&key, code, typed.is_ascii() && !matches!(letter, "C" | "V" | "X"));
         }
-        if let Some(digit) = code.strip_prefix("Digit").filter(|_| held.shift) {
-            return press(digit, code, self.digits_again && key != digit);
+        if let Some(digit) = digit {
+            return press(digit, code, self.on_digit.is_some() && key != digit);
         }
         press(key, place_of(typed).unwrap_or(code), false)
     }
@@ -408,10 +414,13 @@ mod tests {
         ("fr", "q", CTRL, ("-", "Digit6"), ("-", "Minus"), false),
     ];
 
+    /// An app that hears the digits and has no command on any.
+    const NO_COMMANDS: Option<OnDigit> = Some(|_, _| false);
+
     #[test]
     fn a_shortcut_works_where_a_person_expects_it_on_every_keyboard() {
         for (name, before, held, (key, code), (want_key, want_code), again) in PRESSES {
-            let mut keyboard = Keyboard::new(true);
+            let mut keyboard = Keyboard::new(NO_COMMANDS);
             keyboard.read(before, "KeyA", Held::default());
             let got = keyboard.read(key, code, *held).unwrap_or_else(|| panic!("{name}: {key} at {code} is no shortcut"));
             assert_eq!((got.key.as_str(), got.code.as_str(), got.again), (*want_key, *want_code, *again), "{name}: {key} at {code}");
@@ -422,8 +431,30 @@ mod tests {
 
     #[test]
     fn only_an_app_that_asks_for_it_gets_the_digit_sent_again() {
-        let got = Keyboard::new(false).read("%", "Digit5", CTRL_SHIFT).unwrap();
+        let got = Keyboard::new(None).read("%", "Digit5", CTRL_SHIFT).unwrap();
         assert_eq!((got.key.as_str(), got.code.as_str(), got.again), ("5", "Digit5", false));
+    }
+
+    #[test]
+    fn a_digit_with_a_command_keeps_its_key_where_shift_types_a_slash_there() {
+        // As in Sheets: Ctrl+Shift+7 is a border. Here Alt+Shift+7 is nothing, so that is "/".
+        let border: Option<OnDigit> = Some(|digit, held| digit == "7" && held.command && held.shift);
+        let read = |app, code, held| {
+            let got = Keyboard::new(app).read("/", code, held).unwrap();
+            (got.key, got.code, got.shift, got.again)
+        };
+        let digit = ("7".to_string(), "Digit7".to_string(), true, true);
+        let slash = ("/".to_string(), "Slash".to_string(), false, true);
+        assert_eq!(read(border, "Digit7", CTRL_SHIFT), digit);
+        assert_eq!(read(border, "Digit7", ALT_SHIFT), slash);
+        // Another digit types it (Hungarian Shift+6), or a key that is no digit (French, Arabic).
+        for code in ["Digit6", "Period", "KeyL"] {
+            assert_eq!(read(border, code, CTRL_SHIFT), slash, "{code}");
+        }
+        // Docs and Slides: "/", whatever key it is on.
+        for held in [CTRL_SHIFT, ALT_SHIFT] {
+            assert_eq!(read(None, "Digit7", held), slash);
+        }
     }
 
     #[test]
@@ -436,11 +467,11 @@ mod tests {
                 // Linux says AltGr alone; Windows may say Ctrl and Alt with it.
                 let linux = Held { alt_graph: true, shift, ..Held::default() };
                 let windows = Held { command: true, alt: true, ..linux };
-                assert_eq!(Keyboard::new(true).read(key, code, linux), None, "{key}");
-                assert_eq!(Keyboard::new(true).read(key, code, windows), None, "{key}");
+                assert_eq!(Keyboard::new(NO_COMMANDS).read(key, code, linux), None, "{key}");
+                assert_eq!(Keyboard::new(NO_COMMANDS).read(key, code, windows), None, "{key}");
             }
             // A browser that names only Ctrl and Alt: the sign stays what it is, and is not sent again.
-            let got = Keyboard::new(true).read(key, code, Held { alt: true, ..CTRL }).unwrap();
+            let got = Keyboard::new(NO_COMMANDS).read(key, code, Held { alt: true, ..CTRL }).unwrap();
             assert_eq!((got.key.as_str(), got.again), (key, false));
         }
     }
@@ -448,22 +479,22 @@ mod tests {
     #[test]
     fn plain_typing_and_named_keys_pass_as_they_are() {
         for (key, code) in [("в", "KeyD"), ("/", "Digit7"), ("F3", "F3")] {
-            let got = Keyboard::new(true).read(key, code, Held::default()).unwrap();
+            let got = Keyboard::new(NO_COMMANDS).read(key, code, Held::default()).unwrap();
             assert_eq!((got.key.as_str(), got.code.as_str(), got.again), (key, code, false));
         }
         for (key, code) in [("Dead", "KeyJ"), ("Process", "KeyD"), ("ArrowUp", "ArrowUp"), ("Control", "ControlLeft")] {
-            let got = Keyboard::new(true).read(key, code, CTRL).unwrap();
+            let got = Keyboard::new(NO_COMMANDS).read(key, code, CTRL).unwrap();
             assert_eq!((got.key.as_str(), got.code.as_str(), got.again), (key, code, false));
         }
         // Without Ctrl the numpad's "/" is a "/" already.
-        assert!(!Keyboard::new(true).read("/", "NumpadDivide", CTRL).unwrap().again);
+        assert!(!Keyboard::new(NO_COMMANDS).read("/", "NumpadDivide", CTRL).unwrap().again);
     }
 
     #[test]
     fn the_clipboard_keys_are_never_sent_again() {
         // The browser's own copy, cut and paste come with them.
         for (key, code) in [("}", "KeyC"), ("{", "KeyV"), ("ْ", "KeyX")] {
-            let mut keyboard = Keyboard::new(true);
+            let mut keyboard = Keyboard::new(NO_COMMANDS);
             keyboard.read("ش", "KeyA", Held::default());
             assert!(!keyboard.read(key, code, CTRL_SHIFT).unwrap().again, "{code}");
         }
@@ -471,7 +502,9 @@ mod tests {
 
     #[test]
     fn a_keyboard_switched_half_way_is_noticed_by_the_next_letter() {
-        let mut keyboard = Keyboard::new(true);
+        let mut keyboard = Keyboard::new(NO_COMMANDS);
+        // Before any letter nothing is known yet.
+        assert_eq!(keyboard.read("[", "KeyF", CTRL_SHIFT).unwrap().code, "BracketLeft");
         keyboard.read("ش", "KeyA", Held::default());
         assert_eq!(keyboard.read("[", "KeyF", CTRL_SHIFT).unwrap().code, "KeyF");
         // Hebrew's Shift types Latin capitals: they say nothing about the keyboard.
