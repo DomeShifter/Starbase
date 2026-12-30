@@ -137,3 +137,32 @@ async fn decisions_s4_t3_marks_of_deleted_pictures_stay_through_full_scans() {
     assert_eq!(kept(&app), n + n_ef, "a full scan deleted Keep all marks");
     assert_eq!(apart(&app), before, "a full scan deleted Not duplicates marks");
 }
+
+/// Card 604: the clean-up takes a pair while one of its pictures has no sketch (its thumbnail is
+/// kept just before the sketch). The sketch, once made, is new to the search, so the pair is found
+/// and judged again: a person's group never stays short of a picture.
+#[test]
+fn a_pair_swept_before_its_sketch_is_found_again() {
+    use super::lookalike::{SAME, Sketch, decide, pending, put, search, sweep};
+    let dir = crate::testapp::temp_folder("lookalike-sweep-sketch");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ix = super::index::Index::open(&dir.join("index.db")).unwrap();
+    let (a, b) = (format!("{:064x}", 1), format!("{:064x}", 2));
+    super::lookalike_tests::add_photo(&ix, 0, &a);
+    super::lookalike_tests::add_photo(&ix, 1, &b);
+    let sk = |w: u32, h: u32| Sketch { phash: 0x0f0f_3c3c_a5a5_9669, dhash: 0x1234_5678_9abc_def0, w, h, flat: 0 };
+    let found = |ix: &super::index::Index| pending(ix, 10).unwrap().iter().any(|p| p.a == a && p.b == b);
+    put(&ix, &a, Some(&sk(80, 60))).unwrap();
+    put(&ix, &b, Some(&sk(60, 45))).unwrap();
+    search(&ix).unwrap();
+    assert!(found(&ix), "setup: the two look alike");
+    decide(&ix, &a, &b, SAME, "saved", 0, 0.99).unwrap();
+    ix.conn().execute("DELETE FROM lookalike_hash WHERE thumb = ?1", [&b]).unwrap();
+    sweep(&ix).unwrap();
+    let left: i64 = ix.conn().query_row("SELECT COUNT(*) FROM lookalike_pair", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0, "no sketch, no pair");
+    put(&ix, &b, Some(&sk(60, 45))).unwrap();
+    search(&ix).unwrap();
+    assert!(found(&ix), "the pair came back with the sketch");
+    let _ = std::fs::remove_dir_all(dir);
+}

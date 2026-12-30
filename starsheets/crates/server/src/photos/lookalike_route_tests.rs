@@ -132,6 +132,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    super::lookalike_cache_tests::worker_done(&app).await;
     let svc = service(&app.store).unwrap();
     svc.with_db(|ix| {
         // b is a 30% crop found by the AI tier (card 199 part 3), c a strong colour change.
@@ -516,6 +517,7 @@ async fn rated_after_the_stamp_is_never_binned() {
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    super::lookalike_cache_tests::worker_done(&app).await;
     let svc = service(&app.store).unwrap();
     let set = |pairs: &[(&str, &str, &str)]| {
         svc.with_db(|ix| {
@@ -579,6 +581,7 @@ async fn moment_apart_is_never_ticked_or_binned() {
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    super::lookalike_cache_tests::worker_done(&app).await;
     let svc = service(&app.store).unwrap();
     let set = |pairs: &[(&str, &str, &str)]| {
         svc.with_db(|ix| {
@@ -677,6 +680,7 @@ async fn moment_hidden_behind_saved_pair_stays() {
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    super::lookalike_cache_tests::worker_done(&app).await;
     let svc = service(&app.store).unwrap();
     let set = |pairs: &[(&str, &str, &str)]| {
         svc.with_db(|ix| {
@@ -753,6 +757,7 @@ async fn stale_version_pair_is_not_final() {
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    super::lookalike_cache_tests::worker_done(&app).await;
     let svc = service(&app.store).unwrap();
     let set = |pairs: &[(&str, &str, i64, i64, &str)]| {
         svc.with_db(|ix| {
@@ -836,6 +841,7 @@ async fn changed_copies_are_never_ticked_or_binned() {
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    super::lookalike_cache_tests::worker_done(&app).await;
     let svc = service(&app.store).unwrap();
     svc.with_db(|ix| {
         for (y, why, cut) in
@@ -913,6 +919,7 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    super::lookalike_cache_tests::worker_done(&app).await;
     let svc = service(&app.store).unwrap();
     svc.with_db(|ix| {
         // (x, y, tier, verdict, reason): D's pair with A still waits for the close check, seeded
@@ -986,6 +993,9 @@ pub(super) async fn indexed(app: &Shared, user: &str, folder: &str, n: usize) ->
         let rows = service(&app.store).unwrap().rows(folder, true);
         let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
         if m.len() >= n {
+            // A thumbnail key shows before the picture's sketch is made, and the scan's clean-up
+            // takes a pair of a picture without a sketch: tests write their pairs after both.
+            super::lookalike_cache_tests::worker_done(app).await;
             return m;
         }
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
