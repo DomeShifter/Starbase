@@ -257,6 +257,8 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
         "suggestionRows": app.canvas.pane_suggestion_rows.iter().filter(|_| app.session.view.comments_pane).map(|r| json!({ "author": r.author, "line": r.line, "buttons": r.buttons, "rect": r4(&r.rect), "accept": r4(&r.accept), "reject": r4(&r.reject) })).collect::<Vec<_>>(),
         // The panel header's Accept all / Reject all (card 360 S4): where they are, null when not shown.
         "settleAll": app.canvas.pane_settle_all.filter(|_| app.session.view.comments_pane).map(|(a, r)| json!({ "acceptAll": r4(&a), "rejectAll": r4(&r) })),
+        // The panel's last line (card 497): how many changes have no row, and where Go to is (null without one).
+        "otherChanges": app.canvas.pane_other_changes.filter(|_| app.session.view.comments_pane).map(|(n, go)| json!({ "count": n, "goTo": go.map(|r| r4(&r)) })),
         "selectedText": app.session.selected_text(),
         // The comment drawn as active (its text highlighted): the clicked card, else the one at the caret.
         "shownComment": app.canvas.balloon.or_else(|| wordcraft_engine::cmd::review::comment_range_at_caret(&app.session)),

@@ -248,6 +248,9 @@ mod pointer_tests;
 // Card 360 S4: Accept all / Reject all in the Comments panel header.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod suggestion_settle_all_tests;
+// Card 497: the panel counts every open change, a folder move keeps the mode, Suggesting has a colour.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod suggesting_count_tests;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

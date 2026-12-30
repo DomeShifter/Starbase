@@ -257,6 +257,22 @@ fn a_public_link_lists_suggestions_without_buttons() {
     assert!(h.query_all_by_label_contains("No comments or suggestions yet").next().is_none());
 }
 
+/// Card 497: a document whose only change is formatting has no suggestion of words, but there is
+/// something open all the same: the panel says so, and a visitor can settle nothing.
+#[test]
+fn a_public_link_opens_the_panel_for_formatting_alone() {
+    let mut app = WordApp::new(wordcraft_engine::Session::new(wordcraft_engine::blank_document(&Default::default())), Services::default());
+    app.run("text.insert", json!({ "text": "Keep these words" })).unwrap();
+    app.run("review.trackChanges", json!({"value": true})).unwrap();
+    app.run("select.range", json!({"anchor": {"block": 0, "off": 5}, "focus": {"block": 0, "off": 10}})).unwrap();
+    app.run("format.bold", json!({})).unwrap();
+    let bytes = wordcraft_engine::io::save_bytes_with("fixture.docx", &app.session.doc, None, &Default::default()).unwrap();
+    let h = open_with(false, bytes);
+    assert!(h.state().app.session.view.comments_pane, "the panel is open");
+    assert!(h.query_by_label("1 other change").is_some());
+    assert!(h.query_by_label("Accept all").is_none() && h.query_by_label("Reject all").is_none());
+}
+
 /// Card 360 S4: a public link shows no Accept all or Reject all in the Comments panel header.
 #[test]
 fn a_public_link_has_no_accept_all_or_reject_all() {

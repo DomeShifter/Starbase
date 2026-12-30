@@ -230,7 +230,7 @@ struct State {
     view_applied: bool,
     /// Card 177 B4: the folder this document is in is being moved: read-only until it ends.
     moving: bool,
-    moving_applied: bool,
+    move_hold: crate::shell::MoveHold,
     /// Card 303: the role is asked again every 10 s while the tab is shown, and at once when a
     /// save is refused, so a demotion or removal turns the open document read-only.
     watch: starbase_design::role_watch::RoleWatch,
@@ -1390,15 +1390,15 @@ impl Link {
         }
         // Card 177 B4: the folder is being moved: read-only (typing refused) until it ends. Card
         // 303: the role is asked again every 10 s while the tab is shown (a move's end included).
-        let (moving, moving_was, ask, wait) = {
+        let (moving, mode, ask, wait) = {
             let mut s = self.state.borrow_mut();
-            let was = s.moving_applied;
-            s.moving_applied = s.moving;
+            let moving = s.moving;
+            let mode = s.move_hold.frame(moving, was_held, crate::shell::Mode::of(app), app.session.doc.settings.track_changes);
             // Before a `.doc`/`.rtf`'s first save only the end of a move is asked for (opened during
             // one, it stayed read-only); a refused first save says the rest.
             let asks = s.import_from.is_none() || s.moving;
             let ask = s.id.clone().filter(|_| asks && s.watch.due(t, hidden()));
-            (s.moving, was, ask, s.watch.wait(t).filter(|_| asks))
+            (moving, mode, ask, s.watch.wait(t).filter(|_| asks))
         };
         if let Some(id) = ask {
             self.ask_role(&id);
@@ -1406,18 +1406,12 @@ impl Link {
         if let Some(ms) = wait {
             ctx.request_repaint_after(std::time::Duration::from_millis(ms as u64 + 50));
         }
-        if moving {
-            if !app.session.view.viewing {
-                crate::shell::set_mode(app, crate::shell::Mode::Viewing);
-            }
-            ctx.request_repaint_after(std::time::Duration::from_secs(10));
-        } else if moving_was && !self.view_only() {
-            crate::shell::set_mode(app, crate::shell::Mode::Editing);
+        // Someone who may only view the document stays in Viewing when a move or a held page ends.
+        if let Some(mode) = mode.filter(|_| moving || !self.view_only()) {
+            crate::shell::set_mode(app, mode);
         }
-        if was_held && !self.view_only() {
-            // A document that tracks its changes goes on tracking them.
-            let tracking = app.session.doc.settings.track_changes;
-            crate::shell::set_mode(app, if tracking { crate::shell::Mode::Suggesting } else { crate::shell::Mode::Editing });
+        if moving {
+            ctx.request_repaint_after(std::time::Duration::from_secs(10));
         }
         let apply_view = {
             let mut s = self.state.borrow_mut();
