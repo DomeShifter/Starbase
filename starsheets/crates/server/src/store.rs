@@ -3992,7 +3992,7 @@ impl Store {
                 // The name is on disk before the version is: after a crash there is a named original,
                 // or none yet and the next save keeps it.
                 meta.insert(file.clone(), Value::Object(entry.clone()));
-                self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta.clone()))?;
+                self.save_json_unrelated(&folder.join(VERSIONS_META), &Value::Object(meta.clone()))?;
             }
             if who == Writer::Upload {
                 // What comes now is not our writing, also when it can't say so.
@@ -4018,7 +4018,8 @@ impl Store {
             None => None,
         };
         thin(&folder, &mut meta, self.keep, now)?;
-        self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta))?;
+        // Decides nobody's view: a save leaves everybody's kept one as it is (card 364).
+        self.save_json_unrelated(&folder.join(VERSIONS_META), &Value::Object(meta))?;
         if let Some(before) = before {
             change_line::later(&folder, before, &file, &ext);
         }
