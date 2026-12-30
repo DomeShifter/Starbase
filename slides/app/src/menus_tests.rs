@@ -410,7 +410,7 @@ fn a_show_begins_on_the_slide_it_should_however_it_is_started() {
             }
         }
     }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert_eq!(bad, Vec::<String>::new());
 }
 
 /// The show that was asked for starts once: ending it does not bring it back.
