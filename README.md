@@ -72,7 +72,8 @@ you seven apps that share one sign-in, one set of files and one app switcher.
   back in for an owner who forgot the password. With a full disk you can still sign in and delete files.
 - **Safer work:** a file you upload keeps its original in Version history, a value typed on a slow line no longer
   lands in another row, a `.csv` keeps its numbers and dates as they were written, and Notes are saved while you write.
-- **Backups:** a server connected to a folder with older backups no longer removes them.
+- **Backups:** a server connected to a folder with older backups no longer removes them, and Drive tells the owner
+  when backups have stopped.
 - **Docs:** templates of your own, borders and shading, columns with a preview, a spelling and grammar panel,
   colour emoji, dark pages, and downloads without the names a file carries.
 - **Sheets and Slides:** a print screen that shows the pages first, and one Find bar.
@@ -367,6 +368,7 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   without what you changed in it by hand (of several contents lists, only the first).
 - **Photos, the first pictures:** after the very first upload in Photos, "All photos" can stay empty. Your pictures
   are safe: they are in "My files". Make a new folder in Drive, or restart Starbase, and they appear.
+- **Slides, the Slideshow button** starts at the slide after the one you are on. Press F5 to start at the first slide.
 - **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
   "(conflicted copy)" beside it. In Slides this also happens when the other person only added a comment; in Docs
   only if your connection broke while you were writing.

@@ -427,8 +427,9 @@ above about 0.4.0 or older holds there too.
 To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.6.0` instead of `latest`.
 
 To go back to an earlier version, make a backup first (**Back up now** in Settings › Backups), then do the same
-steps with the older tag. Going back from 0.6.0 to 0.5.0 keeps accounts, files and sharing. Going back from
-0.5.0 to 0.4.0 keeps those and the backups.
+steps with the older tag. Going back from 0.6.0 to 0.5.0 or from 0.5.0 to 0.4.0 keeps
+accounts, files, sharing and backups. For 0.6.0, restoring its backups with 0.5.0 was tried on a small server with
+one account and no shared drive.
 
 ## Starbase doesn't start
 
