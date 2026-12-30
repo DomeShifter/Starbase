@@ -45,8 +45,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
-use roxmltree::{Document, Node, ParsingOptions};
+use roxmltree::{Document, Node};
 use starbase_design::comment_place::{self, Found, Span, Spot};
+
+use crate::xmldoc;
 
 pub(super) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 /// The same in a "Strict Open XML" file: another name for each of these two, the elements are the same.
@@ -869,7 +871,7 @@ pub(super) fn parse(t: &str) -> Result<Document<'_>, String> {
     if !plain_enough(t) {
         return Err("a part has too many names".into());
     }
-    Document::parse_with_options(t, ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES }).map_err(|_| "a part isn't readable XML".to_string())
+    xmldoc::parse_within(t, MAX_NODES).ok_or_else(|| "a part isn't readable XML".to_string())
 }
 
 /// The target of the relationship of type `ty`, as a part name (relative to `dir`). External

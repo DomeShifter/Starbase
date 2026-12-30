@@ -6,6 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 
+use crate::xmldoc;
+
 /// Most bytes read out of one file's zip parts; past this, no summary.
 pub(crate) const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -54,8 +56,8 @@ pub fn summarize(old: &[u8], new: &[u8], ext: &str) -> Option<String> {
 
 /// Tab names in a workbook, in order, with the worksheet part each one points at.
 fn tabs(p: &BTreeMap<String, String>) -> Option<Vec<(String, String)>> {
-    let wb = roxmltree::Document::parse(p.get("xl/workbook.xml")?).ok()?;
-    let rels = p.get("xl/_rels/workbook.xml.rels").and_then(|r| roxmltree::Document::parse(r).ok());
+    let wb = xmldoc::parse(p.get("xl/workbook.xml")?)?;
+    let rels = p.get("xl/_rels/workbook.xml.rels").and_then(|r| xmldoc::parse(r));
     let target = |id: &str| -> Option<String> {
         let rels = rels.as_ref()?;
         let t = rels.descendants().find(|n| n.attribute("Id") == Some(id))?.attribute("Target")?;
@@ -75,7 +77,7 @@ fn tabs(p: &BTreeMap<String, String>) -> Option<Vec<(String, String)>> {
 
 /// Each cell of a worksheet part by reference, as its XML (value, formula and style).
 fn cells(xml: Option<&String>) -> BTreeMap<String, String> {
-    let Some(doc) = xml.and_then(|x| roxmltree::Document::parse(x).ok()) else { return BTreeMap::new() };
+    let Some(doc) = xml.and_then(|x| xmldoc::parse(x)) else { return BTreeMap::new() };
     let src = doc.input_text();
     doc.descendants()
         .filter(|n| n.tag_name().name() == "c")
@@ -95,7 +97,7 @@ fn sheet(old: &[u8], new: &[u8]) -> Option<String> {
     // Shared strings are stored by index, so a cell's text is compared through them.
     let strings = |p: &BTreeMap<String, String>| -> Vec<String> {
         p.get("xl/sharedStrings.xml")
-            .and_then(|x| roxmltree::Document::parse(x).ok())
+            .and_then(|x| xmldoc::parse(x))
             .map(|d| d.descendants().filter(|n| n.tag_name().name() == "si").map(|n| n.descendants().filter_map(|t| t.text()).collect()).collect())
             .unwrap_or_default()
     };
@@ -135,7 +137,7 @@ fn sheet(old: &[u8], new: &[u8]) -> Option<String> {
 
 /// Paragraph texts of a document part (w:p), in order.
 fn paragraphs(xml: Option<&String>) -> Vec<String> {
-    let Some(doc) = xml.and_then(|x| roxmltree::Document::parse(x).ok()) else { return Vec::new() };
+    let Some(doc) = xml.and_then(|x| xmldoc::parse(x)) else { return Vec::new() };
     doc.descendants().filter(|n| n.tag_name().name() == "p").map(|n| n.descendants().filter_map(|t| t.text()).collect()).collect()
 }
 
@@ -238,5 +240,32 @@ mod tests {
         assert_eq!(summarize(&s(&["a", "b"]), &s(&["a", "c", "d"]), ".pptx").as_deref(), Some("Changed 1 slide, added 1 slide"));
         assert_eq!(summarize(b"x", b"y", ".txt"), None, "other formats: no summary");
         assert_eq!(summarize(b"not a zip", b"neither", ".xlsx"), None);
+    }
+
+    /// A part nested beyond any document gives the line a damaged one gives; one nested by hand is compared.
+    #[test]
+    fn a_part_nested_beyond_any_document_is_met_as_a_damaged_one() {
+        use crate::xmldoc::tests::{broken, deeper, nested_by_hand};
+        let cell = |v: u8| format!(r#"<c r="A1"><v>{v}</v></c>"#);
+        let (old, new) = (book(&[("Data", &cell(1))]), book(&[("Data", &cell(2))]));
+        let with = |name: &str, change: fn(&str) -> String| {
+            let all: Vec<(String, String)> =
+                parts(&new, |_| true).unwrap().into_iter().map(|(n, t)| (n.clone(), if n == name { change(&t) } else { t })).collect();
+            zip_of(&all.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect::<Vec<_>>())
+        };
+        assert_eq!(summarize(&old, &new, ".xlsx").as_deref(), Some("Edited 1 cell"), "control");
+        for name in ["xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/worksheets/sheet0.xml"] {
+            assert_eq!(summarize(&old, &with(name, deeper), ".xlsx"), summarize(&old, &with(name, broken), ".xlsx"), "{name}");
+        }
+        assert_eq!(summarize(&old, &with("xl/workbook.xml", deeper), ".xlsx"), None);
+        let d = |xml: &str| zip_of(&[("word/document.xml", xml)]);
+        let text = |word: &str| crate::template_copy::tests::doc(&nested_by_hand(word));
+        let old = d(&text("One"));
+        assert_eq!(
+            summarize(&old, &d(&text("Two")), ".docx").as_deref(),
+            Some("Changed 2 paragraphs"),
+            "the one with the text box, and the one in it"
+        );
+        assert_eq!(summarize(&old, &d(&deeper(&text("Two"))), ".docx"), summarize(&old, &d(&broken(&text("Two"))), ".docx"));
     }
 }

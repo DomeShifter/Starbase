@@ -15,6 +15,7 @@ use std::io::Read;
 use roxmltree::{Document, Node};
 
 use crate::preview::esc;
+use crate::xmldoc;
 
 const MAX_SLIDES: usize = 400;
 const MAX_XML: u64 = 8 * 1024 * 1024;
@@ -45,7 +46,7 @@ fn xml(z: &mut Zip, name: &str) -> Option<String> {
 fn rels(z: &mut Zip, part: &str) -> Vec<(String, String, String)> {
     let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
     let Some(text) = xml(z, &format!("{dir}/_rels/{file}.rels")) else { return Vec::new() };
-    let Ok(doc) = Document::parse(&text) else { return Vec::new() };
+    let Some(doc) = xmldoc::parse(&text) else { return Vec::new() };
     doc.descendants()
         .filter(|n| n.has_tag_name("Relationship"))
         .filter_map(|n| {
@@ -125,10 +126,10 @@ fn layout_frame(layout: &Document, ph: &(String, String)) -> Option<(f64, f64, f
 
 fn slide_html(z: &mut Zip, part: &str, base: &str, size: (f64, f64), pics: &[(String, &'static str)]) -> String {
     let Some(text) = xml(z, part) else { return String::new() };
-    let Ok(doc) = Document::parse(&text) else { return String::new() };
+    let Some(doc) = xmldoc::parse(&text) else { return String::new() };
     let rl = rels(z, part);
     let layout_text = rl.iter().find(|r| r.1.ends_with("/slideLayout")).and_then(|r| xml(z, &r.2));
-    let layout = layout_text.as_deref().and_then(|t| Document::parse(t).ok());
+    let layout = layout_text.as_deref().and_then(xmldoc::parse);
     let pct = |v: f64, of: f64| format!("{:.3}%", v / of * 100.0);
     let mut out = String::new();
     for n in doc.descendants().filter(|n| n.has_tag_name("sp") || n.has_tag_name("pic")) {
@@ -173,7 +174,7 @@ fn slide_html(z: &mut Zip, part: &str, base: &str, size: (f64, f64), pics: &[(St
 pub fn viewer(data: Vec<u8>, title: &str, base: &str) -> Option<String> {
     let mut z = open(data)?;
     let pres = xml(&mut z, "ppt/presentation.xml")?;
-    let pdoc = Document::parse(&pres).ok()?;
+    let pdoc = xmldoc::parse(&pres)?;
     let sz = pdoc.descendants().find(|d| d.has_tag_name("sldSz"))?;
     let size = (sz.attribute("cx")?.parse::<f64>().ok()?.max(1.0), sz.attribute("cy")?.parse::<f64>().ok()?.max(1.0));
     let prel = rels(&mut z, "ppt/presentation.xml");

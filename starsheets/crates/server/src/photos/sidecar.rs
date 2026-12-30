@@ -131,8 +131,8 @@ pub struct Parsed {
     pub newer: bool,
 }
 
-fn options() -> ParsingOptions {
-    ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES }
+fn options<'a>() -> ParsingOptions<'a> {
+    ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..Default::default() }
 }
 
 /// The sidecar's text: UTF-8, without a byte-order mark (returned separately, kept on writing).
