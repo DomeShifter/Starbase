@@ -11,7 +11,7 @@ use crate::store::Store;
 use crate::{App, Shared, chosen_root, env, router, setting};
 use crate::{
     auth, backup, changesource, drives, folderlive, imports, kanbanbin, listcache, live, log, mounts, notes, oidc, photos, spaces, start_check,
-    store, storemove,
+    store, storemove, updatecheck,
 };
 
 /// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
@@ -361,8 +361,7 @@ pub(crate) async fn serve() {
         rooms: live::Rooms::default(),
         imports: import_index,
         oidc,
-        #[cfg(test)]
-        github: crate::updatecheck::GitHub::real(),
+        github: updatecheck::GitHub::real(),
         #[cfg(test)]
         tmp: None,
     });
@@ -407,6 +406,9 @@ pub(crate) async fn serve() {
     }
     start_change_source(&app.store);
     tokio::spawn(backup_schedule(app.clone()));
+    if auth {
+        tokio::spawn(updatecheck::schedule(app.clone()));
+    }
     tokio::spawn(bin_purge_schedule(app.clone()));
     // Card 193 (review 1 L7): once a day, uploads in pieces nobody carried on for a day go (the
     // records under the store lock; the walk for part files left in moved folders without it).
