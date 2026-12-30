@@ -4320,8 +4320,12 @@ impl Store {
     }
 
     /// A file in `folder` (not below it) whose bytes are exactly `body`: sizes first, then the bytes.
+    /// Never a hidden one: an upload under way (this very one's too, ahead.rs) is no file yet.
     fn same_bytes_in(&self, folder: &str, body: &[u8]) -> Option<String> {
         for e in fs::read_dir(self.full(folder)).ok()?.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             let Ok(m) = e.metadata() else { continue };
             if m.is_file() && m.len() == body.len() as u64 && fs::read(e.path()).is_ok_and(|b| b == body) {
                 return Some(join(folder, &e.file_name().to_string_lossy()));
