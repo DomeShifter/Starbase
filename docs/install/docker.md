@@ -479,6 +479,14 @@ stay where they are. You need to be the owner of this server, and you use your o
    sudo cat "$DATA/.starsheets/layout.json"
    ```
 
+   Without a good copy of `layout.json`, and only if everyone's files are in folders with their usernames
+   already, this makes it anew:
+
+   ```sh
+   echo '{"layout": "spaces"}' | sudo tee "$DATA/.starsheets/layout.json"
+   sudo chown --reference="$DATA/.starsheets" "$DATA/.starsheets/layout.json"
+   ```
+
 2. Move the damaged list away, start Starbase, and read the setup code in its log (if you chose a setup code
    yourself, with `STARBASE_PASSWORD`, it is that one):
 
