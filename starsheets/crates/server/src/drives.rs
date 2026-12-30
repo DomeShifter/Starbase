@@ -703,7 +703,11 @@ pub(crate) fn emptiness(store: &Store, id: &str) -> Emptiness {
             for item in items {
                 let Ok(item) = item else { return Emptiness::Unreachable };
                 // "Empty Bin" has answered, its deleting goes on for a moment (longer for a big folder).
-                files |= !purge::is_tombstone(&item.file_name());
+                // The first entry that counts settles it: only a Bin of set-aside items is read to its end.
+                if !purge::is_tombstone(&item.file_name()) {
+                    files = true;
+                    break;
+                }
             }
             continue;
         }
