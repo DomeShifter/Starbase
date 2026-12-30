@@ -43,6 +43,10 @@ mod account_set_password;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[path = "account/start.rs"]
 mod account_start;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "account/updates.rs"]
+mod account_updates;
 #[cfg(any(target_arch = "wasm32", test))]
 mod aitags;
 mod appearance;
