@@ -14,6 +14,7 @@ names still work, and when both are set the `STARBASE_` one wins.
 | Web page | port `8080` in the container |
 | Your files (`.xlsx`, `.docx`, versions, accounts) | `/data` in the container |
 | Backups (optional, recommended) | `/backups` in the container: best another disk or share |
+| Photos' list of pictures and previews | `/cache` in the container, on a disk of the machine itself. Needed when your files are on a NAS share: Photos can't keep its list there. Otherwise optional: without it the list is kept in the data folder |
 | One server per data folder | never point two Starbase servers (or two containers) at the same data folder: each keeps its own unsaved lists and they would overwrite each other |
 | User the server runs as | `1000` (named `starbase` inside the container; change with `--user`, see below) |
 
@@ -521,14 +522,48 @@ pages) and set:
 - `STARBASE_TRUSTED_PROXY=172.17.0.1`: your proxy's address as Starbase sees it (a range such as `172.16.0.0/12`
   works too). Then the limit on sign-in tries counts each visitor on their own.
 
-The proxy must pass the `Host` name and WebSockets (live editing, who else has a file open) through. Caddy does both by itself; nginx needs
-these lines, and the usual `Upgrade` and `Connection` headers:
+The proxy must pass the `Host` name and WebSockets (live editing, who else has a file open) through, and
+let large files in. Caddy does all of this by itself.
+
+### nginx
+
+By itself nginx refuses everything over 1 MB, so larger files can't be uploaded or saved. Put these lines
+in the `location /` block for Starbase, with your own address in the last one:
 
 ```nginx
+client_max_body_size 0;          # no limit here: Starbase has its own
+proxy_http_version 1.1;          # these three: live editing (WebSockets)
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection "upgrade";
 proxy_set_header Host $host;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 proxy_set_header X-Forwarded-Proto $scheme;
+proxy_read_timeout 600s;         # a large file or a restore can take minutes
+proxy_send_timeout 600s;
+proxy_pass http://192.0.2.10:8080;
 ```
+
+Then `nginx -t && nginx -s reload`. Leave `proxy_request_buffering` as it is (on): nginx then takes in a
+slow upload by itself and hands it to Starbase in one go. For that it needs some room on its own disk:
+Drive uploads in pieces of 8 MB, and saving one very large document can take up to 200 MB.
+
+### Nginx Proxy Manager
+
+1. **Hosts › Proxy Hosts › Add Proxy Host**. On **Details**: your name, `http`, the address of the machine
+   Starbase runs on, port `8080`. Turn **Websockets Support** on, and leave **Cache Assets** off.
+2. On **SSL**: choose or request a certificate, and turn **Force SSL** on.
+3. In the field for your own nginx settings (**Advanced**, or the cog wheel in newer versions), paste:
+
+   ```nginx
+   client_max_body_size 0;
+   proxy_read_timeout 600s;
+   proxy_send_timeout 600s;
+   ```
+
+It sends the other lines from the nginx block by itself, so don't paste those.
+
+**"Too large for the server, or for a proxy in front of it"** when you upload or save something, while it
+works by the address at home? Then the size line is missing in the proxy, or in a second one in front of it.
 
 More settings for proxies: [deploy.md, Security settings](../../starsheets/docs/deploy.md).
 

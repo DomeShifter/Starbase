@@ -106,7 +106,7 @@ jobs:
             python3 changes/assemble.py --unreleased > notes.md
           fi
           [ -s notes.md ] || { echo "no release notes: CHANGELOG.md has no section for $VERSION and changes/ is empty"; exit 1; }
-          printf '\n---\n**Docker:** `docker run -d -p 8080:8080 -v starbase:/data ghcr.io/domeshifter/starbase:%s`. Install guides (Docker, Proxmox, TrueNAS, Unraid): docs/install/.\n' "$VERSION" >> notes.md
+          printf '\n---\n**Docker image:** `ghcr.io/domeshifter/starbase:%s`. To update, keep the folders you have: see [Updating](https://github.com/DomeShifter/Starbase/blob/main/docs/install/docker.md#updating). New here? [Docker](https://github.com/DomeShifter/Starbase/blob/main/docs/install/docker.md), [Proxmox](https://github.com/DomeShifter/Starbase/blob/main/docs/install/proxmox.md), [TrueNAS](https://github.com/DomeShifter/Starbase/blob/main/docs/install/truenas.md), [Unraid](https://github.com/DomeShifter/Starbase/blob/main/docs/install/unraid.md).\n' "$VERSION" >> notes.md
           cat notes.md
       - uses: actions/download-artifact@v8
         with:

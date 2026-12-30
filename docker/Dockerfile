@@ -7,7 +7,7 @@
 #   site/docs/                             (artifact stardocs-web)
 #   site/slides/                           (artifact slides-web)
 #   map-image/                             (starsheets/scripts/fetch-map.sh --image build/map-image)
-#   docker run -d -p 8080:8080 -v starbase:/data ghcr.io/domeshifter/starbase
+# How to run it: docs/install/docker.md
 FROM mirror.gcr.io/library/debian:13.7-slim
 ARG TARGETARCH
 # The certificate list: single sign-on (starsheets/docs/oidc.md) checks the sign-in service's HTTPS against it.
