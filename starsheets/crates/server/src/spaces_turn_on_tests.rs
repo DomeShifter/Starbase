@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::turn_on::{Steps, what_moves};
+use super::turn_on::{Steps, move_in, what_moves};
 use super::*;
 use crate::auth;
 use crate::mounts::{fake_mount, fake_unmount};
@@ -196,7 +196,7 @@ fn an_unreadable_layout_never_moves_people_a_second_time() {
     let s = store();
     auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
     auth::add(&s, "ann", "Ann", "annpassword").unwrap();
-    assert_eq!(migrate(&s).unwrap(), 0);
+    assert_eq!(move_in(&s).unwrap(), 0);
     write(&s, "ann/Letter.txt");
     fs::write(layout_path(&s), "{\"layout\": \"spa").unwrap();
     let e = migrate(&s).unwrap_err().to_string();
@@ -480,11 +480,11 @@ fn lists_saved_before_the_refused_one_are_put_back() {
     let lists = || ["index.json", "folders.json", "bin.json", "sharing.json"].map(|n| (n, s.load_json(&s.meta().join(n))));
     let (before, all) = (lists(), files(&s));
     block(&s, "layout.json");
-    let e = migrate(&s).unwrap_err().to_string();
+    let e = move_in(&s).unwrap_err().to_string();
     assert!(e.contains("Nothing was changed"), "{e}");
     assert_eq!((lists(), files(&s)), (before.clone(), all));
     unblock(&s, "layout.json");
-    migrate(&s).unwrap();
+    move_in(&s).unwrap();
     for ((name, was), (_, is)) in before.iter().zip(lists()) {
         assert_ne!(*was, is, "control: {name} is changed by a move that goes through");
     }
@@ -502,12 +502,12 @@ fn a_refused_share_takes_everything_back() {
     s.save_json(&s.meta().join("sharing.json"), &json!({"files": {&id: {"owner": "ann"}}})).unwrap();
     let before = files(&s);
     block(&s, "sharing.json");
-    migrate(&s).unwrap_err();
+    move_in(&s).unwrap_err();
     assert_eq!((files(&s), waiting(&s)), (before, 0));
     assert_eq!(s.synced_index().unwrap(), index);
     assert!(!layout_path(&s).exists());
     unblock(&s, "sharing.json");
-    assert_eq!(migrate(&s).unwrap(), 1);
+    assert_eq!(move_in(&s).unwrap(), 1);
     assert_eq!(paths(&s), ["boss/Work/Plan.txt"]);
     assert!(sharing::get(&s, Item::File(&id)).people.contains(&("ann".to_string(), Role::Edit)));
 }
@@ -639,4 +639,213 @@ async fn the_first_account_gets_the_files_or_is_not_made() {
         }
     }
     panic!("the reads never ended");
+}
+
+/// A server with these accounts, the first one the owner's, and these files.
+fn with(people: &[&str], files: &[&str]) -> Store {
+    let s = store();
+    for name in people {
+        auth::add(&s, name, name, "somepassword").unwrap();
+    }
+    for p in files {
+        write(&s, p);
+    }
+    s
+}
+
+/// It stops and names the file; nothing else happens.
+fn stays(s: &Store, about: &str) -> String {
+    let before = files(s);
+    let e = migrate(s).unwrap_err().to_string();
+    assert!(e.starts_with(OWN_FOLDERS) && e.contains(layout_path(s).to_str().unwrap()), "{about}: {e}");
+    assert!(e.contains("good copy") && e.contains("from a backup"), "{about}: {e}");
+    assert_eq!(files(s), before, "{about}");
+    e
+}
+
+/// layout.json is missing, empty, cut off or says nothing: the log says which file to put back, and
+/// the way on without a backup works as it is said.
+#[test]
+fn a_missing_layout_is_named() {
+    for layout in [None, Some(""), Some("{}"), Some("{\"layout\": \"spa")] {
+        let s = with(&["boss", "ann"], &["boss/Budget.txt", "boss/.bin/Old.txt", "ann/Letter.txt", "Dropped.txt", ".bin/Older.txt"]);
+        if let Some(text) = layout {
+            fs::write(layout_path(&s), text).unwrap();
+        }
+        let before = files(&s);
+        for start in ["first", "second"] {
+            assert_eq!(put_back(&s), Vec::<String>::new());
+            let e = stays(&s, start);
+            assert_eq!(e.contains("\"ann\", \"boss\""), matches!(layout, None | Some("{}")), "{layout:?}: {e}");
+            assert_eq!(waiting(&s), 0);
+            assert_eq!(fs::read_to_string(layout_path(&s)).ok().as_deref(), layout, "{start} start");
+        }
+        let e = stays(&s, "third");
+        fs::write(layout_path(&s), &e[e.find('{').unwrap()..=e.rfind('}').unwrap()]).unwrap();
+        assert_eq!(migrate(&s).unwrap(), 0, "{layout:?}");
+        assert_eq!(files(&s), before, "{layout:?}");
+    }
+}
+
+/// With more than one account layout.json was there once, whatever lies in the folder now.
+#[test]
+fn two_accounts_need_the_layout() {
+    let cases: [&[&str]; 7] = [
+        &[],
+        &["Dropped.txt"],
+        &["ann/Letter.txt"],
+        &["ann/Letter.txt", ".bin/Old.txt"],
+        &["ann/Letter.txt", "boss/Budget.txt", ".moving-0a1b2c3d/Work/Plan.txt"],
+        &["ann/Letter.txt", ".moving-0a1b2c3d/.placing/x"],
+        &["+0a1b2c3d/.drive.json"],
+    ];
+    for files in cases {
+        let s = with(&["boss", "ann"], files);
+        let e = stays(&s, &format!("{files:?}"));
+        assert!(!e.contains("other names"), "{e}");
+    }
+}
+
+/// The owner alone: their own folder or a shared drive is enough to wait.
+#[test]
+fn the_owner_alone_is_asked_too() {
+    for (only, named) in [
+        ("boss/Budget.txt", "\"boss\""),
+        ("carol/.bin/Old.txt", "\"carol\""),
+        ("+0a1b2c3d/.drive.json", "\"+0a1b2c3d\""),
+        (".moving-0a1b2c3d/carol/.bin/Old.txt", "\"carol\""),
+    ] {
+        let s = with(&["boss"], &[only, "Dropped.txt"]);
+        put_back(&s);
+        let e = stays(&s, only);
+        assert!(e.contains(named) && !layout_path(&s).exists(), "{only}: {e}");
+    }
+}
+
+/// A new server, and one from before own folders, go on.
+#[test]
+fn servers_without_own_folders_go_on() {
+    let new = with(&["boss"], &[]);
+    assert_eq!(migrate(&new).unwrap(), 0);
+    assert!(layout_path(&new).exists() && new.full("boss").is_dir());
+    // Files at the top, an empty folder with the owner's name, a folder with a plus.
+    let old = with(&["boss"], &["Budget.txt", "Work/Plan.txt", ".bin/Old.txt", "+more/List.txt"]);
+    fs::create_dir(old.full("boss")).unwrap();
+    assert_eq!(migrate(&old).unwrap(), 4);
+    assert_eq!(paths(&old), ["boss/+more/List.txt", "boss/.bin/Old.txt", "boss/Budget.txt", "boss/Work/Plan.txt"]);
+    // A folder with the owner's name, given another as the text says.
+    let named = with(&["boss"], &["boss/Thing.txt", "Budget.txt"]);
+    let e = stays(&named, "a folder from before");
+    assert!(e.contains("give them other names"), "{e}");
+    fs::rename(named.full("boss"), named.full("About boss")).unwrap();
+    assert_eq!(migrate(&named).unwrap(), 2);
+    assert_eq!(paths(&named), ["boss/About boss/Thing.txt", "boss/Budget.txt"]);
+}
+
+/// The first account on a folder that people had their own folders in: the same text, no account.
+#[tokio::test]
+async fn the_first_account_waits_for_the_layout() {
+    for sign in ["ann/.bin/Old.txt", "+0a1b2c3d/.drive.json"] {
+        let app = crate::tests::app(true);
+        let s = &app.store;
+        write(s, "ann/Letter.txt");
+        write(s, sign);
+        let before = files(s);
+        let (status, body) = setup(&app).await;
+        assert_eq!(status, 400, "{sign}: {body}");
+        assert!(body.contains(OWN_FOLDERS) && body.contains("layout.json"), "{sign}: {body}");
+        // Single sign-on makes its first account here too.
+        let make = || -> Result<User, String> { panic!("{sign}: no account is made") };
+        let e = first_owner(s, "boss", make, |e| e).unwrap_err();
+        assert!(e.starts_with(OWN_FOLDERS), "{sign}: {e}");
+        assert_eq!((files(s), waiting(s), auth::any_users(s).unwrap()), (before, 0, false), "{sign}");
+        assert!(!layout_path(s).exists());
+    }
+    // Neither sign: as it was, also with folders and the one bin of all.
+    let app = crate::tests::app(true);
+    for p in ["ann/Letter.txt", ".bin/Old.txt", "+more/List.txt"] {
+        write(&app.store, p);
+    }
+    let (status, body) = setup(&app).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(paths(&app.store), ["boss/+more/List.txt", "boss/.bin/Old.txt", "boss/ann/Letter.txt"]);
+}
+
+/// The first account was saved and nothing moved yet when it was cut off, with a folder from before
+/// that has the owner's name: the next start goes on.
+#[test]
+fn a_first_account_cut_off_before_the_move_goes_on() {
+    let s = store();
+    write(&s, "boss/Thing.txt");
+    let make = || {
+        assert_eq!(waiting(&s), 1, "there before the account is");
+        Err::<User, String>("no".into())
+    };
+    first_owner(&s, "boss", make, |e| e).unwrap_err();
+    assert_eq!(waiting(&s), 0, "no account, nothing waits");
+    fs::create_dir(s.full(".moving-0a1b2c3d")).unwrap();
+    auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
+    put_back(&s);
+    assert_eq!(migrate(&s).unwrap(), 1);
+    assert_eq!((paths(&s), waiting(&s)), (vec!["boss/boss/Thing.txt".to_string()], 0));
+}
+
+/// A move that was cut off is finished by the next start, also when that one is cut off before it
+/// moves anything: what has its place keeps it.
+#[test]
+fn a_move_cut_off_anywhere_goes_on() {
+    let cuts: [(&[&str], bool, &[&str]); 5] = [
+        // Out of the way, in part; all.
+        (
+            &[".moving-0a1b2c3d/Budget.txt", "Letter.txt", "boss/Thing.txt", ".bin/Old.txt"],
+            false,
+            &["boss/.bin/Old.txt", "boss/Budget.txt", "boss/Letter.txt", "boss/boss/Thing.txt"],
+        ),
+        (
+            &[".moving-0a1b2c3d/Budget.txt", ".moving-0a1b2c3d/boss/Thing.txt", ".bin/Old.txt"],
+            false,
+            &["boss/.bin/Old.txt", "boss/Budget.txt", "boss/boss/Thing.txt"],
+        ),
+        // In their places, in part; a folder with the owner's name still waits; all, and the bin.
+        (
+            &["boss/Budget.txt", ".moving-0a1b2c3d/Work/Plan.txt", ".bin/Old.txt"],
+            true,
+            &["boss/.bin/Old.txt", "boss/Budget.txt", "boss/Work/Plan.txt"],
+        ),
+        (
+            &["boss/Budget.txt", ".moving-0a1b2c3d/boss/Thing.txt", ".bin/Old.txt"],
+            true,
+            &["boss/.bin/Old.txt", "boss/Budget.txt", "boss/boss (2)/Thing.txt"],
+        ),
+        (&["boss/Budget.txt", "boss/Work/Plan.txt", "boss/.bin/Old.txt"], true, &["boss/.bin/Old.txt", "boss/Budget.txt", "boss/Work/Plan.txt"]),
+    ];
+    for (cut, placing, after) in cuts {
+        for more in [1, 2] {
+            let s = with(&["boss"], cut);
+            if placing {
+                fs::create_dir_all(s.full(".moving-0a1b2c3d/.placing")).unwrap();
+            }
+            for _ in 0..more {
+                put_back(&s);
+            }
+            migrate(&s).unwrap_or_else(|e| panic!("{cut:?}: {e}"));
+            assert_eq!(paths(&s), after, "{cut:?}");
+            assert_eq!((waiting(&s), migrate(&s).unwrap()), (0, 0), "{cut:?}");
+            assert_eq!(paths(&s), after, "once");
+        }
+    }
+}
+
+/// Own folders that wait in `.moving-…` come back to the top, and the file is named.
+#[test]
+fn own_folders_that_wait_come_back() {
+    let s = with(&["boss", "ann"], &[".moving-0a1b2c3d/boss/Budget.txt", ".moving-0a1b2c3d/ann/Letter.txt"]);
+    for start in ["first", "second"] {
+        put_back(&s);
+        assert!(stays(&s, start).contains("\"ann\", \"boss\""));
+        assert_eq!(paths(&s), ["ann/Letter.txt", "boss/Budget.txt"]);
+    }
+    fs::write(layout_path(&s), r#"{"layout": "spaces"}"#).unwrap();
+    put_back(&s);
+    assert_eq!((migrate(&s).unwrap(), waiting(&s)), (0, 0));
 }
