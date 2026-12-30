@@ -1,5 +1,5 @@
 ### Fixed
-- Renaming, moving, copying or deleting a folder no longer makes everybody else wait. With very many files, saving a document could stand still for a while each time somebody did this to a folder. (card 364)
+- Renaming, moving, copying or deleting a folder holds up other people's saves for a shorter time when there are very many files. The server no longer looks through all files first. (card 364)
 
-Can now: Rename, move or delete a folder in a very large Drive while others keep saving.
+Can now: Save with a shorter wait while somebody else renames, moves or deletes a folder in a very large Drive.
 Area: Drive
