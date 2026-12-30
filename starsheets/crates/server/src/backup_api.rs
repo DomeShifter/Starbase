@@ -23,8 +23,8 @@ use crate::{App, Shared, auth, backup, backup_notice, drives, driveview, error, 
 /// backup <when>" (backup::whose_folder, restore_into): the asker's own, or (the owner) anyone's
 /// or "" everyone's; the answer's `to` says into whose files. For a person in that backup's `choose`
 /// (GET backup/list) `give` says who gets them: their name, or without it whoever asks. Shared
-/// drives the asker is not in are left out, and counted (card 407, James 22 Dec); one drive on its own (`whose` = `+<id>`) only for its Managers, who need not be the
-/// server's owner: for that they may also GET backup/list (when the backups were made, no more).
+/// drives the asker is not in are left out, and counted (card 407, James 22 Dec); one drive on its
+/// own (`whose` = `+<id>`) only for its Managers, who need not be the server's owner: for that they may also GET backup/list (when the backups were made, no more).
 pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, body: &[u8], if_match: Option<String>) -> Response<Body> {
     let owner = !app.auth || me.as_ref().is_some_and(|u| u.owner);
     let act = (m, p.get(1).map(String::as_str).unwrap_or(""));
