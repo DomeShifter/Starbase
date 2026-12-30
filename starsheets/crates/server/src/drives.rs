@@ -26,7 +26,7 @@ use axum::response::Response;
 use serde_json::{Map, Value, json};
 
 pub use crate::members::Role;
-use crate::store::{Store, read_file};
+use crate::store::{Store, purge, read_file};
 use crate::{auth, error, send_json};
 
 pub(crate) const NOT_AVAILABLE: &str = "That shared drive isn't available to you";
@@ -671,7 +671,8 @@ const BUSY: &str = "Something is being uploaded or moved into this shared drive.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Emptiness {
     Empty,
-    /// Any entry besides `.drive.json` and an empty `.bin`, hidden ones included.
+    /// Any entry besides `.drive.json` and an empty `.bin`, hidden ones included. What was deleted
+    /// for good but isn't off the disk yet (a tombstone in `.bin`) is no entry.
     HasFiles,
     /// An unfinished upload or an open transfer names the drive.
     Busy,
@@ -698,9 +699,11 @@ pub(crate) fn emptiness(store: &Store, id: &str) -> Emptiness {
             if !fs::symlink_metadata(&bin).is_ok_and(|m| m.is_dir()) {
                 return Emptiness::Unreachable;
             }
-            match fs::read_dir(&bin) {
-                Ok(mut b) => files |= b.next().is_some(),
-                Err(_) => return Emptiness::Unreachable,
+            let Ok(items) = fs::read_dir(&bin) else { return Emptiness::Unreachable };
+            for item in items {
+                let Ok(item) = item else { return Emptiness::Unreachable };
+                // "Empty Bin" has answered, its deleting goes on for a moment (longer for a big folder).
+                files |= !purge::is_tombstone(&item.file_name());
             }
             continue;
         }
@@ -779,6 +782,14 @@ fn delete_now(store: &Store, id: &str) -> Response<Body> {
     }
     crate::store::sync_dir(&store.root);
     crate::sharing::bump_access_gen(&store.root);
+    // Deleted for good before the drive was: its deleting may have lost its place by the rename, and
+    // is finished here, never kept for the drive's 30 days.
+    let bin = to.join(".bin");
+    std::thread::spawn(move || {
+        for e in fs::read_dir(bin).into_iter().flatten().flatten().filter(|e| purge::is_tombstone(&e.file_name())) {
+            purge::remove_aside(e.path());
+        }
+    });
     #[cfg(test)]
     if CRASH_AFTER_RENAME.lock().unwrap_or_else(|e| e.into_inner()).contains(&store.root) {
         return error(500, "test crash");
