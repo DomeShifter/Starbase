@@ -414,7 +414,7 @@ docker rm starbase           # your files stay in the folder or volume you conne
 # then your own docker run command again
 ```
 
-Does your command name a version, such as `starbase:0.4.0`? Write the new number there, or `latest`; otherwise
+Does your command name a version, such as `starbase:0.5.0`? Write the new number there, or `latest`; otherwise
 the old version starts again. If the browser then asks for a first account, make none: the `-v` for `/data`
 isn't the one you had. Remove the new container and run the command with the right one.
 
@@ -427,7 +427,8 @@ above about 0.4.0 or older holds there too.
 To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.6.0` instead of `latest`.
 
 To go back to an earlier version, make a backup first (**Back up now** in Settings › Backups), then do the same
-steps with the older tag. Going back from 0.5.0 to 0.4.0 keeps accounts, files, sharing and backups.
+steps with the older tag. Going back from 0.6.0 to 0.5.0 keeps accounts, files and sharing. Going back from
+0.5.0 to 0.4.0 keeps those and the backups.
 
 ## Starbase doesn't start
 

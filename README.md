@@ -365,5 +365,7 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   can still name a suggested heading, and its page numbers count the suggested text. Update it once the suggestions
   are settled, or tick "Update fields before printing" on the Print page: it is then made again for that print only,
   without what you changed in it by hand (of several contents lists, only the first).
+- **Photos, the first pictures:** after the very first upload in Photos, "All photos" can stay empty. Your pictures
+  are safe: they are in "My files". Make a new folder in Drive, or restart Starbase, and they appear.
 - **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
   "(conflicted copy)" beside it, also when the other person only added a comment.
