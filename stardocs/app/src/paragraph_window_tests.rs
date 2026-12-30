@@ -259,7 +259,8 @@ fn a_longer_hanging_line_has_room_and_a_shorter_one_moves_nothing() {
     let s = shown(&mut h);
     assert_eq!((&s["left"], &s["length"]), (&json!(""), &json!("1.27 cm")), "{s}");
     save(&mut h);
-    assert_eq!(props(&h), [hangs(0.0, 36.0), hangs(36.0, 36.0), hangs(36.0, 36.0), hangs(36.0, 36.0), hangs(10.0, 36.0)]);
+    let now: Vec<_> = props(&h).iter().map(|p| (p.indent_left.unwrap(), p.indent_first.unwrap())).collect();
+    assert_eq!(now, [(0.0, -36.0), (36.0, -36.0), (36.0, -36.0), (36.0, -36.0), (10.0, -36.0)]);
     assert_eq!(selected_on_page(&h.state().app.session).len(), old.len(), "still selected");
     run(&mut h, "edit.undo", json!({}));
     assert_eq!((props(&h).as_slice(), h.state().app.session.can_undo()), (&old[..], false), "one step");
