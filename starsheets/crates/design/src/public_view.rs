@@ -13,6 +13,8 @@
 
 use serde_json::Value;
 
+use crate::reconnect::{load_retry_secs, retryable, spread};
+
 /// How often an open viewer asks `meta` again (seconds).
 pub const RECHECK_SECS: f64 = 60.0;
 
@@ -22,6 +24,8 @@ pub const EXPIRED_HEADING: &str = "This link has expired";
 pub const PASSWORD_HEADING: &str = "Open the link again to type the password";
 pub const BROKEN_HEADING: &str = "This link can't be opened";
 pub const TOO_BIG_HEADING: &str = "This file is too big to show here";
+/// In place of "Opening…" when the server has not answered twice: it is starting or busy, the link may be fine.
+pub const NOT_NOW: &str = "This can't be shown right now. Trying again.";
 
 /// What `meta` says about the shared file. Nothing else is known to the viewer: no file id, folder,
 /// owner, size or dates.
@@ -96,11 +100,16 @@ pub struct PublicView<D> {
     meta: Option<Meta>,
     doc: Option<D>,
     last_check: Option<f64>,
+    /// The server gave no answer yet (it is starting or busy): it is asked again at `next`, a wait that grows with the
+    /// `failures`. `next` is set at the first [`PublicView::recheck_due`] after the failure.
+    waiting: bool,
+    failures: u32,
+    next: Option<f64>,
 }
 
 impl<D> Default for PublicView<D> {
     fn default() -> Self {
-        PublicView { state: State::Loading, meta: None, doc: None, last_check: None }
+        PublicView { state: State::Loading, meta: None, doc: None, last_check: None, waiting: false, failures: 0, next: None }
     }
 }
 
@@ -153,10 +162,17 @@ impl<D> PublicView<D> {
     }
 
     /// True when `meta` should be asked again: [`RECHECK_SECS`] since the last answer, or the tab
-    /// just became visible. Never once the link is gone (the visitor reopens it).
-    pub fn recheck_due(&self, now: f64, became_visible: bool) -> bool {
+    /// just became visible. Never once the link is gone (the visitor reopens it). While the server gives no answer to
+    /// the first questions: after each wait.
+    pub fn recheck_due(&mut self, now: f64, became_visible: bool) -> bool {
         if matches!(self.state, State::Gone(_)) {
             return false;
+        }
+        if self.waiting {
+            let at = self.next.unwrap_or_else(|| now + spread(load_retry_secs(self.failures)));
+            self.next = Some(at);
+            self.waiting = now < at && !became_visible;
+            return !self.waiting;
         }
         match self.last_check {
             None => true,
@@ -164,11 +180,35 @@ impl<D> PublicView<D> {
         }
     }
 
+    /// True when `content` may be asked: the link is good, the file is not here yet and no wait is running.
+    pub fn content_due(&self) -> bool {
+        self.state == State::Loading && self.meta.is_some() && !self.waiting
+    }
+
+    /// The words while the file is not here yet: `usual`, or [`NOT_NOW`] from the second failure on.
+    pub fn opening<'a>(&self, usual: &'a str) -> &'a str {
+        if self.failures >= 2 { NOT_NOW } else { usual }
+    }
+
+    /// In how many seconds the page must look again whether something is due: `usual`, or sooner when a wait ends sooner.
+    pub fn wake_in(&self, now: f64, usual: f64) -> f64 {
+        self.next.filter(|_| self.waiting).map_or(usual, |at| (at - now).clamp(0.05, usual))
+    }
+
+    /// No answer from the server: asked again after a wait, one for `meta` and `content` together.
+    fn no_answer(&mut self) {
+        if !self.waiting {
+            self.waiting = true;
+            self.failures += 1;
+            self.next = None;
+        }
+    }
+
     /// A failed or odd answer: a viewer that has not shown anything yet gives up; one that is
     /// already showing keeps the document (a network blip must not blank a page).
     fn unclear(&mut self) {
         if self.state == State::Loading {
-            self.state = State::Gone(Gone::Broken);
+            self.go(Gone::Broken);
         }
     }
 
@@ -182,12 +222,15 @@ impl<D> PublicView<D> {
                 self.doc = None;
                 self.state = State::TooBig;
             }
+            // Status 0 stands for no answer at all.
+            s if (s == 0 || retryable(&Ok(s))) && (self.state == State::Loading || self.meta.is_none()) => self.no_answer(),
             _ => self.unclear(),
         }
     }
 
     fn go(&mut self, why: Gone) {
         self.doc = None;
+        (self.waiting, self.next) = (false, None);
         self.state = State::Gone(why);
     }
 }

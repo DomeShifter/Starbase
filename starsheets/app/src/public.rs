@@ -163,7 +163,7 @@ impl Viewer {
             self.meta_pending = true;
             out.push(Route::Meta);
         }
-        if self.view.meta().is_some() && !self.content_asked && self.view.state() == State::Loading {
+        if self.view.content_due() && !self.content_asked {
             self.content_asked = true;
             out.push(Route::Content);
         }
@@ -180,7 +180,7 @@ impl Viewer {
         self.view.meta_reply(status, body, now);
         // A link to another kind of file is not ours to draw.
         if self.view.meta().is_some_and(|m| m.app != "sheets") && self.view.state() == State::Loading {
-            self.view.content_reply(0, None);
+            self.view.content_reply(200, None);
         }
     }
 
@@ -189,6 +189,14 @@ impl Viewer {
         let name = self.view.meta().map_or_else(|| "file.xlsx".to_string(), |m| m.name.clone());
         let opened = (status == 200).then(|| open(&name, bytes).ok()).flatten();
         self.view.content_reply(status, opened);
+        // Still opening: the server gave no answer, so it is asked again.
+        self.content_asked = self.view.state() != State::Loading;
+    }
+
+    /// In how many seconds the page must be drawn again, also when nothing else wakes it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn wake_in(&self, now: f64) -> f64 {
+        self.view.wake_in(now, 10.0)
     }
 
     /// Draws the viewer: the bar, the grid and the sheet tabs, or the message in place of them.
@@ -198,7 +206,7 @@ impl Viewer {
                 ui.painter().rect_filled(ui.max_rect(), 0.0, crate::theme::page());
                 ui.vertical_centered(|ui| {
                     ui.add_space(120.0);
-                    crate::house::note(ui, "Opening…");
+                    crate::house::note(ui, self.view.opening("Opening…"));
                 });
             }
             State::Gone(why) => self.message(ui, why.heading(), why.line(), false),
@@ -412,7 +420,7 @@ mod web {
                 self.fetch(route, ctx);
             }
             // Asks `meta` again after a minute even when nothing else wakes the page.
-            ctx.request_repaint_after(std::time::Duration::from_secs(10));
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.viewer.wake_in(now)));
             if !self.printing_off && self.viewer.meta().is_some_and(|m| !m.download) {
                 self.printing_off = true;
                 if let Some(root) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
