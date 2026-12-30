@@ -3354,9 +3354,10 @@ impl Store {
     }
 
     /// Adds what it could not read to `failed` ("<path>: <error>") instead of skipping it quietly.
-    /// `known`: the paths that have a file id. Those are taken as the listing gives them; any other
-    /// file is looked at itself, once, before it can get an id: some network shares list a link
-    /// as a plain file.
+    /// `known`: the paths that have a file id. Those files are taken as the listing gives them. Looked at
+    /// itself is any other file, once, before it can get an id, and every folder, each time, before
+    /// anything in it is read: some network shares list a link as what it points to, and a link can take
+    /// a known folder's place too.
     fn walk_dir(
         &self,
         here: &str,
@@ -3400,12 +3401,13 @@ impl Store {
             // could lead to StarSheets' own data (.starsheets: sign-ins, passwords) or into
             // someone else's folder, past the sharing checks of the folder it sits in.
             let path = join(here, &name);
-            let kind = self
-                .listed_type(&e, &path)
-                .and_then(|t| if t.is_file() && !known.contains(path.as_str()) { self.lstat(&path).map(|m| m.file_type()) } else { Ok(t) });
+            let kind = self.listed_type(&e, &path).and_then(|t| {
+                let look = t.is_dir() || (t.is_file() && !known.contains(path.as_str()));
+                if look { self.lstat(&path).map(|m| m.file_type()) } else { Ok(t) }
+            });
             let kind = match kind {
                 Ok(t) => t,
-                // Gone since the folder was listed: really gone.
+                // Gone since the folder was listed: really gone. (Or its name is no UTF-8: left out.)
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => {
                     failed.push(format!("{path}: {err}"));

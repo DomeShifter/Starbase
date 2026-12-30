@@ -102,6 +102,10 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
             if role < sharing::Role::View {
                 continue;
             }
+            // A link that took a known file's place, on a share that lists it as a file: left out as every link is.
+            if std::fs::symlink_metadata(app.store.full(path)).is_ok_and(|m| m.is_symlink()) {
+                continue;
+            }
             any = true;
             add(format!("{top}/{}", &path[prefix.len()..]), path, &mut entries)?;
             if entries.len() > MAX_ENTRIES {
