@@ -272,6 +272,22 @@ fn a_longer_hanging_line_has_room_and_a_shorter_one_moves_nothing() {
     assert_eq!(props(&h).iter().map(|p| p.indent_left).collect::<Vec<_>>(), [Some(36.0), Some(5.0)]);
 }
 
+/// Save doesn't scroll, also where only some of the paragraphs move in.
+#[test]
+fn saving_paragraphs_that_differ_keeps_the_view() {
+    let mut old = vec![plain(); 150];
+    old[0] = ParaProps { indent_left: Some(0.0), indent_first: Some(-36.0), ..plain() };
+    let mut h = all(&old);
+    open(&mut h);
+    pick(&mut h, "first", "Hanging");
+    let view = h.state().app.canvas.scroll_offset;
+    save(&mut h);
+    steps(&mut h, 10);
+    let left: Vec<_> = props(&h).iter().map(|p| p.indent_left.unwrap()).collect();
+    assert_eq!((left[0], left[1], left[149]), (0.0, 36.0, 36.0));
+    assert_eq!(h.state().app.canvas.scroll_offset, view);
+}
+
 #[test]
 fn an_exact_line_starts_with_room_for_the_text() {
     let mut h = with(&[plain()]);
