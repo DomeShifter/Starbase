@@ -378,17 +378,44 @@ the new place, or an older one is still there, Photos takes the newest good copy
 
 ## Updating
 
+With `docker run` you need the command you installed Starbase with again, with the same `-v`, `-p`, `--user`
+and other settings. Lost it? `docker inspect starbase` shows them, but only until you remove the container.
+"No such container"? `docker ps` says what yours is called: use that name below. For Compose, Unraid and
+TrueNAS, see under the commands.
+
+Finish the cell you are typing in, and close every open Starbase tab before you update.
+
+**First look where your files are.** With `docker run` or Compose (`docker ps` says the name of the container):
+
+```sh
+docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Name}} {{.Source}}{{end}}{{end}}' starbase
+```
+
+- It shows `bind` and a folder of your machine, or `volume` and a name that you chose, such as `starbase`: go on.
+- It shows nothing, or `volume` and a long row of letters and digits? **Stop here.** No folder was connected at
+  `/data`, and the new container would start empty. Don't stop, update or remove the old one, as that can lose your
+  files, and don't clean up Docker volumes. Copy your files out first; not sure how, then
+  [ask](https://github.com/DomeShifter/Starbase/issues) before you go on.
+
 Coming from 0.4.0 or older: first wait until every open spreadsheet says Saved, then close it. From 0.5.0
 on, Starbase saves open spreadsheets itself when it is stopped.
 
 ```sh
 docker pull ghcr.io/domeshifter/starbase:latest
 docker stop -t 30 starbase   # gives Starbase time to save open spreadsheets
-docker rm starbase           # your files stay in the data folder
-# then the same docker run as above
+docker rm starbase           # your files stay in the folder or volume you connected at /data
+# then your own docker run command again
 ```
 
-With Compose: `docker compose pull && docker compose up -d`.
+Does your command name a version, such as `starbase:0.4.0`? Write the new number there, or `latest`; otherwise
+the old version starts again. If the browser then asks for a first account, make none: the `-v` for `/data`
+isn't the one you had. Remove the new container and run the command with the right one.
+
+With Compose, in the folder with your `compose.yml`: `docker compose pull && docker compose up -d`. If the
+file names a version, change it there first.
+
+On [Unraid](unraid.md#updating) and [TrueNAS](truenas.md#updating) you update on their own pages. What stands
+above about 0.4.0 or older holds there too.
 
 To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.5.0` instead of `latest`.
 
