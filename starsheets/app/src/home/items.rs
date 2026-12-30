@@ -89,6 +89,9 @@ impl Home {
             }
             return;
         }
+        if self.search_unfinished_page(ui) {
+            return;
+        }
         let here = self.here();
         let (kind, icon, title, hint): (&'static str, &str, &str, &str) = if !self.finder.search.trim().is_empty() {
             ("search", "search", "Nothing matches", "Try other words, or clear the filters.")
@@ -263,6 +266,7 @@ impl Home {
                 }
             }
             self.search_cut_note(ui);
+            self.search_inside_note(ui);
         });
         // Empty space: a click clears the selection; a right-click offers New and Paste (into the
         // folder shown, or your own folder where nothing can be made, e.g. Recent).
@@ -902,9 +906,11 @@ impl Home {
             return;
         }
         ui.add_space(house::L);
+        // With more files to look inside, how many match in all isn't known.
+        let least = if self.inside() == super::search::Inside::Enough { "at least " } else { "" };
         let r = ui
             .label(
-                RichText::new(format!("Showing the first {} of {} matches. Type more to narrow it down.", super::SEARCH_SHOWN, fo.max(fi)))
+                RichText::new(format!("Showing the first {} of {least}{} matches. Type more to narrow it down.", super::SEARCH_SHOWN, fo.max(fi)))
                     .size(house::NOTE)
                     .color(theme::text_dim()),
             )
@@ -1226,6 +1232,7 @@ impl Home {
     pub(super) fn commit_rename(&mut self, ctx: &egui::Context, ritem: &Item, text: &str, naming: bool) {
         // Undoable (undo.rs); naming a folder just made joins its New folder's undo.
         let group = if naming { self.undo.start_naming() } else { self.undo.start("Renamed".into(), 1, false) };
+        self.list_flight.renames.insert(group);
         let (url, then): (String, super::undo::Then) = match ritem {
             Item::File(id) => {
                 let (id, was) = (id.clone(), self.file(id).map(|f| join(&f.folder, &f.name)).unwrap_or_default());

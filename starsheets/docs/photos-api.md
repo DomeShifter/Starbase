@@ -234,9 +234,21 @@ Workers × child memory is kept within half of the server's memory limit (the co
 `memory.max`). The child's memory is lowered first (to 512 MB), then the number of workers (to 1).
 The log says what was chosen.
 
-The cache is never inside anyone's folder and is left out of backups. Deleting it is safe: every
-picture is read again. The same goes for a damaged index: it is moved aside
-(`index.sqlite.broken-<time>`) and rebuilt. Thumbnails of deleted pictures, or of folders where
+The cache is never inside anyone's folder and is left out of backups. The index in it holds choices that
+exist nowhere else (the folders Photos is on for, AI tags taken off, its settings), so a checked copy goes
+to the settings folder about once a day (`photos-index-copy.sqlite`), and backups carry that one. When the
+index is missing, or isn't the one used last (the cache folder was changed), Photos takes the newest good
+copy at its start, from the settings folder, the old cache folder inside the storage folder, or the two
+copies beside the index; one that was replaced is kept as `index.sqlite.moved`. Pictures changed since are
+read again, and most choices made since the copy are lost. Not these: every "Delete all face data…" and the
+switches of People and AI tags are written to `photos-choices.json` in the settings folder first (when that
+fails, the request answers 500 and changes nothing), and each start does what the list hasn't had. Without a
+readable `photos-choices.json` no copy is taken; a healthy list goes on. With copies there and none usable, or one that can't be read and may be the newest, Photos doesn't
+start and tells the owner why. (`index.good-2.sqlite` is always older than `index.good-1.sqlite` beside it, so
+it is passed over when the first one is good.) A damaged index is moved aside (`index.sqlite.broken-<time>`) and repaired
+from the newest good copy; when every copy is damaged too, a new one is made. A copy that can't be read is
+passed over when `index.good-1.sqlite` is good; else it may be the newest, and Photos doesn't start and leaves
+every file as it is. It does the same when there is no room for the copy. Thumbnails of deleted pictures, or of folders where
 Photos was turned off, are deleted straight away.
 
 ## Photos and NAS storage

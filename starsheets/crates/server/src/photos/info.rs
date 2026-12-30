@@ -96,12 +96,13 @@ fn why_not(l: &Look) -> Option<(String, bool)> {
     }
 }
 
-fn reply_get(l: &Look) -> Value {
+/// `place`: whether they may know where it was taken.
+fn reply_get(l: &Look, place: bool) -> Value {
     let mut d = details_of(l.file.as_ref());
     if let Some(b) = l.bytes() {
         with_sidecar(&mut d, &super::sidecar_meta::read(b));
     }
-    if !l.may_edit {
+    if !place {
         (d.lat, d.lon, d.alt) = (None, None, None);
     }
     let info = l.bytes().map(sidecar::read_info).unwrap_or_default();
@@ -112,7 +113,16 @@ fn reply_get(l: &Look) -> Value {
     })
 }
 
-pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, headers: &HeaderMap, body: &[u8]) -> Response<Body> {
+/// `album`: the `OWNER/ID` a GET came by. One who may only look at the picture knows its place when that tells it.
+pub async fn route(
+    app: &Shared,
+    m: &str,
+    id: String,
+    album: Option<String>,
+    me: Option<auth::User>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Response<Body> {
     if m != "GET" && m != "PUT" {
         return error(405, "use GET or PUT");
     }
@@ -145,7 +155,8 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, he
     let Some(new) = new else {
         let app2 = app.clone();
         return match crate::lockstat::spawn_blocking(move || {
-            let mut v = reply_get(&first);
+            let place = first.may_edit || album.is_some_and(|al| super::shared_albums::tells_place(&app2, &me, &al, &id));
+            let mut v = reply_get(&first, place);
             v["ai_tags"] = super::tags_api::for_info(&app2, &first.path);
             v
         })

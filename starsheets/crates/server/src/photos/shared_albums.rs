@@ -18,8 +18,8 @@
 //! - `GET albums/OWNER/ID`: `{"id", "owner", "name", "role", "members": [{"username", "name",
 //!   "role"}], "show_places", "show_names", "photos", "waiting", "note"}`. For the album's owner a picture
 //!   they have by the album only is marked `"album": "OWNER/ID"` and has an empty `folder`, and one they may open
-//!   but not change says so with their own `"role"` in it. One of those outside the folders their Photos show says
-//!   `"ask": "OWNER/ID"`: only its preview is asked by the album.
+//!   but not change says so with their own `"role"` in it. One of those outside the folders their Photos show, or whose
+//!   place the album tells, says `"ask": "OWNER/ID"`: its preview and details are asked by the album.
 //! - `POST albums/OWNER/ID/ACT`: `star` `{"files", "on"}` (anyone in it: my own star);
 //!   `add` `{"files"}` (Editor: only pictures I may change myself, never locked ones; the answer says how many
 //!   of the rest are `there` already, and in `left` why the others weren't added, or null, with the numbers in `left_by`; with `"undo"`: what I
@@ -176,10 +176,11 @@ impl<'a> Sight<'a> {
     fn look(&mut self, al: &Value, file: &str) -> Option<(Seen, bool)> {
         let (path, passed_on) = self.shown(al, file)?;
         let (a, viewer) = (self.a, self.viewer.as_ref()?);
+        let by_album = passed_on && shows(al, "show_places");
         let place = if passed_on && viewer.username != self.owner {
-            shows(al, "show_places")
+            by_album
         } else {
-            albums::may_know_place(self.own.get_or_insert_with(|| sharing::Access::cached(&a.store, a.auth, Some(viewer), false)), file)
+            by_album || albums::may_know_place(self.own.get_or_insert_with(|| sharing::Access::cached(&a.store, a.auth, Some(viewer), false)), file)
         };
         Some(((file.to_string(), path, place), passed_on))
     }
@@ -244,13 +245,22 @@ fn counts(a: &App, owner: &str, me: &auth::User, al: &Value) -> (usize, usize) {
 /// The album pass: the picture's path and the album, when `file` is in album `OWNER/ID`, I am a
 /// member and the picture still shows in it. `None` for everything else.
 pub(super) fn pass(a: &App, me: &Option<auth::User>, album: &str, file: &str) -> Option<(String, Value)> {
+    seen_in(a, me, album, file).map(|(s, al)| (s.1, al))
+}
+
+/// Whether album `album` tells me where `file` was taken, as its page does ([`Sight::of`]).
+pub(super) fn tells_place(a: &App, me: &Option<auth::User>, album: &str, file: &str) -> bool {
+    seen_in(a, me, album, file).is_some_and(|(s, _)| s.2)
+}
+
+fn seen_in(a: &App, me: &Option<auth::User>, album: &str, file: &str) -> Option<(Seen, Value)> {
     let (owner, id) = album.split_once('/')?;
     let (mut all, at, _) = find(a, me, owner, id).ok()?;
     let al = all.swap_remove(at);
     if !files_of(&al).iter().any(|f| f == file) {
         return None;
     }
-    Sight::new(a, owner, me.as_ref()).of(&al, file).map(|s| (s.1, al))
+    Sight::new(a, owner, me.as_ref()).of(&al, file).map(|s| (s, al))
 }
 
 /// An album shared with me: its card and the pictures in it.
@@ -362,7 +372,8 @@ pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id
             } else if let Some(r) = less {
                 p["role"] = json!(r.name());
             }
-            if outside.contains(id) {
+            // Info of one I may only look at says the place when the album does: asked by the album.
+            if outside.contains(id) || (less.is_some() && !only_here && *g) {
                 p["ask"] = json!(key);
             }
             if !mine || only_here {
@@ -677,7 +688,10 @@ pub(super) async fn details(app: &Shared, me: Option<auth::User>, album: String,
         if faces {
             // The owner's names (names only: no links into the owner's People pages).
             let owner = album.split_once('/').map(|(o, _)| o).unwrap_or_default();
-            let got = if shows(&al, "show_names") { user_named(a, owner).and_then(|u| super::people::in_photo(a, Some(u), &id).ok()) } else { None };
+            let names = shows(&al, "show_names");
+            let got = if names { user_named(a, owner).and_then(|u| super::people::looked_at(a, Some(u), &id).ok().flatten()) } else { None };
+            // `null`: the album shows names, and the owner's People doesn't have this picture.
+            let names = if names && got.is_none() { Value::Null } else { json!(names) };
             let people: Vec<Value> = got
                 .as_ref()
                 .and_then(|g| g["people"].as_array())
@@ -685,7 +699,7 @@ pub(super) async fn details(app: &Shared, me: Option<auth::User>, album: String,
                 .flatten()
                 .map(|p| json!({"name": p["name"], "box": p["box"]}))
                 .collect();
-            return Some(Ok(json!({"on": got.is_some(), "people": people, "unnamed": 0})));
+            return Some(Ok(json!({"on": super::service(&a.store).is_some_and(|s| s.faces_on()), "names": names, "people": people, "unnamed": 0})));
         }
         let file = a.store.safe_file(&path).and_then(|p| std::fs::File::open(p).ok());
         let mut d = super::info::details_of(file.as_ref());

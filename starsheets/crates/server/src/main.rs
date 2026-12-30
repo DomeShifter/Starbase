@@ -46,6 +46,8 @@ mod clock;
 mod commenting;
 mod compress;
 mod contentsearch;
+#[cfg(test)]
+mod contentsearch_tests;
 mod cookies;
 #[cfg(test)]
 mod device_others_tests;
@@ -204,6 +206,7 @@ mod user_once_tests;
 mod watcher_leak_tests;
 mod way_in;
 mod words;
+mod xmldoc;
 mod zipdl;
 
 use std::collections::HashMap;
@@ -917,7 +920,13 @@ async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body>
     let me = req.extensions().get::<Me>().and_then(|m| m.0.as_ref()).map(|u| u.username.clone());
     let method = req.method().as_str().to_string();
     let id = me.as_deref().map(|u| auth::account_id(&app.store, u)).unwrap_or_default();
+    #[cfg(test)]
+    let asked = req.uri().path().to_string();
     let mut out = handle_inner(State(app), req).await;
+    #[cfg(test)]
+    {
+        out = change_answers_tests::checked(&method, &asked, out).await;
+    }
     page_person::name(&mut out, me.as_deref().map(|u| (u, id.as_str())));
     if let Some(root) = root {
         photos::lookalike_cache::changed(&root);
@@ -1220,7 +1229,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return error(503, "the list could not be worked out, try again in a moment");
     }
     let cache_gen = listcache::start();
-    if let Some(resp) = contentsearch::route(&app, &m, &p, &q, me.clone()).await {
+    if let Some(resp) = contentsearch::route(&app, &headers, &m, &p, &q, me.clone()).await {
         return resp;
     }
     if let Some(resp) = findpath::route(&app, &m, &p, &q, me.clone()).await {
@@ -1595,6 +1604,8 @@ fn main() {
 #[path = "main_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+mod change_answers_tests;
 #[cfg(test)]
 mod kanbanbin_route_tests;
 #[cfg(test)]

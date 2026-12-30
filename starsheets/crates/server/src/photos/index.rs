@@ -206,7 +206,7 @@ impl std::fmt::Display for NewerIndex {
 
 impl std::error::Error for NewerIndex {}
 
-fn newer_error() -> rusqlite::Error {
+pub(super) fn newer_error() -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(NewerIndex))
 }
 
@@ -215,12 +215,24 @@ pub fn is_newer(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::ToSqlConversionFailure(b) if b.downcast_ref::<NewerIndex>().is_some())
 }
 
+/// An error [`is_place`] knows, with these words.
+pub(super) fn place_error(why: String) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), Some(why))
+}
+
+/// Whether `e` is about the disk or the rights there, not about what the file holds: such a file
+/// may be good, so it is never moved aside or replaced.
+fn is_place(e: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(e.sqlite_error_code(), Some(SystemIoFailure | DiskFull | CannotOpen | PermissionDenied | ReadOnly | DatabaseBusy | DatabaseLocked))
+}
+
 /// The schema version stored in the file's header (bytes 60..64), read without opening it as a
 /// database, so that looking never writes. When a write-ahead log sits beside it, the newest
 /// page-1 frame of that log (made with the log's own salt) says what the version really is: a
 /// newer build that was killed before its last checkpoint leaves its version only there.
-/// None: no file, or not a database header.
-fn file_version(path: &Path) -> Option<i32> {
+/// None: no file, or not a sound database header.
+pub(super) fn file_version(path: &Path) -> Option<i32> {
     use std::io::Read;
     let mut head = [0u8; 100];
     std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
@@ -249,7 +261,9 @@ fn file_version(path: &Path) -> Option<i32> {
             }
         }
     }
-    Some(v)
+    // Bytes that no version writes: a damaged header, not a newer Starbase.
+    let sound = page.is_power_of_two() && page >= 512 && head[21..24] == [64, 32, 32] && head[18..20].iter().all(|b| (1..=2).contains(b));
+    (sound && (0..=SCHEMA + 1000).contains(&v)).then_some(v)
 }
 
 /// Steps the schema up to [`SCHEMA`]. A newer schema than this server knows (a downgrade) is
@@ -474,6 +488,10 @@ impl Index {
         // of its own first (index_copy.rs `PRE_SCHEMA18`). No copy, no step: it stays on 17 (the
         // new tables are unused until card 332's writers arrive) and the next start tries again.
         let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if v > SCHEMA {
+            let bad = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+            return Err(rusqlite::Error::SqliteFailure(bad, Some("its header is damaged".into())));
+        }
         let mut upto = SCHEMA;
         if (1..18).contains(&v)
             && let Err(why) = super::index_copy::pre_schema18_copy(&conn, path)
@@ -488,47 +506,30 @@ impl Index {
     }
 
     /// [`Self::open`], and when the file can't be used (damaged, or not a database at all), it is
-    /// moved aside (`index.sqlite.broken-<time>`, with its journal) and repaired from the first of
-    /// `copies` that opens and passes the check (index_copy.rs, card 196); with none usable, a new
-    /// one is started (pictures are read again). Only the newest two broken files are kept.
+    /// moved aside (`index.sqlite.broken-<time>`) and repaired from the newest good one of `copies`
+    /// (index_copy.rs, card 196); with none usable, a new one is started (pictures are read again).
+    /// Not when a copy that can't be read now may be the newest, or the copy can't be written here:
+    /// then nothing is touched. Only the newest two broken files are kept.
     pub fn open_or_rebuild(path: &Path, copies: &[std::path::PathBuf]) -> rusqlite::Result<(Index, Opened)> {
         match Index::open(path) {
             Ok(ix) => Ok((ix, Opened::default())),
-            Err(e) if is_newer(&e) => Err(e),
+            Err(e) if is_newer(&e) || is_place(&e) => Err(e),
             Err(e) => {
+                let good = super::index_start::good_copy(copies)?;
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let aside = path.with_extension(format!("sqlite.broken-{stamp}"));
-                if std::fs::rename(path, &aside).is_err() {
+                if let Some(c) = &good {
+                    super::index_start::repair(c, path, &aside)?;
+                } else if std::fs::rename(path, &aside).is_err() {
                     return Err(e);
+                } else {
+                    let _ = super::index_start::drop_journals(path);
                 }
-                let sides = || {
-                    for ext in ["-wal", "-shm", "-journal"] {
-                        let mut side = path.as_os_str().to_owned();
-                        side.push(ext);
-                        let _ = std::fs::remove_file(std::path::PathBuf::from(side));
-                    }
-                };
-                sides();
                 super::index_copy::prune_broken(path);
-                for c in copies.iter().filter(|c| c.is_file()) {
-                    let age = std::fs::metadata(c).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
-                    if std::fs::copy(c, path).is_ok() {
-                        match Index::open(path) {
-                            Ok(ix) => return Ok((ix, Opened { aside: Some(aside), restored: Some((c.clone(), age)) })),
-                            Err(e) if is_newer(&e) => {
-                                // A copy from a newer Starbase: keep it where it is, put the file back, refuse.
-                                let _ = std::fs::remove_file(path);
-                                sides();
-                                let _ = std::fs::rename(&aside, path);
-                                return Err(e);
-                            }
-                            Err(_) => {}
-                        }
-                    }
-                    let _ = std::fs::remove_file(path);
-                    sides();
-                }
-                Ok((Index::open(path)?, Opened { aside: Some(aside), restored: None }))
+                let ix = Index::open(path)?;
+                let age = |c: &Path| std::fs::metadata(c).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+                let restored = good.map(|c| (c.clone(), age(&c)));
+                Ok((ix, Opened { aside: Some(aside), restored }))
             }
         }
     }
@@ -542,6 +543,7 @@ impl Index {
         // A real switch takes over one made only for a share (card 292): it then stays on when
         // the share goes, and the owner's library shows it.
         if by != SHARE_ON {
+            super::faces::set_setting(self, super::index_start::FILLED, "1")?;
             self.conn.execute("UPDATE folders SET enabled_by = ?2 WHERE path = ?1 AND enabled_by = ?3", params![folder, by, SHARE_ON])?;
         }
         Ok(())

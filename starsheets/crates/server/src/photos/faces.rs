@@ -30,6 +30,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
 use super::decisions_ix;
+use super::face_sums::{Packed, SIDE, norm2};
 use super::index::Index;
 
 /// The faces tables (index schema version 3).
@@ -252,12 +253,22 @@ pub fn average_linkage_apart(embs: &[Vec<f32>], pics: &[Option<&str>], cut: f32)
         return Vec::new();
     }
     let mut d = vec![0f32; n * n];
-    for i in 0..n {
-        for j in i + 1..n {
-            let same_pic = matches!((pics.get(i), pics.get(j)), (Some(Some(a)), Some(Some(b))) if a == b);
-            let v = if same_pic { f32::INFINITY } else { 1.0 - similarity(&embs[i], &embs[j]) };
-            d[i * n + j] = v;
-            d[j * n + i] = v;
+    let mut put = |i: usize, j: usize, sim: f32| {
+        let same_pic = matches!((pics.get(i), pics.get(j)), (Some(Some(a)), Some(Some(b))) if a == b);
+        let v = if same_pic { f32::INFINITY } else { 1.0 - sim };
+        d[i * n + j] = v;
+        d[j * n + i] = v;
+    };
+    match Packed::new(embs) {
+        Some(packed) => {
+            for (i, e) in embs.iter().enumerate() {
+                packed.similarities(e, packed.norm(i), i + 1).for_each(|(j, sim)| put(i, j, sim));
+            }
+        }
+        None => {
+            for i in 0..n {
+                (i + 1..n).for_each(|j| put(i, j, similarity(&embs[i], &embs[j])));
+            }
         }
     }
     let mut size = vec![1usize; n];
@@ -324,36 +335,22 @@ pub fn average_linkage_apart(embs: &[Vec<f32>], pics: &[Option<&str>], cut: f32)
         .collect()
 }
 
-/// The squared length of every named person's prototypes, worked out once for a whole plan
-/// (card 341, C0-27: `best_person` recomputed each prototype's length for every face).
-pub struct PersonNorms(HashMap<i64, Vec<f32>>);
-
-/// The sum of squares in the same order [`similarity`] adds it, so the values are identical.
-fn norm2(v: &[f32]) -> f32 {
-    let mut n = 0.0f32;
-    for x in v {
-        n += x * x;
-    }
-    n
-}
+/// Every named person's prototypes ready to be compared [`SIDE`] at a time, made once for a whole
+/// plan (card 341, C0-27: `best_person` recomputed each prototype's length for every face).
+pub struct PersonNorms(HashMap<i64, Packed>);
 
 impl PersonNorms {
     pub fn new(people: &HashMap<i64, Vec<Vec<f32>>>) -> Self {
-        PersonNorms(people.iter().map(|(p, protos)| (*p, protos.iter().map(|q| norm2(q)).collect())).collect())
+        PersonNorms(people.iter().filter_map(|(p, protos)| Some((*p, Packed::new(protos)?))).collect())
     }
-}
 
-/// [`similarity`] with both squared lengths known; the same operations in the same order for
-/// vectors of equal length (anything else goes the long way).
-fn similarity_with(a: &[f32], na: f32, b: &[f32], nb: f32) -> f32 {
-    if a.len() != b.len() {
-        return similarity(a, b);
+    /// How like person `p` a face is: the best of `protos`, theirs. `na` is `norm2(emb)`.
+    fn like(&self, emb: &[f32], na: f32, p: i64, protos: &[Vec<f32>]) -> f32 {
+        match self.0.get(&p).filter(|k| k.count() == protos.len() && k.fits(emb)) {
+            Some(packed) => packed.similarities(emb, na, 0).map(|(_, sim)| sim).fold(f32::MIN, f32::max),
+            None => protos.iter().map(|q| similarity(emb, q)).fold(f32::MIN, f32::max),
+        }
     }
-    let mut d = 0.0f32;
-    for (x, y) in a.iter().zip(b) {
-        d += x * y;
-    }
-    if na == 0.0 || nb == 0.0 { 0.0 } else { d / (na.sqrt() * nb.sqrt()) }
 }
 
 /// What a face matches among named people: `(person, similarity)` of the best one, leaving out
@@ -365,15 +362,7 @@ pub fn best_person(emb: &[f32], people: &HashMap<i64, Vec<Vec<f32>>>, norms: &Pe
         if not.contains(p) {
             continue;
         }
-        let ns = norms.0.get(p).filter(|v| v.len() == protos.len());
-        let s = protos
-            .iter()
-            .enumerate()
-            .map(|(k, q)| match ns {
-                Some(ns) => similarity_with(emb, na, q, ns[k]),
-                None => similarity(emb, q),
-            })
-            .fold(f32::MIN, f32::max);
+        let s = norms.like(emb, na, *p, protos);
         if best.is_none_or(|(_, bs)| s > bs) {
             best = Some((*p, s));
         }
@@ -1728,6 +1717,11 @@ pub struct Tuning {
 
 /// [`plan`] with the measured changes of `tuning`.
 pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
+    plan_turns(s, t, tuning, MAX_GROUP)
+}
+
+/// [`plan_with`], clustering at most `most` faces at once ([`MAX_GROUP`]; the tests take less).
+pub(super) fn plan_turns(s: &Snapshot, t: Thresholds, tuning: Tuning, most: usize) -> Plan {
     let n = s.loose.len();
     let pic = |i: usize| s.pic.get(&s.loose[i].0).map(String::as_str);
     // People a face can't be: taken away from them, or already confirmed in the same picture.
@@ -1743,11 +1737,11 @@ pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
     let not = |i: usize| &nots[i];
     let norms = PersonNorms::new(&s.people);
     let mut best: Vec<Option<(i64, f32)>> = (0..n).map(|i| best_person(&s.loose[i].1, &s.people, &norms, not(i))).collect();
-    let (label_of, members) = group_labels(s, t.group_cut);
+    let (label_of, members) = group_labels(s, t.group_cut, most);
     // How like person `p` face `i` is (its best face of `p`; nothing when taken away from `p`).
     let like = |i: usize, p: i64| -> f32 {
         match s.people.get(&p) {
-            Some(protos) if !not(i).contains(&p) => protos.iter().map(|q| similarity(&s.loose[i].1, q)).fold(f32::MIN, f32::max),
+            Some(protos) if !not(i).contains(&p) => norms.like(&s.loose[i].1, norm2(&s.loose[i].1), p, protos),
             _ => 0.0,
         }
     };
@@ -1843,23 +1837,40 @@ pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
 /// are clustered, [`MAX_GROUP`] at a time. A pure function of the faces, with no state kept
 /// between passes: the same faces always give the same groups, so a pass with nothing new
 /// changes nothing (round 1 kept a turn between passes, and groups reshuffled every pass).
-fn group_labels(s: &Snapshot, cut: f32) -> (Vec<Option<usize>>, HashMap<usize, Vec<usize>>) {
+///
+/// A group that didn't grow since the older faces were last compared with it is left out of the
+/// next turn (card 552): each face still waiting was turned down by exactly this group (too far
+/// on average, or in a picture of it, and a group never loses a picture), so it would be again.
+/// Not so with numbers that aren't finite: a comparison can then end in "not a number", which
+/// also keeps a face out of the other groups ([`attach`]), so then every group is compared.
+fn group_labels(s: &Snapshot, cut: f32, most: usize) -> (Vec<Option<usize>>, HashMap<usize, Vec<usize>>) {
     let n = s.loose.len();
     let pic = |i: usize| s.pic.get(&s.loose[i].0).map(String::as_str);
     let mut label_of: Vec<Option<usize>> = vec![None; n];
     let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut pending: Vec<usize> = (0..n).filter(|&i| s.loose[i].2).collect();
+    // The length of each face's list of numbers, worked out once for all turns.
+    let lens: Vec<f32> = s.loose.iter().map(|f| if f.2 { norm2(&f.1).sqrt() } else { 0.0 }).collect();
+    let finite = lens.iter().all(|l| l.is_finite());
+    // Group → how many faces it had when the waiting faces were last compared with it.
+    let mut compared: HashMap<usize, usize> = HashMap::new();
     let mut base = 0;
     while !pending.is_empty() {
         if base > 0 {
-            let groups: HashMap<usize, Vec<usize>> = members.iter().filter(|(_, m)| m.len() >= 2).map(|(l, m)| (*l, m.clone())).collect();
-            for (i, l) in attach(s, &pending, &groups, cut) {
+            let grew = |l: &usize, m: &[usize]| !finite || compared.get(l) != Some(&m.len());
+            let groups: HashMap<usize, Vec<usize>> =
+                members.iter().filter(|(l, m)| m.len() >= 2 && grew(l, m)).map(|(l, m)| (*l, m.clone())).collect();
+            #[cfg(test)]
+            super::regroup_same_tests::SKIPPED
+                .set(super::regroup_same_tests::SKIPPED.get() + members.values().filter(|m| m.len() >= 2).count() - groups.len());
+            compared.extend(groups.iter().map(|(l, m)| (*l, m.len())));
+            for (i, l) in attach(s, &lens, &pending, &groups, cut) {
                 label_of[i] = Some(l);
                 members.entry(l).or_default().push(i);
             }
             pending.retain(|&i| label_of[i].is_none());
         }
-        let win: Vec<usize> = pending.drain(..pending.len().min(MAX_GROUP)).collect();
+        let win: Vec<usize> = pending.drain(..pending.len().min(most)).collect();
         let embs: Vec<Vec<f32>> = win.iter().map(|&i| s.loose[i].1.clone()).collect();
         let pics: Vec<Option<&str>> = win.iter().map(|&i| pic(i)).collect();
         let labels = average_linkage_apart(&embs, &pics, cut);
@@ -1875,48 +1886,57 @@ fn group_labels(s: &Snapshot, cut: f32) -> (Vec<Option<usize>>, HashMap<usize, V
 /// Faces without a group (`faces`, indices into `s.loose`) that join a group already made
 /// (`groups`: label → its faces): the one most alike on average (the rule average linkage uses),
 /// when within `cut` and no picture has a face in both. Each group is taken as it was before
-/// this turn, so a face's turn doesn't change what the next face is compared with.
-fn attach(s: &Snapshot, faces: &[usize], groups: &HashMap<usize, Vec<usize>>, cut: f32) -> Vec<(usize, usize)> {
+/// this turn, so a face's turn doesn't change what the next face is compared with. `lens`: the
+/// length of each face's list of numbers.
+fn attach(s: &Snapshot, lens: &[f32], faces: &[usize], groups: &HashMap<usize, Vec<usize>>, cut: f32) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     if groups.is_empty() || faces.is_empty() {
         return out;
     }
     let unit = |i: usize| -> Vec<f32> {
-        let e = &s.loose[i].1;
-        let n = e.iter().map(|x| x * x).sum::<f32>().sqrt();
-        e.iter().map(|x| if n > 0.0 { x / n } else { 0.0 }).collect()
+        let n = lens[i];
+        s.loose[i].1.iter().map(|x| if n > 0.0 { x / n } else { 0.0 }).collect()
     };
     let pic = |i: usize| s.pic.get(&s.loose[i].0).map(String::as_str);
+    let mut by_label: Vec<(usize, &Vec<usize>)> = groups.iter().map(|(l, m)| (*l, m)).collect();
+    by_label.sort_by_key(|g| g.0);
     // Sum of unit vectors: the mean cosine of a face and a set is face · sum / |set|.
-    let mut gs: Vec<(usize, Vec<f32>, f32, HashSet<&str>)> = groups
+    let sums: Vec<Vec<f32>> = by_label
         .iter()
-        .map(|(l, m)| {
+        .map(|(_, m)| {
             let mut sum = vec![0f32; s.loose[m[0]].1.len()];
-            for &j in m {
+            for &j in *m {
                 sum.iter_mut().zip(unit(j)).for_each(|(a, b)| *a += b);
             }
-            (*l, sum, m.len() as f32, m.iter().filter_map(|&j| pic(j)).collect())
+            sum
         })
         .collect();
-    gs.sort_by_key(|g| g.0);
+    let packed = Packed::new(&sums);
+    let mut pics: Vec<HashSet<&str>> = by_label.iter().map(|(_, m)| m.iter().filter_map(|&j| pic(j)).collect()).collect();
     for &i in faces {
         let u = unit(i);
         let pc = pic(i);
         let mut found: Option<(usize, f32)> = None;
-        for (k, (_, sum, cnt, pics)) in gs.iter().enumerate() {
-            if pc.is_some_and(|p| pics.contains(p)) {
-                continue;
-            }
-            let sim = u.iter().zip(sum).map(|(a, b)| a * b).sum::<f32>() / cnt;
-            if found.is_none_or(|(_, b)| sim > b) {
+        let mut look = |k: usize, dot: f32| {
+            let sim = dot / by_label[k].1.len() as f32;
+            if found.is_none_or(|(_, b)| sim > b) && !pc.is_some_and(|p| pics[k].contains(p)) {
                 found = Some((k, sim));
             }
+        };
+        match packed.as_ref().filter(|p| p.fits(&u)) {
+            Some(packed) => {
+                for block in 0..sums.len().div_ceil(SIDE) {
+                    let from = block * SIDE;
+                    packed.dots(&u, block).iter().take(sums.len() - from).enumerate().for_each(|(l, dot)| look(from + l, *dot));
+                }
+            }
+            None => sums.iter().enumerate().for_each(|(k, sum)| look(k, u.iter().zip(sum).map(|(a, b)| a * b).sum())),
         }
         if let Some((k, _)) = found.filter(|(_, sim)| 1.0 - sim <= cut) {
             if let Some(p) = pc {
-                gs[k].3.insert(p);
+                pics[k].insert(p);
             }
-            out.push((i, gs[k].0));
+            out.push((i, by_label[k].0));
         }
     }
     out

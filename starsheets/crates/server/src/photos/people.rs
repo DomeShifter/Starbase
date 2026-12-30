@@ -251,7 +251,8 @@ fn toggle(a: &App, owner: bool, b: &Value) -> Answer {
         return Err(error(400, "STARBASE_PHOTOS_FACES decides this on this server."));
     }
     let on = b["on"].as_bool().ok_or_else(|| error(400, "Send {\"on\": true} or false."))?;
-    s.with_db(|ix| faces::set_setting(ix, "faces", if on { "on" } else { "off" })).map_err(|_| error(500, "couldn't save"))?;
+    s.with_db(|ix| super::choices::change(ix, &s.meta, None, || faces::set_setting(ix, "faces", if on { "on" } else { "off" })))
+        .map_err(|e| error(500, &e))?;
     s.ml.poke();
     Ok(state(a, owner))
 }
@@ -417,7 +418,13 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize, qwant: usize)
 
 /// The faces in picture `id` (the viewer's Info panel): named people once each (by name), and
 /// how many faces are unnamed. 404 when the caller may not see the picture.
-pub(super) fn in_photo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
+fn in_photo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
+    let on = svc(a)?.faces_on();
+    Ok(looked_at(a, me, id)?.unwrap_or_else(|| json!({"on": on, "people": [], "unnamed": 0})))
+}
+
+/// [`in_photo`], or `None` when my People doesn't have the picture, so that nobody could be named in it.
+pub(super) fn looked_at(a: &App, me: Option<auth::User>, id: &str) -> Result<Option<Value>, Response<Body>> {
     let s = svc(a)?;
     let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
     let Some(v) = seen(a, &acc, id) else { return Err(error(404, "No such picture.")) };
@@ -431,6 +438,9 @@ pub(super) fn in_photo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
     let shown = visible(a, &s, &me);
     let vis: Vis =
         thumbs.iter().filter(|t| shown.get(*t).is_some_and(|x| x.iter().any(|e| e.0 == v.0))).map(|t| (t.clone(), vec![v.clone()])).collect();
+    if vis.is_empty() {
+        return Ok(None);
+    }
     let mut people: Vec<Value> = Vec::new();
     let mut unnamed = 0;
     let mut done = BTreeSet::new();
@@ -449,7 +459,7 @@ pub(super) fn in_photo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
         }
     }
     people.sort_by_key(|c| c["name"].as_str().unwrap_or("").to_lowercase());
-    Ok(json!({"on": s.faces_on(), "people": people, "unnamed": unnamed}))
+    Ok(Some(json!({"on": s.faces_on(), "people": people, "unnamed": unnamed})))
 }
 
 /// The faces of `who` I may see (and all of them), or 404.

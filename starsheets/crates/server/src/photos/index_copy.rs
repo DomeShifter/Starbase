@@ -16,8 +16,8 @@
 //!   of that backup on purpose: a file copy of a live database may not open).
 //! - **When**: just before Starbase's nightly backup, and from the scan thread when the newest copy
 //!   is over 26 hours old and Photos is idle.
-//! - **Repair** ([`Index::open_or_rebuild`]): newest copy first, then the older one, then the one in
-//!   the settings folder; the first that opens and passes the check wins. The scan then re-reads
+//! - **Repair** ([`Index::open_or_rebuild`]): from the newest good copy, by the mark in each
+//!   (index_start.rs). The scan then re-reads
 //!   only what changed since (it compares size and modified time). None usable: a new index, as
 //!   before.
 
@@ -105,19 +105,34 @@ pub fn pre_schema18_copy(conn: &Connection, index: &Path) -> Result<bool, String
 /// Whether `p` is a usable index file: opened on its own, journal turned back into a plain file
 /// (so no `-wal` is needed beside it), and `PRAGMA quick_check` passes.
 pub fn check(p: &Path) -> bool {
-    if !p.is_file() {
-        return false;
+    p.is_file() && checked(p).is_ok()
+}
+
+/// [`check`] with why not, and whether that is damage (else the file may be good: a disk or its
+/// rights didn't let it be read).
+pub(super) fn checked(p: &Path) -> Result<(), (String, bool)> {
+    let read = || {
+        let c = Connection::open(p)?;
+        c.pragma_update(None, "journal_mode", "DELETE")?;
+        c.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+    };
+    match read() {
+        Ok(s) if s == "ok" => Ok(()),
+        Ok(_) => Err(("damaged".into(), true)),
+        Err(e) => Err((e.to_string(), is_damage(&e))),
     }
-    let Ok(c) = Connection::open(p) else { return false };
-    c.pragma_update(None, "journal_mode", "DELETE").is_ok()
-        && c.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)).is_ok_and(|s| s == "ok")
+}
+
+pub(super) fn is_damage(e: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase))
 }
 
 pub(super) fn sync_file(p: &Path) -> std::io::Result<()> {
     File::open(p)?.sync_all()
 }
 
-fn sync_dir(d: &Path) {
+pub(super) fn sync_dir(d: &Path) {
     if let Ok(f) = File::open(d) {
         let _ = f.sync_all();
     }
@@ -211,7 +226,8 @@ pub fn note(age: Duration, busy: bool) -> String {
         ago((secs + 43_200) / 86_400, "day")
     };
     let from = format!("the copy made {when}");
-    if busy { format!("Repaired from {from}, catching up on recent pictures") } else { format!("Repaired from {from}") }
+    let busy = if busy { ", catching up on recent pictures" } else { "" };
+    format!("Repaired from {from}{busy}. Some choices made in Photos after that are lost")
 }
 
 #[cfg(test)]

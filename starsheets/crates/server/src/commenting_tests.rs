@@ -739,3 +739,73 @@ async fn a_reply_beside_its_parent_is_not_named() {
     assert_eq!(d.matches("<w:commentRangeStart ").count(), 2, "{d}");
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
+
+/// Card 349: every real answer passes the pages' rule (browser_file.rs `is_ours`), for each kind of person.
+#[tokio::test]
+async fn s349j_every_real_answer_passes_the_pages_rule() {
+    let (app, boss, ann, vic, id, sheet) = setup().await;
+    let ok = |g: &Got, needs: &[&str]| match g.status {
+        200..=299 => needs.iter().all(|k| g.json[*k].is_array() || g.json[*k].as_str().is_some_and(|s| !s.is_empty())),
+        403 | 404 => g.json["error"].as_str().is_some_and(|s| !s.is_empty()),
+        _ => true,
+    };
+    let v = send(&app, "GET", &format!("/api/files/{id}"), &boss, None, vec![]).await.etag;
+    let g = send(&app, "PUT", &format!("/api/files/{id}"), &boss, Some(&v), commented(0, "one")).await;
+    assert!(g.status == 200 && ok(&g, &["version"]), "{:?}", g.json);
+    let list = send(&app, "GET", &format!("/api/files/{id}/history"), &boss, None, vec![]).await;
+    let old = list.json["versions"][0]["v"].as_str().map(str::to_string).unwrap_or_else(|| panic!("{:?}", list.json));
+    let none = "0123456789abcdef";
+    let mut seen = std::collections::BTreeSet::new();
+    for (who, cookie) in [("boss", &boss), ("ann", &ann), ("vic", &vic), ("nobody", &String::new())] {
+        for file in [id.as_str(), sheet.as_str(), none, "%2e%2e", "x"] {
+            for (m, path, needs) in [
+                ("GET", String::new(), &[][..]),
+                ("GET", "/sharing".into(), &["you"]),
+                ("GET", "/history".into(), &["versions"]),
+                ("GET", "/versions/nothere".into(), &[]),
+                ("GET", "/thumb".into(), &[]),
+                ("PUT", String::new(), &["version"]),
+                ("POST", "/copy".into(), &["id"]),
+                ("POST", "/docx?name=N".into(), &["id", "version"]),
+                ("POST", "/add-sheets?name=copy.xlsx".into(), &["sheets"]),
+                ("POST", "/versions/nothere/restore".into(), &["version"]),
+                ("POST", format!("/versions/{old}/restore"), &["version"]),
+                ("GET", "/no-such-route".into(), &[]),
+            ] {
+                let g = send(&app, m, &format!("/api/files/{file}{path}"), cookie, None, vec![]).await;
+                seen.insert(g.status);
+                assert!(ok(&g, needs), "{who} {m} {file}{path}: {} {:?}", g.status, String::from_utf8_lossy(&g.bytes));
+            }
+        }
+        let g = send(&app, "POST", "/api/files?name=Mine.docx", cookie, None, docx(PLAIN, "")).await;
+        assert!(ok(&g, &["id", "version"]), "{who}: {:?}", g.json);
+        let g = send(&app, "POST", "/api/new?kind=docx", cookie, None, vec![]).await;
+        assert!(ok(&g, &["id"]), "{who}: {} {:?}", g.status, g.json);
+        let g = send(&app, "GET", "/api/files", cookie, None, vec![]).await;
+        assert!(ok(&g, &["files"]), "{who}: {:?}", g.json);
+    }
+    assert!([200, 401, 403, 404].iter().all(|c| seen.contains(c)), "{seen:?}");
+}
+
+/// A document nested beyond any other takes no comment, as a damaged one doesn't: the save is refused and the
+/// file stays as it was, whichever of the two is so.
+#[tokio::test]
+async fn a_document_nested_beyond_any_other_is_never_written_over() {
+    let (app, boss, ann, _vic, id, _sheet) = setup().await;
+    let uri = format!("/api/files/{id}");
+    let deep = format!("{}{}", "<w:sdt>".repeat(300), "</w:sdt>".repeat(300));
+    let before = send(&app, "GET", &uri, &boss, None, vec![]).await;
+    let g = send_headers(&app, "PUT", &uri, &ann, Some(&before.etag), &COMMENTING, commented_and(0, "Nice", &deep)).await;
+    assert_eq!((g.status, g.json["error"].as_str()), (403, Some("Only your comments can be saved (a part isn't readable XML).")), "{:?}", g.json);
+    assert_eq!(send(&app, "GET", &uri, &boss, None, vec![]).await.bytes, before.bytes);
+
+    let theirs = docx(&format!("{PLAIN}{deep}"), "");
+    let g = send(&app, "PUT", &uri, &boss, Some(&before.etag), theirs.clone()).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let tag = g.json["version"].as_str().unwrap().to_string();
+    let g = send_headers(&app, "PUT", &uri, &ann, Some(&tag), &COMMENTING, commented(0, "Nice")).await;
+    assert_eq!((g.status, g.json["error"].as_str()), (403, Some("Only your comments can be saved (a part isn't readable XML).")), "{:?}", g.json);
+    let now = send(&app, "GET", &uri, &boss, None, vec![]).await;
+    assert!(now.bytes == theirs && now.etag == tag, "as the owner saved it");
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}

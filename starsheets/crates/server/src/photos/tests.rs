@@ -656,6 +656,8 @@ fn inotify_sees_a_new_picture() {
 mod albums_speed_tests;
 #[path = "batch_lookup_tests.rs"]
 mod batch_lookup_tests;
+#[path = "choices_tests.rs"]
+mod choices_tests;
 #[path = "content_lookup_tests.rs"]
 mod content_lookup_tests;
 #[path = "key_index_tests.rs"]
@@ -745,6 +747,8 @@ mod guard_341_tests;
 mod have_tests;
 #[path = "index_read_503_tests.rs"]
 mod index_read_503_tests;
+#[path = "index_start_tests.rs"]
+mod index_start_tests;
 #[path = "index_tmp_race_tests.rs"]
 mod index_tmp_race_tests;
 #[path = "info_tests.rs"]

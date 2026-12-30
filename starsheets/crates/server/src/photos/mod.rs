@@ -37,6 +37,7 @@ pub mod best_copy;
 mod best_copy_taken_tests;
 #[cfg(test)]
 mod best_copy_tests;
+mod choices;
 pub mod copy_marks;
 #[cfg(test)]
 mod copy_marks_tests;
@@ -61,6 +62,7 @@ pub mod edits;
 mod events;
 mod everything;
 pub mod export;
+mod face_sums;
 pub mod faces;
 #[cfg(test)]
 mod faces_regroup_tests;
@@ -71,6 +73,7 @@ pub mod forget;
 mod have;
 pub mod index;
 pub mod index_copy;
+mod index_start;
 pub mod info;
 pub mod jxl;
 pub mod keep_merge;
@@ -103,6 +106,10 @@ pub(super) mod people_record;
 pub mod progress;
 pub mod raw;
 mod real_taken;
+#[cfg(test)]
+mod regroup_reference;
+#[cfg(test)]
+mod regroup_same_tests;
 pub mod removed;
 pub mod routes;
 pub(super) mod same_faces;
@@ -308,6 +315,26 @@ fn cache_fault(root: &Path, set: Option<String>) {
         None => m.remove(root),
     };
 }
+/// Stores whose list of pictures isn't there yet (card 702, index_start.rs): a large one is being
+/// got ready, or none of its copies could be used (tried again when the server starts).
+#[derive(Clone, Copy, PartialEq)]
+enum ListWait {
+    Busy,
+    Failed,
+}
+static LIST_WAIT: LazyLock<Mutex<HashMap<PathBuf, ListWait>>> = LazyLock::new(Default::default);
+fn list_wait(root: &Path, set: Option<ListWait>) {
+    let mut m = LIST_WAIT.lock().unwrap_or_else(|e| e.into_inner());
+    match set {
+        Some(w) => m.insert(root.to_path_buf(), w),
+        None => m.remove(root),
+    };
+}
+/// What everybody is told while a large list is being got ready.
+pub(crate) fn getting_ready(store: &Store) -> Option<&'static str> {
+    let busy = LIST_WAIT.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root) == Some(&ListWait::Busy);
+    busy.then_some("Photos is getting its list of pictures ready. This can take some minutes; your photos are safe.")
+}
 /// The owner's words when the cache folder can't be written: where, and who must own it.
 fn cache_fault_words(cache: &Path, e: &std::io::Error) -> String {
     format!(
@@ -328,6 +355,9 @@ pub(crate) fn not_set_up_told(store: &Store, owner: bool) -> String {
 }
 /// The owner-only status page's words: the cache folder fault when there is one, else the usual.
 pub(crate) fn admin_unavailable_for(store: &Store) -> String {
+    if let Some(s) = getting_ready(store) {
+        return s.into();
+    }
     let fault = CACHE_FAULT.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root).cloned();
     fault.unwrap_or_else(|| admin_unavailable_message().to_string())
 }
@@ -620,7 +650,11 @@ pub(crate) fn is_running(root: &Path) -> bool {
 /// watcher. Without this the registry kept every service, and its inotify instance, for the life
 /// of the process. Called when the App that owned the store is dropped.
 pub(crate) fn release(root: &Path) {
-    let gone = SERVICES.lock().unwrap_or_else(|e| e.into_inner()).remove(root);
+    let gone = {
+        let mut all = SERVICES.lock().unwrap_or_else(|e| e.into_inner());
+        list_wait(root, None);
+        all.remove(root)
+    };
     if let Some(p) = gone {
         p.stop();
     }
@@ -703,8 +737,13 @@ pub fn cache_root(store: &Store) -> PathBuf {
     if let Some(p) = SERVICES.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root) {
         return p.cache.clone();
     }
+    cache_for(std::env::var_os("STARBASE_PHOTOS_CACHE").filter(|v| !v.to_string_lossy().trim().is_empty()).map(PathBuf::from), store).0
+}
+
+/// [`pick_cache`] on this computer.
+fn cache_for(setting: Option<PathBuf>, store: &Store) -> (PathBuf, String) {
     pick_cache(
-        std::env::var_os("STARBASE_PHOTOS_CACHE").filter(|v| !v.to_string_lossy().trim().is_empty()).map(PathBuf::from),
+        setting,
         is_mount(Path::new("/cache")),
         &store.root,
         &store.meta(),
@@ -712,7 +751,6 @@ pub fn cache_root(store: &Store) -> PathBuf {
         std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),
     )
-    .0
 }
 
 /// [`Photos::give_mount_ids`] for the Photos lists (under the store lock, before `Access::new`).
@@ -747,7 +785,44 @@ pub fn service(store: &Store) -> Option<Arc<Photos>> {
     if !WITH_WATCHER.lock().unwrap_or_else(|e| e.into_inner()).contains(&store.root) {
         cfg.watch = false;
     }
-    match Photos::start(store, cfg) {
+    if LIST_WAIT.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&store.root) {
+        return None;
+    }
+    if index_start::large(&cache_for(cfg.cache.clone(), store).0.join("index.sqlite"), &store.meta()) {
+        // Minutes for a list of several GB: the server starts and answers meanwhile.
+        list_wait(&store.root, Some(ListWait::Busy));
+        let store = Store { root: store.root.clone(), keep: store.keep, spaces: store.spaces };
+        let root = store.root.clone();
+        let run = move || {
+            // One that breaks must not leave "getting ready" standing for ever.
+            let start = std::panic::AssertUnwindSafe(|| Photos::start(&store, cfg));
+            let got = std::panic::catch_unwind(start).unwrap_or_else(|_| {
+                let e = "Photos stopped while it got its list of pictures ready. The server's log says where; start Starbase again.";
+                cache_fault(&store.root, Some(e.into()));
+                Err(e.into())
+            });
+            let mut all = SERVICES.lock().unwrap_or_else(|e| e.into_inner());
+            // Let go of meanwhile ([`release`]).
+            if !LIST_WAIT.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&store.root) {
+                got.inspect(|p| p.stop()).ok();
+                return;
+            }
+            let failed = started(&mut all, &store, got).is_none();
+            list_wait(&store.root, failed.then_some(ListWait::Failed));
+        };
+        if let Err(e) = std::thread::Builder::new().name("photos-list".into()).spawn(run) {
+            eprintln!("Photos: can't start: {e}");
+            list_wait(&root, None);
+        }
+        return None;
+    }
+    let got = Photos::start(store, cfg);
+    started(&mut all, store, got)
+}
+
+/// Keeps a Photos that started, or says why it didn't.
+fn started(all: &mut HashMap<PathBuf, Arc<Photos>>, store: &Store, got: Result<Arc<Photos>, String>) -> Option<Arc<Photos>> {
+    match got {
         Ok(p) => {
             INDEX_NEWER.store(false, Ordering::Relaxed);
             all.insert(store.root.clone(), p.clone());
@@ -768,15 +843,7 @@ pub fn service(store: &Store) -> Option<Arc<Photos>> {
 impl Photos {
     /// Opens the index, then starts the workers, the watcher and the scanner.
     pub fn start(store: &Store, cfg: Config) -> Result<Arc<Photos>, String> {
-        let (cache, why) = pick_cache(
-            cfg.cache.clone(),
-            is_mount(Path::new("/cache")),
-            &store.root,
-            &store.meta(),
-            on_network,
-            std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
-            std::env::var_os("HOME").map(PathBuf::from),
-        );
+        let (cache, why) = cache_for(cfg.cache.clone(), store);
         eprintln!("Photos: index and thumbnails in {} ({why})", cache.display());
         if let Err(e) = std::fs::create_dir_all(cache.join("thumbs")) {
             cache_fault(&store.root, Some(cache_fault_words(&cache, &e)));
@@ -784,7 +851,36 @@ impl Photos {
         }
         cache_fault(&store.root, None);
         let index = cache.join("index.sqlite");
-        let (db, opened) = Index::open_or_rebuild(&index, &index_copy::copies(&index, Some(&store.meta()))).map_err(|e| e.to_string())?;
+        let meta = store.meta();
+        let taken = index_start::ready(&index, &meta).inspect_err(|e| {
+            if e != index::NEWER_INDEX {
+                cache_fault(&store.root, Some(e.clone()));
+                list_wait(&store.root, Some(ListWait::Failed));
+            }
+        })?;
+        let mut fresh = index_start::nothing_at(&index);
+        let copies = index_copy::copies(&index, Some(&meta));
+        // A damaged list is repaired from a copy, unless what was deleted since can't be known.
+        let may = choices::may_take(&index, &meta, &copies);
+        let opened = match &may {
+            Ok(()) => Index::open_or_rebuild(&index, &copies),
+            Err(_) => Index::open(&index).map(|ix| (ix, index::Opened::default())),
+        };
+        let (db, opened) = opened.map_err(|e| {
+            if index::is_newer(&e) {
+                return e.to_string();
+            }
+            let said = match &may {
+                Err(why) if index_copy::is_damage(&e) => why.clone(),
+                _ => format!("Photos can't open its list of pictures {} ({e}). Nothing was thrown away.", index.display()),
+            };
+            cache_fault(&store.root, Some(said.clone()));
+            said
+        })?;
+        fresh |= opened.aside.is_some() && opened.restored.is_none();
+        let model = ml::MlConfig::from_env().embedder;
+        choices::catch_up(&db, &cache, &meta, store.spaces, &model).inspect_err(|e| cache_fault(&store.root, Some(e.clone())))?;
+        db.mark_used(fresh).map_err(|e| e.to_string())?;
         match (&opened.aside, &opened.restored) {
             (Some(a), Some((from, age))) => eprintln!(
                 "Photos: the index was damaged; kept it as {} and repaired it from {} (made {} h ago). Pictures changed since are read again; names given since then are lost.",
@@ -800,7 +896,7 @@ impl Photos {
             }
             _ => {}
         }
-        let repaired = opened.restored.map(|(_, age)| (Instant::now(), age));
+        let repaired = taken.or(opened.restored).map(|(_, age)| (Instant::now(), age));
         db.renderer_changed(decode::RENDER).map_err(|e| e.to_string())?;
         db.retry_unreadable().map_err(|e| e.to_string())?;
         let enabled = db.enabled().map_err(|e| e.to_string())?;
@@ -865,8 +961,13 @@ impl Photos {
     pub fn copy_index(&self) -> Result<(u64, Duration, Duration), String> {
         let index = self.cache.join("index.sqlite");
         let tmp = index_copy::tmp_of(&index_copy::local_copies(&index)[0]);
+        // Card 702: a list nothing was ever chosen in never takes the place of a copy.
+        let copies = index_copy::copies(&index, Some(&self.meta));
+        if copies.iter().any(|c| c.symlink_metadata().is_ok()) && !self.with_db(|ix| ix.may_replace_copies()).map_err(|e| e.to_string())? {
+            return Err("nothing was chosen in Photos yet; the copies stay as they are".into());
+        }
         let t0 = Instant::now();
-        self.db().vacuum_into(&tmp).map_err(|e| e.to_string())?;
+        self.with_db(|ix| ix.mark_used(true).and_then(|()| ix.vacuum_into(&tmp))).map_err(|e| e.to_string())?;
         let lock = t0.elapsed();
         let r = index_copy::keep(&tmp, &index, Some(&self.meta));
         let total = t0.elapsed();

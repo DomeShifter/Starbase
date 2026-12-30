@@ -15,7 +15,7 @@ use crate::tests::owned;
 /// is the door itself.) Everything else goes through the door.
 const ABOVE: &[&str] = &["accounts/library.rs", "gate.rs", "main.rs", "media.rs", "photolink.rs", "start.rs"];
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         if p.is_dir() {
@@ -27,7 +27,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// `text` without its comments and without an inline `mod tests { .. }` (up to its closing brace).
-fn product(text: &str) -> String {
+pub(crate) fn product(text: &str) -> String {
     let mut out = String::new();
     let mut in_tests = false;
     for l in text.lines() {

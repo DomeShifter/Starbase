@@ -52,6 +52,11 @@ pub const MAX_DEPTH: usize = 64;
 /// Namespace declarations (`xmlns`, `xmlns:x`) on one element, and in the whole sidecar.
 pub const MAX_NS_PER_ELEMENT: usize = 32;
 pub const MAX_NS: usize = 256;
+/// `<` and `=` bytes in the whole sidecar: more than [`MAX_NODES`] and [`MAX_ATTRS`] come to.
+pub const MAX_MARKS: usize = 250_000;
+/// Names in force gone through ([`Limits::lookups`]): more than the limits above come to with addresses of ordinary
+/// length.
+pub const MAX_LOOKUPS: u64 = 50_000_000;
 /// The longest `starbase:Edits` JSON read.
 const MAX_EDITS_JSON: usize = 16 * 1024;
 
@@ -131,8 +136,8 @@ pub struct Parsed {
     pub newer: bool,
 }
 
-fn options() -> ParsingOptions {
-    ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES }
+fn options<'a>() -> ParsingOptions<'a> {
+    ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..Default::default() }
 }
 
 /// The sidecar's text: UTF-8, without a byte-order mark (returned separately, kept on writing).
@@ -153,8 +158,37 @@ pub fn parse_untrusted(text: &str) -> Result<Document<'_>, String> {
     parse(text)
 }
 
+/// The most of each that [`prescan`] lets through.
+pub(crate) struct Limits {
+    pub attrs_per_element: usize,
+    pub attrs: usize,
+    pub depth: usize,
+    pub ns_per_element: usize,
+    pub ns: usize,
+    /// Names in force gone through in the whole text. The names in force at an element are its own namespace
+    /// declarations and those of the elements it is in, one that is declared again counted again, and a long one
+    /// (name and address) once more for each [`LONG`] bytes. They are gone through for the element and for each of its
+    /// attributes, and with each other when the element declares any; its attributes are gone through with each other.
+    pub lookups: u64,
+    /// `<` and `=` bytes in the whole text, in comments, CDATA and values too.
+    pub marks: usize,
+}
+
+/// See [`Limits::lookups`].
+const LONG: usize = 128;
+
+const LIMITS: Limits = Limits {
+    attrs_per_element: MAX_ATTRS_PER_ELEMENT,
+    attrs: MAX_ATTRS,
+    depth: MAX_DEPTH,
+    ns_per_element: MAX_NS_PER_ELEMENT,
+    ns: MAX_NS,
+    lookups: MAX_LOOKUPS,
+    marks: MAX_MARKS,
+};
+
 fn parse(text: &str) -> Result<Document<'_>, String> {
-    if let Some(why) = prescan(text.as_bytes()) {
+    if let Some(why) = prescan(text.as_bytes(), &LIMITS) {
         return Err(why.into());
     }
     Document::parse_with_options(text, options()).map_err(|e| format!("it isn't valid XML ({e})"))
@@ -165,14 +199,20 @@ fn parse(text: &str) -> Result<Document<'_>, String> {
 /// 2 MB thread stack and aborted the server), and copies the namespaces in scope at every element
 /// that declares one (9 000 nested declarations took minutes).
 ///
-/// One pass over the bytes, no recursion: in tags (comments, CDATA and processing instructions
+/// First the `<` and `=` bytes are counted, wherever they stand ([`MAX_MARKS`]).
+/// Then one pass over the bytes, no recursion: in tags (comments, CDATA and processing instructions
 /// skipped) it counts `=` outside quotes as attributes ([`MAX_ATTRS_PER_ELEMENT`], [`MAX_ATTRS`]),
 /// `xmlns` names as namespace declarations ([`MAX_NS_PER_ELEMENT`], [`MAX_NS`]), and open
-/// elements ([`MAX_DEPTH`]). A DTD is refused (roxmltree would too). Counting too many only
-/// refuses odd XML, never lets too much through.
-fn prescan(b: &[u8]) -> Option<&'static str> {
+/// elements ([`MAX_DEPTH`]), and adds up the names in force ([`MAX_LOOKUPS`]). A DTD is refused
+/// (roxmltree would too). Counting too many only refuses odd XML, never lets too much through.
+pub(crate) fn prescan(b: &[u8], max: &Limits) -> Option<&'static str> {
+    if b.iter().filter(|c| matches!(c, b'<' | b'=')).count() > max.marks {
+        return Some("it has too many tags and attributes");
+    }
     let after = |from: usize, end: &[u8]| b[from..].windows(end.len()).position(|w| w == end).map_or(b.len(), |p| from + p + end.len());
-    let (mut i, mut total, mut ns_total, mut depth) = (0, 0usize, 0usize, 0usize);
+    let (mut i, mut total, mut ns_total, mut lookups) = (0, 0usize, 0usize, 0u64);
+    // For each open element: the names in force in it, and how much more the long ones count.
+    let mut open: Vec<(u64, u64)> = Vec::new();
     while i < b.len() {
         if b[i] != b'<' {
             i += 1;
@@ -196,12 +236,17 @@ fn prescan(b: &[u8]) -> Option<&'static str> {
         }
         let closing = rest.starts_with(b"</");
         let (mut here, mut ns_here, mut quote, mut last) = (0usize, 0usize, 0u8, 0u8);
+        // Where the declaration being read starts, and what the long ones of this tag add.
+        let (mut declared, mut long_here) = (None, 0usize);
         i += 1;
         while i < b.len() {
             let c = b[i];
             if quote != 0 {
                 if c == quote {
                     quote = 0;
+                    if let Some(from) = declared.take() {
+                        long_here += (i - from) / LONG;
+                    }
                 }
             } else if c == b'"' || c == b'\'' {
                 quote = c;
@@ -209,8 +254,10 @@ fn prescan(b: &[u8]) -> Option<&'static str> {
                 here += 1;
             } else if c == b'>' {
                 break;
-            } else if c.is_ascii_whitespace() && b[i + 1..].starts_with(b"xmlns") {
+            } else if (c.is_ascii_whitespace() || c == b':') && b[i + 1..].starts_with(b"xmlns") {
+                // `p:xmlns` too: roxmltree reads it as `xmlns`, whatever stands before the colon.
                 ns_here += 1;
+                declared = Some(i);
             }
             if !c.is_ascii_whitespace() {
                 last = c;
@@ -219,17 +266,29 @@ fn prescan(b: &[u8]) -> Option<&'static str> {
         }
         total += here;
         ns_total += ns_here;
-        if here > MAX_ATTRS_PER_ELEMENT || total > MAX_ATTRS {
+        if here > max.attrs_per_element || total > max.attrs {
             return Some("it has too many attributes");
         }
-        if ns_here > MAX_NS_PER_ELEMENT || ns_total > MAX_NS {
+        if ns_here > max.ns_per_element || ns_total > max.ns {
             return Some("it declares too many namespaces");
         }
         if closing {
-            depth = depth.saturating_sub(1);
-        } else if last != b'/' {
-            depth += 1;
-            if depth > MAX_DEPTH {
+            open.pop();
+            continue;
+        }
+        let (names, long) = open.last().copied().unwrap_or_default();
+        let (names, long) = (names + ns_here as u64, long + long_here as u64);
+        let (in_force, attrs) = (names + long, here as u64);
+        lookups += (attrs + 1) * in_force + attrs * attrs / 2 * (long + 1);
+        if ns_here > 0 {
+            lookups += in_force * in_force / 2;
+        }
+        if lookups > max.lookups {
+            return Some("it has too many names in force");
+        }
+        if last != b'/' {
+            open.push((names, long));
+            if open.len() > max.depth {
                 return Some("it is nested too deeply");
             }
         }

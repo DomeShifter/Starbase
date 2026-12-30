@@ -358,6 +358,24 @@ fn many_namespaces_are_refused_quickly_on_a_small_stack() {
     assert!(on_small_stack(move || parse(&ok).is_ok()));
 }
 
+/// The limits also count the names in force: as many as the other limits allow are fine, one with an address as no
+/// sidecar has, on elements full of attributes, is not.
+#[test]
+fn names_in_force_are_counted() {
+    let level = |e: usize| (0..MAX_NS_PER_ELEMENT).map(|i| format!(" xmlns:q{e}x{i}=\"u\"")).collect::<String>();
+    let open: String = (0..MAX_NS / MAX_NS_PER_ELEMENT - 1).map(|e| format!("<a{}>", level(e))).collect();
+    let attrs: String = (0..MAX_ATTRS_PER_ELEMENT).map(|i| format!(" a{i}=\"\"")).collect();
+    let inner = format!("{}{}", format!("<b{attrs}/>").repeat(60), "<c/>".repeat(20_000));
+    let most = format!("<rdf:RDF xmlns:rdf=\"{RDF}\">{open}{inner}{}</rdf:RDF>", "</a>".repeat(MAX_NS / MAX_NS_PER_ELEMENT - 1));
+    assert!(most.len() as u64 <= MAX_SIDECAR);
+    assert!(parse(&most).is_ok());
+    let long = format!("<r xmlns:p=\"{}\">{}</r>", "u".repeat(100_000), format!("<b{attrs}/>").repeat(5));
+    assert!(parse(&long).unwrap_err().contains("names in force"));
+    let equals = format!("<r>{}</r>", "=".repeat(MAX_MARKS));
+    assert!(equals.len() as u64 <= MAX_SIDECAR);
+    assert!(parse(&equals).unwrap_err().contains("too many tags and attributes"));
+}
+
 #[test]
 fn a_dtd_is_refused_by_the_prescan() {
     let doc = format!("<!DOCTYPE x [<!ENTITY a \"b\">]><rdf:RDF xmlns:rdf=\"{RDF}\"/>");

@@ -35,7 +35,8 @@ use crate::{Shared, auth, blocking, error, guard, send_json, sharing};
 /// How long Locked stays open after it was last used.
 pub const IDLE: Duration = Duration::from_secs(300);
 
-static OPEN: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
+/// Who has Locked open, per server folder and username: every store has its own accounts.
+static OPEN: LazyLock<Mutex<HashMap<(PathBuf, String), Instant>>> = LazyLock::new(Mutex::default);
 
 pub fn file(store: &Store) -> std::path::PathBuf {
     store.meta().join("locked.json")
@@ -124,36 +125,38 @@ pub fn may_be_locked(store: &Store, id: &str, path: &str) -> bool {
 }
 
 /// Whether `user` has Locked open right now; `touch` restarts the idle time.
-pub fn is_open(user: &str, touch: bool) -> bool {
+pub fn is_open(store: &Store, user: &str, touch: bool) -> bool {
+    let key = (store.root.clone(), user.to_string());
     let mut o = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-    match o.get(user) {
+    match o.get(&key) {
         Some(t) if t.elapsed() < IDLE => {
             if touch {
-                o.insert(user.to_string(), Instant::now());
+                o.insert(key, Instant::now());
             }
             true
         }
         Some(_) => {
-            o.remove(user);
+            o.remove(&key);
             false
         }
         None => false,
     }
 }
 
-fn set_open(user: &str, on: bool) {
+fn set_open(store: &Store, user: &str, on: bool) {
+    let key = (store.root.clone(), user.to_string());
     let mut o = OPEN.lock().unwrap_or_else(|e| e.into_inner());
     if on {
-        o.insert(user.to_string(), Instant::now());
+        o.insert(key, Instant::now());
     } else {
-        o.remove(user);
+        o.remove(&key);
     }
 }
 
 /// `user`'s account was removed: Locked is closed, and their pictures in it stay hidden from
 /// everybody but are no username's any more, so a later account of that name has none of them.
 pub fn release(store: &Store, user: &str) -> std::io::Result<()> {
-    set_open(user, false);
+    set_open(store, user, false);
     let mut all = crate::spaces::try_json_strict(store, &file(store))?;
     let Some(Value::Object(files)) = all.get_mut("files") else { return Ok(()) };
     let mut changed = false;
@@ -167,7 +170,7 @@ pub fn release(store: &Store, user: &str) -> std::io::Result<()> {
 /// The locked ids that stay out of `user`'s view: all of them, except the user's own while Locked is open.
 /// None: not known now, so everything [`lockable`] stays out.
 pub fn hidden_for(store: &Store, user: Option<&str>, with_mine: bool) -> Option<HashSet<String>> {
-    let open = with_mine && user.is_some_and(|u| is_open(u, true));
+    let open = with_mine && user.is_some_and(|u| is_open(store, u, true));
     let all = all(store).ok()?;
     Some(all.into_iter().filter(|(_, owner)| !(open && Some(owner.as_str()) == user)).map(|(id, _)| id).collect())
 }
@@ -190,7 +193,7 @@ pub async fn route(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, 
     Some(match (m, act) {
         ("GET", None) => list(app, me).await,
         ("GET", Some("ids")) => {
-            if !is_open(&me.username, true) {
+            if !is_open(&app.store, &me.username, true) {
                 return Some(error(403, "Locked is closed: type your password."));
             }
             match blocking(app, move |a| mine(&a.store, &me.username)).await {
@@ -201,7 +204,7 @@ pub async fn route(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, 
         }
         ("POST", Some("unlock")) => unlock(app, me, ip, &b).await,
         ("POST", Some("lock")) => {
-            set_open(&me.username, false);
+            set_open(&app.store, &me.username, false);
             send_json(&json!({ "unlocked": false }), 200)
         }
         ("POST", Some("add")) => change(app, me, &b, true).await,
@@ -224,12 +227,12 @@ async fn unlock(app: &Shared, me: auth::User, ip: Option<IpAddr>, b: &Value) -> 
         guard::LIMITS.take(&user_key, guard::LOGIN_USER);
         return crate::wrong(401, "That password isn't right.").await;
     }
-    set_open(&me.username, true);
+    set_open(&app.store, &me.username, true);
     send_json(&json!({ "unlocked": true, "minutes": IDLE.as_secs() / 60 }), 200)
 }
 
 async fn change(app: &Shared, me: auth::User, b: &Value, into: bool) -> Response<Body> {
-    if !into && !is_open(&me.username, true) {
+    if !into && !is_open(&app.store, &me.username, true) {
         return error(403, "Locked is closed: type your password.");
     }
     let ids = ids_of(b);
@@ -265,7 +268,7 @@ async fn change(app: &Shared, me: auth::User, b: &Value, into: bool) -> Response
 }
 
 async fn list(app: &Shared, me: auth::User) -> Response<Body> {
-    if !is_open(&me.username, true) {
+    if !is_open(&app.store, &me.username, true) {
         return send_json(&json!({ "unlocked": false }), 200);
     }
     let stars = stars_of(app, Some(&me)).await;

@@ -54,8 +54,8 @@ pub(crate) fn folder_moved(store: &Store, from: &str, to: &str) {
 }
 
 /// Whether `user` has Locked open right now; `touch` restarts the idle time.
-pub(crate) fn is_open(user: &str, touch: bool) -> bool {
-    photos::locked::is_open(user, touch)
+pub(crate) fn is_open(store: &Store, user: &str, touch: bool) -> bool {
+    photos::locked::is_open(store, user, touch)
 }
 
 /// The locked ids that stay out of `user`'s view. None: the list can't be read, so every file that
@@ -191,6 +191,14 @@ pub(crate) fn address_hash(s: &str) -> u64 {
     photos::tiles::hash(s)
 }
 
+/// The most of each that [`odd_xml`] lets through.
+pub(crate) type XmlLimits = photos::sidecar::Limits;
+
+/// Whether an XML text holds more than `max`: it is not to be parsed then.
+pub(crate) fn odd_xml(b: &[u8], max: &XmlLimits) -> bool {
+    photos::sidecar::prescan(b, max).is_some()
+}
+
 #[cfg(test)]
 #[path = "photolink_tests.rs"]
-mod tests;
+pub(crate) mod tests;

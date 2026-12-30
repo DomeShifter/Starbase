@@ -337,6 +337,9 @@ server a new, empty backups folder, as in step 4.
    Then start Starbase the way your install guide does (Unraid, TrueNAS: in the app's settings), with
    the `DATA` folder as `/data` and this new folder as `/backups`.
    The log says `Sign-in is on (N accounts)`; sign in with your old username and password.
+   Photos starts with the copy of its list from the backup: which folders it is on for, people's names, albums
+   and its settings are as they were when the backup was made. It then makes the previews again, which can
+   take hours for a large library.
 5. The backup settings and recovery key are not part of the backup, so set backups up again:
    avatar › Settings… › Backups › **Set up backups**. You get a new recovery key: keep it, and keep the
    old key as long as you keep the old backups.
@@ -348,6 +351,30 @@ the `/backups` folder, give it to Starbase's user (`sudo chown -R "$OWNER" <fold
 
 (Don't set up a fresh owner on an empty server and use Restore in the app for this: accounts and
 shared drives don't come back that way.)
+
+### Adding or taking away the `/cache` folder
+
+You can add a folder at `/cache` later, choose another one, or take it away. Photos keeps its list of
+pictures there: the folders it is on for, AI tags you took off, faces and its settings. If the list isn't in
+the new place, or an older one is still there, Photos takes the newest good copy it finds in the data folder.
+
+- That copy is usually from the last night, so a choice made in Photos since then may have to be made again.
+  To lose nothing, stop Starbase, copy everything from the old cache folder to the new one, and start it again.
+- Face data that was deleted after the copy was made stays deleted, and People and the AI tags are on or off
+  as you left them. That is kept in `.starsheets/photos-choices.json` in the data folder. If Photos needs a
+  copy and can't read that file, it doesn't start and tells the owner; bring the file back from a backup. Or
+  move every file the message names to another folder, also the list itself, or Photos may not start with an
+  empty list.
+- Coming from a version without that file, Photos makes it at its first start. If that start already needs a
+  copy, only "Delete all face data…" for everyone is still known, and only if somebody had been named. Look in
+  Photos › People then, and delete the face data again if it is back.
+- If you restore a whole older backup, that file is as old as the backup: face data deleted since then comes
+  back with it, so delete it again. AI tags deleted since the copy can come back too.
+- The previews are made again. That can take hours for a large library.
+- A list of several GB takes some minutes. Starbase works meanwhile, and Photos says that it is getting its
+  list ready; the log says how far it is. Let it finish.
+- When there are copies and none can be used, Photos doesn't start empty: it tells the owner which files it
+  tried and why, and leaves them as they are. The rest of Starbase works.
 
 ## Updating
 
