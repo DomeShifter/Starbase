@@ -46,6 +46,8 @@ pub struct SyncState {
     file: Option<Decisions>,
     /// The move was tried in this process: a refused or failed one waits for the next start.
     tried: bool,
+    /// That try found a new, empty data folder: no word about it.
+    nothing_yet: bool,
     /// Plain rounds since parked choices were last tried.
     rounds: u32,
 }
@@ -72,7 +74,7 @@ pub enum Synced {
 
 impl Synced {
     /// The log line for this result ("" = nothing to say).
-    fn say(&self) -> String {
+    pub(super) fn say(&self) -> String {
         match self {
             // The move logs its own line; once in place, the lines go to the file from now on.
             Synced::Moved(Moved::Done(_)) => "decisions go to their own file from now on".into(),
@@ -291,6 +293,9 @@ impl super::Photos {
     }
 
     fn before_move(&self, st: &mut SyncState, path: &Path) -> Synced {
+        if st.nothing_yet {
+            return Synced::Moved(Moved::NothingYet);
+        }
         if st.tried {
             return Synced::Waits("Photos keeps using the index: the decisions move is tried again at the next start".into());
         }
@@ -321,7 +326,9 @@ impl super::Photos {
             }
         }
         st.tried = true;
-        Synced::Moved(self.move_decisions())
+        let moved = self.move_decisions();
+        st.nothing_yet = matches!(moved, Moved::NothingYet);
+        Synced::Moved(moved)
     }
 
     fn send(&self, st: &mut SyncState, path: &Path) -> Synced {

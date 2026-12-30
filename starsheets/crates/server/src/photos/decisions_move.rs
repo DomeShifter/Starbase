@@ -536,6 +536,9 @@ const BACKED: &str = "decisions_backup";
 pub enum Moved {
     /// `decisions_moved` was set already: nothing done.
     Already,
+    /// Nothing to move yet, as in a new, empty data folder (what is checked: `Photos::nothing_yet`).
+    /// The next start tries again.
+    NothingYet,
     Done(Report),
     /// The check failed: the file text is kept under this name, Photos stays on the index.
     CheckFailed(Report, std::path::PathBuf),
@@ -684,11 +687,28 @@ impl super::Photos {
         told(self.gated().unwrap_or_else(Moved::Refused))
     }
 
+    /// The list of files (`index.json`) is missing, and Photos' own list has no picture and no
+    /// decision. That is a new, empty data folder, but the folder itself isn't looked at: it is also
+    /// true when `index.json` is missing while files exist and Photos' own list is empty. Any other
+    /// error, of the file or of the database: false.
+    fn nothing_yet(&self) -> bool {
+        std::fs::metadata(self.meta.join("index.json")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && self
+                .with_db(|ix| {
+                    let sql = "SELECT NOT EXISTS(SELECT 1 FROM photos) AND NOT EXISTS(SELECT 1 FROM decision_line)";
+                    ix.conn().query_row(sql, [], |r| r.get(0))
+                })
+                .unwrap_or(false)
+    }
+
     fn move_steps(&self) -> Moved {
         match self.with_db(|ix| get(ix.conn(), MOVED)) {
             Ok(Some(_)) => return Moved::Already,
             Ok(None) => {}
             Err(e) => return Moved::Refused(e),
+        }
+        if self.nothing_yet() {
+            return Moved::NothingYet;
         }
         match self.gated() {
             Ok(m) => m,
@@ -699,21 +719,28 @@ impl super::Photos {
 
 /// Logs one plain line for how a move ended.
 fn told(r: Moved) -> Moved {
-    match &r {
-        Moved::Already => {}
-        Moved::Done(rep) => {
-            eprintln!("Photos: decisions moved to {FILE}: {} lines, {} written now", rep.counts.values().map(|n| n.1).sum::<usize>(), rep.written)
-        }
-        Moved::CheckFailed(rep, p) => {
-            eprintln!(
+    if let Some(line) = r.line() {
+        eprintln!("{line}");
+    }
+    r
+}
+
+impl Moved {
+    /// The log line for how the move ended; none when there is nothing to say.
+    pub(super) fn line(&self) -> Option<String> {
+        Some(match self {
+            Moved::Already | Moved::NothingYet => return None,
+            Moved::Done(rep) => {
+                format!("Photos: decisions moved to {FILE}: {} lines, {} written now", rep.counts.values().map(|n| n.1).sum::<usize>(), rep.written)
+            }
+            Moved::CheckFailed(rep, p) => format!(
                 "Photos: decisions not moved, the check failed ({}); kept as {}; Photos stays on the index",
                 rep.problems.join("; "),
                 p.display()
-            )
-        }
-        Moved::Refused(why) => eprintln!("Photos: decisions not moved: {why}; tried again at the next start"),
+            ),
+            Moved::Refused(why) => format!("Photos: decisions not moved: {why}; tried again at the next start"),
+        })
     }
-    r
 }
 
 impl super::Photos {
