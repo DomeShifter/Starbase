@@ -44,7 +44,10 @@ GitHub's privacy statement:
 <https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement>
 
 A Starbase server stores your files on the machine you run it on. It contacts other systems only
-when its operator sets that up (for example a sign-in service or a backup location).
+when its operator sets that up (for example a sign-in service or a backup location) or its owner
+asks for it. It asks GitHub (api.github.com) whether a newer version of Starbase exists, only if
+its owner says yes to that or presses **Look now**. This is off on a new install, and the request
+says nothing about the server's files, its people or its version.
 
 The full list of connections Starbase can make is in [privacy.md](privacy.md).
 
