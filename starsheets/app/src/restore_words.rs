@@ -40,6 +40,11 @@ pub fn backups_among_files_line(v: &Json) -> Option<String> {
     ))
 }
 
+/// Card 692: about a folder that is lost with the container (the backups', or the data folder).
+pub fn wont_last_line(_v: &Json) -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 #[path = "restore_words_tests.rs"]
 mod tests;

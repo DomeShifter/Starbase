@@ -1135,3 +1135,79 @@ fn of_two_mounts_on_one_spot_the_last_one_counts() {
     let inside = [auto("data"), ("ext4", "8:1", "/srv", "data"), auto("backups"), ("ext4", "8:1", "/srv/backups", "backups")];
     assert!(shown_there(&t, "backups/New", &inside).unwrap(), "a part of what is mounted as the files");
 }
+
+/// Card 692: the lines of /proc/self/mountinfo in a Docker container (`disk`: its own), and `more`.
+fn in_docker(disk: &str, more: &[&str]) -> MountTable {
+    let mut lines = vec![
+        format!("700 600 {disk}"),
+        "701 700 0:61 / /proc rw,nosuid - proc proc rw".to_string(),
+        "702 700 8:1 /var/lib/docker/containers/ab12/resolv.conf /etc/resolv.conf rw,relatime - ext4 /dev/sda1 rw".to_string(),
+        "703 700 8:1 /var/lib/docker/containers/ab12/hosts /etc/hosts rw,relatime - ext4 /dev/sda1 rw".to_string(),
+    ];
+    lines.extend(more.iter().map(|l| format!("710 700 {l}")));
+    parse_mount_table(lines.join("\n").as_bytes())
+}
+
+const OVERLAY: &str = "0:60 / / rw,relatime master:300 - overlay overlay rw,lowerdir=/x";
+/// Unraid's own way for years: the container's disk is a part of a btrfs image.
+const BTRFS: &str = "0:44 /btrfs/subvolumes/0123abcd / rw,noatime master:9 - btrfs /dev/loop2 rw";
+
+#[test]
+fn c692_a_folder_on_the_containers_own_disk_doesnt_last() {
+    for disk in [OVERLAY, BTRFS] {
+        let table = in_docker(disk, &["8:1 /home/ann/data /data rw - ext4 /dev/sda1 rw"]);
+        assert!(is_container(true, &table), "{disk}");
+        for dir in ["/backups", "/backups/new", "/data2", "/"] {
+            assert_eq!(fleeting_in(Path::new(dir), &table), Some(Fleeting::Container), "{disk}: {dir}");
+        }
+        assert_eq!(fleeting_in(Path::new("/data/ann"), &table), None, "{disk}: connected");
+    }
+}
+
+#[test]
+fn c692_a_connected_folder_a_named_volume_and_a_share_last() {
+    for mount in [
+        "8:1 /home/ann/starbase/backups /backups rw,relatime - ext4 /dev/sda1 rw",
+        "8:1 /var/lib/docker/volumes/starbase/_data /backups rw,relatime - ext4 /dev/sda1 rw",
+        "8:1 /var/lib/docker/volumes/0123456789ab/_data /backups rw,relatime - ext4 /dev/sda1 rw",
+        "0:52 / /backups rw,relatime - cifs //nas/backups rw",
+        "0:53 /backups /backups rw,relatime - fuse.shfs shfs rw",
+        "0:54 / /backups rw,relatime - zfs tank/backups rw",
+    ] {
+        assert_eq!(fleeting_in(Path::new("/backups/one"), &in_docker(OVERLAY, &[mount])), None, "{mount}");
+    }
+}
+
+#[test]
+fn c692_a_volume_without_a_name_and_memory_dont_last() {
+    let id = "0123456789abcdef".repeat(4);
+    // The usual place, and Docker's volumes on a disk of their own.
+    for source in [format!("/var/lib/docker/volumes/{id}/_data"), format!("/{id}/_data")] {
+        let table = in_docker(OVERLAY, &[&format!("8:1 {source} /data rw,relatime - ext4 /dev/sda1 rw")]);
+        assert_eq!(fleeting_in(Path::new("/data"), &table), Some(Fleeting::Unnamed), "{source}");
+    }
+    // On Unraid a mistyped /mnt/... is a folder in memory.
+    for mount in ["0:70 / /data rw - tmpfs tmpfs rw", "0:2 /mnt/usr/data /data rw - rootfs rootfs rw"] {
+        assert_eq!(fleeting_in(Path::new("/data"), &in_docker(OVERLAY, &[mount])), Some(Fleeting::Memory), "{mount}");
+    }
+}
+
+/// When it can't be told, nothing is said or refused.
+#[test]
+fn c692_no_alarm_when_it_cant_be_told() {
+    let twice = ["8:1 /a /backups rw - ext4 /dev/sda1 rw", "0:70 / /backups rw - tmpfs tmpfs rw"];
+    assert_eq!(fleeting_in(Path::new("/backups"), &in_docker(OVERLAY, &twice)), None, "two on one place");
+    assert_eq!(fleeting_in(Path::new("/backups"), &MountTable::new()), None, "the mounts can't be read");
+    assert!(!is_container(true, &MountTable::new()));
+}
+
+#[test]
+fn c692_a_machine_without_docker_is_no_container() {
+    // Proxmox: its container's disk lasts, also when it was made from a Docker image (the marker file came along).
+    let lxc = parse_mount_table(b"500 400 252:9 / / rw,relatime - ext4 /dev/mapper/pve-vm--110--disk--0 rw\n501 500 0:40 / /proc rw - proc proc rw");
+    assert!(!is_container(false, &lxc) && !is_container(true, &lxc));
+    // A system that runs on an overlay itself.
+    let live = parse_mount_table(format!("20 1 {OVERLAY}").as_bytes());
+    assert!(!is_container(false, &live));
+    assert!(!is_container(false, &in_docker(OVERLAY, &[])), "without the marker it can't be told");
+}

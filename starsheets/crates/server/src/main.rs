@@ -110,6 +110,7 @@ mod imports;
 mod kanbanbin;
 mod kanbanfields;
 mod kept_by_name;
+mod lasting;
 mod lastsave;
 #[cfg(test)]
 mod lastsave_tests;

@@ -308,3 +308,13 @@ fn s510_no_back_up_now_while_backups_are_off() {
     let h = tab(v, Some(list()));
     assert_eq!(h.query_all_by_label("Back up now").count(), 0);
 }
+
+/// Card 692: a backup folder that is lost with the container is said under the folder.
+#[test]
+fn c692_a_backup_folder_that_wont_last_is_said_in_the_tab() {
+    let said = "Backups in /backups/one won't last.";
+    assert_eq!(tab(settings(), Some(list())).query_all_by_label(said).count(), 0, "control");
+    let mut v = settings();
+    v["wont_last"] = json!(said);
+    assert_eq!(tab(v, Some(list())).query_all_by_label(said).count(), 1);
+}

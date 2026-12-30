@@ -1128,6 +1128,44 @@ pub(crate) fn container_place(real: &std::path::Path) -> Option<PathBuf> {
     if inside { crate::chown::nearest(real, table.keys()) } else { None }
 }
 
+/// Card 692: why what is written in a folder doesn't last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fleeting {
+    /// On the container's own disk: gone when the container is made again.
+    Container,
+    /// In a volume nobody named (the image's VOLUME line makes one): a new container gets another.
+    Unnamed,
+    /// In the machine's memory: gone at a restart.
+    Memory,
+}
+
+/// Card 692: whether what is written in `dir` (or the folder it would be made in) is lost with the
+/// container. None: it lasts, there is no container, or it can't be told.
+pub(crate) fn fleeting(_dir: &std::path::Path) -> Option<Fleeting> {
+    None
+}
+
+/// `table` is the one of a Docker or Podman container; `marked`: their marker file is there.
+#[cfg_attr(test, allow(dead_code))]
+fn is_container(_marked: bool, _table: &MountTable) -> bool {
+    false
+}
+
+/// The same for a real path in a container with these mounts.
+fn fleeting_in(_real: &std::path::Path, _table: &MountTable) -> Option<Fleeting> {
+    None
+}
+
+/// Tests: everything in here counts as inside a container. The machine the tests run on never does:
+/// the checks themselves run in one.
+#[cfg(test)]
+static FAKE_CONTAINERS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn fake_container(path: &std::path::Path) {
+    FAKE_CONTAINERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(fs::canonicalize(path).unwrap());
+}
+
 fn read_mounts(parse: fn(&[u8]) -> MountTable) -> MountTable {
     #[allow(unused_mut)]
     let mut table = fs::read("/proc/self/mountinfo").map_or_else(|_| HashMap::new(), |info| parse(&info));
