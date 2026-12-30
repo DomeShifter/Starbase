@@ -110,7 +110,7 @@ impl UploadBatch {
     /// Files are still being fingerprinted or asked about (the caller keeps drawing).
     pub(super) fn checking_pending(&self) -> bool {
         let up = !self.paused();
-        self.items.iter().any(|u| u.status == Status::Checking && u.bytes.is_some() && (up || u.hash.is_none()))
+        self.items.iter().any(|u| u.status == Status::Checking && (up || u.hash.is_none()))
     }
 
     /// The questions that may go out now: fingerprinted files not asked about yet, 1000 at a time

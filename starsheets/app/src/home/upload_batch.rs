@@ -135,6 +135,9 @@ pub(in crate::home) struct Item {
     sent: u64,
     /// Kept until it is saved, for a retry.
     bytes: Option<Rc<Vec<u8>>>,
+    /// From an earlier page: the server's list named it, and this page has no file for it until the same
+    /// one is picked again. Never told from `bytes` (card 556).
+    earlier: bool,
     skip_dup: bool,
     pub status: Status,
     /// Why its last try didn't work, in plain words (gone once it gets further).
@@ -201,6 +204,7 @@ impl Item {
             size,
             sent: 0,
             bytes: None,
+            earlier: false,
             skip_dup: false,
             status: Status::Waiting,
             error: None,
@@ -316,10 +320,11 @@ impl UploadBatch {
         // file whose date is unknown never resumes: the byte check alone cannot tell a same-size
         // file edited in place (card 193 S4 data review 2, question 3).
         if modified != 0
-            && let Some(u) = self.items.iter_mut().find(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && u.key == key)
+            && let Some(u) = self.items.iter_mut().find(|u| u.left_behind() && u.key == key)
         {
             u.modified = modified;
             u.bytes = bytes;
+            u.earlier = false;
             u.status = Status::Waiting;
             u.step = Step::Start;
             u.fresh();
@@ -331,7 +336,7 @@ impl UploadBatch {
         // under its own key (card 193 S4 data review 3, item 3).
         if modified != 0 {
             let same_but_date = format!("{folder}/{name}:{size}:");
-            self.drop_where(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && u.key.starts_with(&same_but_date) && u.key != key);
+            self.drop_where(|u| u.left_behind() && u.key.starts_with(&same_but_date) && u.key != key);
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -363,7 +368,7 @@ impl UploadBatch {
         // The upload that waits for this very file is the one being read: it is not a file more.
         let key = key_of(folder, name, size, modified);
         if modified != 0
-            && let Some(u) = self.items.iter_mut().find(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && u.key == key)
+            && let Some(u) = self.items.iter_mut().find(|u| u.left_behind() && u.key == key)
         {
             u.status = Status::Reading;
             u.modified = modified;
@@ -387,7 +392,7 @@ impl UploadBatch {
     /// going to a folder the server doesn't name any more.
     pub fn expect_resumed(&mut self, name: &str, size: u64, modified: u64, skip_dup: bool) -> Option<usize> {
         let (mut same, mut folders, mut hidden) = (None, Vec::new(), None);
-        for u in self.items.iter().filter(|u| u.status == Status::WaitingToResume && u.bytes.is_none()) {
+        for u in self.items.iter().filter(|u| u.left_behind()) {
             if u.folder_hidden() {
                 if u.name == name {
                     // Of the same size: this file is (most likely) that one's.
@@ -433,6 +438,7 @@ impl UploadBatch {
             // The upload it was picked for goes on, as it is: the server may have cleaned its name,
             // so its key can't be made again from that name (card 701).
             u.bytes = Some(Rc::new(bytes));
+            u.earlier = false;
             (u.status, u.step, u.error) = (Status::Waiting, Step::Start, None);
             u.fresh();
             return;
@@ -503,10 +509,7 @@ impl UploadBatch {
     }
     /// How many those are.
     pub fn held(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|u| u.status == Status::Reading || (u.bytes.is_some() && !matches!(u.status, Status::Done | Status::Skipped)))
-            .count()
+        self.items.iter().filter(|u| u.status == Status::Reading || (!u.earlier && !matches!(u.status, Status::Done | Status::Skipped))).count()
     }
     pub fn reading(&self) -> usize {
         self.count(|s| *s == Status::Reading)
@@ -812,7 +815,7 @@ impl UploadBatch {
                 if u.tries < TRIES {
                     u.status = Status::Waiting;
                     u.retry_at = now + 2.0 * u.tries as f64;
-                } else if u.step != Step::Whole && u.bytes.is_some() {
+                } else if u.step != Step::Whole {
                     u.status = Status::WaitingToResume;
                     u.tries = 0;
                     u.retry_at = now + PARKED_RETRY;
@@ -857,7 +860,7 @@ impl UploadBatch {
     pub fn resume(&mut self) {
         for u in &mut self.items {
             if u.status == Status::WaitingToResume {
-                if u.bytes.is_some() {
+                if !u.earlier {
                     u.status = Status::Waiting;
                     u.fresh();
                 } else {
@@ -887,7 +890,7 @@ impl UploadBatch {
             let go = gone(u);
             if go && let Some(up) = &u.upload {
                 drops.push(PartDrop { up: up.clone(), at: 0.0, tries: 0 });
-            } else if go && u.bytes.is_some() && u.step != Step::Whole {
+            } else if go && !matches!(u.status, Status::Done | Status::Skipped) && u.step != Step::Whole {
                 unnamed.push(u.server_key.clone());
             }
             !go
@@ -1247,7 +1250,7 @@ mod tests {
         let mut b = batch(1, 10);
         b.park_unfinished();
         assert!(b.holds_files(), "waits to go on, its bytes are here");
-        b.items[0].bytes = None;
+        b.items[0].earlier = true;
         assert!(!b.holds_files(), "left from an earlier visit");
         assert!(!UploadBatch::default().holds_files());
     }
@@ -1754,6 +1757,7 @@ mod tests {
         b.items[0].key = "ann/A/big.bin:10:111".into();
         let other = Item {
             status: Status::WaitingToResume,
+            earlier: true,
             key: "ann/B/big.bin:10:222".into(),
             upload: Some("u2".into()),
             ..Item::new(900, "ann/B", "big.bin".into(), 10)
