@@ -853,6 +853,7 @@ impl Home {
             let r = starbase_design::ui::notice_strip(ui, theme::look(), icon("visibility"), n);
             house::target(&ctx, "drive:head:note", r.rect);
         }
+        let backups = self.backup_notice_ui(ui);
         if let Some(why) = reason {
             let t = if note.is_some() { format!("Share is off: {}.", why.to_lowercase()) } else { why.to_string() };
             let r = ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
@@ -869,6 +870,7 @@ impl Home {
             o.insert("fold".into(), serde_json::json!(out.fold.word()));
             o.insert("note".into(), serde_json::json!(note));
             o.insert("reason".into(), serde_json::json!(reason));
+            o.insert("backups".into(), serde_json::json!(backups));
             let acts: Vec<_> = sel_rules
                 .iter()
                 .filter(|(a, _, _)| !(sel_in_drive && matches!(a, SelAct::Share)))

@@ -342,7 +342,7 @@ pub(crate) fn photos_available() -> bool {
     browser_settings().and_then(|storage| storage.get_item(PHOTOS_AVAILABLE).ok().flatten()).as_deref() != Some("0")
 }
 
-const REQUEST: &str = "starsheets_account_request";
+use crate::house::ACCOUNT_REQUEST as REQUEST;
 
 /// The avatars at the right of the title row: the other people in this file (left of Share),
 /// drawn by `others_ui`, and yours with its menu (`me_ui`, at the far right).

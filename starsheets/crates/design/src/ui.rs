@@ -1742,10 +1742,16 @@ fn strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str, b
                 if let Some(img) = icon {
                     ui.add(img.fit_to_exact_size(vec2(16.0, 16.0)));
                 }
-                ui.add(copyable(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
+                let button = button.map(|b| secondary_button(look, b));
+                // On a narrow page the words wrap beside the button instead of pushing it off.
+                let room = ui.available_width() - button.as_ref().map_or(0.0, |b| b.width(ui) + 3.0 * space::S);
+                ui.scope(|ui| {
+                    ui.set_max_width(room.max(0.0));
+                    ui.add(copyable(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
+                });
                 if let Some(b) = button {
                     ui.add_space(space::S);
-                    pressed = Some(ui.add(secondary_button(look, b)));
+                    pressed = Some(ui.add(b));
                 }
             });
         })
