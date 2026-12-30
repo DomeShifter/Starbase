@@ -139,14 +139,18 @@ async fn own_everything(w: &World, into: &str) -> Own {
     let up = ok(boss_posts(w, &format!("/api/files/uploads?folder={}&name=Up.csv&size=100&key={key}", enc(into)), json!({})).await, "an upload");
     let upload = up["upload"].as_str().unwrap().to_string();
     backed_up(w, vec![format!("{into}/Lost.csv")]).await;
-    // That was ten days ago, and the last one failed: the notice about it has words.
+    // That was ten days ago, on a server that had made them for longer, and the last one failed: the
+    // notice about it has words.
     let now = jiff::Timestamp::now();
     crate::backup::update(&w.app.base, |s| {
         s.insert("on".into(), json!(true));
         s.insert("last_ok".into(), json!((now - jiff::SignedDuration::from_hours(240)).to_string()));
         s.insert("last".into(), json!({"when": now.to_string(), "ok": false, "message": crate::backup::DIDNT_WORK, "why": "daily"}));
+        s.remove("since");
     })
     .unwrap();
+    let told = boss_gets(w, "/api/backup/notice").await.json;
+    assert_eq!(told["notice"]["reason"], json!(crate::backup::DIDNT_WORK), "{told}");
     crate::photos::service(&w.app.store).unwrap().enable(into, "ann").unwrap();
     settled(w).await;
     Own { files, face, album, notebook, token, upload, batch, transfer }
