@@ -1187,7 +1187,7 @@ fn shown_with(dir: &std::path::Path, tops: &[&std::path::Path], table: &MountTab
 
 /// Every settings file under `.starsheets` that `sharing::Access::build` reads (card 312 S2
 /// review 1). An administrator may edit any of them by hand (mounts.json is meant to be), which
-/// moves no `access_gen`, so the kept views key on their size, time and inode too.
+/// moves no `access_gen`, so the kept views key on their size, times and inode too.
 const ACCESS_FILES: &[&str] = &[
     "mounts.json",       // linked folders given out: `choices`, `owner_roots`
     "mount-access.json", // view-only server folders: `view_only_roots`
@@ -1200,14 +1200,17 @@ const ACCESS_FILES: &[&str] = &[
     "folders.json",      // folder ids
 ];
 
-/// Size, modified time (s, ns) and inode of a file, or why it could not be read.
-fn file_stamp(path: &std::path::Path) -> Result<(u64, i64, i64, u64), io::ErrorKind> {
+/// Size, modified time (s, ns), inode and time of the last change to the inode (s, ns: the one time no program can
+/// put back) of a file, or why it could not be read.
+type FileStamp = Result<(u64, i64, i64, u64, i64, i64), io::ErrorKind>;
+
+fn file_stamp(path: &std::path::Path) -> FileStamp {
     use std::os::unix::fs::MetadataExt as _;
     #[cfg(test)]
     if FAIL_STATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|r| path.starts_with(r)) {
         return Err(io::ErrorKind::Other);
     }
-    fs::metadata(path).map(|m| (m.len(), m.mtime(), m.mtime_nsec(), m.ino())).map_err(|e| e.kind())
+    fs::metadata(path).map(|m| (m.len(), m.mtime(), m.mtime_nsec(), m.ino(), m.ctime(), m.ctime_nsec())).map_err(|e| e.kind())
 }
 
 /// Card 312 S2: a stamp of everything a kept permission view (`sharing::Access::cached`) is
@@ -1403,7 +1406,7 @@ fn stat_files(store: &Store) -> u64 {
     note_stat_round(&store.root);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut failed = false;
-    let mut add = |stamp: &Result<(u64, i64, i64, u64), io::ErrorKind>| {
+    let mut add = |stamp: &FileStamp| {
         failed |= matches!(stamp, Err(kind) if *kind != io::ErrorKind::NotFound);
         stamp.hash(&mut h);
     };
@@ -1436,8 +1439,8 @@ fn stat_files(store: &Store) -> u64 {
 /// server folder itself changed (a `+<id>` folder made or removed, by hand too). `None` when the
 /// folder can't be listed; a failed listing (or a failed stat of the folder) is never kept, and
 /// the listing is read outside the lock.
-fn drive_records(store: &Store, seen: &Result<(u64, i64, i64, u64), io::ErrorKind>) -> Option<Vec<PathBuf>> {
-    type Lists = HashMap<PathBuf, (Result<(u64, i64, i64, u64), io::ErrorKind>, Vec<PathBuf>)>;
+fn drive_records(store: &Store, seen: &FileStamp) -> Option<Vec<PathBuf>> {
+    type Lists = HashMap<PathBuf, (FileStamp, Vec<PathBuf>)>;
     static LISTS: std::sync::LazyLock<std::sync::Mutex<Lists>> = std::sync::LazyLock::new(Default::default);
     if let Some((at, list)) = LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&store.root)
         && seen.is_ok()

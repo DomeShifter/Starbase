@@ -5,6 +5,8 @@ use serde_json::json;
 use std::collections::HashMap;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+#[path = "live_counted_tests.rs"]
+mod counted;
 #[path = "live_csv_text_tests.rs"]
 mod csv_text;
 #[path = "live_late_value_tests.rs"]
