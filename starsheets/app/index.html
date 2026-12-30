@@ -474,6 +474,106 @@
       // clipboard (plain http) it copies the text itself.
       return window.isSecureContext && c && c.writeText ? c.writeText(text) : null;
     };
+    // An accent made with two keys (^ then e), and Japanese or Chinese, as the first letter of a cell
+    // (card 710). A browser composes such text only in a text box, so while the cells have the keyboard the
+    // focus stays in eframe's hidden input (web.rs, `cells_take_text`). eframe hands on composed text only
+    // to an open cell; here the finished text goes in as typed text, which opens the cell like any letter.
+    // __ssText (web.rs) says where text goes: 0 another box or a dialog, 1 the active cell, 2 the open cell.
+    // __ssInk: that cell's text and paper colour, null when nothing may be typed there.
+    window.__ssText = 0; window.__ssInk = null;
+    (function () {
+      var VALUE = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      // The composition under way: null or { box, before, text, emptied, ours, clicked, over, kept }.
+      //   ours: it is for a cell that isn't open; else eframe follows it itself.
+      //   over: handed on or given up already; what the browser still sends about it counts no more. kept: what the input holds then.
+      var now = null, styled = null;
+      function box() { return document.querySelector('canvas + input'); }
+      function put(c, text) { c.kept = text; if (VALUE.get.call(c.box) !== text) VALUE.set.call(c.box, text); }
+      // eframe empties the input at some frames, which would end the composition. It then has forgotten
+      // what stood there, so only the new text may stay in the input at the end.
+      function guard(el) {
+        if (el.__ssValueGuard) return;
+        el.__ssValueGuard = true;
+        Object.defineProperty(el, 'value', {
+          configurable: true, enumerable: true,
+          get: function () { return VALUE.get.call(this); },
+          set: function (v) {
+            // Begun while the cell above was still open, which its Enter has closed by now.
+            if (now && v === '' && now.box === this && !now.over && !now.clicked && window.__ssText === 1) now.ours = true;
+            if (now && v === '' && now.box === this && now.ours && !now.over) now.emptied = true;
+            else { if (now && now.box === this) now.kept = v; VALUE.set.call(this, v); }
+          }
+        });
+      }
+      // What is being composed shows in the cell, as in an open one.
+      function show(c) {
+        if (!window.__ssInk || c.before) return;
+        styled = c.box.getAttribute('style') || '';
+        var st = c.box.style;
+        st.opacity = '1'; st.width = '12em'; st.height = 'auto'; st.padding = '0'; st.border = '0'; st.outline = 'none';
+        st.color = window.__ssInk[0]; st.background = window.__ssInk[1]; st.transform = 'translateY(-50%)';
+      }
+      function hide(c) {
+        if (styled === null) return;
+        var left = c.box.style.left, top = c.box.style.top; // eframe moves the input along with the cell
+        c.box.setAttribute('style', styled); c.box.style.left = left; c.box.style.top = top; styled = null;
+      }
+      function giveUp(c) { c.over = true; hide(c); put(c, c.emptied ? '' : c.before); }
+      function handOn(c, text) {
+        if (!text || !window.__ssText) return giveUp(c);
+        c.over = true; hide(c);
+        put(c, (c.emptied ? '' : c.before) + text);
+        c.box.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: text, bubbles: true }));
+      }
+      window.addEventListener('compositionstart', function (e) {
+        var el = box();
+        if (!el || e.target !== el) return;
+        guard(el);
+        if (now && now.ours && !now.over) hide(now);
+        now = { box: el, before: el.value, text: '', emptied: false, ours: window.__ssText === 1, clicked: false, over: false };
+        if (now.ours) { e.stopImmediatePropagation(); show(now); }
+      }, true);
+      window.addEventListener('compositionupdate', function (e) {
+        if (now && e.target === now.box) { now.text = e.data || ''; if (now.ours) e.stopImmediatePropagation(); }
+      }, true);
+      window.addEventListener('input', function (e) {
+        if (e.isTrusted && now && e.target === now.box && (now.ours || now.over)) e.stopImmediatePropagation();
+      }, true);
+      // Chromium marks its own compositionend as not trusted (30 December 2026): never ask for isTrusted here.
+      window.addEventListener('compositionend', function (e) {
+        var c = now;
+        if (!c || e.target !== c.box) return;
+        now = null;
+        if (c.over) { e.stopImmediatePropagation(); put(c, c.kept); return; }
+        if (c.ours) { e.stopImmediatePropagation(); handOn(c, e.data); return; }
+        // A click ended it, and the cell it was typed in is closed: it is not the clicked cell's text.
+        if (c.clicked && window.__ssText !== 2) { e.stopImmediatePropagation(); put(c, ''); }
+      }, true);
+      // A click on another cell: what was composed so far belongs to the cell it began in, so it goes in
+      // before the click does. An accent still waiting for its letter is no text yet.
+      window.addEventListener('pointerdown', function () {
+        var c = now;
+        if (!c || c.over) return;
+        if (!c.ours) { c.clicked = true; return; }
+        if (/^[`´^¨~°'"¸]?$/.test(c.text)) giveUp(c); else handOn(c, c.text);
+      }, true);
+      function key(e) {
+        var el = box();
+        if (!el || e.target !== el) return;
+        // An ordinary key: the browser is composing no more, whatever it said about the end.
+        if (e.isTrusted && e.type === 'keydown' && now && !e.isComposing && e.keyCode !== 229) {
+          if (now.ours && !now.over) giveUp(now);
+          now = null;
+        }
+        // A key the page made (Alt+Shift+5, below) has no key code; eframe takes those on its canvas only.
+        if (!e.isTrusted && !e.keyCode && window.__ssText === 1) {
+          e.stopImmediatePropagation();
+          el.previousElementSibling.dispatchEvent(new KeyboardEvent(e.type, e));
+        }
+      }
+      window.addEventListener('keydown', key, true);
+      window.addEventListener('keyup', key, true);
+    })();
     // Sheets shortcuts that Firefox/Chrome also use (Ctrl+D bookmark, Ctrl+B sidebar, Ctrl+U
     // source…): stop the browser's action; StarSheets still gets the key.
     // Ctrl+Shift+R is left to the browser (hard reload; owner's choice over Sheets' align right).
