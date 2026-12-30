@@ -13,6 +13,769 @@ number goes up for new features and the last one for fixes.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
+### Added
+- When a person is removed, the albums they made go to the owner who removes them, with their name, order, people, link and settings. A picture stays in an album as far as it was shown there before. Names on faces are off when other people are in the album.
+- The answer to what a removal would do says how many albums there are, and how many pictures would be left out of them.
+- A damaged list of albums doesn't stop a removal: it is put aside in the server's settings folder, and the answer says under which name.
+- Backups: when the last good backup is more than three days old and new ones fail, the owner of the server sees it above the files in Drive: the date of the last good backup, why it stopped, and a button to the backup settings. It goes away by itself once backups work again. A backup that has been running for more than a day is named as that, with the day it started.
+- When a person is removed, what was in their Bin goes into the Bin of the owner who removes them, and can be restored from there.
+- If the server stops in the middle of removing a person, an owner can have the folder that is left put into their own files.
+- Docs: Settings > Spelling shows your own dictionary: find, add, remove (with Undo) and import words. The red lines in the open document follow at once. It is the same list Sheets and Slides use.
+- Docs: a word added or removed in Sheets or in another tab is taken over when you come back to the document.
+- Searching Settings for "dictionary" finds Spelling, in Sheets too.
+- Drive: after you copy a folder, a message says how many of your locked pictures were left out ("3 locked pictures were left out. They stay in Locked."). It stays until you close it. A big copy says it on its card at the bottom left too.
+- Photos: Starbase can copy pictures and videos that others shared with you, or that are in your shared drives, into a folder of your own files. The copies are yours: the sharing, comments, albums and names given to faces in Starbase don't come along, and the originals and their dates stay as they are. What you may only look at isn't copied, and what is in the folder already is asked about instead of being copied twice or overwritten. This is the server's part; the button in Photos comes next.
+- Photos: **Copy to my files** makes copies of pictures that others shared with you, in a folder of your own. Tick pictures in Shared with me, in Shared drives or in a shared folder, or use the menu of one picture. You choose the folder; Starbase remembers it for the next time. Pictures you can only look at, and locked ones, are left out, and Starbase says how many. If a picture is already in that folder, you are asked whether to skip it or copy it again. The copying goes on when you leave Photos or close the page, and at the end you can open the folder.
+- The window that asks for a folder (Move to, Copy) always names the folder you are in, also when the way to it is long.
+- Docs: in dark mode a document's page is now dark too. If you prefer white pages, choose White. It is in Settings > Page and under View > Page colour in dark mode, it goes with your account, and it only changes what you see: the file, prints and PDFs stay the same, and other people keep their own choice. Pictures of documents in Drive follow it.
+- Docs, Slides, Sheets and Kanban: your own dictionary is now one click away from the text. Right-click a word for "My dictionary…", the window with all the words you added. (Sheets shows these rows where it shows suggestions: click a marked word while you edit a cell.)
+- Docs, Slides and Kanban: right-click one of your own words for "Remove "Fenwick" from dictionary". It names the word as you keep it, also when the text says "Fenwicks", and goes at once, with Undo.
+- After "Add to dictionary" a message says which word was added, with Undo and My dictionary. That Undo only changes your dictionary, never your text, and Ctrl+Z in a document never changes your dictionary.
+- You can go on typing at once after a click on these rows or on the message: the cursor stays in your text. It also comes back there when you close My dictionary.
+- Docs: emoji are in colour in the page, on public pages and in the PDF: all 3,900 of the newest set, with skin tones, families and flags. In Word files they stay the same characters.
+- Docs: a PDF or a print asked for before the colour emoji have loaded waits for them, ten seconds at most, and says so if they come out in black and white.
+- Docs: a heart, sun or other sign that Unicode shows as text stays black and white, unless it was typed as an emoji.
+- Docs: Format > Columns > More options opens a window of Docs' own, with a picture of the page: up to 12 columns, the space between them in your unit, a line between them, a narrow left or right column, or a width of your own for each. It can go for the selected text, for these pages or for the whole document.
+- Docs: Settings > Docs > Editing > Correct while I type. One switch for everything Docs corrects as you type, and a tick with an example for each kind: curly quotes, capitals, words and signs, dashes, fractions, web addresses, lists, and more under More corrections. Your choice is on your account, so it is the same on every computer.
+- Docs: Tools > AutoCorrect goes straight there.
+- Docs: File > Document details shows what travels inside the file: title, author, subject and keywords, which you can change there, and who saved it last and when. It also counts pages, words and comments. If you empty Author, it says that names can still be in the file, and where. In an OpenDocument (.odt) file, whoever saved it last is shown as Last saved by, not as the author.
+- Docs: in the Link and Document details windows, a letter typed between two quick clicks goes into the box you clicked. When another document opens under such a window, nothing you were typing goes into it.
+- Docs: File > Download > Word, without names saves a copy of the document to hand in. The author, who saved it last, and the names on comments and suggestions are left out, and so are the description, category, company, the file's own properties and hidden data from other programs. The window says what is left out and what you still have to check yourself, such as names in the text. Your own document stays as it is.
+- Docs: when you empty the author in Document details, it tells you where to get a copy without names.
+- Docs: Insert > Emoji is a new panel with the whole library of 1,900 emoji in colour: search, tabs, the ones you used last, and a skin tone that is remembered.
+- Docs: Emoji and Special characters are two halves of one panel, and a search in one also finds what is in the other.
+- Docs: the page number at the bottom ("Page 2 of 5") is a button. Click it, type a number and press Enter: that page stands at the top of the window, and you type on from its first line. Escape or a click elsewhere leaves everything as it was. (Card "One Find bar for Docs, Sheets and Slides".)
+- Docs: Format > Line and paragraph spacing > Paragraph opens a window of Docs' own for alignment, indents, spacing and page breaks. A line spacing of "At least" or "Exactly" can be chosen there, and Tab stops is a button in it.
+- Docs: while suggesting, a table row you add or delete is a suggestion of its own. Its card says "Add row" or "Delete row", or how many rows, and accepting or rejecting it settles the whole row. Deleting a table suggests deleting all its rows. Before, only the words in the rows were suggested, and an empty row stayed behind.
+- Docs: Format > Paragraph styles > Styles (also in the toolbar's style menu) lists the title and headings that look different from their style, and says in plain words what differs: size 20, red, centred. Show goes to the heading.
+- Docs: Make it match gives a heading the look of its style again, one at a time or all together. One Undo puts it back.
+- Docs: the Comments panel now also counts open changes that have no card: changed formatting, a moved passage, and changes in headers, footers and notes. Its last line says how many there are ("3 other changes"), and "Go to" takes you to them one by one. Changes Word makes to table cells and formulas aren't shown yet.
+- Docs: the mode button has a colour while you are Suggesting.
+- Docs: choose centimetres or inches yourself, in Settings > Editing > Measurements. The ruler, Page setup and every size follow it. Automatic goes by your English, as before. The choice goes with your account, and your documents, their paper and the way numbers are written stay the same.
+- Drive: Group by, in the Sort menu of your folders, shared folders, shared drives, Starred and the home pages of Sheets, Docs, Slides and Kanban. Choose Date modified, Type or Owner and the page gets headings (Today, Yesterday, November 2026; Spreadsheets, Documents …) with how many files each has, in list and in grid. Sort works inside each group, and Drive remembers the choice for each kind of page.
+- Docs: File > Share opens the same window as the Share button.
+- Sheets: File > Rename (also with the menus hidden: they come back with the name ready to type) and Edit > Select all, which selects the filled cells around this one, then the whole sheet.
+- Sheets: Ctrl+Alt+Shift+H opens Version history, as in Slides.
+- Slides: Ctrl+Alt+M adds a comment also where the browser has that key for itself, and Insert > Comment shows it.
+- Docs: the Link window shows the link that is already there. Put the cursor in a link and press Ctrl+K to change its address or its words, or to remove it.
+- Docs: a link can go to a heading, a bookmark or the top of the document. Type in the Link box to find a heading in a long document.
+- Docs: File > Download > PDF, without names saves a PDF to hand in. It leaves out the same as Word, without names: the author, the names on comments and suggestions, the description and hidden data from other programs. Fields that show the author, who saved it last, the company or the manager are now empty in both copies. Apart from that the pages are those of the ordinary PDF. The window says what is left out and what you still have to check yourself, such as names in the text, in boxes on a cover page and in other fields. Your own document stays as it is. Both copies now say "without names" in their file name.
+- Photos › People (card 654): the Faces tab of a person shows each photo once. A photo you have more than once has a small number for its copies; click it to see which files they are and open one.
+- A copy is only the same file, or one saved again, made smaller or recoloured. Photos taken shortly after each other, cropped or turned ones, and any doubt are shown apart.
+- What you decide about such a face ("Not Sam…", "Yes, this is Sam", Not a face, Hide) counts for the copies in that list and for nothing else. The message says how many, and one Undo brings them all back.
+- "N to check" and the number on the tab count each photo once too.
+- Photos: **Move to bin** on Shared with me, in Shared drives and in the folders inside them, for pictures you may change. First it says whose Bin they go to and who can bring them back later. What you can only look at, or couldn't bring back, stays and is counted. One Undo brings all of them back.
+- The Bin says who deleted something, when that wasn't you.
+- Photos: Shared with me and Shared drives have the same top bar as My files: Include subfolders, sorting, the Type filter, the slideshow and selecting. With Include subfolders on, every picture shared with you, or in your shared drives, shows in one grid, each once. Each page remembers your choice.
+- Photos: Shared drives in the side menu opens a page with the drives you are in.
+- The Share window warns you when you switch a public link on. It says what people with the link also get: comments with the names of the people who wrote them, notes, who saved a document last, and hidden parts such as hidden sheets or speaker notes.
+- Settings → People: "Without an account" lists names something is still kept under, each with "Put away".
+- Every app: the menu behind your picture has "About Starbase". It opens a small window over what you are doing, with the version of Starbase, a link to its page on GitHub and the open-source licences.
+- The licences and notices of everything Starbase is built with are on one page of your own server.
+- Sheets: Help has "About Starbase" too, and so has Drive's command search (Alt+/).
+- Kanban: the server notes for each card when and by whom it was made and last changed. Cards from before this get no made-up date. A public link leaves these names out.
+- Kanban: your own fields and tags on a board. Press "Fields" next to the board's name, and make a field such as Stage, Size or Place. Select takes one tag per card, Multi-select as many as you like. A new board has no fields, and a board without fields looks as it did. Everybody who may edit the board can set them up.
+- Kanban: open a card to put tags on it. Type a few letters to find a tag, or make a new one on the spot. A whole name you typed counts when you press Done. Tags show on the front of the card, two lines at most; "Show on card" switches that off for a field.
+- Kanban: in the Fields window you rename, colour and order fields and tags (drag the dots). "Stand out" fills a tag, so nobody misses it. A field or tag you delete waits under "Deleted" and comes back to its cards when you restore it.
+- Kanban: Undo says which part of a card it left alone, because somebody else had changed it too.
+- Photos › People (card 607): a person's page now has the normal photo actions. On the Photos tab, ticked pictures get the same bar as in All photos (Add to album, Favourite, Download, Move to bin; Share and Info under More), and "NAME isn't in these…" is under More. After Move to bin or Undo the page and its counts follow by themselves, and a person's pictures show their stars. On a person's page, binning a JPEG leaves its RAW file where it is (in All photos the RAW goes along). Ticks stay on the page they were made on: opening another person or tab, or going back, clears them. In Photos the newest message now shows alone, instead of being drawn over an older one.
+- Docs: more line spacing choices (Single, 1.15, 1.25, 1.5, 1.75, Double, 2.5, Triple), with a tick at the one your paragraphs have, and a Custom field for your own value from 0.5 to 10, with minus and plus. The toolbar button and Format > Line and paragraph spacing now show the same menu, with space before and after the paragraph and the Paragraph window.
+- Docs has a new Spelling and grammar panel on the right (Tools, or F7). It shows the mistake at the cursor in its sentence, the suggestions, a field for your own correction, and how many mistakes there are. After each decision it goes on to the next one, and it can be used with the keyboard alone.
+- Right-click on a misspelt word in Docs has Ignore: this one place stays as it is, the same word elsewhere is still marked.
+- Ignore on a grammar mistake in Docs: that advice about those words is not given again in this document until you reopen it. Other advice about the same words still shows.
+- Docs: Format > Borders and shading is a new window in the look of the rest of Starbase. Its preview shows your own words as they will be, so you see the result before you save it.
+- Docs: Format > Page border puts a border round the pages of the whole document, or of one section.
+- Docs: File > Page setup is a new window. It shows the paper, the direction and the margins with a small picture of the page; the rest is behind More.
+- Docs: Page setup can change only the selected text, only this table or only the pages you are in. They get pages of their own, so one wide table no longer needs a whole wide document.
+- Docs: ready margins (Narrow, Standard, Wide), and a line that says what will happen before you save: pages that are set differently, or pictures and tables that will be wider than the text.
+- Docs: Word count shows the figures of the selected text beside those of the whole document.
+- Docs: Format > Columns offers One, Two and Three, with a tick at the present one, and More options.
+- "My dictionary": a window with all the words you added, opened from Settings, Spelling, in Sheets and in Docs. Words you add in Kanban and Notes are in it too. Find a word as you type, add one or several, change how a word is spelt (double-click it, or press F2), and remove one or many. Undo brings back exactly what you removed or changed.
+- My dictionary: sort from A to Z or newest first.
+- My dictionary: import a word list (.txt or .dic) and export your words as a text file. You are told how many words were new, and Undo takes them out again.
+- Your own dictionary keeps words the way you typed them: "Fenwick" stays "Fenwick" and "NHS" stays "NHS", in the list and in the suggestions, in Sheets, Kanban, Docs and Slides. "O'Brien" is one word, whichever apostrophe you use.
+- A word you add while the server can't be reached waits in your browser, also when you reload the page, and goes to your account later. In Docs and Slides too; closing the page asks first when a word is nowhere else.
+- Settings, Spelling: words that an older version of Starbase left in this browser can be found there. You first see only how many there are, because they may be another person's; "Show words" lists them, to add to your dictionary or to forget. None is added by itself.
+- Settings, Spelling: when the file with your dictionary is damaged, "Start a new dictionary" lets you go on with an empty one and tells you that the damaged file is kept on the server, so its words may still be saved from it.
+- Docs: in dark mode you can choose any page colour: Cream, Soft green, Light grey, Black, Midnight, Warm dark, or a colour of your own (Settings > Docs > Page, or View > Page colour in dark mode). It is only for your own screen: the file, print, PDF and other people don't change. Drive shows the previews of your documents on the same colour.
+- Slides: Help > Keyboard shortcuts, also with Ctrl+/, lists the keys that work in Slides. It opens for people who can only view the presentation too.
+- An owner who forgot the password, or lost the phone for two-step sign-in, can make a one-time code on the server and choose a new password with it on the sign-in page. The install guides say how for Docker, Proxmox, TrueNAS and Unraid.
+- A mistyped command of the server program shows the commands there are and stops. It used to start a second server on the same files.
+- **Making the first account**: the window now asks "Did this server have accounts before?". Click it to read what to do when your data folder isn't connected or was copied without `.starsheets`: make no account, check the folder in your Docker settings and start again. When Starbase can tell that there were accounts, it says so at once.
+- **Making the first account on a low screen**: the form scrolls, so its title and the "Create account" button stay in view.
+- Docs: File > Save as template makes a template of the open document. What you have just typed is saved first, so it is in the template too. The document stays open and is not changed.
+- Docs: an open template says that it is one, with a button to start a new document from it. Someone who may only view or comment on the template can use the button too.
+- Docs: File > New document also offers your own templates.
+- Drive: right-click a Word document and choose "Save as template" to make a template of it. The template is a file like any other: it is in Drive with the mark "Template", and it can be renamed, moved, shared and put in the Bin.
+- Drive: right-click a template and choose "New document from it". The new document has you as its author and today's date, and opens in Docs. The template itself is not changed.
+- Comments are left out of a template and of what is made from it; everything else in the file is kept. A file with open suggestions, a signature or a password can't be a template, and Starbase says why.
+- Accounts: when somebody forgets their password, the owner sets a new one: People, the menu on their row, "Set a new password…". The window says what it does: they are signed out everywhere, and until they choose a password of their own, the owner can sign in as them with the new one.
+- Sheets: File > Print, the printer button and Ctrl+P open a print screen. It shows the pages before they print, and you choose what prints (this sheet, the selected cells, all sheets, only some pages), the paper, the direction, the size, the margins, rows that come back on every page, lines and row numbers. Save as PDF is there too.
+- Slides: File > Print and Ctrl+P open a print screen. It shows every page as it will be printed, with the number of pages, and you can page through it and zoom in.
+- Slides: choose what to print (slides, notes pages or handouts), all slides, this slide or some of them such as `2-4, 7`, the paper (A4, Letter, A3 or Legal) and its direction, and whether hidden slides are printed too. The same choices count for Print and for Save as PDF.
+- New document: a Report template, with a contents list that is already filled in, headings, a small table and page numbers. It looks like the letter, the CV and the meeting notes.
+- Slides: the toolbar has buttons for Print, Paint format, Strikethrough, Justified and Link, and a zoom box with Fit and seven sizes. Someone who may only view a presentation can use Zoom and Print there.
+- Slides: the buttons for left, centre, right and justified text, for bulleted and for numbered lists light up as the text at the caret is.
+- The owner of a server with accounts sees in Settings > Appearance which Starbase it has, and can be told when a newer one is out: switch on "Tell me about new versions", or press "Look now". It is off until you choose, and nothing is installed by itself. GitHub, which is asked, sees the server's internet address and nothing about your files.
+- Docs and Slides: circles at the top right show who else has the document or presentation open. Rest the pointer on one and it says whether they are viewing, can comment, can edit or are editing right now.
+- Docs and Slides: while somebody else is typing in the same file, a line under the toolbar says so, "Ada is editing this too", before you both change it and one of you gets a copy. Its × hides it until somebody it didn't name starts typing, or until nobody else has been typing for a while. Menus and windows open over it, and you can go on typing after its ×. On a server without sign-in each open page counts as a guest, so a second tab of your own shows as one too, and after the × the line stays away until nobody else is typing.
+- Photos: "Map detail" in Settings > Photos, and a round button on the map in Places. The owner can download a larger map for everyone on the server: Towns or Villages. It says how much space each one needs and how much the server has, goes on when you leave the page, and carries on after a stop with what is already there. (Card "Photos: a detailed world map for everybody".)
+- Photos: a larger map can be removed again. The map goes back to the one that comes with Starbase (Cities); your pictures and their places stay.
+- Photos: the map in Places and in the Info panel is now a detailed map of the whole world, with cities and larger towns, main roads, rivers, lakes, parks and borders. It is part of Starbase: no internet, no account and no key, and nobody else learns which places you look at. (Card "Photos: a detailed world map for everybody".)
+- Photos: "© OpenStreetMap" on the map leads to who made it and under which licence.
+
+### Changed
+- Photos: your own album shows every picture in it, also the ones the people you share it with added. Pictures you can open only through the album are there to look at and to take out of the album; Download, Share, Rotate and Move to bin leave them out and say how many. The number on an album's card and its cover are those of the album's page. An album holds up to 20,000 pictures; if you add more than fit, you are told how many were left out.
+- Photos: a shared album follows how each picture in it is shared. When you share an album, Photos says how many of the pictures you added show only to people who can already open them, and the album's page says it too. Undo after "Remove from album" puts the pictures back as they were. Albums you already have follow this too.
+- Pictures from a removed person's folder stay in the albums of other people.
+- The window for removing a person says that their albums and what is in their Bin go to you.
+- When the server starts after it stopped in the middle of a removal, the log says how many deleted items stayed in the folder.
+- Tests can now split a quick burst of presses and keys into the same frames a browser makes of it, so a test no longer has to guess what can really happen together.
+- Slides: Sign out with a half-written comment asks first, and Cancel keeps you signed in with your words still there. Docs does the same for a half-written reply.
+- Docs and Slides: Sign out waits for your last changes to be saved, or asks before they are lost.
+- Docs and Slides: when signing out fails, the page stays open and says so.
+- A person isn't removed while something is being copied or moved from or to their folder. The answer says so.
+- A shared drive that can't be read is named in the answer to what a removal would do, and the rest is still told.
+- If one of the server's lists is empty or damaged, the answer says which file needs a good copy.
+- Every button that opens a menu now has the same small triangle, in Sheets, Docs, Slides, Drive and Photos. The Editing / Suggesting / Viewing button in Docs has even space on both sides and its triangle sits next to the word (card 589). The same tools stay on Docs' toolbar whichever of the three modes is chosen, and a drop-down button no longer shows a hand.
+- Docs: on a dark page every text can be read on the colour that is really behind it: white text on a dark table header stays white, text on a highlight or a pale cell stays readable, and text over a picture keeps its own colour. A document with a page colour of its own is shown as it was made.
+- Docs: a see-through picture with dark lines, such as a chart, gets white behind it on a dark page.
+- Old code that nothing used any more is gone from Drive: the first way of making a new spreadsheet, document or presentation, from before the New window.
+- Small pieces of old code that nothing used any more are gone, among them a line above the folder list and a sentence about the colour scheme that no window showed.
+- "Ignore all" and "Add to dictionary" are worded and ordered the same in Sheets, Kanban, Docs and Slides, with an icon.
+- Docs: the columns window and One, Two and Three change only what you choose. Pages with other columns, or with things the window does not show, keep them.
+- Docs: columns that do not fit on the page cannot be saved, and the window says so.
+- Docs: groundwork for two people in one document: a comment on words that were moved by copy, paste and delete is never lost without a word. No page uses it yet.
+- Docs: when somebody comments on a document while you are writing in it, their comments, answers and resolved comments appear on your page at a short pause in your typing, and your writing is saved in the same document instead of in a "(conflicted copy)". If your connection broke while you were writing and somebody commented meanwhile, it can still be a copy: nothing is lost, but it is in two documents. Somebody who comments while you type without a pause can still be asked to add that comment once more.
+- Docs: Undo right after a curly quote gives back the straight one, and Undo right after a word that Enter corrected gives back what you typed and leaves the new line.
+- Docs no longer learns from Undo in secret: taking back one capital after "there." used to stop every later capital after that word. Words with two capitals in My dictionary, such as CTs, stay as they are.
+- Docs: no capital after al., ed., eds. and prof., and degrees such as MSc, BSc and MPhil stay as you type them.
+- Docs: take an automatic capital away with Backspace and type the word small, and it stays small.
+- Docs: the switches in the old AutoCorrect window, which were kept in one browser only, are gone. Your own abbreviations stay, still in this browser only, and are behind the button Open.
+- Docs: the emoji panel stays open after a click, so that you can add several; Enter adds one and closes it. Each is one step for Undo.
+- Docs: a new blank document (and Reset styles) now has Normal text at size 12 (it was 11) and larger headings: Heading 1 to 6 are 22, 18, 16, 14, 13 and 12 (they were 20, 16, 14, 12, 12, 12). Documents that already exist, files from Word and the starter templates keep their sizes. If you saved your own default styles, new documents keep the heading sizes you saved (so the old ones if you saved them before); Normal text follows 12 unless you gave it a size yourself. Reset styles gives the new sizes.
+- Docs: the paragraph window changes only what you choose. Paragraphs that differ say "Mixed" and keep what they have, and a line spacing of exactly 14 pt shows as that, no longer as single.
+- Docs: when a hanging first line goes further out than before, the other lines move in to make room, so that it does not end up in the margin.
+- Docs: a PDF or print now has the text as it was before the open suggestions, instead of treating them as accepted. This goes for Print and its preview, File > Download > PDF, PDF without names and Save in another format > PDF. A contents list, list of figures or index keeps the lines it has: one that was updated while suggestions were open can still name a suggested heading, so update it once they are settled, or tick "Update fields before printing". That box no longer changes the document, so people who may only read can use it too. File > Download > PDF has no comments any more; Print can still show them. A table pasted while suggesting is one suggestion.
+- Drive: the Sort button is gone from Recent, Storage, the Bins and the page of all shared drives, where it did nothing. It is back as soon as you search there.
+- Drive: the Sort menu on the home pages of Sheets, Docs, Slides and Kanban no longer has "Folders at top": there are no folders there.
+- Drive: a folder without files now shows a date (when something was last put in it or taken out), sorts by it, and no longer counts as the oldest.
+- Slides: Find and Replace are the same bar as in Sheets, under the toolbar, in place of the window over the slide. Ctrl+F opens it, Ctrl+H opens it with Replace, F3 and Shift+F3 go to the next and the previous match. It starts with the words you selected.
+- Slides: the found words are marked on the slide and in the speaker notes, and the one you are at stands out. The count says where you are, "2 of 6", and "in the notes" for a match in the notes. The notes open for it and close again with the bar.
+- Slides: words in a hidden object are found and replaced too, as before; the count now says "in a hidden object", and Replace all says how many it changed there.
+- Slides: nothing is selected by searching, so a key pressed after you close the bar changes nothing on the slide. Replace changes only the match that is shown; Replace all is one Undo.
+- Slides: somebody who can only view a presentation can search it too.
+- Slides: Shift+F3 goes to the previous match and no longer changes the capitals of the selected text. For that there are now lowercase, UPPERCASE and Title Case under Format, Text, Capitalisation, as in Docs.
+- Slides: in a presentation of more than 100 slides the search starts once you pause typing, so that the letters don't lag.
+- Sheets: typing in the Find bar is faster in a large workbook when this sheet has no match: the other sheets are counted once you pause.
+- Sheets: Find and Replace are one bar under the toolbar, in place of a small bar and a window over the cells. Ctrl+F opens it, Ctrl+H opens it with Replace, and F3 goes to the next match. It starts with the words you selected.
+- Sheets: Find and replace now starts at "This sheet"; before, the window started at "All sheets". Options has All sheets, a range, Match case, Whole cell, Regular expressions and Search in formulas. When this sheet has no match and other sheets do, the bar says how many.
+- Sheets: Enter in the bar goes to the next match and never replaces. Replace changes only the match that is shown. After a Replace, Ctrl+Z in the bar takes it back and Ctrl+Y does it again, until you type in the bar or change something on the page.
+- Sheets: a cell you are typing in stays open while you type in the bar. Going to a match enters the text first; a formula is never entered from the bar, which says "Finish the formula first."
+- Kanban: a "Fields" button stands above the board, next to Archive and Bin. Your own fields were in the menu with the three dots, where they were hard to find.
+- Kanban: "+ Add a field" on every open card, also on a board that has no fields yet. The Fields window says that fields are for the whole board.
+- Kanban: the board's name, the three dots, Fields, Archive and Bin stand on one line and look alike, and the open one of Archive and Bin is lit. A very long board name is cut off with dots, so the buttons stay on the screen; point at it to read it all.
+- Docs: in Page setup, the ready margins are called Narrow, Standard and Wide.
+- Docs: when a text is in a language Starbase has no dictionary for, the bar under the page now says which one ("Spelling: French (France), not checked"), and its menu explains that the document keeps its language.
+- Docs: text in Australian, Canadian or another English is now said to be checked with the dictionary that really checks it, instead of "Not checked".
+- Spelling languages now come from one list in all apps, so another language can be added later without changing the menus.
+- Docs: the File, Edit, View, Insert and Format menus are the shared ones: the same names, icons, keys and order as in Sheets and Slides wherever they mean the same. In File, Move to bin now stands under Rename, where Version history was; Version history comes after it. In View, Show the menus stands above Full screen; in Insert, Table and Chart come after Image, and Special characters after Comment. In Format, Clear formatting stands behind a line. Document details has an icon.
+- Sheets: the File, Edit, View, Insert and Format menus are the shared ones: the same names, icons, keys and order as in the other apps wherever they mean the same. Search in the menus still finds the old names.
+- Sheets: Share, Rename and Move to bin are grey in a spreadsheet that you may only view, and in one that can't be found any more (pointing at them says why).
+- Sheets and Docs: after Move to bin, Drive opens in the folder where your file was and says what went to the bin. For a file in your own Drive, Undo brings it back.
+- Notes: what you type in the "Take a note" box is saved while you write it, like a note that is open. It joins the other notes when you click "Add note" or beside the box. If you empty the box after that, the note goes to the Bin, where you can restore it. A box without words never makes a note. In a shared notebook the others see the note from the first time it is saved, which the empty box now says, and words you emptied lie in that notebook's Bin.
+- Notes: a note is saved while you write it. In a checklist, press Enter to keep a row; a hidden tab does it for you. Only a word still being composed (as in Japanese, or on a phone) stays in the field. If the browser stops, you lose the last seconds at most. If most of the words are suddenly gone, it waits until you click Done.
+- Notes: a note you emptied goes to the Bin with the fullest version that was saved since you opened it, or since somebody else changed it.
+- Notes and boards: a checklist row that stands once in the list and that you changed no longer shows up twice when somebody else added a row next to it, or moved it, at the same time.
+- In dark mode Drive now shows a dark preview for older Word documents too, without anybody opening them. That goes for documents without pictures; one with a picture, a chart or a shape in it stays white until somebody who may edit it opens it once, so that no picture ever gets wrong colours (card 638).
+- Docs: type "example.com" and the link goes to https://example.com. An e-mail address opens a new message. Something that is no address is refused, with a line that says so.
+- Docs: a click beside the Link window no longer closes it, so a pasted address isn't lost.
+- XML limits also count the names in force (card 693)
+- Documents and pictures: XML is read in one place, with limits (card 693)
+- Drive's list of files is worked out less often while somebody has a spreadsheet open. An open spreadsheet looks at its file every few seconds, and each look used to make the server put the whole list together again for everybody, though nothing had changed. Now only a real change does: a save, a new name, a move, a copy, or a file changed by another program. (card 364)
+- Drive: a PDF without a picture is not tried again until it changes, or an hour later (card 693)
+- Photos: a picture that couldn't be read because the machine was short of memory is tried again (card 693)
+- Drive: previews of PDF files are drawn apart from the server (card 693)
+- Photos › People (card 651): the bar over ticked faces is now only about whose faces they are: "Not Sam…", "Yes, this is Sam", three dots and Cancel. The three dots hold Not a face, Hide this person (a stranger) and Select all on screen, each with a short explanation; a right-click on a face shows the first two in the same words. Every button and row has a tooltip that says what will happen. "Select all on screen" takes only the faces you can see; before, it also took one screen above and below. Esc on ticked faces no longer leaves the faces to check as well.
+- Photos: "Is this Sam?" shows every face before anyone is added. A question about more than three faces has "Look at all 32" instead of Yes: a window with Sam's known faces and every face asked about, the least alike first, at most 60 at a time. Click a face that isn't Sam to leave it out, or the magnifier to see it large beside the whole photo; "Untick all" is there for a group that is someone else. The button waits until every face has been on screen for a second. What you untick stays unticked until you close the window. Each batch is saved by itself and can be undone, and so can No on the card, and what you haven't answered stays a question. Yes and No on a card wait until it has been there for a second, so a double click answers one question. Faces nobody has looked at no longer join along with the ones you said yes to (card 650).
+- Photos: with many pictures, looking for faces in new ones goes through the whole library far less often, also when you chose which folders Photos shows; and the search for look-alikes rests when there is nothing new.
+- Photos: if the list of pictures can't be read for a moment, that no longer counts as "every picture was looked at".
+- Photos: new pictures are read in faster when you already have many. The server no longer goes through all your finished pictures for each new one.
+- The server looks for files put in by hand every few minutes. It no longer opens each file's details for that when nothing has changed, so a big library keeps the disk or the network share less busy. Photos still looks at its own pictures now and then. New, renamed and removed files show up as before.
+- **Info about a picture**: the folder names under Keywords come from the folder as it is shown to you.
+- Photos: with many pictures, sorting the faces into people after each few new pictures takes much less time. Which face goes with whom stays exactly the same.
+- Undo now also brings back what you deleted from somebody else's folder, as long as you can still edit there.
+- Activity of a file now also says who put it back from the Bin, and when.
+- Sheets: Print opens the print window in Firefox too, instead of a new tab with the PDF.
+- Sheets: printing can now draw one page by itself, count the pages without drawing them, and take choices for one print (paper, direction, scale, margins, pages, gridlines, headings) that are not written into the file. The print screen that shows this comes next.
+- The page of each release is short now: what is new in plain words, how to update an earlier version, how to install a new one, and a link to everything that changed. The guide's "Updating" part first lets you check that your files are outside the container. It now also covers `docker run` commands that name a version or that you no longer have, Compose, Unraid and TrueNAS.
+- Settings → People: when somebody can't be removed because a folder of the server is still connected inside their folder, Starbase now says step by step what to do.
+- When a person is removed, a picture that drops out of one of their albums is always counted, also when it was in the Bin at that moment.
+- Settings → People → Remove: the window now says what this person has and what happens to it: what goes to you, what stays shared and what ends. Long lists fold.
+- The same window has a switch to stop the public links to their files. It is off, so links keep working unless you choose otherwise.
+- Afterwards it says where everything is now, with a button that opens the folder. If no answer comes from the server, Starbase looks whether the account is still there instead of guessing.
+- Restoring one person's files: Starbase says to whom they go. That is beside their own folder, or in yours, named after them. When their account is newer than the backup, you choose.
+- Structure (card 348, slice A3): what Settings remembers about folders (the folder lists, the open folder picker, the "Take off this list?" question, the server folders, and what Undo puts back) moved out of the big Account record into its own one in `account/paths.rs`. Nothing changes on screen.
+- Drive: a star now shows the moment you click it, in every view, also in a very large library. Before, Drive read the whole list of your files again after each star. If a star can't be saved, only that one goes back, and one message says so.
+- Drive: renaming no longer asks for your storage total again; a new name changes no size.
+- Docs: groundwork for two people in one document. A comment somebody else makes while you write can be put into your open document without touching your text, your caret or Undo. No page uses it yet. Already used: a comment by somebody who may only comment keeps its place more often when there are blank lines around it.
+- The README and the guides describe 0.5.0: known limits, updating and going back, running behind a proxy, and where backups must be mounted.
+- Docs: Print is a page of its own, with one way back (the arrow, or Esc). The second side menu that used to stand beside it (New, Open, Info, Recover, Options and more) is gone, also behind keys such as F12.
+- Docs: two new choices on the Print page: "Print the page colour" and "Update fields before printing" (page numbers, contents lists, dates). The preview shows the page as it will be printed, and "Save these pages as PDF" follows both choices too. That button now really saves a file in the browser. A PDF from File > Download always has the page colour.
+- Docs: keys such as Ctrl+Z or Ctrl+Enter do nothing to the document while the Print page is in front of it.
+- Docs: choices made earlier on the removed Options page that could not be changed back any more start as usual again: typing over existing text (overtype), typing beside a selection instead of replacing it, the size and the language of the interface.
+- Docs and Slides: Help > About Starbase opens that same window, instead of one about the engine underneath.
+- Slides: "Search the menus" (Alt+/) is now the same search box as in Docs and Sheets, and shows in which menu a command lives.
+- Photos: Undo, Redo and Compare are now the first row of the editing panel, above the open tool, and stay there while the panel scrolls. The bar above the picture keeps the title and saving.
+- Photos: everything in the editing panel now ends on one line at the right, and the scroll bar has its own place beside it. A long picture name is cut before the Save buttons instead of running under them; pointing at it shows all of it.
+- Photos: All photos, Moments, Places, People, Duplicates and Look-alikes hold only your own pictures, for the server's owner too. Until now the owner's All photos could also hold every other account's pictures, so Select all and Move to bin reached them. Other people's pictures are where they were: under Everyone's files, in a folder shared with you, in a shared drive. No file is moved and no name in People is forgotten.
+- Undo after Delete in an open picture shows the picture that came back, unless you went on to something else meanwhile. Undo of anything else leaves the open picture open.
+- The browser script of the Share window (card 611) no longer stops as "invalid" on a test server whose folder already holds many files: it finds its two new files through the search box instead of hoping they are among the rows in view.
+- Docs and Slides: a scroll bar now shows whenever something doesn't fit, as in Sheets and Drive. It used to appear only while the mouse was over it, for example beside the settings in File > Print.
+- Correcting a word in Docs keeps the comment on it. Before, the comment was lost when the whole word it was on was replaced.
+- AutoCorrect in Docs has its own row in Tools.
+- Docs › Insert › Special characters (card 626) is now one panel beside the text instead of a window over it. Type what you look for ("degree", "chi", "e acute", "not equal") or go through the tabs: punctuation, maths and statistics, Greek, phonetic signs, accented letters, currency, arrows, shapes and ticks, Cyrillic. Click a character and it goes in where the cursor is; the panel stays and you can type on straight away. With the keyboard: Enter puts it in and closes, Shift+Enter puts it in and stays for the next one. The ones you used last come first and are kept with your account. Spaces and hyphens that look alike have a row each that says what they are for. Each character is one Undo, and goes in as plain text, never with a special font. A search by code (U+2192) works too. Docs brings a small font of its own for arrows and signs that could show as an empty box before, the "Arrowhead" bullet among them.
+- Drive: a new empty document made here also follows the English in your settings: A4 for British, Letter for American. The letter, CV and meeting notes to start from stay A4. Documents that exist do not change.
+- Docs: Alt+F2 makes a copy.
+- Docs: for people who may only view or comment, menu rows that cannot work for them are grey.
+- Settings, Spelling: the small word list and its boxes are replaced by one row with the number of your words and a button that opens My dictionary.
+- When your dictionary can't be read, that is said in My dictionary and nothing can be changed there until it can. It is never shown as an empty list.
+- Adding or importing: a space or a comma separates words, because the spelling checker looks at one word at a time.
+- Docs: the spelling language in Settings is a drop-down list, as in Sheets.
+- Docs, Sheets and Slides: the Help menu is the same in all three, with the same rows, icons and order. Sheets keeps its own Function list there.
+- Docs, Sheets and Slides: Keyboard shortcuts is one and the same window, in two columns. Search finds a key however you write it ("ctrl b" or "Ctrl+B"), and the window keeps its size while you search.
+- Docs, Sheets and Slides: Ctrl+/ no longer opens the list on top of another window, such as Insert function, Share or About. When you close the list, you go on typing where you were, and what you type straight away is kept.
+- Typing a formula in Sheets now shows one small help box under the cell, in place of the two loose ones. Its first line shows the function with the part you are typing in bold; its second line shows the answer so far, or what that part means. A formula that uses its own cell says so before you press Enter. The little arrow, or F1, opens an example and an explanation of every part, and Sheets remembers whether you left it open. File › Settings › Suggestions has a switch "Show the answer while typing" (card 642).
+- Sheets: dates and numbers you type in a panel are now read the way your Locale writes them, as in a cell. With the Locale set to United States, 3/4/2026 in a "Date is", "Date is before" or "Date is after" rule is 4 March, no longer 3 April. With a decimal comma, 1,5 in a pivot table filter, a rule or a chart axis is one and a half, no longer 15 or refused. The panels also write dates and numbers back the way you type them, and a date written year first (2026-03-04) always works. Rules and filters you already saved keep their meaning. One exception: in a condition for numbers, such as "Greater than", a date with slashes is still not read as a date but as a division (3 divided by 4 divided by 2026). Use one of the "Date is" conditions for dates.
+- The files and notebooks of an account that is removed go to the owner who removes it.
+- If one of the server's lists about an account is damaged, removing that account is refused, the answer names the file, and nothing is changed.
+- Docs, Sheets and Slides say the same thing in the same place about saving: "Saving…", "Saved just now", "Saved 5 min ago", and after a day the date. The time is the real time of the last save, also when you have only just opened the file. Until now a file from last week said "Saved just now" on opening, or no time at all.
+- Point at it to see the exact time and who made the last change.
+- Offline, signed out, can't save, view only, comment only and a file in the Bin now have the same words and colour in all three, with what you can do about it.
+- Saving a document or sheet no longer works out anew, at every save, what the person saving may do with each file on the server. It uses what it worked out before, until a share, an account, a folder or a file's place changes; such a change counts on the very next save. (Card "Big libraries".)
+- Accounts: Remove in People is in the menu of the row now, and asks first in a window of its own, which says who gets the person's files, what can't be brought back, and that pictures in their Locked folder stay hidden from everybody.
+- Accounts: with many people, the list in People scrolls.
+- Settings > Folders > Server folders > Share: somebody you tick for the first time starts with Can view. Choose Can change for those who need it. People who already have the folder keep the access they have.
+- Sheets: PDFs are much smaller than before.
+- Sheets: a print or a PDF has 2,000 pages at most. When a sheet needs more, Sheets now says that the rest was left out.
+- Sheets: when a font of the spreadsheet is still loading, a print or a PDF waits for it, ten seconds at most; the × on "Preparing the PDF…" stops it. If the font, or only its bold or italic, could not be had, a line names it.
+- Sheets: Chinese and Japanese letters and other rare signs come out in prints and PDFs too, also in lists with thousands of them. If there are more than one PDF can hold, Sheets says how many.
+- Sheets: a sheet that has no print settings of its own prints with all its columns on the width of the paper. Before, wide tables were cut into several pages. A sheet that has print settings prints exactly as they say. Download as PDF does the same.
+- Docs: when you sign out, in any app, while a document has changes in this browser that weren't sent, Starbase asks: "Stay and send it" or "Sign out and delete it here". Where nothing can be sent, the first button says only "Stay". It names the documents. Nothing is deleted until the server has signed you out. If that takes too long, what is kept in this browser stays here. After that, a tab that is still open keeps nothing here any more until it has saved again. The question is about what is kept in this browser: words that are only in another open tab stay in that tab, are sent only as its own person, and that tab says that it is signed out.
+- Slides: a comment you are typing is never lost. Esc, the cross or a click beside the window no longer throws it away: choose Comment again on that slide and your words are back. They last until you close or reload the page, and the browser asks before that. If somebody takes away your right to edit meanwhile, Comment still shows your words, to copy.
+- Slides: in the comment window Enter starts a new line and Ctrl+Enter sends the comment (it used to start the slideshow). The window says which slide and which object the comment is for, and it goes there even if you pick something else meanwhile.
+- Slides: the File, Edit, View, Insert and Format menus are the shared ones: the same names, icons and keys as in the other apps wherever they mean the same. "Open from Starbase" is now "Open", "Ruler" is "Show ruler".
+- Slides: Ctrl+Alt+Shift+H opens Version history. The menus now also show Ctrl+O, Ctrl+Shift+F and Ctrl+Shift+X (strikethrough).
+- Docs and Slides: the menus are in the same letter type as the menu bar.
+- Slides: speaker notes are saved while you type them, like the words on the slide. Before, they counted only once you clicked somewhere else, so a reload or a closed tab could lose them (card 676).
+- Slides: Ctrl+S in the notes saves them at once, and the title row says "unsaved" from the first letter. Undo takes back a stretch of typing, not one letter (card 676).
+- Slides: the description of a picture (alt text) and the words in the outline are kept while you type too (card 676).
+- Slides: typing in the outline changes only what you type: bold words, links, line breaks and the bullets of the other lines stay as they were (card 676).
+- Slides: typing inside a date, slide number or equation in the outline or the notes now changes what you typed; it becomes ordinary text (card 676).
+- Slides: OK in the Alt Text window with several objects selected no longer gives all of them the first one's description (card 676).
+- Slides: typing in the outline goes to the slide you clicked in, also after you scrolled to another one with the mouse wheel. Before, it could overwrite the other slide's words (card 699).
+- Slides: notes typed while a presentation is still coming back from Version history are no longer lost without a word: the page says it isn't open yet (card 676).
+- Slides: Delete and Ctrl+X remove a slide only when you are working in the list of slides. Pressing Delete once more after you removed an object no longer takes the whole slide (card 676).
+- Slides: in Edit theme, Delete no longer removes one of your ordinary slides (card 676).
+- Slides: a picture from Drive that you cancelled, or replaced by another choice, is no longer put on the slide when it arrives late (card 676).
+- Slides: in Version history, the Restore button in the bar can be pressed only once the version you picked is on the screen (Restore in a version's three-dot menu works at once), and you are told when a Restore did not work (card 676).
+- Slides: the toolbar buttons stand in the order that Docs and Sheets will have too. New slide stays first.
+- Slides: when the window is narrow, buttons move into the "..." menu one at a time, each with its name and keys.
+- Docs and Slides: the font size box has an arrow, and its list is the same in both, with a tick at the present size. 30 left the list in Docs, and 10.5, 40, 44, 54 and 66 left it in Slides: they can still be typed.
+- Slides: the zoom box takes the place of the Zoom out and Zoom in buttons. Both are still in the View menu.
+- Adding files no longer holds up saving. When people add photos or films to Drive over a slow line, everybody else's documents save at once, as if nobody was uploading. An upload over a slow line is no longer cut off after ten minutes: it goes on as long as enough of it comes in. When many people upload together, files wait their turn and none of them fails because of that.
+- Sheets: rest the pointer on somebody's circle at the top right and it says what they may do in the spreadsheet you both have open: "can edit" or "viewing". When their rights change while you both have it open, the words follow. Everybody who has a spreadsheet open sees the names of the others who have it open, also people who may only view it, as before.
+- Photos: the downloads for face recognition and AI tags show the same thin progress line, and say so when a download failed.
+- Photos: Places follows by itself when the server gets another map, also when nobody touches the page.
+- Photos: the small map in the Info panel, and Places opened from it, start at a distance where the map has something to show.
+
+### Removed
+- Photos › People (card 651): "Next 100" and "Their pictures" on the Faces tab (photo actions are on the Photos tab), "Check faces" in a person's menu (the "to check" button does the same), and "Confirm all", which confirmed faces nobody had looked at.
+
+### Fixed
+- A settings file that is damaged is not taken for an empty one, also right after a start. The log says which file it is.
+- When the sign-in page of a Wi-Fi network or a gateway answered in place of the server, some pages said that a change was done although it wasn't: sharing, moving, renaming, Move to bin, copies, turned pictures and Undo. Now they say that it didn't work and keep what you had picked, so that you can try again. An Undo that didn't get through is offered again.
+- While such a page is in the way, open files ask the server less often.
+- All apps: the pointer is an arrow over buttons, menus, titles, field names and notes, a hand only over links, and a text cursor only where you can type or copy.
+- What is worth copying can be selected with the mouse everywhere: messages, explanations and what went wrong, comments, details of files and pictures, addresses, codes, the words of a previewed file, and people's names and usernames.
+- Drive and Photos: Ctrl+C copies the words you selected in a window, such as a backup code, and no longer the files selected behind it. With no words selected it copies the files, as before. (Card "Drive: Ctrl+C copies the files behind a window instead of the words selected in it".)
+- All apps: with words selected in a message or a comment, Ctrl+X copies those words too and cuts nothing else, such as a shape, cells or text behind them.
+- In the browser on a plain http address, words selected outside a text box now really reach the clipboard with Ctrl+C. Until now they did so only on https.
+- Backups: when a backup fails because the disk is full or Starbase can't write in the backup folder, Settings now says so.
+- Backups: a backup that was cut off, for example because the server stopped, is tried again after an hour instead of a minute after every start.
+- Backups: after a restart, the daily backup waits five minutes, so that a disk or share that comes up later is there. On a new installation the first backup still starts right after the setup.
+- Backups: a good backup no longer counts as failed when only the old ones couldn't be removed. The server's log says why they stayed.
+- Backups: after the server's clock ran ahead and was set right, backups go on at once instead of waiting for that later date.
+- Sheets, Docs: Move to bin from an open file first saves what you just typed. If that can't be done, for example without a connection, the file stays where it is and the page says why. Before, the last words could be missing after you restored it.
+- Sheets, Docs: if you may not be able to bring the file back yourself, you are asked first.
+- Slides: File has Move to bin too.
+- Long jobs (many files to the Bin, many files moved, a copy or move to another disk) look at rights again before each part, and say in plain words what they left where it was; a move of many files to another disk counts a file as moved once it is there
+- Moving many files: when the server stops in the middle and starts again, the files that were already there are finished like all others, and their Activity says that they were moved
+- Docs: File > Settings, and Settings in the menu behind your picture, open the Settings window over your document instead of taking you to Drive.
+- Docs: a comment, reply or tick is no longer lost when somebody else changes the document while you are commenting. It stays on your page and in your browser, and a message says that it may not be saved and what to do: copy it, load the page again and add only what is missing there. Send, for changes kept from an earlier visit, now asks you to finish or cancel a reply you are still writing first. (Card 683.)
+- Drive: the Sharing part of the side panel no longer says that only you can open a file when nobody was added to the file itself. A shared folder around it can let others in. (Card 684.)
+- Files and Photos: copies, downloads as a zip and links go by one rule for which files they may contain.
+- Docs, Slides: when somebody else changed the file and a sign-in page answered instead of the server, the page said your version was kept as a copy although there was none. It now says "Not saved" and tries again.
+- Drive: a big copy shows its card with progress and Cancel from the start. Before, it only came after loading the page again.
+- Drive: when a folder can't be downloaded, the page now says why. Before, nothing happened.
+- Drive: when Starbase can't read for a moment which pictures are locked, a folder with pictures isn't copied and the page says why. Before, the copy was made without any of its pictures.
+- Photos: copying pictures others shared with you into your own files works in more cases: into a folder that is a mount or a disk of its own (as folders in Docker often are), and when a shared drive that has nothing to do with the pictures is damaged. The check for enough space counts only what will be copied, with the edits.
+- Photos: a copy that stopped because Starbase couldn't save how it ended says so, also after you load the page again, can be cancelled, and no longer holds up the copies you start after it. Cancel also works while two big files are compared.
+- Sheets: changing one cell of a .csv or .tsv no longer rewrites the numbers in the rest of the file. 007, 1.50, 1,000, 12.50%, 1e5, 5 13/32, account numbers of 20 digits, true and words with a space in front are saved the way they were written.
+- Sheets: numbers in a .csv or .tsv look the way the file writes them (1.50, 1,000, $5.00, 12.50%, +1.5, 1 10/16) and count in totals and charts. So do measurements such as 0.30000000000000004 and 1.5e-05, and numbers with spaces or a tab around them; those stay in the file and are not shown in the cell.
+- Sheets: in a .csv or .tsv, a code with zeros in front (007) and a whole number of more than 15 digits are text, so they keep their digits. Totals leave text out.
+- Sheets: a price such as 2.555 written over 1.50 in a .csv keeps all its decimals, whether it is typed, pasted, filled or replaced. A date, a time or a formula written over 1.50 is saved as what it is, and a time such as 10:30:15.1234 keeps its part of a second.
+- Sheets: a .csv too big for a sheet that is dropped into an empty tab no longer says "View only" while it is saved as an .xlsx.
+Known limits: an amount in another currency than $ (£5.00) is text, as before. In a file with more than 4,000 different numbers written in an unusual way (- 5, $-5.00, 12.5e-05), the ones after that keep their value but are saved in a plainer way; Sheets says so when it opens the file. The file's fields are kept, not every byte. Saving a changed .csv or .tsv leaves out quotes that weren't needed, ends every line the Windows way, fills short lines up, leaves out empty columns and lines at the end, and writes UTF-8 without a mark.
+- Sheets: changing one cell of a .csv or .tsv no longer rewrites the dates in the rest of the file the American way (31/05/2026 became 5/31/2026). Every date is saved the way it was written, also years first, two-digit years, dots and month names.
+- Sheets: a date or time in a .csv or .tsv that could only be saved in another form (4 Sept 2026, 10:30:15.1234, 31/05/2026 24:00) stays text. It sorts and counts as text, and the file keeps it as it was.
+- Sheets: a date such as 03/04/2026 in a .csv is read the way the file's owner writes dates (their region in Sheets' settings), and as 3 April when they never chose one. It is the same day for everybody who opens the file.
+- Sheets: a new date in a .csv is written the way the file writes its other dates.
+- Sheets: a .csv or .tsv opens with its columns wide enough for what stands in them, so dates and numbers don't show as #######. The file itself is not changed by that.
+- Sheets: a .csv with more rows or columns than a sheet can hold opens to read only and says "View only". Until now the part that did not fit was lost at the next save.
+- Sheets: a .csv stays a .csv when live editing can't connect. The page then saves the file itself, and it put an Excel file in the .csv, which other programs could no longer read. It now saves every file in its own format. When a format can only be read (.ods, .xls), nothing is written over the file: your changes stay on the page, and it says that they aren't saved.
+- Drive and Sheets: saving or uploading an Excel file over a .csv, or a text file over an .xlsx, is refused with a clear message. The file stays as it was. A page that was open since before this update keeps your changes in an Excel copy.
+- Sheets: a .csv or .tsv holds one sheet, and a second one is never written over the first any more. Adding a sheet (+, Duplicate, a pivot table on a new sheet) says so and offers "Make an .xlsx copy", with everything you typed. Should a file get more sheets in another way, they are all kept in one .xlsx copy beside it and the file stays as it was.
+- Sheets: some .csv files hold a whole workbook, left there by the fault above. Typing in one now keeps every sheet: the file stays as it is, and all of it goes into one .xlsx copy that follows what you type. The page says where that copy is. If you have only the file and not its folder, you get a copy in your own files.
+- Sheets: the copy that is made when somebody else changed your file is now beside that file, also when you came from another folder, and the page says "Saved" only once the copy is there.
+- Sheets: a save that fails is tried again after a pause that grows from 2 seconds to a minute, and soon after you type. It was sent again many times a second.
+- Drive: documents with a full page of text or a photo get their preview picture, dark and light. In Chrome and Edge, if you leave a long document right after saving, its card can show the older picture until you open the document again.
+- Starbase: moving a file to the Bin could answer "not found" although the file was in the Bin, and a file just made could stop opening ("no such file") until the list was loaded again, when an open spreadsheet was saving a file that had gone to the Bin at that same moment.
+- Docs: in columns of different widths, a paragraph that runs on into the next column fills that column. Before, it kept the short or long lines of the column it started in.
+- Docs: saving one column takes the line between columns away too. Before, it was back as soon as there were two columns again.
+- Docs: after typing in the columns window, Save no longer hides the notice that somebody else changed the document.
+- Docs: in the columns window, a space that cannot be read no longer keeps Save off after you choose one column.
+- Docs: while Suggesting, a correction no longer changes or removes words that were there already without marking them.
+- Docs: while Suggesting, a dash made from hyphens typed against existing text is now part of the suggestion, so refusing it takes the dash away too.
+- Docs: typing on no longer turns two hyphens further back in the paragraph ("foo--bar") into a dash. Only those in the word you just typed become one, so after Undo they stay two hyphens.
+- Docs: corrections leave web addresses, e-mail addresses and linked words alone. "https://a.org/foo--bar" could get a dash in it and then lead to another page, and a space typed right behind an existing link could change where that link goes.
+- Docs: a link that Docs made from an address now follows the address when you change it. Before, after correcting "https://a.org/morx" to "more" the link still went to the old page. A link that somebody made to another page keeps its target.
+- Docs: "www.", "http:" and "https:" at the start of a sentence get no capital, and the apostrophe in an address stays straight.
+- Docs: after Undo gave the hyphen of "red - blue" back, a second space no longer makes it a dash again.
+- Docs, known limit: "teh.smith@a.org" becomes "The.smith@a.org", and "john.smith@a.org" at the start of a sentence gets a capital, because the full stop ends a word before the @ is typed. Undo gives it back.
+- Docs: a link, picture, shape, chart, equation, field or anything else you put in while Suggesting is now a suggestion of your own, like typed text. Before, put in right behind struck-out words it was struck out with them, and accepting that deletion took it away (card 645).
+- Docs, Link window: when a chosen heading is gone, the whole list of places is there again. "In this document" no longer stands above an empty list. When another document opens under the window, the key you just pressed no longer lands in that document.
+- Docs: in columns that are made equally long above a section break, a footnote could leave a paragraph out, on screen and in print (the file still had it). It now goes on to the next page.
+- Docs: an indent typed in the paragraph window now also shows in a file that counts its indents in characters, and a space typed there ends automatic spacing.
+- Docs: updating a list of figures no longer empties it in a document from Word in another language.
+- Docs: a Word file (.docx) in which somebody suggested adding or deleting table rows keeps those suggestions when it is saved. Before, saving lost them without a word: the rows stayed as ordinary rows. Accepting or rejecting the words in such a row, or Accept all and Reject all, now settles the row as well, and a PDF or print has the rows from before the suggestions. A row that still holds somebody else's open suggestion stays, as an ordinary row. A comment on words of a row that goes, also with Delete row, goes with them, or stays on the other words it covers. Words that nobody suggested are never removed with a row.
+- Docs: when a table is cut or deleted, a comment that also covers text outside it stays on that text, and pasting a table you cut brings its comments back.
+- Docs: after Save as my default styles you see that it was saved, and how many headings changed by hand were not used. Before, nothing was said.
+- Docs: Save as my default styles also works in Word files made in another language.
+- Docs: a comment begun with Insert > Comment while Spelling and grammar covers the comments is shown at once. Before, what you typed was lost.
+- Docs: "Accept suggestion" and "Reject suggestion" in the menu settle only the change you are at. They could settle other people's changes in the same place too.
+- Docs: when a second person changes the formatting of words whose formatting was already a suggestion, the first suggestion is no longer accepted by itself.
+- Docs: formatting you change with Suggesting off, over formatting somebody suggested, stays when that suggestion is rejected. It was undone with it.
+- Docs: after "Next suggestion" or "Previous suggestion" has selected changed formatting, "Accept suggestion" and "Reject suggestion" settle that formatting, not suggested words in the same place.
+- Docs: Accept all and Reject all are in the Comments panel as long as they have something to do. A document with only changed formatting said "No comments or suggestions yet".
+- Docs: after the folder of an open document has been moved, you go on in the mode you were in. Suggesting used to be switched off, for the document too.
+- Docs: below a continuous section break low on a page, a table row without room could run off the end of the paper, on screen and in print. It now goes on, or moves whole, to the next page.
+- Shared drives: right after you empty the drive's Bin you can leave or delete the drive. For a moment, with big folders for longer, it said "the drive still holds files" although nothing was left in it.
+- Drive: with a reversed sort and folders among the files, files of the same name stood in another order on the page than in the picture viewer.
+- Docs: in Insert > Emoji, one click switches between Emoji and Special characters. Until now a click was lost when the mouse moved a little while the button was down.
+- Automatic tests of the server that failed now and then no longer depend on the speed of the machine or on what other tests do at the same time.
+- Two automatic tests of Sheets no longer depend on the speed of the machine.
+- Renaming, moving, copying or deleting a folder holds up other people's saves for a shorter time when there are very many files. The server usually no longer looks through all files first. (card 364)
+- Install guide: it now warns that a new server connected to an old backups folder deletes some of the backups in it (0.5.0 and older), and shows how to keep them.
+- Install guide: the commands to rebuild a lost server restore beside the data folder, never write into a folder that isn't empty, and say why when they stop.
+- Proxmox guide: it now says what the app really restores: one person's files, or everyone's, into a new folder.
+- Backups: a server connected to a folder that already has backups in it no longer removes them; only its own old backups are cleaned up. After this update, backups made before it stay until you delete them.
+- Backups: the space of a removed backup now becomes free in a later clean-up, usually about a week later, so the backup folder can grow for a while; update every server that uses the same folder.
+- Backups: when part of the backup folder can't be read, Starbase now says so and changes nothing, instead of treating those backups as damaged or their files as no longer needed.
+- Backups: a backup is no longer marked as damaged once its missing files are back.
+- Backups: when part of a backup is missing, a restore now brings back everything else and names what it left out, also when a whole folder is missing.
+- Backups: when you type a recovery key and the folder is empty, Starbase now asks if the right disk is mounted, and changes nothing.
+- Backups: a settings file that Starbase can't read is no longer replaced by a new one, so the recovery key in it isn't lost.
+- Backups: a full data disk no longer makes Starbase start a backup every minute.
+- Drive: Delete, Delete forever and Empty Bin still work when the server's disk is full, so you can make room again, and signing in works with a full disk. For this the server keeps 32 MB aside among its own settings, which only these may use. It sets that room aside when it starts, or within the hour, once 128 MB is free: a server that has less free when it gets this version can't do this yet, and says so once in its log.
+- Drive: with a full disk the list of files still comes. A file that has just been added from outside shows up as soon as there is room again, and Drive says so above the files. Before, the list could fail for everybody.
+- Drive: copying a file or a folder that doesn't fit any more leaves nothing behind. Before, half of the copy could stay.
+- Saving a big spreadsheet, document or presentation no longer holds up everybody else's saves while Starbase works out what changed. The line in Version history, such as "Edited 14 cells", now appears a moment after the save (card 693)
+- Install guides: the nginx lines now let files over 1 MB through and keep live editing working, and there are steps for Nginx Proxy Manager.
+- Unraid: the template has a folder for Photos. Without it, Photos didn't start there. For a container you already have, the Unraid guide says how to add it.
+- Proxmox and Docker guides: they say when Photos needs a `/cache` folder of its own (your files are on a NAS share).
+- Photos: when it can't use its cache folder, the owner is told which folder it is, which user must own it, and what to do. Before, the message always said user 1000, also on Unraid and TrueNAS.
+- When the data folder or Photos' cache folder isn't there, the advice is to connect or make it. Before, it could be to give away the folder above it, even the whole disk of the machine.
+- Docs, Slides, profile picture: when a proxy refuses something as too large, the message says so.
+- Docker: when the data folder isn't connected to a folder of the machine, so that an update would lose your files, the server's log and Settings now say so, and the guide says how to save them.
+- Backups: a folder inside the container, which the next update would empty, is refused with the reason. One chosen earlier goes on, with a warning in Settings.
+- Kanban, comments and Photos: in a list of tags or people, quick presses of an arrow key all count. On a slow moment some were lost, and Enter then picked another row than you meant.
+- When layout.json is missing, Starbase says which file to put back.
+- Docs: Rename chosen from the menu search while the menus are hidden shows them, so there is a box to type in.
+- Slides: Rename with the menus hidden shows them, so there is a box to type in.
+- Drive and Photos: "Ada shared a file with you" and "Ada added you to the shared drive" no longer come over a message with Undo or Try again; they wait their turn.
+- Sheets: a file that is still opening can't be renamed, so it never ends up being called "Untitled spreadsheet".
+- Sheets, Docs and Slides: clicking the name and then away, without typing, never changes the name, also when the real one arrived meanwhile.
+- Sheets, Docs and Slides: Rename chosen from the menu search has the whole name selected, so typing replaces it.
+- Drive: on a new installation, files whose folder was away for a moment could come back without their shares, comments and links. They keep them now.
+- Notes: when you type in a note and delete it at once, the note in the Bin now has everything you typed. Before, it could have the older text, and what you typed last was gone.
+- Notes: a new note that you delete before it was saved now goes to the Bin, and Undo brings it back. Before, it could be gone for good.
+- Notes: "Delete" in an open note no longer throws away what you just typed in it: it goes to the Bin with the note.
+- Notes: when Starbase restarts or your connection drops for a moment, your notes are saved by themselves as soon as it is back. Until then the page says that they aren't saved. A save that gets no answer at all is sent again too.
+- Notes: the page no longer says that a newer version was saved elsewhere when that was its own save.
+- Notes: while a deleted note still waits for your changes to be saved, the page says so instead of "moved to the bin".
+- Notes: a notebook name that is refused no longer stops your notes from being saved.
+- Notes: when restoring, deleting, renaming or making a notebook is refused, the page says why and goes on saving what you type. Before, it stopped saving until you pressed Try again.
+- Notes: "Delete forever" and "Empty bin" are only there for the owner of the notebook, and the question names the note. If a note was restored and deleted again on another page meanwhile, that later delete stays in the Bin, also if you were offline meanwhile.
+- Notes: deleting a label that is on notes asks first and says how many notes it comes off. The notes stay.
+- Notes: after you make or restore a notebook, the old one can't be typed in any more while the new one opens. What you typed before is saved in the old one.
+- Notes: when two people, or two tabs, change one notebook, both changes are kept. Before, the one who saved last was told to copy the text and reload. If both wrote in the same note, your version is kept as a copy next to it, and the page says so.
+- Notes: going back to a tab with Notes shows what was changed somewhere else meanwhile.
+- Notes: if somebody else wrote in a note that you delete for good before you have seen their words, the note stays in the Bin and shows them.
+- Notes: a page that was open before this update should be reloaded once.
+- Notes: text that is too long is no longer cut off without a word. A note with more than 100,000 characters, a checklist with more than 500 rows or a row with more than 1,000 characters stays open with all its text, and a message says why it can't be saved. Until now the rest was dropped at "Done". Only Delete doesn't ask: a note above these limits goes to the Bin with what fits. A label that is too long or one too many is said too, in "Edit labels" also one that is already there. A full notebook is said while you write.
+- Notes: a label you typed without pressing Enter is kept when you click "Done".
+- Notes: "Checklist" pressed twice gives you your text back with its empty lines and indents, or your rows with their ticks, as long as the note is open and neither you nor anybody else changed it in between.
+- Notes: you can open a note while the words in the "Take a note" box can't be saved. They are in the box again when you close the note.
+- Notes: a note you brought back with Undo stays, with everything typed in it, also when the server doesn't have it any more. Before, it could go with its text after you had been offline.
+- Notes: a delete that could not be sent keeps its bar with "Try again" until it is through, and one click sends everything that waits.
+- Docs: what you typed right after Ctrl+K could replace the selected words in the document. It goes into the Link box now.
+- Docs: when the document changes while the Link window is open, the link still goes on the words you selected and to the heading you chose. If those words or that heading changed, the window says so and waits.
+- Cards: an address such as example.com/@name in a note's link is a web address, no longer an e-mail address.
+- Photos: a picture that closes by itself (Locked closing, for example) no longer makes the page ask about words you typed in its Info.
+- Sheets: closing the page asks about a help text you are writing for a data validation rule that is not on the sheet yet. Move to bin works while a text box is only opened, not changed.
+- All apps: after signing out, a slow sign-in page no longer brings up "You are signed out". Closing a message no longer counts as typing something.
+- Docs, Slides, Sheets, Drive and Photos: when a sign-in page or a network's own page answers in place of Starbase, restoring a version, copying, making a new file and turning a picture are no longer called done. You are told why not. A "no" from such a page no longer makes your file read-only: your work is saved as soon as Starbase answers again.
+- Settings you changed a moment ago are no longer lost when such a page answers.
+- Sheets: text you are typing in a cell stays yours when you go on without pressing Enter. A menu, the toolbar, a right-click menu, a row or column header, a sheet tab or + first enters it in its own cell, and only then moves, sorts, removes or hides anything. Until now it could end up in another row, replace something else or be gone.
+- Sheets: with half a formula in the cell, such a command says what is wrong with the formula and does nothing else; the formula stays open.
+- Sheets: SUM and the other functions go into the formula you are typing, at the cursor. With words in the cell they are entered, and you are asked to choose an empty cell.
+- Sheets: Undo and Redo in the toolbar and the menu work on the letters of the open cell, as Ctrl+Z does, and no longer take back an earlier entry.
+- Sheets: "Heads up!" on a protected cell keeps every letter you typed, not only the first.
+- Sheets: a letter typed right after an arrow key or Ctrl+Home is no longer lost on a busy page, and letters typed just before or after a quick click go to the cell they were typed in.
+- App: every file that Sheets, Docs or Slides opens and that came from outside Starbase is now kept in Version history as "Original, as uploaded", before Starbase first saves over it. That version is never cleared away. Until now only Word files were; the first version of an .xlsx, .csv, .pptx or .odt could be gone a day after you edited it. It takes the space of one more copy of the file. Files you edited before this update aren't covered: a first version that is already gone doesn't come back.
+- Photos › People: when two people have the same picture and one of them turns or crops theirs, the names stay on both. Before, the edited one's faces came back as questions.
+- Photos › People: on a server with several accounts that have the same pictures, what one person hides or merges leaves the names another person gave alone. "Hide" and "Not a face" skip faces somebody else has named, and People tells you how many stayed. Nothing says who named them, or what.
+- If you named a person yourself, you can still take a wrong face out, move it or mark it "Not a face", also when somebody else named that person too. "Not a face" for a whole person leaves the faces somebody else has named, as "Hide" does.
+- Two people that somebody else gave two different names are not merged into one while they have a picture of the one that would lose its name.
+- Undo leaves a face alone when somebody else has named its person since.
+- When the same picture disappears from one account's folder and appears in another's at the same moment, that is no longer taken for one picture that moved.
+- Photos › People: after you name somebody, merge, answer Yes or No, hide a face, give a face to somebody or press Undo, faces that were already found in your photos are never added to a person without you seeing them. They come up as a question ("Is this Sam?"), however much they look alike. Before, one answer could pull in faces nobody had looked at (card 653).
+- The same goes for faces found later in an old photo, and for the faces of a photo you edit, also when nobody was found in it before you turned or cropped it.
+- After this update the faces already in your library are only offered too, whatever was answered before.
+- Turn a photo and turn it back: the people in it keep their names. Before, a named face was gone from the photo until it was turned again.
+- A photo turned before this update shows what it showed before when it is turned back; nothing is taken away.
+- When a photo is looked at again and no face is found, the names given in it stay.
+- Two people in one photo who look alike keep their own names when it is turned or cropped. Before, the one without a name could take the other's.
+- Faces in new photos that clearly match somebody still join by themselves, as before.
+- A guess whose "Yes, this is Sam" you had taken back no longer gets that Yes again when somebody undoes a later change to the face.
+- Share windows and lists of people: a person's name stands there once, in the middle beside the picture. The username is shown behind it only when two people have the same name, when a name is somebody else's username, when a long name is cut short, or when you found the person by typing the username (names that differ only by hidden characters or extra spaces count as the same name); rest the pointer on a name to read "user: ...". The name, "No access", Add and the access menu now stand on one line, with even room above and below. The same in Drive's Sharing panel, Settings > People (there the username always stands behind the name), the people picker and the "@" list in comments.
+- The menu with Can view, Can comment and Can change: each choice and its explanation are one row that you can click anywhere, the current one is filled and ticked, and Remove access stands apart. The Editing, Suggesting and Viewing menu in Docs looks and works the same way.
+- Photos › People (card 666): Undo after "Not Sam…", Hide, Not a face and "Yes, this is Sam" puts every face back exactly as it was. Before, a face the server had only guessed came back as if you had said it was Sam yourself, and new faces were then compared with it.
+- Undo never touches a face that has changed since, for example because somebody else named it, and says how many it left alone.
+- A face you confirmed with "Yes, this is Sam" stays with Sam when faces are grouped again. Taking it away or hiding it ends the Yes; Undo brings the Yes back too.
+- "Sam isn't in these…" on the Photos tab: Undo now really undoes, or says that it couldn't. Before, it could say "Undone." while nothing was put back.
+- Undo never puts a face with somebody when the merge, the move or the "Is this Sam?" answer that had put it there was taken back meanwhile, by anybody and in any order. If only your "Yes, this is Sam" still says so, the Yes stays and the bar tells you what takes the face out.
+- After Undo of a merge the bar says how many faces stayed because they had changed since.
+- After you edit a photo, "not Sam" still holds for the faces in it, and Undo still works on them.
+- A "Yes, this is Sam" from before this version on a face that was only guessed is asked once more: it was not kept whom it was about.
+- After you edit a photo, a face the server had only guessed is still a guess. Before, it counted as named by you, and new faces were compared with it.
+- After a lost connection, Retry never does the same thing twice.
+- When an Undo couldn't put something back just now, the bar offers Try again.
+- The bar for many files says "1 picture is back" instead of "1 pictures are back".
+- When Starbase was stopped while it put several things back from the Bin, it finishes that when it runs again. It now checks that each file is still the same one. If you moved or replaced one meanwhile, it says that it couldn't finish that one.
+- Move to bin on many files no longer counts what somebody else, or you in another tab, had put in the Bin meanwhile. Undo leaves those where they are.
+- Photos: after "Move to bin" of more than 20 pictures, or of pictures in other people's folders, Undo brings back only what that delete put in the Bin. If somebody put a picture back and deleted it again since, it stays in the Bin.
+- Photos: when an Undo breaks off, it says why, or where to look, and offers Try again, instead of "0 pictures are back".
+- Photos: when the connection drops just as you move pictures to the Bin, the page keeps asking until it knows whether they went, so that the Undo comes back.
+- Photos: if the server stops while a folder goes back from the Bin, the folder's note goes back with it.
+- Photos: a copy that waits because two big moves or copies between disks are running says that it waits, instead of standing at "0 of 12".
+- Sheets: Ctrl+P while typing in a cell did nothing. It now enters the cell and prints, as File > Print does.
+- Sheets: pressing Print twice quickly made two prints. Now it is one, unless the pages changed in between: then the new pages print.
+- Sheets: a print or PDF that waited for a font entered whatever cell was being typed in by then, half typed. What is typed is now entered when you press Print, and a cell opened after that stays open.
+- Sheets: Print and File > Download gave an empty file while the spreadsheet was still loading or couldn't be opened. Now a message says that it isn't open.
+- Sheets, Docs and Slides: when the browser blocks the tab with the pages to print, a message says so, with an Open button.
+- Sheets and Slides: every print left a copy of the pages in the browser's memory until the page was closed. Now only the last one stays.
+- Sheets: a number you can read in its cell no longer prints as #### because the letters on paper are a little wider than those on screen. It is printed slightly smaller instead, and whole. In a few narrow fonts, or with large percentages, it can still happen.
+- Sheets: a sheet fitted to the width of the page keeps the page breaks you put between rows, in print and in a PDF.
+- Starbase: when your sign-in ends, open files ask you to sign in again and keep what you typed. If the storage is away for a moment, open spreadsheets wait and then carry on, and nobody loses their account or has to be invited again.
+- Photos: which pictures are locked, and which albums are yours, is looked up more strictly.
+- Behind a proxy on another port (such as `https://name:8443`), sign-in was refused as "from another web site". The message now says what to do: set `STARBASE_PUBLIC_URL` to that address, with its port. The install guide says so too.
+- Photos: the log of a new, empty data folder no longer has a line that reads like a fault ("decisions not moved").
+- Giving a removed person's folder another name (or moving it) while something of theirs still waits: Starbase now keeps track of it, so the pictures they had shared in albums stay there when the rest is put away.
+- "Put away" by one owner while another one has the files already: the rest goes to that owner, so the pictures still show in the shared albums.
+- Docs: over a comment beside the page the pointer is an arrow, on Comment, Cancel, the tick, the ⋯ menu, Show more and every other part of the card, and a text cursor only in the box you type in. The same goes for a suggestion's card, a comment's small icon and the grey around the page.
+- Docs: a click or a drag on an empty part of an open comment no longer gives the page the keyboard. Until now the next letter you typed replaced the words selected in the page. Whoever is writing in the comment's box goes on writing there.
+- Docs: a press on a comment card stays on the card and never reaches the page behind it, nor a table under it: until now it could select cells, add a row or column or change a column's width there. A click on the person's name opens the card, like a click anywhere else on it.
+- Photos: All photos opened slowly (up to 10 seconds, the first time longer) when you came from Duplicates. The Duplicates page asked the server about all 100 groups at once and everything else waited behind that. It now asks only about the groups on screen and the next few below, two at a time, and asks nothing more once you leave the page. Exact copies and Look-alikes both.
+- What Keep and "Keep best in N groups" send to the Bin has not changed.
+- Drive: the Type column says "Presentation" for a presentation and "Kanban board" for a board, as Group by and the Type chip already did. Details in the preview uses the same words.
+- Drive: Modified > Today and This year in a search go by the day where you are, and hold the same files as the group Today. The date in the preview's Details is that of the list too.
+- Search inside files also finds words in templates (.dotx, .dotm, .potx), in files with macros (.docm, .xlsm) and in slide shows (.ppsx).
+- The message that somebody shared a file with you has Open for every kind of file the apps open, also templates, .doc and .rtf. File > Open in Sheets lists them too.
+- The warning at a public link names comments and hidden text for a .dotm file too.
+- Search has one limit for a document's unpacked size.
+- Photos: in your own album, a picture somebody else added now has its place on the page and the map while the album shows places, as the people you share it with see it.
+- Photos: Info of a picture in somebody's album no longer says "Face recognition is off." when it isn't. It says that the album doesn't show names, or that its owner has named nobody in the picture.
+- Photos: in your own album, Info of a picture you can only look at now shows its place when the album does, like the page and the map.
+- Drive: clicking a star on and off quickly now always ends as your last click.
+- Slides: words typed before a slow presentation had arrived were shown and then gone without a word. Until the file is there the page now takes no typing, says so, and shows "Opening the presentation…" when it takes longer than a moment. A presentation that can't be opened says why on the page, instead of showing an empty one that can be typed in.
+- Uploading a new version over a Kanban board now keeps the board that was there as an earlier version, as for other files. Moving and typing on a board still makes no version each time.
+- A file that Word or a sync tool changes in the very moment Starbase saves it is no longer written over. Starbase treats it like any other change made elsewhere: the change from outside stays, and what you typed is kept too.
+- Settings, Server folders: Remove on a folder marked "Missing" asks first and says that everything shared from it stops being shared. If the folder has come back meanwhile, it isn't removed.
+- Drive: "Stop sharing with everyone" takes everyone off, also somebody who was added while you had the details open. The question first reads the list again and names who is on it now, and says who keeps it through a shared folder. Sharing a folder goes to the folder you chose, also when another one has its name since (card 471).
+- Photos: an album's Share window saves its people and its link together. If that fails, the window stays open, says so and keeps your choices, so you can press Save again. Only what you changed is sent (card 550).
+- Removing an account takes it off all shared albums first. If that can't be saved, you are told and the account stays, so you can remove it again. Everything kept under its name goes too: settings, sign-ins, names given to faces and the like. A new account can't take a username while something of an earlier account with that name is still there; the message names what it is. New usernames can't end in ".words" (card 512).
+- Photos: "Delete all face data" now also covers your pictures that have a copy in a shared drive. The question says what stays: a picture somebody else also has in their own folder keeps its data for them (card 590).
+- Your own dictionary: when the file with your words can't be read for a moment, or is damaged, Starbase no longer takes it for an empty list. Your words are left alone, and adding a word tells you why it didn't work (on the message bar).
+- Sheets and Kanban: a word you add and take away again quickly no longer comes back. Changes to your dictionary now go to the server one after the other, as in Docs.
+- Your own dictionary: a word that couldn't be sent, because the connection was gone or the server was busy, goes up by itself later, and closing the page before that asks first. Undo and Remove also hold when an answer got lost on the way. If a word can't be kept, you are told which one and why, and the other words still go up.
+- Your own dictionary in Sheets: words that wait in the browser carry the account they belong to.
+- Your own dictionary: every word can be removed again, also "import".
+- Notes: a notebook that a sync tool changes in the very moment Starbase saves it is no longer written over. The change from outside stays, you are told, and what you typed is still on the page.
+- Sheets (card 516): a message that comes by itself while you work ("Change not saved", "Couldn't save") no longer takes the keys. It shows in a bar inside the cells while you go on typing, Enter never closes it, and it stays until you click its Close (Escape doesn't close it either). A long text scrolls. Several wait for each other ("1 of 3"), each with its time and, where known, the cells it is about. "Couldn't save" goes by itself once saving works again.
+- An emoji typed in Word was missing when Docs opened the file, and gone from the file after a save. It now stays: in text, tables, headers, footers, notes, comments, links and tracked changes (card 517).
+- A file's activity, and a shared drive's, stays when the storage is away for a moment. One damaged line no longer hides the rest.
+- Sheets: when the server couldn't read one of its own lists for a moment (the storage away) while a spreadsheet was open, everybody in it was told "No access", what they had typed and the server didn't have yet was thrown away, and the page stopped connecting. Now nobody's access changes on such a read: the server looks again at its next check. Opening a spreadsheet in that moment simply tries again.
+- Somebody whose access really ended is still told at once; if the storage hiccups in that very moment, at the next check (30 seconds later at most, once the lists can be read).
+- A page opened while the server is starting, restarting or busy no longer stays blank: Drive, Sheets, Photos and Notes ask again by themselves until the server answers, and say so on the page when it takes longer.
+- A public link opened at such a moment no longer says "This link can't be opened": it says "This can't be shown right now. Trying again." and opens the file as soon as the server answers. A link that was turned off or has expired is still told at once.
+- Pages that wait like this no longer all ask a restarted server at the same moment.
+- Sheets: when somebody else puts in, takes out or sorts rows or columns before your own change has reached the server (a slow line, or no connection), your value no longer lands in the wrong cell. It is not put in, and a message names the cell and the text, so you can put it where it belongs now. That also holds when they cut your cells and paste them elsewhere, or change a filter while you clear or fill cells. The same goes for formulas, fills, formatting and cleared cells.
+- Sheets: values that couldn't be put in are now all named in full in one message, however many there are. That goes for a cell you were still typing in too, and closing the page asks first while such a message is unread.
+- Sheets: something you did on a sheet that somebody has just deleted is no longer done on another sheet.
+- Sheets, two people in one spreadsheet: a formula you were still typing kept its old addresses when somebody else inserted or deleted a row, a column or cells between your cell and the ones it points to, so it added up the wrong cells and nobody was told. Now Enter writes nothing then, and a box shows your formula so that you can enter it again.
+- Sheets: with a cell's calendar open, picking a day wrote the date into another row after somebody inserted or deleted a row above. The calendar now closes when that happens.
+- Drive: Delete, Rename, Move and Copy of a folder could hit another folder. If somebody else renamed the folder and made a new one with the old name, a page that had not noticed yet put the NEW folder in the Bin, or moved or renamed it. Now the action hits exactly the folder you chose, or does nothing and says which folder has changed. This holds for the keys, the right-click menu, dragging, cut and paste, "Move to…", the side menu and several things chosen at once.
+- When the list shows that another folder has taken a chosen folder's name, that folder is no longer chosen, and an open menu, name box or "Move to…" window for it closes with a message naming it.
+- Drive: a folder made with New folder, or copied, moved or renamed to a place, always counts as a folder of its own, whatever stood there before.
+- Drive: the same holds for a file that is uploaded, copied, moved or renamed, and for what is put back from the Bin.
+- Drive and Photos: when a Copy of a folder is refused because it has been moved or renamed meanwhile, the list is read again, so the page shows what is there now.
+- Kanban, two people on one board: a name you are typing on a card stays with that card when somebody else changes the board meanwhile, and a card you are dragging stays the card you picked up. Before, another card could get the name, or the board stopped until a reload.
+- Kanban: the column window stays with the column you opened it on. When somebody else removed or renamed that column, it closes and says so.
+- Kanban: when the card you were renaming has gone, a note says so and gives back the name you typed.
+- Kanban: a click on a card no longer lands on its neighbour when the board changes under the mouse.
+- Kanban: a card you have open stays in the column somebody else moved it to. Before, your next save moved it back.
+- Kanban, two people on one board: a column you rename, move or set a limit on stays the same column when somebody else renames, moves, adds or removes one at the same time. Before, a name you typed could get lost and a card could land in another column.
+- Kanban: when somebody removes a column while you put a card in it, the column stays, and a note says so.
+- Kanban: when you and somebody else change the same setting of a column, a note says which one was not used.
+- Kanban: Undo after adding a card leaves the card if somebody else has worked on it since.
+- Kanban: a card restored from the Bin goes back to its own column, also when that column has another name now.
+- Kanban: when the connection drops just as a new card is saved and you type on, what you typed after that stays. Before, it could disappear without a word.
+- Kanban: when you and somebody else take the same card out of the Bin at once, what you then write on it stays.
+- Drive and Photos: Undo (Ctrl+Z) while a big delete was still going on brought back something you had deleted earlier, or nothing, and left the big delete in the Bin. Now Undo waits, says "Undo follows as soon as the last change is done…", and then brings back what that delete put in your Bin and nothing else. The same goes for a big move, a move to another disk, stars on several pictures, turning pictures, and adding pictures to an album or taking them out.
+- If part of a big delete went to someone else's Bin, Undo brings back yours and says how many only they can put back.
+- When something can't be undone from here (a delete that all went to someone else's Bin, a copy, a Restore from the Bin), the first Ctrl+Z says so and no longer undoes something older instead. The same when the connection was lost, so that nobody knows how a delete, move, new name, sharing change, star, turn or album change ended: Ctrl+Z says where to look.
+- If only a part can't be undone, Undo does the rest and says that it isn't all of it.
+- The Undo button on the bar of a big delete or move, and in the message about pictures you turned, starred, or added to or removed from an album, undoes what that bar or message is about, also when you have done something else since.
+- Undo of a star on several pictures leaves the pictures that already had one alone.
+- Undo of a folder moved to another disk, where a folder of that name was already there, moves back your folder and not the other one.
+- Cancel in the question "Move back into the drive?", or on the bar while things are being put back, no longer loses that Undo: Ctrl+Z asks for the rest again.
+- When only a part of an Undo is refused, that is now said also when another part is still being moved between disks.
+- A message at the bottom no longer covers the Undo and Cancel buttons of the bar that shows a big delete or move: it sits above the bar, in Photos too.
+- Ctrl+Z no longer undoes a big delete or move that was started in another tab, or before the page was reloaded. Its bar still has Undo for that.
+- Docs: the "save a copy" buttons on the Print page no longer touch the open document. Before, a copy as OpenDocument was written over the open Word file, which then could not be opened again; a copy as Word was no copy at all, only a save; and after a copy as Rich Text or XML, further typing was no longer saved. Each button now downloads one file, and the document, its name and its unsaved changes stay as they are.
+- Docs: a save that would put another file format into the open file is refused, and it says so. The server refuses OpenDocument content for a Word file too.
+- Docs: when a copy or PDF from the Print page can't be saved, a message says so.
+- Docs: a picture or file dropped on the Print page no longer goes into the document behind it.
+- Notes: the browser's Back button (or Forward) with a note open no longer throws away what you typed. The note is saved first, as with Done; if that isn't possible, Notes asks before leaving. The same goes for words in the "Take a note" box.
+- Notes: closing a note while its notebook is being moved, or after somebody else deleted the note, no longer drops what you typed: the note stays open, or your text becomes a new note.
+- Docs: while the server can't be reached, the bar says what is really kept in this browser. It said "kept here" even when the browser had refused, for instance with a large picture in the document. Now it says whether everything is kept, only the changes up to a certain time, or nothing, and to keep the tab open.
+- Docs: each tab and each visit keeps its own copy of unsent changes. Before, saving in one tab, or going offline while older unsent changes still waited for an answer, could delete them.
+- Docs: the question about unsent changes says up to when they go, and goes away when another tab has already sent them.
+- Sheets and Kanban no longer promise that changes made offline are kept: they say to keep the tab open.
+- Photos: a shared drive's row in the side menu shows how many pictures it holds, the open drive is the highlighted row, and Include subfolders works in it.
+- Photos: Include subfolders also works in a folder of somebody else's that you opened from the side menu.
+- Photos: in a shared drive you can only view, Move to bin, Share, Edit and Rotate are no longer offered; the server always refused them.
+- Sheets: a comment started on one sheet and sent after a click on another sheet's tab landed on that other sheet and removed the note on that cell. A comment now stays with the sheet and cell it was started on: go to another sheet and back, and it is there again with its text.
+- Sheets: a note that was scrolled out of view was saved on whichever sheet was in front later. It is now saved to its own sheet, at the next click or as soon as another sheet comes in front.
+- Sheets: the panels for allowed values, conditional formatting, alternating colours and charts are put away when another sheet comes in front, instead of changing that sheet's rules. Back on their own sheet they are there again, as they were.
+- Sheets: a new comment on a cell where somebody else commented meanwhile was written over theirs. It is now a reply to it.
+- Sheets: when a comment or note can't be entered (its sheet or comment was deleted, or the cell has a comment by now), a box shows the text so it can be copied; and closing the page asks first while one is being written.
+- Sheets: a reply being typed was lost when the comment was resolved, by the tick or by somebody else. It now stays until it is sent or cancelled.
+- Photos: keys pressed quickly after each other in the grid now act in the order you press them, also together with a click. Before, Delete followed at once by Ctrl+A could put every picture listed in the Bin, Delete followed at once by Esc was lost, and a key pressed just before a click could act on the picture clicked.
+- Photos: Ctrl+A in All photos no longer ticks everything a moment later when you have ticked or right-clicked something else meanwhile.
+- Photos: with a right-click menu open, Esc closes the menu and leaves the ticks; a second Esc clears them. Esc in the search box no longer clears them either.
+- Photos: Ctrl+V followed at once by a click on another folder pastes into the folder where you pressed it.
+- Photos: when a page was slow, Delete pressed twice in an open picture could put the next picture in the Bin before you had seen it. A key or a click now counts for a picture only once it has been on the screen, unless you went to it yourself with an arrow. The same holds when the slideshow moves on, and when a copy you saved in the editor opens.
+- Photos: on a slow connection Delete could put a picture in the Bin while the page still said "Loading" for it. Delete now waits until you have seen something of the picture. If it can't be loaded, or takes longer than 15 seconds, the page says so and Delete works again.
+- The slideshow gives the next picture its whole time after you put one in the Bin.
+- When the browser misses that you let go of Delete, the next Delete is no longer ignored.
+- Sheets: a comment on a cell that has a note no longer replaces the note. A cell has one place for the two, as in Excel, so the note becomes the first comment of the thread and yours comes under it. Undo brings the note back as it was.
+- Sheets: a note you save no longer overwrites what somebody else wrote in it meanwhile: both texts are kept in the note, and a message says so. Only looking at a note, or emptying one that somebody just changed, leaves theirs alone.
+- Sheets: when two people start a comment on the same cell at the same moment, the second becomes a reply. Before, it overwrote the first. An edit of a comment that somebody changed at that moment is refused, and your text is shown.
+- Sheets: when your access to a file ends while changes are still waiting to be sent, the message lists what you typed.
+- Sheets: after a lost connection, a reply or edit no longer says "deleted or changed" when the comment is the same.
+- Sheets: the whole width of Edit and Delete in a comment's three-dot menu works, and Escape closes only the menu.
+- Sheets: a drop-down with a single item shows that item.
+- Sheets: a comment near the bottom of the window moves up, so that its reply box can be used.
+- Sheets: a reply always goes to the comment it was written for, also when rows moved or another comment looks the same. If that comment is gone, a message shows what you typed.
+- Sheets: a note or comment you are writing stays with its cell when somebody puts in or removes rows above it. When Starbase can't tell where the cell went (somebody undid such a change, or your connection was lost meanwhile), a message shows what you typed.
+- Sheets: Delete no longer takes words you haven't seen. When somebody changed a note or comment just before you deleted it, it stays, its card shows the new words, and a message says so. Delete it again if you still want to. When you delete several at once, only the changed ones stay.
+- Sheets: a note that somebody else cuts and pastes elsewhere while you write in it no longer becomes two notes.
+- Sheets: words in a note that somebody else changed are no longer shown under the first person's name.
+- Photos: a shared drive opened from the side menu shows its folders' pictures to every member (Manager, Editor and Viewer), also for somebody who chose their own Photos folders. It said "You don't have access to that", showed My files instead, or asked to turn Photos on.
+- Photos: a shared drive opened for the first time shows loading tiles while its pictures are being found, and then the pictures, without reloading. Its pictures stay out of All photos, People, Places, Moments and Duplicates, and no faces are looked for in them.
+- Photos: the red line of a list that failed goes away when the next try works.
+- Kanban, two people on one board: when both change the same card at once, for instance one the title and the other where it stands, both changes stay. This now also goes for everything a newer version of Starbase, or a tool, writes on a card or board.
+- Kanban, two people on one board: a column somebody else moved keeps its own name, limit, colour and cards while you change something too. Before, your change could end up on the column that had come in its place.
+- Kanban: Undo after closing a card takes back your own change only. What somebody else changed on that card meanwhile stays.
+- Kanban: a tab that was opened before an update can no longer wipe what newer tabs or tools have put on cards.
+- Kanban: "Upload new version" of a board in Drive keeps the board from before as an earlier version.
+- Photos: Ctrl+A and Delete on People, Albums, Places, Moments, Duplicates or Shared with me put the files of the Drive folder behind the page in the Bin. On Photos' own pages the keys of Drive (Ctrl+A, Delete, F2, Enter, Backspace, Ctrl+C, X and V) now do nothing to Drive; Ctrl+Z still undoes.
+- Drive and Photos: with a window open over the files, the pictures or an opened picture (Share, a question), Delete put what was picked behind it in the Bin. The keys now belong to the window.
+- In Docs, ticking a checkbox showed a question mark in the box and changed its size. A ticked box is now a filled box with a tick, exactly as big and in the same place as the empty one, at every text size and zoom, on a dark page, in print and in a PDF. Word files keep Word's own checkbox characters (card 618).
+- Docs in the browser no longer offers Read aloud, which never worked there: it is gone from the Tools menu, the menu search and the Spelling and grammar pane. The desktop program keeps it.
+- Docs asked the grammar checker about only one of several paragraphs that are nearly the same. Now all of them are checked.
+- Docs: the same text has one border and one background. A new box or background replaces the old one, however you selected the text, and another colour or line changes only that; before, boxes lay inside each other and could not be taken off.
+- Docs: a box on several paragraphs is one box round all of them. With the cursor in it you change the whole box, or only this paragraph.
+- Docs: what you don't change stays as it was, also in Word files with different lines on each side.
+- Docs: a box round all the words of a paragraph goes away only with None or Box; after any other change a line says that it stays.
+- Docs: a frame that comes from a paragraph's style can be taken off, and stays off after saving.
+- Docs: a horizontal line under a paragraph with a box no longer takes the box away.
+- Docs: a page border set from a header or a text box goes to the section you are in.
+- Docs: Page setup changes only what you touch. Before, OK with everything selected gave every part of a report the direction and margins of the part the cursor was in, so wide pages turned upright.
+- Docs: dragging a margin in the ruler with everything selected changes only that margin.
+- Docs: page changes are no longer written down as suggestions that Reject all could only half take back.
+- Docs: centimetres or inches, and A4 or Letter for a new page, follow the English in your settings and not the browser's language.
+- Every app: Share, Keyboard shortcuts, choosing people and choosing a folder no longer shift for a moment while they open, so a quick click lands on the right button.
+- Docs: shortcuts from another word processor that changed the document without a sign, or opened windows Docs does not offer, no longer do anything.
+- Docs: Format > Columns no longer takes the columns of a document away.
+- Docs: a shortcut pressed while Word count is open no longer changes the document behind it.
+- Docs: Ctrl+. and Ctrl+, make text superscript and subscript, as the menu says; before, they did nothing. Ctrl+= and Ctrl+0 only zoom the page and no longer change the text. The tooltips of the four align buttons name the right keys.
+- Your own dictionary: Undo after removing a word puts it back exactly as it was, and never touches a word that another device added in the meantime.
+- Your own dictionary: a word that still waits in your browser is not lost when you remove it and press Undo.
+- Your own dictionary: a word you remove or change while the server can't be reached is removed or changed as soon as it can, as long as the page is open; closing the page asks first.
+- Your own dictionary: when several words can't be added, you are told how many.
+- Your own dictionary: when a removed word is still in the list on the server, you are told.
+- Docs: your own words are kept with your account, no longer with the settings of the browser.
+- Slides: when your dictionary can't be read, Slides no longer takes it for an empty one, and it tells you when a word couldn't be kept.
+- Docs: Help > Search the menus opens the search; before, only its key Alt+/ did.
+- Slides: the keys the menus show for New slide (Ctrl+M), the four alignments, the order of shapes, Group and Ungroup now work; before, they did nothing.
+- Slides: the browser no longer acts on Slides' own keys. Ctrl+G opened its find bar and Ctrl+U the source of the page, and what you typed next went there.
+- Slides: while a window such as Share or New, or the Print page, lies over the slides, keys no longer change the slides behind it. Delete, for one, threw away the shape you had picked.
+- Docs: what you type straight after closing a window (Settings, Page setup, Borders, Emoji, About and all others) is all in the text; the first letters were lost.
+- Sheets, Docs and Slides: when a link or address leads to a file that can't be opened, a page says so and says why: it isn't there or isn't shared with you, the server can't be reached, or the file is damaged. Sheets used to show an empty "Untitled spreadsheet", and what you typed there never got into the file you meant.
+- The page leads on: to Drive, to a new file, and "Try again" asks for the file once more, also after a short fault of the storage.
+- Docs: unsent changes that this browser still keeps for such a document can be downloaded from that page. A kept copy belongs to the account that typed it. Sheets shows the words of a cell you had not finished; a kept draft belongs to the person who typed it, it waits while you type in another cell, and it goes only after its own cell is open again. When Starbase was updated and that cell can't be kept, a message at the foot of the sheet says so and the page does not reload.
+- Docs: one press on Discard or Send counts for the one copy it was pressed on, also with a double-click; and a message such as "… shared with you" no longer lies over that question and takes the press.
+- Kanban and Notes: a link to a board or notebook that isn't there says so, and Back or Forward to a board asks the server first. Kanban went to Photos without a word, and Notes opened another notebook.
+- Notes: when the list of notebooks can't be read, it says so at once and no longer stays at "Opening your notebook…".
+- Sheets: opening a colour rule that compares with another cell or a calculation (=B1, =2*3) and pressing Done no longer turns it into the text "B1".
+- Sheets: opening a data validation rule from Excel for a text length or a whole number no longer changes it. It changes only when you change something in it; it then becomes a rule for numbers, because the panel has no text length or whole number yet.
+- Opening Drive no longer makes everybody else's saves wait until Starbase has added up how much storage is used. If a size can't be read, Drive now says it is not known instead of showing 0 B (card 693)
+- A search in Drive looks inside your files without holding up everybody else's saves, and a file that was moved, unshared, locked or deleted while the search ran no longer shows up in its results (card 693)
+- Search in Drive says that it is still looking inside your files, and shows what it finds as it goes. When it couldn't look inside some of them it says so and offers Try again, instead of "Nothing matches" (card 693)
+- **Making the first account with a second disk connected**: with another disk or folder connected inside Starbase's data folder, "Create account" could fail half way, hide some of the files, and after that Starbase never started again. Now an empty disk is left where it is, and one with files in it is named, with what to do, before anything is changed. The same goes for a disk connected where the owner's own folder has to be.
+- **Folders Starbase can't look into**: they stay where they are and the log names them, with the command that gives Starbase access. Once it can read them, the log says at the next start when nobody sees the files in them.
+- **Folders of a NAS** (`@eaDir`, `#recycle`, `#snapshot` and the like) stay where they are.
+- **Servers stuck by that fault**: the files that were hidden come back by themselves at the next start. After a power cut in the middle the next start does the same; files that were being put into the owner's folder at that moment can then be one folder deeper, in a folder with the owner's username. After such a power cut files can also have lost their earlier versions and shares; the files themselves are all there.
+- Photos: adding or taking away the cache folder, or rebuilding the server from a backup, no longer makes Photos start with an empty list. It takes the newest good copy, so the folders Photos is on for, AI tags you took off and its settings stay. Before, the empty list also replaced the good copy after about ten minutes.
+- Photos: when no copy of its list can be read, Photos tells the owner which files it tried and why, and leaves them as they are.
+- Photos: after such a start, face data that was deleted stays deleted, and People and AI tags stay on or off as they were.
+- Photos: when there is no room for the copy of its list, the message now only says to make room or to let the server write there. It no longer offers to move the good copy away.
+- Photos: when the file with what was deleted can't be used, the message now names every file to move if you want to start with an empty list, so once is enough.
+- Photos: a damaged list is now repaired from the newest good copy. When a copy that may be the newest can't be read just now, or there is no room for the copy, Photos says so and leaves every file as it was.
+- Photos: when a newer copy of its list opens but can't be read through, Photos no longer goes on with the older list. It says which copy it is and leaves every file as it was.
+- Photos: when a copy of its list can't be read, the message now says what happens after you move that file away: Photos takes another good copy if there is one, and only starts empty when there is none. An older copy that can't be read no longer keeps Photos from starting when the newer one beside it is good.
+- Photos: a folder that Photos reads only because it was shared no longer counts as a choice somebody made, so such a list never takes the place of a good copy.
+- **A server that would look new, or can't read its accounts, now says so and stops**: when the folder chosen in Settings for your files isn't connected or was copied without `.starsheets`, or when its lists of accounts or files can't be read. It changes nothing, and the last lines of its log name the folder and the repair. A data folder that isn't connected itself looks like a new server, and Starbase starts. Beside "No accounts yet" the log now asks whether this server had accounts before, and says to connect the disk or copy `.starsheets` first.
+- **Files and folders Starbase can't read or write** are named in the log at the start, with the repair, most often `chown -R 1000:1000` on your data folder. When Starbase's own records can't be written nobody new can sign in and saving can fail, but Starbase still starts, so files can often still be looked at.
+- **Commands in the log name the folder on your machine**: "the folder you connected at /data" instead of only a path inside the container.
+- **Making the first account**: when another disk is connected where your own folder has to be, the message offers the easy way, another username. Folders of a NAS (`#recycle` and the like) with files in them are named once, because Drive no longer shows those files.
+- **The log no longer says "nobody sees these"** about folders that are Starbase's own, such as the face models.
+- Docs, Slides, Sheets, Photos and Drive's "Upload new version": when a sign-in page or a network's own page answers in place of Starbase, your work is no longer called saved. You are told so, and Docs, Slides and Sheets keep trying until it is saved. A presentation no longer turns read-only when such a page answers.
+- Docs and Slides: a file that comes back from the Bin while it is open says that the page must be loaded again before you can change it. It said only "View only".
+- Docs, Sheets and Slides: when the network comes back, your changes are sent at once and "Offline" goes away by itself. It could stay for up to a minute.
+- Docs and Slides: Retry beside "Can't save" did nothing. Now it tries again at once, and it shows only where trying again can help.
+- Sheets: when the network went just after you typed, it could say "Saved" before your change was in the file. It says "Saving…" until the server has confirmed it.
+- Sheets: a spreadsheet that was restored from the Bin while your connection was down no longer goes on saying "Can't save". If you had lost access to it, the page says that the file is back and must be loaded again.
+- Sheets: a spreadsheet that was moved or deleted outside Starbase while it was open said that it was in the Bin. Now it says that it can't be found where it was.
+- Accounts: a new password is refused where it couldn't be used to sign in.
+- Accounts: a single sign-on link belongs to the password it was started with.
+- A page opened while the server is restarting, or answers 502, 503, 504 or nothing for a moment, now gets your settings by itself as soon as the server answers. Before, it could go without them until the page was loaded again. What you change meanwhile stays.
+- The Share window always shows and changes the file, folder or board it was opened for. In Drive, Photos and Sheets, if you close it while something is still being saved, the message at the bottom says which file was saved, and its Undo is for that file.
+- The same in a shared drive's Members window, and in the questions before leaving or deleting a drive.
+- While a Share window is saving, nothing in it can be picked until the answer is there.
+- Editing together in Sheets no longer stays off in a tab that was opened while the server was starting, restarting or busy: it starts as soon as the server is back.
+- What you type in a sheet that still waits for the server is kept when somebody else changed the file meanwhile: it is saved as a copy beside the file, you are told so, and you go on in that copy.
+- A row put into a new sheet just before you leave its page is no longer there twice when you stay.
+- Sheets: an accent made with two keys (`^` then `e` on a French, Spanish, German or US international keyboard) now counts as the first letter of a cell too. Before, "êta" typed into a cell became "eta", and Japanese or Chinese could not start a cell at all. Space on a checkbox ticks it, and Shift+Space selects the row; both used to open the cell with a space in it.
+- Sheets and Drive: Sign out asks first when a comment, a text box or another text is only half written, or a change is not saved yet. Before, you were signed out at once and those words were lost.
+- Sheets: closing or reloading the page also asks about half-written words in a text box and in the description of a protected range. A box you only opened no longer makes it ask.
+- All apps: the page says that signing out is under way. When the server's answer comes late, you still go to the sign-in page, and the browser asks first if you typed something in the meantime.
+- Your place in a shared spreadsheet now goes along with its row and column when somebody else inserts, deletes or moves whole rows or columns, with a cell open and without. Before, what you typed next could go over the value of another row, without a word (card 706).
+- When somebody deletes the row or column you are in, a message says so before you type on, also while you are typing. When they delete the sheet you are on, a box says which sheet you are on now.
+- After a lost connection your place stays at its address, and a message asks you to look if your row or column may have changed. A formula you were typing is then not entered if a sheet it points to changed; its text waits in the bar. The same after somebody sorts. When somebody undoes something, your place goes along with a row that was put back, and your own Undo no longer brings a message about somebody else.
+- When the cell you are typing in may have moved, you can go on typing. The text of that cell is still not entered, but the message about it now waits in a bar that takes no keys, and Enter goes to the next cell. Before, a box swallowed the next value and the values after it landed one row too high. The message names the cell where it is now and has a "Copy text" button for what you typed.
+- The newest message in that bar shows first. An update of Starbase does not reload the page while a message about something you typed that was not entered is still open.
+- Sheets: a PDF or a print shows every letter as the sheet does. Polish, Czech, Hungarian, Romanian and Turkish letters, Greek and Cyrillic are no longer spread out, and they are bold or italic where the sheet is; emoji and signs such as ≠ and ✓ are no longer missing. The PDF brings its fonts along, so it looks the same on every computer, and its text can still be searched and copied.
+- Sheets: a page with printed gridlines and very many hidden rows no longer prints without its words.
+- Sheets: a print setting that somebody chose stays in the Excel file when it equals the usual one, such as 100% or Letter paper.
+- Sheets: a font whose name is written in other capitals prints in that font.
+- **Sheets: what you just typed is no longer lost when somebody restores or uploads another version.** If a colleague restored an earlier version of a spreadsheet, or used "Upload new version" in Drive, while you had typed something that wasn't saved yet, your typing was gone without a word. It's now kept in a copy, and the message says what happened, what the copy is called and where it is.
+- Sheets: Replace and Replace all in Find and replace no longer change more than you can see. They wrote back what a cell showed: 3.14159 shown as 3.14 became 4.14, and the text 0012 became the number 13. Cells on hidden sheets and in hidden rows were changed without a word, and a misspelt sheet name in "Specific range" changed the sheet on screen. Now rounded numbers, dates, amounts with a currency sign or %, formulas you didn't ask to search in, and hidden or protected cells are left alone. A text like 0012 stays text, and a range that isn't there says "Not a valid range".
+- Sheets: Replace all says how many cells it changed, how many it left alone and why. The window also says when Undo can't bring everything back and when others have the file open.
+- Sheets: undo and redo check whether rows, columns or cells have moved since your change. If yours may stand elsewhere now, Sheets says so and changes nothing, instead of changing a colleague's cell that came in its place. Cells merged elsewhere on the sheet don't stop an undo.
+- Sheets: an undo or redo that can't be done stays on your list. If the reason goes away, it works after all. Press it again straight away to skip that change and go on to the one before.
+- Sheets: a .csv file that clearly holds no text, such as one that was only half written, is no longer opened as text and saved over. You are told that it can't be opened. A stray zero byte in a real text is no reason to refuse it. A text cut off in the middle of its last letter keeps its other accented letters.
+- Sheets: when changes that weren't saved yet went into a copy while you were away, you are told on coming back that the copy exists and where it is. A later message about the file still names that copy.
+- Sheets: "your changes are being saved again" is only said to people who can change the file.
+- When somebody uploads or restores a version of an open spreadsheet that Starbase can't open (it has a password or is damaged), that file stays exactly as it is. Before, the next change on screen was saved over it. Everybody with it open is told, sees the earlier contents to view only, and can type again as soon as a version that opens is there. Typing that wasn't saved yet goes into a copy.
+- When a share or disk stops answering for a moment while a spreadsheet on it was replaced, Starbase waits and tries again. If it lasts, it says once that the file can't be read right now.
+- When an earlier version of a .csv is restored just as somebody adds a second sheet to it, the message now tells both things.
+- When a spreadsheet becomes view only while you are typing in a cell, the message has the words you typed. Before, they were gone when you pressed Enter.
+- Signing in while the server's storage is away for a moment now says so and doesn't count as a wrong try.
+- A settings file that is just being put back is not taken for an empty one.
+- A Wi-Fi's own sign-in page no longer counts as the server's answer when you sign out.
+- Sign out on a page that belongs to somebody else no longer signs out the person who is signed in now. The next try first asks the server who is signed in; without an answer nothing opens and nothing is deleted.
+- Slides: Ctrl+Alt+M opens the comment window; it gave an error before.
+- Four automatic tests of Slides that change the person's own words no longer disturb each other when they run at the same time.
+- Slides: holding Ctrl+X in the list of slides cuts one slide. Before, it took one slide after the other until the key was let go (card 487).
+- Slides: after a slideshow started from the normal view, Delete, Backspace and Ctrl+X no longer remove a slide, also when you had clicked in the list of slides before it. Click in the list again to work on slides. In Grid view these keys go on working on slides after a show (card 487).
+- Slides: pasting an object and pressing Backspace and Delete very quickly after it no longer takes the whole slide (card 487).
+- Slides: in the list of slides, Backspace deletes the chosen slides like Delete, and Ctrl+D copies them (card 487).
+- Slides: in the list of slides, Shift with an arrow key chooses more slides (card 487).
+- Slides: Edit > Duplicate copies the chosen slides while you work in the list of slides, as Ctrl+D does (card 487).
+- Slides: when you duplicate slides from several sections at once, each copy stays in the section of its slide. Before, all copies landed after the last slide (card 487).
+- Slides: in Grid view, deleting or cutting slides that are in a folded section first opens that section, so you see what goes, and a message says so. Do it again to remove them (card 487).
+- Slides: while a menu is open, Delete, Backspace, Ctrl+X, Ctrl+D and Shift with an arrow key leave the slides as they are (card 487).
+- Slides: the Keyboard shortcuts window names the keys of the list of slides (card 487).
+- Slides: long speaker notes go on to a next page. Before, the part that didn't fit on the page was left out.
+- Docs: "New document from it" on a template you were still typing in also has your newest words, when the save before them was slow. Before, the new tab could stay empty.
+- Docs: when somebody else changed the template while you were editing it, the new document is made of what is on your screen.
+- Docs: when saving takes too long, the window for a new document or template says that the document is still being saved, not that Starbase can't be reached.
+- Two automatic tests of the toolbars in Docs and Slides no longer depend on the speed of the machine.
+- Docs and Slides: a font size that was typed and not confirmed with Enter is dropped when you click elsewhere. It was given to the text you clicked.
+- Slides, dark: the signs of Decrease font size, Highlight colour, Border colour and the arrow that hides the menus can be seen.
+- Slides: a colour or border list opened inside the "..." menu stays open.
+- Drive and Photos: a file your browser can't read (in use by another program, moved, too big, or a folder) is counted in the upload bar and named there with the reason, instead of vanishing without a word.
+- Drive: the same file in two folders, or under two names, now arrives in both places. Before, only the first was uploaded.
+- Drive: a dropped file goes to the folder that was open when you dropped it, also when you open another folder while it is still being read. If you can't add files there any more, the bar says so in the server's words.
+- Drive: "Upload folder" stops at a folder that can't be made, says which one and why, and names the files that were not uploaded. Before, those files could land loose in My files.
+- Drive and Photos: a file counts in the upload bar from the moment you pick or drop it. While it is being read the bar says so ("Uploading 3 of 4 · 1 still being read") and doesn't say "Uploaded". One slow file no longer holds up the others of a folder, and Cancel also ends a read that never answers and names that file.
+- Photos: a picture goes to the folder that was open when you picked it, not to the one open when it has been read.
+- Drive and Photos: Resume puts each file back in its own folder, whatever folder is open now. If that folder is gone or you can't add files there any more, the bar says so.
+- Files: "Upload new version" takes one file. Before, several could be picked and each replaced the one before it.
+- Drive and Photos: a file over 8 MB that doesn't fit on the server says that, instead of "waiting to resume".
+- Drive and Photos: closing or reloading the page while files are still uploading, waiting or failed now asks first. Before, those files were gone without a word.
+- Uploads: every file that did not arrive is named, with its folder and the reason, however many there are. "Retry all" sends them again in one go.
+- Uploads: Cancel names the files it dropped, and Clear also puts failed files away.
+- Uploads: Resume goes on where it was for a file whose name the server had to change (a "?" in it, for example). It used to start again from the beginning.
+- Desktop: a file bigger than 8 MB can be uploaded to the folder on this computer, and closing the window during an upload asks first.
+- Uploads: a big file that waits to go on is known by a mark of its own as a file of this page, instead of by whether its contents are in the page's memory. Nothing looks or works differently yet; it makes it possible to read files only when their turn comes, without one being dropped from the list or forgotten when you close the page.
+- Uploads: when the connection breaks, or your sign-in ends, uploads wait and go on by themselves. Before, files failed one after the other.
+- Uploads: a file or folder whose answer got lost on the way is sent again without being saved twice. You can still get a second one ("film (2)"), for example when the server restarts between the two tries.
+- Uploads: a file counts as uploaded only when the server names it. A Wi-Fi sign-in page used to pass for a saved file; now uploads wait until the server answers.
+- Uploads: a file the server refuses is named with the server's reason, instead of waiting to resume for ever.
+- Uploads: many small files no longer fail in browsers that limit what may go on after a tab is closed.
+- Uploads: a folder the server can't make at that moment, or whose request a proxy in front of the server answers with an error page, is asked for again. Before, everything in it was left out at once.
+- Uploads: a small file that a proxy's error page refuses is tried again too, instead of failing at the first.
+- Uploads: a file that failed because its answers got lost says that it may be there already.
+- Uploads: when a file is sent again after a lost answer, a colleague's change made meanwhile keeps their name as the last change.
+- Docs, Sheets and Slides: when you name a version in Version history, Enter saves the name and does nothing more, and Escape only leaves the name box. Before, Enter also put that version on the page and Escape closed the whole panel.
+- Docs, Sheets and Slides: the box for a version's name is no longer cut off at the bottom.
+- Photos: Delete, Favourite, Rotate, Edit or Add to album followed quickly by an arrow key acted on the next picture when the page was busy; Delete put the wrong picture in the Bin. Every key and click in the open picture now counts for the picture that was open at that moment, in the order you pressed them.
+- The open picture stays open when others in the list arrive or leave. If the open picture itself has just left the list, a key or click meant for it does nothing to the one that takes its place.
+- Delete pressed twice before the next picture is drawn takes only the first one to the Bin. Holding Delete, or Shift+L in an album, takes one picture, not one after the other.
+- A click counts for the picture it began on: the slideshow waits while the mouse button is down, and if another picture is open when you let go, nothing happens.
+- The list being read again (an upload comes in) with a picture open no longer swaps another picture in, and keeps what you are typing in Info.
+- Sheets: with more than five others in a spreadsheet, some people were named twice and others not at all. Now there is a circle for the first five and "+N" names all the rest.
+- Docs and Slides no longer ask the server every five seconds for the picture of somebody who has none.
+- Photos: with the Info panel open over Places, the names on the map were worked out again for every frame.
+
 ## [0.5.0] - 2026-12-24
 
 Starbase 0.5.0 is mostly about keeping your work safe when things go wrong: a dropped connection,
