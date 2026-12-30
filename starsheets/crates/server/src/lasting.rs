@@ -46,7 +46,9 @@ pub(crate) fn refuse(to: &str, base: &Path, root: &Path) -> Result<(), String> {
     let Some(f) = fleeting(Path::new(to)) else { return Ok(()) };
     // Making the container again would lose the files with it.
     let first = match lost(base, root) {
-        Some((dir, _)) => format!(" First copy {} to a folder of the machine, while the container still runs: it won't last either. {GUIDE}", dir.display()),
+        Some((dir, _)) => {
+            format!(" First copy {} to a folder of the machine, while the container still runs: it won't last either. {GUIDE}", dir.display())
+        }
         None => String::new(),
     };
     Err(format!(
