@@ -128,10 +128,9 @@ async fn counts_follow_every_write_and_each_role_sees_only_its_own() {
     assert_eq!(nums(&poll(&app, "cara").await), want(&[], 0, 0), "share taken away");
     share(&app, "lena/Trip", "bob", false).await;
     expect(&app, &svc, "viewer share taken away", want(&[("lena/Trip", 1), ("lena/Other", 2)], 1, 3), want(&[], 0, 0)).await;
-    // The unlock is process-wide state by username (5 minutes): leave Locked shut, as it was found, so no other
-    // test in this run sees a picture the owner opened here (#1027: locked_tests got a thumbnail it must refuse).
+    // Leave Locked shut, as it was found.
     assert_eq!(send(&app, "POST", "/api/photos/locked/lock", Some("lena"), &[], "").await.status, 200);
-    assert!(!crate::photos::locked::is_open("lena", false), "Locked is shut again when the test ends");
+    assert!(!crate::photos::locked::is_open(&app.store, "lena", false), "Locked is shut again when the test ends");
     svc.stop();
     let _ = std::fs::remove_dir_all(&root);
 }

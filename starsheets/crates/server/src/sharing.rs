@@ -634,7 +634,7 @@ impl Access {
         // Locked is open for a while in memory only (not a saved setting), so its state right
         // now is part of the key; the view is built with that same state, so a Locked closing
         // mid-build can only hide more, never show a closed Locked's pictures.
-        let open = with_locked && user.is_some_and(|u| crate::photolink::is_open(&u.username, true));
+        let open = with_locked && user.is_some_and(|u| crate::photolink::is_open(store, &u.username, true));
         let stamp = crate::mounts::table_stamp(store);
         // Tests: a view made with the hiding switched off is never given once it is on again.
         #[cfg(test)]
