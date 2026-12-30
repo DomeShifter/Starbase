@@ -26,7 +26,7 @@ pub(crate) fn data_folder(base: &Path, root: &Path) -> Option<String> {
     let (dir, f) = lost(base, root)?;
     let dir = dir.display();
     Some(format!(
-        "The data folder {dir} won't last: {} It holds everyone's files or accounts. Copy it to a folder of the machine first, then connect that folder at {dir}. {GUIDE}",
+        "The data folder {dir} won't last: {} It holds everyone's files or accounts. Copy it to a folder of the machine before you stop or update the container, then connect that folder at {dir}. {GUIDE}",
         why(f)
     ))
 }
@@ -46,7 +46,7 @@ pub(crate) fn refuse(to: &str, base: &Path, root: &Path) -> Result<(), String> {
     let Some(f) = fleeting(Path::new(to)) else { return Ok(()) };
     // Making the container again would lose the files with it.
     let first = match lost(base, root) {
-        Some((dir, _)) => format!(" First copy {} to a folder of the machine: it won't last either. {GUIDE}", dir.display()),
+        Some((dir, _)) => format!(" First copy {} to a folder of the machine, while the container still runs: it won't last either. {GUIDE}", dir.display()),
         None => String::new(),
     };
     Err(format!(

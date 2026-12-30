@@ -33,6 +33,10 @@ no *Photos cache*. Docker › starbase › **Edit** › **Add another Path, Port
 **Apply**. If the folder belongs to somebody else, run in the Unraid terminal
 `chown -R 99:100 /mnt/user/appdata/starbase-cache` and restart the container.
 
+**Settings says the data folder won't last?** Then *Files* isn't on your disks; often it is a slip in the path, such as
+`/mnt/usr` for `/mnt/user`. Don't stop, update or **Edit** the container yet, as that loses the files: follow
+[A folder that won't last](docker.md#a-folder-that-wont-last) first, with the Unraid lines.
+
 ## 3. First sign-in
 
 Click the container's icon › **Logs** to see the setup code, then **WebUI**. Make the owner's
