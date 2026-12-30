@@ -342,6 +342,10 @@ fn cache_fault_words(cache: &Path, e: &std::io::Error) -> String {
         cache.display()
     )
 }
+/// The same when no folder was connected for it and the files are on a network share.
+fn no_cache_words(cache: &Path, e: &std::io::Error, _me: (u32, u32)) -> String {
+    cache_fault_words(cache, e)
+}
 /// Whether the person is the owner: with accounts off, the one person is.
 pub(crate) fn is_owner(accounts_on: bool, me: Option<&crate::auth::User>) -> bool {
     !accounts_on || me.is_some_and(|u| u.owner)

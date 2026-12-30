@@ -34,6 +34,13 @@ pub(crate) fn due(now: f64) -> Option<String> {
     WAITING.with(|w| w.borrow_mut().due(now))
 }
 
+pub(crate) const TOO_BIG: &str = "That picture is over 10 MB. Choose a smaller one.";
+
+/// Why a picture was refused as too large (413).
+pub(crate) fn too_large(_body: &[u8]) -> &'static str {
+    TOO_BIG
+}
+
 #[cfg(test)]
 mod retry_tests {
     //! Card 289: a picture that failed to load while the server was away is asked for again,
@@ -47,6 +54,16 @@ mod retry_tests {
         assert_eq!(judge(&Ok(404)), Some(false));
         for failed in [Ok(500), Ok(502), Ok(503), Ok(504), Ok(401), Err("offline".to_string())] {
             assert_eq!(judge(&failed), None, "{failed:?} must be retried, not remembered");
+        }
+    }
+
+    /// Card 692: nginx refuses anything over 1 MB by itself, so a small picture isn't "over 10 MB".
+    #[test]
+    fn a_proxy_that_refuses_a_picture_is_named() {
+        assert_eq!(too_large(br#"{"error":"request too large"}"#), TOO_BIG, "Starbase itself: its limit");
+        for page in ["<html>413 Request Entity Too Large</html>", "", "{}"] {
+            let said = too_large(page.as_bytes());
+            assert!(said.contains("proxy") && !said.contains("10 MB"), "{page:?}: {said}");
         }
     }
 
