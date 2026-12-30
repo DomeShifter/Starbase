@@ -142,6 +142,11 @@ fn whole_url(name: &str) -> String {
     format!("/api/files?folder=boss%2FUp&name={name}&as_is=1")
 }
 
+/// What the server says beside the list of unfinished uploads.
+async fn busy(t: &Team) -> Option<bool> {
+    t.ask("GET", "/api/files/uploads?tab=t", &t.boss, vec![]).await.json["busy"].as_bool()
+}
+
 async fn until(begun: &AtomicUsize, n: usize) {
     let t0 = std::time::Instant::now();
     while begun.load(Ordering::SeqCst) < n {
@@ -220,6 +225,41 @@ async fn one_upload_too_many_is_refused_at_once_and_a_save_is_not() {
     t.owner_saves("Doc").await;
     all.shutdown().await;
     assert_eq!(t.ask("POST", &whole_url("more.txt"), &t.ben, b"more".to_vec()).await.status, 201);
+}
+
+/// It is told to come again, before a proxy in front gives up on it, and leaves the line.
+#[tokio::test]
+async fn an_upload_waits_only_so_long_for_a_place() {
+    let mut places = bodies::Places::default();
+    assert!(places.patience < Duration::from_secs(60), "{:?}", places.patience);
+    places.patience = Duration::from_millis(5);
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        held.push(places.take(true, Some(8 * MB)).await.unwrap());
+    }
+    // More of them than the line has room for.
+    for n in 0..70 {
+        let late = tokio::time::timeout(STUCK, places.take(true, Some(8 * MB))).await;
+        assert!(late.unwrap_or_else(|_| panic!("{n} waits without end")).is_none());
+    }
+    held.pop();
+    assert!(places.take(true, Some(8 * MB)).await.is_some(), "those that left are not in the line any more");
+}
+
+/// The page asks for the list after an upload that got no answer: with no place free, that says nothing
+/// about the file.
+#[tokio::test]
+async fn the_list_of_unfinished_uploads_says_when_no_place_is_free() {
+    let t = Team::new().await;
+    let (mut all, begun) = (JoinSet::new(), Arc::new(AtomicUsize::new(0)));
+    assert_eq!(busy(&t).await, Some(false));
+    for n in 0..8 {
+        t.slow(&mut all, &begun, &whole_url(&format!("p{n}.bin")), Some(8 * MB));
+    }
+    until(&begun, 8).await;
+    assert_eq!(busy(&t).await, Some(true));
+    all.shutdown().await;
+    assert_eq!(busy(&t).await, Some(false));
 }
 
 /// A sender that lets a byte through now and then is never silent; it is ended all the same.

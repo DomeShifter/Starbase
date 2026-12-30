@@ -101,6 +101,40 @@ fn a_file_that_always_breaks_does_not_stop_the_others() {
     assert_eq!(status(&b, "p0.txt"), Status::Failed("no connection".into()));
 }
 
+/// Card 693: others upload for an hour and there is no place for these: refused, cut by a proxy or by the
+/// browser, no file ends as failed, and the server isn't asked all the time. Then all are saved.
+#[test]
+fn a_busy_server_fails_no_file_however_long() {
+    let mut b = batch(40, true);
+    let (mut t, mut tries) = (0.0, 0);
+    while t < 3600.0 {
+        t += 1.0;
+        for s in b.next_to_send(t) {
+            let a = match s.id {
+                LIST => reply(200, json!({"uploads": [], "busy": true})),
+                _ => {
+                    tries += 1;
+                    match tries % 3 {
+                        0 => lost(),
+                        1 => reply(503, json!({"error": "The server is busy. Try again in a moment."})),
+                        _ => reply(504, json!({})),
+                    }
+                }
+            };
+            b.answer(s.id, a, t);
+        }
+        assert_eq!(b.failed(), 0, "at {t}, after {tries} tries");
+    }
+    assert!((400..=1500).contains(&tries), "{tries} tries in an hour");
+    for _ in 0..200 {
+        t += 1.0;
+        for s in b.next_to_send(t) {
+            b.answer(s.id, if s.id == LIST { none_waiting() } else { saved() }, t);
+        }
+    }
+    assert_eq!((b.done(), b.failed(), b.busy()), (41, 0, false));
+}
+
 /// The answer to the last piece is lost: the file is there, and is not sent a second time.
 #[test]
 fn a_big_file_whose_last_answer_was_lost_is_saved_once() {

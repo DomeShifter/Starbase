@@ -1451,6 +1451,12 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     .await;
     match out {
         Ok(mut r) => {
+            if let (Ok(Reply::Json(v, 200)), "GET", [files, uploads]) = (&mut r, m2.as_str(), p2.as_slice())
+                && files == "files"
+                && uploads == "uploads"
+            {
+                v["busy"] = json!(app.bodies.full());
+            }
             if let (Some(id), Ok(Reply::Json(_, 200))) = (&replaced, &r) {
                 app.rooms.replaced(id);
             }

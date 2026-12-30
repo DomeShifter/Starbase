@@ -23,6 +23,11 @@ const WHOLE_MB: u64 = 16;
 /// Upload requests at once, those that wait included. Each takes one of the server's 128 turns
 /// (guard.rs) all that time, so they never get all of them.
 const UPLOADS_AT_ONCE: usize = 64;
+/// An upload that waited this long for a place is told to come again: a proxy in front often gives up
+/// after a minute, and while nobody reads its body the server can't see that a sender has gone.
+const PATIENCE: Duration = Duration::from_secs(45);
+/// The most the page sends in one request, in MB.
+const PIECE_MB: usize = 8;
 
 /// How long an upload may take in all: as long as it goes on ([`paced`]), so only a bound at all.
 pub(crate) const NO_ROOF: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -36,12 +41,21 @@ pub(crate) struct Places {
     whole: Arc<Semaphore>,
     line: Arc<Semaphore>,
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// [`PATIENCE`]; a test has less.
+    pub(crate) patience: Duration,
 }
 
 impl Default for Places {
     fn default() -> Self {
         let of = |n| Arc::new(Semaphore::new(n));
-        Places { saves: of(SAVES_MB), uploads: of(UPLOADS_MB), whole: of(1), line: of(UPLOADS_AT_ONCE), turns: Mutex::default() }
+        Places {
+            saves: of(SAVES_MB),
+            uploads: of(UPLOADS_MB),
+            whole: of(1),
+            line: of(UPLOADS_AT_ONCE),
+            turns: Mutex::default(),
+            patience: PATIENCE,
+        }
     }
 }
 
@@ -62,7 +76,7 @@ pub(crate) fn is_upload(m: &str, p: &[String], q: &HashMap<String, String>) -> b
 
 impl Places {
     /// Waits for a place for a body of `length` bytes (`None`: it doesn't say). `None`: too many
-    /// uploads are under way.
+    /// uploads are under way, or this one waited too long; nothing of it was read.
     pub(crate) async fn take(&self, upload: bool, length: Option<u64>) -> Option<Place> {
         let turn = if upload { Some(self.line.clone().try_acquire_owned().ok()?) } else { None };
         let mb = length.unwrap_or(crate::MAX_BYTES).div_ceil(MB);
@@ -74,8 +88,15 @@ impl Places {
             true => (&self.uploads, mb as u32),
             false => (&self.saves, mb as u32),
         };
-        let place = lane.clone().acquire_many_owned(mb).await.ok()?;
-        Some(Place { _held: [turn, Some(place)] })
+        let place = lane.clone().acquire_many_owned(mb);
+        let place = if upload { tokio::time::timeout(self.patience, place).await.ok()? } else { place.await };
+        Some(Place { _held: [turn, Some(place.ok()?)] })
+    }
+
+    /// Whether an upload the page sends now may have to wait. An upload without an answer says nothing
+    /// about its file then: the page hears this with the list of unfinished uploads.
+    pub(crate) fn full(&self) -> bool {
+        self.uploads.available_permits() < PIECE_MB || self.line.available_permits() == 0
     }
 
     /// One request at a time about one person's unfinished uploads: a piece is written into its part
