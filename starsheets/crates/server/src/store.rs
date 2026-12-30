@@ -3345,7 +3345,7 @@ impl Store {
     /// say it: `file_type` then looks at the entry itself, without following a link.
     fn listed_type(&self, e: &fs::DirEntry, _path: &str) -> io::Result<fs::FileType> {
         #[cfg(test)]
-        match tests::LISTING.with(std::cell::Cell::get) {
+        match tests::listing_of(&self.root) {
             tests::Listing::Real => {}
             tests::Listing::NoTypes => return self.lstat(_path).map(|m| m.file_type()),
             tests::Listing::LinksAsFiles => return fs::metadata(self.full(_path)).map(|m| m.file_type()),

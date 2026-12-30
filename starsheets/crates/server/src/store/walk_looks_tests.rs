@@ -2,18 +2,11 @@
 //! looked at again every 3 minutes; everything that changed by hand is noticed as before.
 
 use super::rewalk_unlocked_tests::{id_of, leaked_lock, new_store, with_on_stat};
-use super::tests::{LISTING, Listing, READ_DIR_FAILS};
+use super::tests::{Listing, READ_DIR_FAILS, STAT_FAILS, set_listing};
 use super::*;
 use std::os::unix::fs::symlink;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-
-fn with_listing<T>(kind: Listing, body: impl FnOnce() -> T) -> T {
-    LISTING.with(|l| l.set(kind));
-    let out = body();
-    LISTING.with(|l| l.set(Listing::Real));
-    out
-}
 
 /// One background walk: whether it changed anything, and how many entries it looked at itself.
 fn walk_and_count(store: &Store) -> (bool, usize) {
@@ -42,15 +35,15 @@ fn filled(tag: &str) -> (PathBuf, Arc<Store>) {
     (dir, store)
 }
 
-/// Fails on the code before card 552: 210 looks for a walk that finds nothing new.
+/// Fails on the code before card 552: 210 looks for a walk that finds nothing new. Now the 10 folders only.
 #[test]
-fn a_walk_that_finds_nothing_new_looks_at_no_file() {
+fn a_walk_that_finds_nothing_new_looks_at_folders_only() {
     let (dir, store) = filled("552a");
-    assert_eq!(walk_and_count(&store), (false, 0));
+    assert_eq!(walk_and_count(&store), (false, 10));
     // The counter sees looks when there are some: the new file, at the walk and before its id is saved.
     fs::write(dir.join("D3/new.xlsx"), b"n").unwrap();
-    assert_eq!(walk_and_count(&store), (true, 2));
-    assert_eq!(walk_and_count(&store), (false, 0));
+    assert_eq!(walk_and_count(&store), (true, 12));
+    assert_eq!(walk_and_count(&store), (false, 10));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -73,7 +66,8 @@ fn changes_made_by_hand_are_noticed_with_every_kind_of_listing() {
         symlink(dir.join("D0/f0.xlsx"), dir.join("D5/f1.xlsx")).unwrap();
         fs::remove_dir_all(dir.join("D6")).unwrap();
         fs::write(dir.join("D6"), b"a file now").unwrap();
-        assert!(with_listing(kind, || walk_and_count(&store)).0, "{kind:?}");
+        set_listing(&store.root, kind);
+        assert!(walk_and_count(&store).0, "{kind:?}");
         let (files, folders) = (store.load_index(), store.load_folders());
         for there in ["D1/new.xlsx", "Fresh/Deep/in.xlsx", "D3/other.xlsx", "D6"] {
             assert!(id_of(&files, there).is_some(), "{kind:?}: {there} is noticed");
@@ -90,7 +84,7 @@ fn changes_made_by_hand_are_noticed_with_every_kind_of_listing() {
 }
 
 /// Links to a file and to a folder outside: never in a walk and never an id, also where the
-/// listing doesn't say what they are or calls a link to a file a file.
+/// listing doesn't say what they are or calls a link what it points to.
 #[test]
 fn a_link_is_never_walked_with_any_kind_of_listing() {
     for kind in [Listing::Real, Listing::NoTypes, Listing::LinksAsFiles] {
@@ -99,20 +93,76 @@ fn a_link_is_never_walked_with_any_kind_of_listing() {
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("secret.xlsx"), b"secret").unwrap();
         symlink(outside.join("secret.xlsx"), dir.join("D1/link.xlsx")).unwrap();
-        if kind != Listing::LinksAsFiles {
-            symlink(&outside, dir.join("D1/linkdir")).unwrap();
-        }
-        with_listing(kind, || {
-            let (files, folders, complete) = store.walk_checked();
-            assert!(complete, "{kind:?}: a link is no trouble");
-            assert!(!files.iter().chain(&folders).any(|p| p.contains("link")), "{kind:?}: a link was walked");
-            assert_eq!(files.len(), 200, "{kind:?}: the plain files are all there");
-            assert!(!walk_and_count(&store).0, "{kind:?}: nothing to give an id");
-            assert!(!store.synced_index().unwrap().values().any(|p| p.contains("link")), "{kind:?}: a link got an id");
-        });
+        symlink(&outside, dir.join("D1/linkdir")).unwrap();
+        set_listing(&store.root, kind);
+        let (files, folders, complete) = store.walk_checked();
+        assert!(complete, "{kind:?}: a link is no trouble");
+        assert!(!files.iter().chain(&folders).any(|p| p.contains("link")), "{kind:?}: a link was walked");
+        assert_eq!(files.len(), 200, "{kind:?}: the plain files are all there");
+        assert!(!walk_and_count(&store).0, "{kind:?}: nothing to give an id");
+        assert!(!store.synced_index().unwrap().values().any(|p| p.contains("link")), "{kind:?}: a link got an id");
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&outside);
     }
+}
+
+/// A link put in the place of a folder that has an id, listed as a folder: nothing in it is taken for the store's.
+#[test]
+fn a_link_in_the_place_of_a_known_folder_is_never_walked() {
+    for kind in [Listing::Real, Listing::NoTypes, Listing::LinksAsFiles] {
+        let (dir, store) = filled("552f");
+        let outside = crate::testapp::temp_folder("starsheets-552out");
+        fs::create_dir_all(&outside).unwrap();
+        // One name the store knows there, and one it doesn't.
+        fs::write(outside.join("f0.xlsx"), b"secret").unwrap();
+        fs::write(outside.join("secret.xlsx"), b"secret").unwrap();
+        fs::remove_dir_all(dir.join("D1")).unwrap();
+        symlink(&outside, dir.join("D1")).unwrap();
+        set_listing(&store.root, kind);
+        let (files, folders, complete) = store.walk_checked();
+        assert!(complete, "{kind:?}: a link is no trouble");
+        assert!(!files.iter().chain(&folders).any(|p| p.starts_with("D1")), "{kind:?}: the link was walked");
+        assert_eq!((files.len(), folders.len()), (180, 9), "{kind:?}");
+        walk_and_count(&store);
+        assert!(!store.load_index().values().any(|p| p.contains("secret")), "{kind:?}: a file outside got an id");
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
+}
+
+/// A folder whose name is no UTF-8 can't be reached by its name here: skipped, as it always was, and the walk
+/// is still whole, so a file that is gone loses its id.
+#[test]
+fn a_folder_with_an_unreadable_name_does_not_stop_ids_from_dropping() {
+    use std::os::unix::ffi::OsStrExt;
+    for kind in [Listing::Real, Listing::NoTypes] {
+        let (dir, store) = filled("552g");
+        let odd = dir.join(std::ffi::OsStr::from_bytes(b"Caf\xe9"));
+        fs::create_dir(&odd).unwrap();
+        fs::write(odd.join("in.xlsx"), b"i").unwrap();
+        fs::remove_file(dir.join("D2/f1.xlsx")).unwrap();
+        set_listing(&store.root, kind);
+        let (files, folders, complete) = store.walk_checked();
+        assert!(complete, "{kind:?}: the walk is whole");
+        assert_eq!((files.len(), folders.len()), (199, 10), "{kind:?}: the odd folder is left out");
+        assert!(walk_and_count(&store).0, "{kind:?}");
+        assert!(id_of(&store.load_index(), "D2/f1.xlsx").is_none(), "{kind:?}: the id of a file that is gone drops");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// A folder that can't be looked at is not walked, and nothing below it loses its id.
+#[test]
+fn a_folder_that_cannot_be_checked_keeps_its_ids() {
+    let (dir, store) = filled("552h");
+    let before = store.load_index();
+    STAT_FAILS.with(|f| f.borrow_mut().push("D7".into()));
+    let ((files, _, complete), changed) = (store.walk_checked(), walk_and_count(&store).0);
+    STAT_FAILS.with(|f| f.borrow_mut().clear());
+    assert!(!complete && !changed);
+    assert!(!files.iter().any(|p| p.starts_with("D7/")), "walked without knowing what it is");
+    assert_eq!(store.load_index(), before);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A link put in the place of a file that has an id: the list never shows what it points to.
@@ -135,7 +185,8 @@ fn an_unreadable_folder_keeps_its_ids_with_every_kind_of_listing() {
         let (dir, store) = filled("552e");
         let before = store.load_index();
         READ_DIR_FAILS.with(|f| f.borrow_mut().push("D7".into()));
-        let (complete, changed) = with_listing(kind, || (store.walk_checked().2, walk_and_count(&store).0));
+        set_listing(&store.root, kind);
+        let (complete, changed) = (store.walk_checked().2, walk_and_count(&store).0);
         READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
         assert!(!complete && !changed, "{kind:?}");
         assert_eq!(store.load_index(), before, "{kind:?}");

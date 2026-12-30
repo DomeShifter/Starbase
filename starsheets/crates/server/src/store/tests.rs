@@ -1082,12 +1082,26 @@ fn a_name_whose_sidecar_exists_counts_as_taken() {
 
 /// The kinds of folder listing a disk or a network share gives.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Listing {
+pub(crate) enum Listing {
     Real,
     /// The type is not in the listing: each entry is looked at.
     NoTypes,
     /// A link is listed as what it points to.
     LinksAsFiles,
+}
+
+/// Per store folder, what its listings say about their entries ([`Store::listed_type`]), in any thread:
+/// a request walks on another one than its test.
+static LISTINGS: std::sync::Mutex<Vec<(PathBuf, Listing)>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn set_listing(root: &Path, kind: Listing) {
+    let mut all = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(r, _)| r != root);
+    all.push((root.to_path_buf(), kind));
+}
+
+pub(super) fn listing_of(root: &Path) -> Listing {
+    LISTINGS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(r, _)| r == root).map_or(Listing::Real, |(_, k)| *k)
 }
 
 thread_local! {
@@ -1101,8 +1115,6 @@ thread_local! {
     pub(crate) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Store paths whose `symlink_metadata` fails in this test thread ([`Store::lstat`]'s seam).
     pub(super) static STAT_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// What folder listings say about their entries in this test thread ([`Store::listed_type`]).
-    pub(super) static LISTING: std::cell::Cell<Listing> = const { std::cell::Cell::new(Listing::Real) };
     /// Folders the disk refuses to make in this test thread (New folder).
     pub(super) static MAKE_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// What happens outside Starbase between the look at a free place and the putting there.
