@@ -1225,8 +1225,8 @@ enum Side {
 static READ_FAILED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// The lists of people ([`of_people`]) this server has read or written since it started. Nothing in
-/// Starbase takes one away, so one of them that is missing later is a failed read. One that never was
-/// there is empty, as on a new server.
+/// Starbase takes one away or cuts it off, so one of them that is missing later, or isn't whole, is a
+/// failed read (the sign-ins only when missing). One that never was there is empty, as on a new server.
 static HAD: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// Whether `path` is the accounts, the shares or the sign-ins: an empty one says that nobody has
@@ -1343,6 +1343,40 @@ fn refused_write(path: &Path) -> io::Error {
         return failed_reads::not_saved();
     }
     io::Error::other(format!("{} is damaged with journal lines beside it; refusing to overwrite it", path.display()))
+}
+
+/// Tests (card 518): missing files somebody puts back between the look for them and the read of
+/// them, with what they hold: that read finds them empty, the next one whole.
+#[cfg(test)]
+static PUT_BACK: std::sync::Mutex<BTreeMap<PathBuf, Vec<u8>>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Tests: `path`, missing now, is put back during the next read of it.
+#[cfg(test)]
+pub(crate) fn put_back_during_read(path: &Path, whole: Vec<u8>) {
+    PUT_BACK.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), whole);
+}
+
+/// Tests: whether that read came.
+#[cfg(test)]
+pub(crate) fn was_put_back(path: &Path) -> bool {
+    !PUT_BACK.lock().unwrap_or_else(|e| e.into_inner()).contains_key(path)
+}
+
+/// Tests: makes the file that is being put back, still empty; what it will hold.
+#[cfg(test)]
+fn being_put_back(path: &Path) -> Option<Vec<u8>> {
+    let whole = PUT_BACK.lock().unwrap_or_else(|e| e.into_inner()).remove(path)?;
+    fs::write(path, "").expect("the empty file is written");
+    Some(whole)
+}
+
+/// Tests: what this server knows of `path` goes, as when it starts again.
+#[cfg(test)]
+pub(crate) fn as_after_a_restart(path: &Path) {
+    for known in [&HAD, &READ_FAILED, &REFUSED] {
+        known.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+    }
+    snap::forget(path);
 }
 
 /// Tests: the copy of `path` kept in memory goes, so the next reader reads the disk.
@@ -1916,6 +1950,20 @@ impl Store {
         })
     }
 
+    /// [`Self::load_json_kept`] for an answer that must not be a guess: a read that fails is an
+    /// error, never an empty map. The caller is told, so nothing is remembered ([`failed_reads`]).
+    pub(crate) fn try_load_json_kept(&self, path: &Path) -> io::Result<std::sync::Arc<Map<String, Value>>> {
+        #[cfg(test)]
+        drop_if_unkept(path);
+        let mut failed = false;
+        let got = snap::DOCS.get_if(path, || {
+            let loaded = self.load_full(path);
+            failed = loaded.refused;
+            (loaded.map, !loaded.refused)
+        });
+        if failed { Err(failed_reads::not_saved()) } else { Ok(got) }
+    }
+
     /// [`Self::load_json`] for a read-change-write: a read that fails (anything but "missing") or a
     /// file refused as damaged with journals beside it is an error, never an empty map, so the
     /// caller writes nothing over it (card 142 slice 0 review). The caller is told, so nothing is
@@ -1959,7 +2007,14 @@ impl Store {
             snap::changed(path);
             Loaded { map: Map::new(), bytes: Vec::new(), trusted: false, upper: 0, refused: true }
         };
-        let (mut bytes, missing) = match read_file(path) {
+        #[cfg(test)]
+        let coming = if exists { None } else { being_put_back(path) };
+        let read = read_file(path);
+        #[cfg(test)]
+        if let Some(whole) = coming {
+            fs::write(path, whole).expect("the whole file is written");
+        }
+        let (mut bytes, missing) = match read {
             Ok(b) => (b, None),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), Some(e)),
             Err(e) => return failed(&e),
@@ -1975,10 +2030,14 @@ impl Store {
             eprintln!("{} is missing or damaged: read from its last whole write ({}.tmp).", path.display(), path.display());
             (bytes, map) = (t, Some(m));
         }
-        if let Some(e) = missing.filter(|_| map.is_none())
-            && HAD.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
-        {
-            return failed(&e);
+        // Sign-ins that are there but damaged heal at the next sign-in; keeping everyone out until a restart is worse.
+        let heals = missing.is_none() && path.ends_with("sessions.json");
+        if map.is_none() && !heals && HAD.lock().unwrap_or_else(|e| e.into_inner()).contains(path) {
+            return failed(&missing.unwrap_or_else(|| io::Error::other("it isn't whole: put the good file back, or restart Starbase")));
+        }
+        // Card 518: it was missing and came while it was read, so it isn't whole yet.
+        if !exists && missing.is_none() && map.is_none() {
+            return failed(&io::Error::other("it is just being put back"));
         }
         let damaged = map.is_none() && exists;
         if damaged && (journaled || !journals(path).is_empty()) {

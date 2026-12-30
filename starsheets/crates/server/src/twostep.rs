@@ -72,12 +72,47 @@ fn field<'a>(u: &'a Map<String, Value>, k: &str) -> &'a str {
     u.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
-fn entry<'a>(users: &'a mut [Map<String, Value>], username: &str) -> Result<&'a mut Map<String, Value>, String> {
-    users.iter_mut().find(|u| field(u, "username") == username).ok_or_else(|| "No such person.".to_string())
+/// Why something about two-step sign-in was not done.
+#[derive(Debug, PartialEq)]
+pub enum No {
+    /// It isn't right: a wrong code, say.
+    Refused(String),
+    /// Nobody can tell now, or it could not be saved. Never counted as a wrong try (card 518).
+    Unsure(String),
 }
 
-pub fn is_on(store: &Store, username: &str) -> bool {
-    auth::load(store).iter().any(|u| field(u, "username") == username && u.get("totp_on").and_then(Value::as_bool) == Some(true))
+impl No {
+    fn refused(why: &str) -> No {
+        No::Refused(why.to_string())
+    }
+}
+
+impl From<No> for String {
+    fn from(no: No) -> String {
+        match no {
+            No::Refused(why) | No::Unsure(why) => why,
+        }
+    }
+}
+
+const WRONG_CODE: &str = "That code isn't right.";
+
+fn entry<'a>(users: &'a mut [Map<String, Value>], username: &str) -> Result<&'a mut Map<String, Value>, No> {
+    users.iter_mut().find(|u| field(u, "username") == username).ok_or_else(|| No::refused("No such person."))
+}
+
+/// The accounts, for a check or a change.
+fn accounts(store: &Store) -> Result<Vec<Map<String, Value>>, No> {
+    auth::load_to_change(store).map_err(No::Unsure)
+}
+
+fn save(store: &Store, users: &[Map<String, Value>]) -> Result<(), No> {
+    auth::save(store, users).map_err(|e| No::Unsure(e.to_string()))
+}
+
+/// Whether two-step sign-in is on in the account `u`.
+pub(crate) fn is_on(u: &Map<String, Value>) -> bool {
+    u.get("totp_on").and_then(Value::as_bool) == Some(true)
 }
 
 /// Card 695: a new password (from hash_new) and two-step sign-in off, in one save.
@@ -100,17 +135,17 @@ pub struct Setup {
 }
 
 /// A new secret, kept as pending until `turn_on` sees a right code.
-pub fn start(store: &Store, username: &str, issuer: &str) -> Result<Setup, String> {
+pub fn start(store: &Store, username: &str, issuer: &str) -> Result<Setup, No> {
     let _g = lock();
-    let mut users = auth::load(store);
+    let mut users = accounts(store)?;
     let u = entry(&mut users, username)?;
-    if u.get("totp_on").and_then(Value::as_bool) == Some(true) {
-        return Err("Two-step sign-in is already on.".into());
+    if is_on(u) {
+        return Err(No::refused("Two-step sign-in is already on."));
     }
     let secret = random_hex(20);
     u.insert("totp_pending".into(), json!(secret));
-    auth::save(store, &users).map_err(|e| e.to_string())?;
-    let b32 = base32(&hex::decode(&secret).map_err(|e| e.to_string())?);
+    save(store, &users)?;
+    let b32 = base32(&hex::decode(&secret).map_err(|e| No::Unsure(e.to_string()))?);
     let enc = |s: &str| percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string();
     let uri = format!("otpauth://totp/{}:{}?secret={b32}&issuer={}&algorithm=SHA1&digits=6&period=30", enc(issuer), enc(username), enc(issuer));
     Ok(Setup { secret: b32, qr: qr_rows(&uri), uri })
@@ -124,35 +159,46 @@ fn qr_rows(text: &str) -> Vec<String> {
 }
 
 /// Turns it on when `code` is right for the pending secret; gives the ten backup codes (shown once).
-pub fn turn_on(store: &Store, username: &str, code: &str) -> Result<Vec<String>, String> {
+pub fn turn_on(store: &Store, username: &str, code: &str) -> Result<Vec<String>, No> {
     let _g = lock();
-    let mut users = auth::load(store);
+    let mut users = accounts(store)?;
     let u = entry(&mut users, username)?;
-    let secret = hex::decode(field(u, "totp_pending")).ok().filter(|s| !s.is_empty()).ok_or("Start again: ask for a new QR code first.")?;
-    let step = matching_step(&secret, &plain(code), now(), 0).ok_or("That code isn't right. Check the code in your app and try again.")?;
+    let secret = hex::decode(field(u, "totp_pending"))
+        .ok()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| No::refused("Start again: ask for a new QR code first."))?;
+    let step = matching_step(&secret, &plain(code), now(), 0)
+        .ok_or_else(|| No::refused("That code isn't right. Check the code in your app and try again."))?;
     let codes: Vec<String> = (0..10).map(|_| random_hex(8)).map(|c| format!("{}-{}", &c[..8], &c[8..])).collect();
     u.remove("totp_pending");
     u.insert("totp".into(), json!(hex::encode(&secret)));
     u.insert("totp_on".into(), json!(true));
     u.insert("totp_step".into(), json!(step));
     u.insert("backup".into(), json!(codes.iter().map(|c| backup_hash(c)).collect::<Vec<_>>()));
-    auth::save(store, &users).map_err(|e| e.to_string())?;
+    save(store, &users)?;
     Ok(codes)
 }
 
-/// Checks a code at sign-in or before turning off: an authenticator code (once per step) or an
-/// unused backup code (used up by this).
-pub fn check(store: &Store, username: &str, code: &str) -> bool {
+/// Checks a code at sign-in: an authenticator code (once per step) or an unused backup code. Right
+/// only once that is saved.
+pub fn check(store: &Store, username: &str, code: &str) -> Result<(), No> {
     let _g = lock();
-    let mut users = auth::load(store);
-    let Ok(u) = entry(&mut users, username) else { return false };
+    let mut users = accounts(store)?;
+    if !use_up(entry(&mut users, username)?, code) {
+        return Err(No::refused(WRONG_CODE));
+    }
+    save(store, &users)
+}
+
+/// Whether `code` is right for the account `u`, which then has it used up.
+fn use_up(u: &mut Map<String, Value>, code: &str) -> bool {
     let code = plain(code);
     if code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
         let secret = hex::decode(field(u, "totp")).unwrap_or_default();
         let after = u.get("totp_step").and_then(Value::as_u64).unwrap_or(0);
         let Some(step) = (!secret.is_empty()).then(|| matching_step(&secret, &code, now(), after)).flatten() else { return false };
         u.insert("totp_step".into(), json!(step));
-        return auth::save(store, &users).is_ok();
+        return true;
     }
     let h = backup_hash(&code);
     let mut left: Vec<Value> = u.get("backup").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -161,15 +207,20 @@ pub fn check(store: &Store, username: &str, code: &str) -> bool {
     };
     left.remove(i);
     u.insert("backup".into(), json!(left));
-    auth::save(store, &users).is_ok()
+    true
 }
 
-/// Turns it off (the person's own, after a code; or the owner's for someone who lost their phone).
-pub fn turn_off(store: &Store, username: &str) -> Result<(), String> {
+/// Turns it off: the person's own with a `code`, in one save with using it up; or, with None, the
+/// owner's for someone who lost their phone.
+pub fn turn_off(store: &Store, username: &str, code: Option<&str>) -> Result<(), No> {
     let _g = lock();
-    let mut users = auth::load(store);
-    forget(entry(&mut users, username)?);
-    auth::save(store, &users).map_err(|e| e.to_string())
+    let mut users = accounts(store)?;
+    let u = entry(&mut users, username)?;
+    if code.is_some_and(|c| !use_up(u, c)) {
+        return Err(No::refused(WRONG_CODE));
+    }
+    forget(u);
+    save(store, &users)
 }
 
 fn forget(u: &mut Map<String, Value>) {

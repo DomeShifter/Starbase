@@ -671,7 +671,7 @@ pub fn account(store: &Store, cfg: &Config, who: &Identity, link: Option<&str>) 
         auth::link(store, username, &who.issuer, &who.subject).map_err(|_| "failed")?
     } else if let Some(u) = auth::linked(store, &who.issuer, &who.subject) {
         u
-    } else if !auth::any_users(store) {
+    } else if !auth::any_users(store).map_err(|_| "failed")? {
         if !owner_member {
             return Err("setup-first");
         }

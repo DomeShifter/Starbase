@@ -202,7 +202,7 @@ async fn the_new_password_stays() {
         drop(turns);
         let got = request.await.unwrap();
         assert_eq!(got.status, if own_change { 400 } else { 401 }, "own change {own_change}: {:?}", got.json);
-        assert_eq!(auth::password_now(&app.store, "boss"), Some(hash), "own change {own_change}: the new password stays");
+        assert_eq!(auth::password_now(&app.store, "boss").unwrap(), Some(hash), "own change {own_change}: the new password stays");
     }
 }
 

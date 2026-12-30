@@ -257,6 +257,42 @@ pub(crate) fn finish_stopped(store: &Store) {
     }
 }
 
+/// What the log says about the accounts at the start, and whether there are none yet (card
+/// 518: when they can't be read, that is what it says).
+pub(crate) fn accounts_said(store: &Store) -> (String, bool) {
+    match auth::load_to_change(store) {
+        Ok(users) if users.is_empty() => {
+            let code = match auth::given_setup_code() {
+                Some(_) => "the setup code set in STARBASE_PASSWORD.".to_string(),
+                None => format!("this setup code: {}", auth::setup_code(store)),
+            };
+            let had = start_check::HAD_ACCOUNTS;
+            (
+                format!("No accounts yet. Open Starbase and create the owner account with {code}\n{had}: make no account, connect or copy it first."),
+                true,
+            )
+        }
+        Ok(users) => (format!("Sign-in is on ({} accounts).", users.len()), false),
+        Err(_) => ("Sign-in is on. The accounts can't be read right now: nobody can sign in until they can.".into(), false),
+    }
+}
+
+/// Files from before accounts go into people's own folders, or the server doesn't start.
+fn into_own_folders(store: &Store) {
+    let moved = {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        spaces::migrate(store)
+    };
+    match moved {
+        Ok(0) => {}
+        Ok(n) => println!("Moved {n} files and folders into people's own folders (once, for accounts)."),
+        Err(e) => {
+            eprintln!("Starbase can't start: the files from before accounts can't go into people's own folders. {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 #[tokio::main]
 pub(crate) async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
@@ -333,26 +369,11 @@ pub(crate) async fn serve() {
     println!("Starbase server {}: {} on :{port}, keeping {} versions", env!("CARGO_PKG_VERSION"), app.store.root.display(), app.store.keep);
     if !auth {
         println!("Sign-in is OFF (STARBASE_AUTH=off): anyone who can reach this port can read and change every file.");
-    } else if !auth::any_users(&app.store) {
-        if auth::given_setup_code().is_some() {
-            println!("No accounts yet. Open Starbase and create the owner account with the setup code set in STARBASE_PASSWORD.");
-        } else {
-            println!("No accounts yet. Open Starbase and create the owner account with this setup code: {}", auth::setup_code(&app.store));
-        }
-        println!("{}: make no account, connect or copy it first.", start_check::HAD_ACCOUNTS);
     } else {
-        println!("Sign-in is on ({} accounts).", auth::users(&app.store).len());
-        let moved = {
-            let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            spaces::migrate(&app.store)
-        };
-        match moved {
-            Ok(0) => {}
-            Ok(n) => println!("Moved {n} files and folders into people's own folders (once, for accounts)."),
-            Err(e) => {
-                eprintln!("Starbase can't start: the files from before accounts can't go into people's own folders. {e}");
-                std::process::exit(1);
-            }
+        let (said, none) = accounts_said(&app.store);
+        println!("{said}");
+        if !none {
+            into_own_folders(&app.store);
         }
     }
     // The photo index starts now (its first rescan runs in the background); pictures are read in

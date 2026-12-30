@@ -140,7 +140,7 @@ async fn a_method_no_people_arm_answers_is_not_answered() {
 #[tokio::test]
 async fn the_owner_changes_their_own_password_in_their_profile_only() {
     let (app, ip, boss) = owned().await;
-    let hash = || auth::password_now(&app.store, "boss");
+    let hash = || auth::password_now(&app.store, "boss").unwrap();
     let before = hash();
     let own = post(&app, &ip, "/api/users/password", &boss, json!({"username": "boss", "password": "s689pnewpassword"})).await;
     assert_eq!(own.status, 400, "{:?}", own.json);
@@ -176,6 +176,6 @@ async fn a_password_changed_during_the_slow_check_is_checked_again() {
         drop(turns);
         let got = request.await.unwrap();
         assert_eq!(got.status, if own_change { 400 } else { 401 }, "own change {own_change}: {:?}", got.json);
-        assert_eq!(auth::password_now(&app.store, "s689pann"), Some(new_hash.clone()), "own change {own_change}: the newer password stays");
+        assert_eq!(auth::password_now(&app.store, "s689pann").unwrap(), Some(new_hash.clone()), "own change {own_change}: the newer password stays");
     }
 }

@@ -133,7 +133,7 @@ async fn a_disk_with_files_is_named_and_nothing_changes() {
         for said in [s.full(at).to_str().unwrap(), "Nothing was changed", "-v or volumes", "Separate Starbase Drive and Photos locations"] {
             assert!(body.contains(said), "{said}: {body}");
         }
-        assert!(!auth::any_users(s), "no account");
+        assert!(!auth::any_users(s).unwrap(), "no account");
         assert_eq!((files(s), waiting(s)), (before, 0));
         assert_eq!(auth::setup_code(s), code, "the code still works");
         // As the message says: disconnect it (Docker leaves the empty folder), and try again.
@@ -163,7 +163,7 @@ async fn a_move_that_fails_late_is_taken_back() {
     assert_eq!(status, 400, "{body}");
     assert!(body.contains("Old.txt") && body.contains("Nothing was changed") && body.contains("chown -R"), "{body}");
     assert_eq!((files(s), waiting(s)), (before, 0));
-    assert!(!auth::any_users(s));
+    assert!(!auth::any_users(s).unwrap());
     assert_eq!(s.synced_index().unwrap(), index, "ids");
     assert_eq!(s.synced_folders().unwrap(), folders, "folder ids");
     assert!(s.load_json(&s.meta().join("bin.json")).contains_key("Old.txt"));
@@ -341,7 +341,7 @@ async fn what_cant_be_looked_at_or_is_elsewhere_is_named() {
     fake_mount(s, "films");
     SILENT.lock().unwrap().push(films.clone());
     let (status, body) = setup(&app).await;
-    assert_eq!((status, auth::any_users(s)), (400, false), "{body}");
+    assert_eq!((status, auth::any_users(s).unwrap()), (400, false), "{body}");
     for said in [films.to_str().unwrap(), "can't be looked at", "Nothing was changed", "Check that disk or connection"] {
         assert!(body.contains(said), "{said}: {body}");
     }
@@ -349,7 +349,7 @@ async fn what_cant_be_looked_at_or_is_elsewhere_is_named() {
     fake_unmount(s, "films");
     ELSEWHERE.lock().unwrap().push(films.clone());
     let (status, body) = setup(&app).await;
-    assert_eq!((status, auth::any_users(s)), (400, false), "{body}");
+    assert_eq!((status, auth::any_users(s).unwrap()), (400, false), "{body}");
     for said in [films.to_str().unwrap(), "can't be moved", "Nothing was changed", "on another disk", "copy it into the owner's folder"] {
         assert!(body.contains(said), "{said}: {body}");
     }
@@ -386,7 +386,7 @@ async fn a_disk_where_the_owners_folder_goes_is_named_first() {
         }
         assert_eq!(e.contains("choose another username"), at == "boss", "{at}: {e}");
         let (status, body) = setup(&app).await;
-        assert_eq!((status, auth::any_users(s)), (400, false), "{body}");
+        assert_eq!((status, auth::any_users(s).unwrap()), (400, false), "{body}");
         assert_eq!(files(s), before);
     }
     // The easy way out that is offered works; one who has an account already can't take it.
@@ -434,7 +434,7 @@ async fn a_refused_layout_takes_everything_back() {
     assert!(body.contains("couldn't save its own lists") && body.contains("Nothing was changed"), "{body}");
     assert_eq!((files(s), waiting(s)), (before, 0));
     assert_eq!(s.synced_index().unwrap(), index);
-    assert!(!auth::any_users(s) && !s.full("boss").exists());
+    assert!(!auth::any_users(s).unwrap() && !s.full("boss").exists());
     unblock(s, "layout.json");
     let (status, body) = setup(&app).await;
     assert_eq!(status, 200, "{body}");
@@ -503,7 +503,7 @@ fn an_account_that_cant_be_taken_back_is_said() {
     };
     let e = first_owner(&s, "boss", make, |e| e).unwrap_err();
     assert!(e.contains("Old.txt") && e.contains("The account is there all the same. Restart Starbase"), "{e}");
-    assert_eq!((files(&s), auth::any_users(&s)), (before, true));
+    assert_eq!((files(&s), auth::any_users(&s).unwrap()), (before, true));
     unblock(&s, "users.json");
     allow(&s.full(".bin/Old.txt"));
     assert_eq!(migrate(&s).unwrap(), 1);
@@ -523,7 +523,7 @@ fn a_file_that_cant_go_back_is_not_lost() {
     let e = first_owner(&s, "boss", make, |e| e).unwrap_err();
     assert!(!e.contains("Nothing was changed"), "{e}");
     assert_eq!(paths(&s), [".bin/Old.txt", "Work/Plan.txt", "boss/Budget.txt"]);
-    assert!(!auth::any_users(&s) && !layout_path(&s).exists());
+    assert!(!auth::any_users(&s).unwrap() && !layout_path(&s).exists());
     allow(&s.full(".bin/Old.txt"));
     allow(&s.full("boss/Budget.txt"));
     first_owner(&s, "boss", make, |e| e).unwrap();
@@ -573,4 +573,46 @@ fn store() -> Store {
     let root = crate::testapp::temp_folder("turn-on");
     fs::create_dir_all(&root).unwrap();
     Store { root, keep: 2, spaces: true }
+}
+
+/// Card 518: accounts that can't be read are not "no accounts": the move waits for them.
+#[test]
+fn accounts_that_cant_be_read_hold_the_move() {
+    let s = store();
+    write(&s, "Budget.txt");
+    auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
+    let users = s.meta().join("users.json");
+    crate::store::UNKEPT.lock().unwrap().insert(users.clone());
+    crate::store::fail_read_anywhere(&users, 0);
+    assert!(migrate(&s).is_err());
+    assert!(crate::store::end_fail_anywhere(&users));
+    assert_eq!(paths(&s), ["Budget.txt"]);
+    assert_eq!(migrate(&s).unwrap(), 1);
+    assert_eq!(paths(&s), ["boss/Budget.txt"]);
+}
+
+/// The first account is made with the files in its folder, or not at all, whichever read fails.
+#[tokio::test]
+async fn the_first_account_gets_the_files_or_is_not_made() {
+    for n in 0..40 {
+        let app = crate::tests::app(true);
+        let s = &app.store;
+        write(s, "Budget.txt");
+        let users = s.meta().join("users.json");
+        crate::store::UNKEPT.lock().unwrap().insert(users.clone());
+        crate::store::fail_read_anywhere(&users, n);
+        let (status, body) = setup(&app).await;
+        let failed = crate::store::end_fail_anywhere(&users);
+        if status != 200 {
+            assert!(failed, "{body}");
+            assert!(!auth::any_users(s).unwrap(), "read {n}: {body}");
+            assert_eq!(paths(s), ["Budget.txt"], "read {n}");
+            assert_eq!(setup(&app).await.0, 200, "read {n}: it can be tried again");
+        }
+        assert_eq!(paths(s), ["boss/Budget.txt"], "read {n}");
+        if !failed {
+            return;
+        }
+    }
+    panic!("the reads never ended");
 }
