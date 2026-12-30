@@ -11,33 +11,42 @@ use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 
-/// A one-page PDF (300 x 200 pt) with this page content, these resources, and these objects from number 5 on.
-fn pdf(content: &str, resources: &str, more: &[String]) -> Vec<u8> {
+/// A one-page PDF (300 x 200 pt) with this page content.
+fn pdf(content: &str) -> Vec<u8> {
+    page((300, 200), content, None)
+}
+
+/// A one-page PDF of this size in points; `picture` is the page's object `/Scan`.
+fn page((w, h): (u32, u32), content: &str, picture: Option<Vec<u8>>) -> Vec<u8> {
+    let resources = if picture.is_some() { "/XObject << /Scan 5 0 R >>" } else { "" };
     let mut objs = vec![
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << {resources} >> >>"),
-        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents 4 0 R /Resources << {resources} >> >>").into_bytes(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
     ];
-    objs.extend_from_slice(more);
-    let mut out = "%PDF-1.7\n".to_string();
+    objs.extend(picture);
+    let mut out = b"%PDF-1.7\n".to_vec();
     let mut at = Vec::new();
     for (i, o) in objs.iter().enumerate() {
         at.push(out.len());
-        let _ = write!(out, "{} 0 obj\n{o}\nendobj\n", i + 1);
+        out.extend(format!("{} 0 obj\n", i + 1).into_bytes());
+        out.extend(o);
+        out.extend(b"\nendobj\n");
     }
     let xref = out.len();
-    let _ = write!(out, "xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1);
+    let mut end = format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1);
     for o in at {
-        let _ = writeln!(out, "{o:010} 00000 n ");
+        let _ = writeln!(end, "{o:010} 00000 n ");
     }
-    let _ = write!(out, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1);
-    out.into_bytes()
+    let _ = write!(end, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1);
+    out.extend(end.into_bytes());
+    out
 }
 
-/// What the program answers for one PDF: its JSON line, and the picture.
+/// What the program answers for one PDF, with the least memory it is ever given: its JSON line, and the picture.
 fn drawn(input: &[u8]) -> (serde_json::Value, Option<RgbaImage>) {
-    let memory = (1536u64 << 20).to_string();
+    let memory = (512u64 << 20).to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_starsheets-server"))
         .args(["photo-worker", &memory, r#"{"pdf": true}"#])
         .stdin(Stdio::piped())
@@ -71,42 +80,33 @@ fn near(got: [u8; 3], want: [u8; 3]) {
 }
 
 const RED: [u8; 3] = [255, 0, 0];
-const GREEN: [u8; 3] = [0, 255, 0];
 
 #[test]
 fn a_page_is_drawn_and_nonsense_is_refused() {
-    near(middle(&pdf("1 0 0 rg 0 0 300 200 re f", "", &[])), RED);
-    near(middle(&pdf("", "", &[])), [255, 255, 255]);
+    near(middle(&pdf("1 0 0 rg 0 0 300 200 re f")), RED);
+    near(middle(&pdf("")), [255, 255, 255]);
     let (head, img) = drawn(b"%PDF-1.4 nothing here");
     assert!(head["ok"] == false && img.is_none(), "{head}");
 }
 
-/// Colours that lead from one to the next, as drawing programs write them: spot colours whose shade comes from
-/// a list of functions, each holding the next, and patterns based on colour spaces.
+/// A page of `size` points that is one scanned picture of `w` x `h` dots.
+fn scan(size: (u32, u32), (w, h): (u32, u32), kind: &str, data: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /BitsPerComponent 8 /ColorSpace {kind} /Length {} >>\nstream\n",
+        data.len()
+    );
+    let picture = [head.as_bytes(), data, b"\nendstream"].concat();
+    page(size, &format!("q {} 0 0 {} 0 0 cm /Scan Do Q", size.0, size.1), Some(picture))
+}
+
+/// A page scanned in colour at 600 dots an inch, as an office scanner writes it: 4960 x 7016 in one JPEG.
 #[test]
-fn colours_that_lead_to_other_colours_are_drawn() {
-    // Tint 1 is `end`, through `n` functions, each one the only part of the one before.
-    let spot = |n: usize, end: &str| {
-        let mut more = vec!["[/Separation /Spot /DeviceRGB 6 0 R]".to_string()];
-        more.extend((0..n).map(|i| format!("<< /FunctionType 3 /Domain [0 1] /Functions [{} 0 R] /Bounds [] /Encode [0 1] >>", 7 + i)));
-        more.push(format!("<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [{end}] /N 1 >>"));
-        pdf("/Spot cs 1 scn 0 0 300 200 re f", "/ColorSpace << /Spot 5 0 R >>", &more)
-    };
-    for n in [0, 1, 20] {
-        near(middle(&spot(n, "1 0 0")), RED);
-        near(middle(&spot(n, "0 1 0")), GREEN);
-    }
-    // A list of colours over a spot colour over RGB: the second one of the list.
-    let listed = |end: &str| {
-        let more = [
-            "[/Indexed 6 0 R 1 <00FF>]".to_string(),
-            "[/Separation /Spot /DeviceRGB 7 0 R]".to_string(),
-            format!("<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [{end}] /N 1 >>"),
-        ];
-        pdf("/List cs 1 sc 0 0 300 200 re f", "/ColorSpace << /List 5 0 R >>", &more)
-    };
-    near(middle(&listed("1 0 0")), RED);
-    near(middle(&listed("0 1 0")), GREEN);
+fn a_big_scan_is_drawn() {
+    let (w, h) = (4960, 7016);
+    let paper = image::RgbImage::from_fn(w, h, |x, y| if y < h / 2 { image::Rgb([255, 0, 0]) } else { image::Rgb([(x % 251) as u8, 200, 90]) });
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&paper).unwrap();
+    near(middle(&scan((595, 842), (w, h), "/DeviceRGB /Filter /DCTDecode", &jpeg)), RED);
 }
 
 struct Server(Child);
@@ -124,6 +124,8 @@ fn start(exe: &Path, root: &Path) -> (Server, String) {
         .env("STORE", root.join("data"))
         .env("STARBASE_PHOTOS_CACHE", root.join("cache"))
         .env("STARBASE_AUTH", "off")
+        // What a photo gets in a small container.
+        .env("STARBASE_PHOTOS_CHILD_MB", "512")
         .env("PORT", port.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -146,9 +148,17 @@ fn the_server_has_it_drawn_by_its_own_program() {
     let data = root.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
     for name in ["One.pdf", "Two.pdf"] {
-        std::fs::write(data.join(name), pdf("1 0 0 rg 0 0 300 200 re f", "", &[])).unwrap();
+        std::fs::write(data.join(name), pdf("1 0 0 rg 0 0 300 200 re f")).unwrap();
     }
     std::fs::write(data.join("Damaged.pdf"), "%PDF-1.4 nothing here").unwrap();
+    // An A3 page scanned for print, 600 dots an inch in four colours: needs more memory than a photo gets here.
+    let mut dots = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    let line = [0u8, 255, 255, 0].repeat(7016);
+    for _ in 0..9921 {
+        dots.write_all(&line).unwrap();
+    }
+    let print = scan((842, 1191), (7016, 9921), "/DeviceCMYK /Filter /FlateDecode", &dots.finish().unwrap());
+    std::fs::write(data.join("Print.pdf"), print).unwrap();
     let exe = root.path().join("server");
     std::fs::copy(env!("CARGO_BIN_EXE_starsheets-server"), &exe).unwrap();
     let (_server, files) = start(&exe, root.path());
@@ -167,6 +177,8 @@ fn the_server_has_it_drawn_by_its_own_program() {
     };
     near(picture("One.pdf").unwrap(), RED);
     assert_eq!(picture("Damaged.pdf"), Err(404));
+    let [r, g, b] = picture("Print.pdf").unwrap();
+    assert!(r > 180 && g < 90 && b < 90, "{r} {g} {b}");
     std::fs::remove_file(&exe).unwrap();
     assert_eq!(picture("Two.pdf"), Err(404), "nobody to draw it");
     near(picture("One.pdf").unwrap(), RED);

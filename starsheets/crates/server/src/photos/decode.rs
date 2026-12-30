@@ -83,6 +83,9 @@ impl Limits {
 pub const CHILD_MEMORY: u64 = 1536 * 1024 * 1024;
 /// The least memory a child is given (the server lowers it when its own memory is tight).
 pub const MIN_CHILD_MEMORY: u64 = 512 * 1024 * 1024;
+/// The least for a PDF, whose pictures are decoded whole: an A3 page scanned at 600 dots an inch in
+/// four colours needs 830 MB of addresses, and 670 MB of real memory at most.
+pub const MIN_PDF_MEMORY: u64 = 1024 * 1024 * 1024;
 pub const CHILD_CPU_SECS: u64 = 30;
 /// How long a child may take, start to end (it runs at idle I/O priority, so allow for waiting).
 pub const CHILD_TIMEOUT: Duration = Duration::from_secs(60);

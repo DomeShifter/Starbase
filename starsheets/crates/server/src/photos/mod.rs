@@ -612,11 +612,12 @@ pub fn drive_picture(store: &Store, path: &str, size: u32) -> Result<Vec<u8>, St
 }
 
 /// The Drive tile of the PDF in `file` (thumbs.rs), drawn as a photo's is: in a child process, with
-/// the same limits. Without the server's own program at hand (unit tests), on this thread.
+/// the same limits, but never less memory than [`decode::MIN_PDF_MEMORY`]; none when the server doesn't know its own program (unit tests draw it on their thread).
 pub(crate) fn pdf_tile(store: &Store, file: std::fs::File) -> Result<Vec<u8>, String> {
     let memory = service(store).as_ref().map_or(decode::CHILD_MEMORY, |s| s.cfg.child_memory);
     match WORKER_EXE.get() {
-        Some(exe) => decode::run_pdf(exe, file, memory),
+        Some(exe) => decode::run_pdf(exe, file, memory.max(decode::MIN_PDF_MEMORY)),
+        None if !cfg!(test) => Err("the server doesn't know its own program".into()),
         None => {
             let mut bytes = Vec::new();
             file.take(MAX_FILE).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
