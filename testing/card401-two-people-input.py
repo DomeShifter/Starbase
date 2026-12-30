@@ -378,7 +378,8 @@ def main():
 
         def early(who):
             """Ada pastes right after opening the file, before the server hears of her (alone: before its first word reaches her).
-            With Ben there he adds a comment in that gap: her paste would carry the sheet without it, so it is refused."""
+            With Ben there he adds a comment in that gap: her paste was not made on the file as it is now, so it goes into a copy
+            beside it, she is told so, and the file keeps what Ben did."""
             nonlocal pa, pb; ben = who != "alone"
             openfile("xlsx"); type_in(pb, "A1", "one"); want["A1"] = "one"; same(f"11 {who}, before"); copy(pa, "A1", "one"); pa.close()
             if who == "alone": pb.close(); time.sleep(25)
@@ -393,12 +394,15 @@ def main():
             if not wait(lambda: heard(pa, "welcome"), 60): invalid("no live connection")
             pa.evaluate("window.__lagIn = 0"); time.sleep(2 * SLOW / 1000)
             if ben:
-                if check(wait(lambda: heard(pa, "rejected") > 0, 20), f"{b} 11 {who}: a paste made before she had joined is refused"): box(pa, 0)
-                quiet(pa); same(f"11 {who}, the early paste is nowhere"); paste(pa, "D4", "one")
-            quiet(pa)
-            if not ben: pb = openp(cb); check(heard(pa, "rejected") == 0, f"{b} 11 {who}: a paste right after opening is not refused")
-            want["D4"] = "one"; same(f"11 {who}, " + ("pasted again" if ben else "a paste right after opening"))
-            if ben: at(pa, "C2"); at(pb, "C2"); check(comments() == 1 and all("Ben was here" in json.dumps(state(p)) for p in (pa, pb)), f"{b} 11 {who}: Ben's comment is still there, in the file and on both screens", comments())
+                check(wait(lambda: state(pa).get("fileId") not in (None, fid), 40), f"{b} 11 {who}: Ada goes on in a copy", state(pa).get("fileId"))
+                there = state(pa).get("fileId"); told = wait(lambda: (m := state(pa).get("message")) and m["title"] == "Saved as a copy" and m, 10)
+                check(told and "conflicted copy" in told["text"], f"{b} 11 {who}: and is told so", state(pa).get("message")); shot(pa, "11-early-copy")
+                mine = {**want, "D4": "one"}
+                check(wait(lambda: cells(pa) == in_file(own, s.base, there) == mine, 30), f"{b} 11 {who}: her early paste is in the copy", [cells(pa), in_file(own, s.base, there)])
+                time.sleep(5); check(cells(pb) == in_file(own, s.base, fid) == want, f"{b} 11 {who}: the file itself is as Ben left it", [cells(pb), in_file(own, s.base, fid)])
+                at(pb, "C2"); check(comments() == 1 and "Ben was here" in json.dumps(state(pb)), f"{b} 11 {who}: Ben's comment is still there, in the file and on his screen", comments()); return
+            quiet(pa); pb = openp(cb); check(heard(pa, "rejected") == 0, f"{b} 11 {who}: a paste right after opening is not refused")
+            want["D4"] = "one"; same(f"11 {who}, a paste right after opening")
 
         def brand_new():
             """The first thing done in a new spreadsheet is a paste; then Ctrl+Z and Ctrl+Y."""
