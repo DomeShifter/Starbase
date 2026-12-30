@@ -1140,8 +1140,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         if place.is_none() {
             return error(503, "The server is busy. Try again in a moment.");
         }
-        // An upload goes on as long as bytes come in; a save has BIG_WAIT for all of it.
-        let (body, wait) = if upload { (bodies::paced(body), bodies::NO_ROOF) } else { (body, BIG_WAIT) };
+        // An upload goes on as long as bytes come in; a save, or an upload too small to judge that by, has
+        // BIG_WAIT for all of it.
+        let (body, wait) = if upload && length.is_none_or(|n| n > bodies::LEAST) { (bodies::paced(body), bodies::NO_ROOF) } else { (body, BIG_WAIT) };
         let b = match read_body(body, &headers, MAX_BYTES, wait).await {
             Ok(b) => b,
             Err(resp) => return resp,
@@ -1326,8 +1327,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         }
     };
     // Card 693: an upload's bytes go to the disk here, before the store lock (store/ahead.rs), while no
-    // other request about this person's unfinished uploads touches them. The turn goes along into each
-    // blocking step: it must not end while a request that was given up still writes.
+    // other request about this person's unfinished uploads touches them. The turn and the place go
+    // along into each blocking step: neither ends while a request that was given up still writes.
     let mut turn = match p.as_slice() {
         [files, uploads, ..] if files == "files" && uploads == "uploads" => Some(app.bodies.turn(&by.who).await),
         _ => None,
@@ -1337,9 +1338,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         let (app2, m2, p2, q2, who, body2) = (app.clone(), m.clone(), p.clone(), q.clone(), by.who.clone(), body.clone());
         let written = crate::lockstat::spawn_blocking(move || {
             let ahead = app2.store.ahead(&m2, &p2, &q2, &who, &body2);
-            (ahead, turn)
+            (ahead, turn, place)
         });
-        (ahead, turn) = match written.await {
+        (ahead, turn, place) = match written.await {
             Ok(x) => x,
             Err(_) => return error(500, "server error"),
         };

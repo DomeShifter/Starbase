@@ -32,7 +32,7 @@ const PIECE_MB: usize = 8;
 /// How long an upload may take in all: as long as it goes on ([`paced`]), so only a bound at all.
 pub(crate) const NO_ROOF: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// An upload that brings less than [`LEAST`] in each [`EVERY`] is ended.
-const LEAST: u64 = 64 * 1024;
+pub(crate) const LEAST: u64 = 64 * 1024;
 const EVERY: Duration = Duration::from_secs(60);
 
 pub(crate) struct Places {
