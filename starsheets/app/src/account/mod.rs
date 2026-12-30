@@ -20,11 +20,13 @@ use crate::account_pure::{
 };
 use crate::account_removal::{self as removal, Removal, Somebody, Waiting};
 use crate::account_set_password::{self as set_password, NewPassword, Who};
+use crate::account_updates::{self as updates, Updates};
 use crate::files::{Method, fetch};
 use crate::house;
 use crate::theme;
 
 mod backups_ui;
+mod updates_ui;
 
 /// Colours people can pick (the same ones the server hands out).
 const COLOURS: [starbase_design::Hex; 8] = starbase_design::people::PALETTE;
@@ -482,6 +484,8 @@ enum Reply {
     Restarting,
     /// An answer for the Backups tab (backups.rs).
     Backups(backups::Reply),
+    /// An answer for "New versions" (updates.rs).
+    Updates(updates::Reply),
     FaceSettings(Json),
     /// AI tag settings, download and progress (GET/POST /api/photos/tags).
     TagSettings(Json),
@@ -539,6 +543,7 @@ impl Reply {
             Reply::SetUp => A::SetUp,
             Reply::Restarting => A::Restarting,
             Reply::Backups(r) => r.answer(),
+            Reply::Updates(r) => r.answer(),
             Reply::FaceSettings(..) => A::FaceSettings,
             Reply::TagSettings(..) => A::TagSettings,
             Reply::TagSettingsSaved(..) => A::TagSettingsSaved,
@@ -898,6 +903,8 @@ pub struct Account {
     shared_notes: Vec<String>,
     /// The Backups tab's state (card 348, slice A2a).
     backups: Backups,
+    /// "New versions" on the first tab (card 713).
+    updates: Updates,
     /// Whether the page had focus last frame (a change from false to true re-reads the open Settings tab).
     was_focused: bool,
     tags_polled: f64,
@@ -1289,6 +1296,7 @@ impl Account {
                     None => reload(),
                 },
                 Reply::Backups(r) => self.take_backups_reply(ctx, r),
+                Reply::Updates(r) => self.take_updates_reply(ctx, r),
                 Reply::FaceSettings(v) => self.face_settings = Some(v),
                 Reply::TagSettings(v) | Reply::TagSettingsSaved(v) => self.tag_settings = Some(v),
                 Reply::Forgot(kind) => {
@@ -1481,7 +1489,9 @@ impl Account {
                     self.backups.armed = None;
                     self.backups.people.clear();
                     self.backups.whose = 0;
+                    self.updates.opened();
                     if owner {
+                        self.ask_updates(ctx);
                         self.ask_backup_settings(ctx);
                         self.load_owner_tab(ctx);
                     }
@@ -1677,12 +1687,13 @@ impl Account {
     }
 
     /// The page has focus again (or was shown again): read the open Settings tab afresh, so a
-    /// window left open on this laptop shows what another laptop changed. Backups and "Your name
-    /// and colour" are the tabs with values that live on the server.
+    /// window left open on this laptop shows what another laptop changed. Backups, "New versions" and
+    /// "Your name and colour" have values that live on the server.
     fn refocus(&mut self, ctx: &egui::Context) {
         SYNC_STATE.with(|s| s.borrow_mut().refreshes += 1);
         match self.dialog {
             Dialog::Settings if self.settings_tab == 3 && self.backups.settings.is_some() => self.ask_backup_settings(ctx),
+            Dialog::Settings if self.settings_tab == 0 => self.ask_updates(ctx),
             Dialog::Profile => call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::MeFresh(me_from(&v["user"]))),
             _ => {}
         }
@@ -2136,7 +2147,12 @@ impl Account {
             if self.settings_tab == 0 {
                 let area = egui::ScrollArea::vertical().id_salt("settings-appearance").max_height(settings_room(ctx)).auto_shrink([false, true]);
                 let before = theme::scheme();
-                let out = settings_scroll(ui, area, crate::appearance::ui).inner;
+                let out = settings_scroll(ui, area, |ui| {
+                    let out = crate::appearance::ui(ui);
+                    self.updates_ui(ui);
+                    out
+                })
+                .inner;
                 if out.picked.is_some() || out.here_was.is_some() {
                     // Shown at once as a preview; saved on Save, put back on Cancel.
                     self.draft.scheme.get_or_insert(before);
