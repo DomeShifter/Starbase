@@ -8,9 +8,9 @@ Groups (none named = all; each gets a browser of its own, Firefox needs the memo
   accents   fr, de, es and us-intl keyboards, the dead key by its place on the keyboard: an accent as the first letter, inside
             a word, and a letter with its own key; at 4 and 10 keys a second
   compose   Chromium only: the same accent as a composition without a keyboard (what an input method sends)
-  guards    what must stay right: Ctrl+C, Ctrl+X, Ctrl+V (calm, and right after a value), Shift+Space, arrows, F2, typing
-            over a selection, Space in a word, Backspace
-Options:  n=200  values a case;  strict  exit 1 on any wrong value (after a repair);
+  guards    what must stay right: Ctrl+C, Ctrl+X, Ctrl+V (calm, and right after a value), Shift+Space, Space on a checkbox,
+            arrows, F2, typing over a selection, Space in a word, Backspace
+Options:  n=200  values a case (at most 40 copies; accents a tenth of it, at least 5);  strict  exit 1 on any wrong value (after a repair);
   shim    the design's smallest experiment, on an unchanged build: the page script keeps the hidden text input focused while
           the cells have the keyboard, and hands over a finished accent as typed text. Compare with a run without it.
 Every case ends in one line `CASE {json}`; a wrong value also prints what the browser did around it. Only means something on
@@ -24,6 +24,7 @@ from starbase_browser import session
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 A = sys.argv[1:]
 N = next((int(a[2:]) for a in A if a.startswith("n=")), 200)
+C = min(40, N)  # copies a case
 SHIM, STRICT = "shim" in A, "strict" in A
 ALL = ("typing", "accents", "compose", "guards")
 GROUPS = [g for g in ALL if g in A] or list(ALL)
@@ -216,29 +217,29 @@ def main(group):
 
         def copy_calm(name, cut):
             """One value at a time: copied or cut, pasted one to the right."""
-            new_sheet(); vals = values(40); fill({f"A{i + 1}": v for i, v in enumerate(vals)})
-            for i in range(40):
+            new_sheet(); vals = values(C); fill({f"A{i + 1}": v for i, v in enumerate(vals)})
+            for i in range(C):
                 run("selection.set", range=f"A{i + 1}"); time.sleep(0.05)
                 xdo("key", "ctrl+x" if cut else "ctrl+c"); time.sleep(0.25); xdo("key", "Right"); time.sleep(0.05); xdo("key", "ctrl+v"); time.sleep(0.25)
             settle(None); events, pasted = p.evaluate("[__copied, __pasted]")
             want = {**({} if cut else {f"A{i + 1}": v for i, v in enumerate(vals)}), **{f"B{i + 1}": v for i, v in enumerate(vals)}}
-            report(name, want, cells(), copy_events=events, paste_events=len(pasted), clipboard_wrong=sum(a != b for a, b in zip(pasted, vals)) if len(pasted) == 40 else None)
+            report(name, want, cells(), copy_events=events, paste_events=len(pasted), clipboard_wrong=sum(a != b for a, b in zip(pasted, vals)) if len(pasted) == C else None)
 
         def copy_soon(name, rate):
             """value Enter Up Ctrl+C Right Ctrl+V: what the first repair broke. On 22 December this was wrong without it too."""
-            new_sheet(); vals = values(40)
+            new_sheet(); vals = values(C)
             for v in vals:
                 keys = [*v, "Return", "Up", "ctrl+c", "Right", "ctrl+v", "Left", "Down"]
                 at_speed(keys, rate) if rate else xdo("key", "--delay", 15, *keys)
             settle(None); events, pasted = p.evaluate("[__copied, __pasted]")
             want = {f"{col}{i + 1}": v for i, v in enumerate(vals) for col in "AB"}
-            report(name, want, cells(), copy_events=events, paste_events=len(pasted), clipboard_wrong=sum(a != b for a, b in zip(pasted, vals)) if len(pasted) == 40 else None)
+            report(name, want, cells(), copy_events=events, paste_events=len(pasted), clipboard_wrong=sum(a != b for a, b in zip(pasted, vals)) if len(pasted) == C else None)
 
         def keys_case(name, before, start, keys, want, active=None, selection=None, rate=8):
             new_sheet(); fill(before); run("selection.set", range=start); time.sleep(0.2)
             at_speed(keys, rate); settle(None); st = state()
             here = {"active": st.get("active"), "selection": st.get("selection"), "open": bool(st.get("typing"))}
-            ok = (active in (None, here["active"])) and (selection in (None, here["selection"])) and not here["open"]
+            ok = (active in (None, here["active"])) and (selection is None or (here["selection"] or "").startswith(selection)) and not here["open"]
             if not ok: WRONG.append(name)
             if here["open"]: xdo("key", "Escape"); time.sleep(0.3)
             report(name, want, cells(), at_the_end=here, place_right=ok)
@@ -255,7 +256,7 @@ def main(group):
             attempt("Ctrl+C calm", copy_calm, False); attempt("Ctrl+X calm", copy_calm, True)
             attempt("Ctrl+C right after a value, 8/s", copy_soon, 8); attempt("Ctrl+C right after a value, burst", copy_soon, 0)
             six = {"A1": "one", "B1": "two", "A2": "three", "B2": "four", "A3": "five", "B3": "six"}
-            attempt("Shift+Space selects the row", keys_case, six, "B2", ["shift+space"], six, "B2", None)
+            attempt("Shift+Space selects the row", keys_case, six, "B2", ["shift+space"], six, "B2", "A2:")
             attempt("Shift+Space, then a letter", keys_case, six, "B2", ["shift+space", "x", "Return"], {**six, "B2": "x"})
             attempt("arrows", keys_case, six, "A1", ["Right", "Down", "Left", "Down", "Right"], six, "B3", "B3")
             digits = [str(i % 9 + 1) for i in range(5)]
@@ -263,6 +264,16 @@ def main(group):
             attempt("F2", keys_case, six, "A1", ["F2", "x", "Return"], {**six, "A1": "onex"}, "A2")
             attempt("typing over a selection", keys_case, six, "A1:B2", ["x", "y", "Return"], {**six, "A1": "xy"})
             attempt("Space and Backspace in a value", keys_case, {}, "A1", ["x", "space", "y", "z", "BackSpace", "Return"], {"A1": "x y"}, "A2")
+
+            def checkbox(name):
+                """Space on a checkbox ticks it, and opens nothing."""
+                new_sheet(); run("selection.set", range="A1"); run("insert.checkbox"); time.sleep(0.3); was = cells("A1:B2")
+                run("selection.set", range="A1"); time.sleep(0.2); xdo("key", "space"); settle(None); open_ = bool(state().get("typing"))
+                if open_: xdo("key", "Escape"); time.sleep(0.3)
+                if set(was) != {"A1"} or was["A1"].upper() != "FALSE": raise Invalid(f"no empty checkbox to begin with: {was}")
+                if open_: WRONG.append(name)
+                report(name, {"A1": "TRUE"}, cells("A1:B2"), cell_opened=open_)
+            attempt("Space on a checkbox", checkbox)
 
             def seen(name):
                 """The comparison notices a wrong cell."""
