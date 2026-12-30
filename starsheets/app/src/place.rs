@@ -125,19 +125,22 @@ pub struct Step<'a> {
     shown: Arc<Sheet>,
     /// Every row and column is where it was, whatever became of the cells: also when some were dragged elsewhere.
     stays: bool,
+    /// The command, when it may have dragged or cut cells away: `edits` doesn't say which.
+    carried: Option<&'a str>,
     /// Empty, unless `stays`: not known.
     edits: &'a [(String, Edit)],
 }
 
 impl<'a> Step<'a> {
     /// `was`, `now`: the sheet on screen before and after; `change`, `heard`: as in `opencell::arrived`.
-    pub fn new(was: &Arc<Sheet>, now: &Arc<Sheet>, change: Option<&Change>, heard: &'a Heard) -> Step<'a> {
+    pub fn new(was: &Arc<Sheet>, now: &Arc<Sheet>, change: Option<&'a Change>, heard: &'a Heard) -> Step<'a> {
         let (before, after) = crate::opencell::by_others(heard, was, now);
         // While a row change of her own waits, the edits count in the server's rows, not in hers.
         let edits = if heard.own_waits { &[][..] } else { &heard.edits[..] };
         let stays = heard.stays || change.is_some_and(|c| !sync::could_move(c) || sync::command(c) == "range.move");
+        let carried = change.map(sync::command).filter(|id| matches!(*id, "range.move" | "edit.paste" | "edit.pasteSpecial"));
         let (was, now, shown) = (before.unwrap_or_else(|| was.clone()), after.unwrap_or_else(|| now.clone()), now.clone());
-        Step { was, now, shown, stays: stays && !heard.own_waits, edits }
+        Step { was, now, shown, stays: stays && !heard.own_waits, carried, edits }
     }
 
     /// Where `sel` is now; `out`: what is known of its active cell from before. None: it can't be told.
@@ -183,7 +186,11 @@ impl<'a> Step<'a> {
     /// cell `to` isn't (a merge that begins at another cell was laid over it; None: it can't be told).
     fn lost(&self, at: CellRef, to: Option<CellRef>) -> bool {
         let along = self.known().fold(at, |at, edit| cell_after(at, edit).0);
-        to != Some(along) || sync::follow(at, &self.was.name, self.edits) != Some(along)
+        let holds = |sheet: &Sheet| sheet.cells.get(at).map(|c| c.input_text()).unwrap_or_default();
+        let (before, after) = (holds(&self.was), holds(&self.now));
+        // A paste over her cell is as a value typed there: hers goes on top. Emptied by one, it was cut.
+        let away = self.carried.is_some_and(|id| before != after && (id == "range.move" || after.is_empty()));
+        away || to != Some(along) || sync::follow(at, &self.was.name, self.edits) != Some(along)
     }
 
     /// Inside the sheet, whole merged cells, the active cell inside the last area.
