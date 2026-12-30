@@ -161,6 +161,34 @@ fn who_may_not_settle_sees_the_line_without_the_buttons() {
     }
 }
 
+/// A file Word itself wrote (from Apache POI's test files, see NOTICE), without names or dates: a
+/// deleted letter, and a move with a deletion at its new place and, at its old one, an added letter
+/// whose colour changed. Settled one by one it comes to the same as all at once.
+#[test]
+fn a_file_from_word_is_counted_and_settled_one_by_one() {
+    use wordcraft_engine::cmd::review::{go_to_next_other, open_changes};
+    use wordcraft_engine::{Selection, Session, io};
+    let read = || Session::new(io::open_bytes("word-tracked.docx", include_bytes!("testdata/word-tracked.docx")).unwrap());
+    let open = open_changes(&read());
+    assert_eq!((open.cards.len(), open.others.len()), (1, 2), "the deleted letter; the move and the colour: {open:?}");
+    for (one, all, text) in [("review.accept", "review.acceptAll", ""), ("review.reject", "review.rejectAll", "s")] {
+        let mut whole = read();
+        whole.run(all, &json!({})).unwrap();
+        let mut s = read();
+        for _ in 0..10 {
+            let open = open_changes(&s);
+            if !go_to_next_other(&mut s, &open) {
+                let Some(card) = open.cards.first() else { break };
+                s.sel = Selection::caret(card.start.clone());
+            }
+            s.run(one, &json!({"group": true})).unwrap();
+        }
+        assert!(open_changes(&s).is_empty(), "{one}: nothing is left");
+        assert_eq!(s.doc.plain_text(StoryRef::Body), whole.doc.plain_text(StoryRef::Body), "{one}");
+        assert_eq!(whole.doc.plain_text(StoryRef::Body).trim(), text, "{all}");
+    }
+}
+
 /// Finding the changes reads the whole document: once per revision, not on every frame.
 #[test]
 fn the_count_is_kept_until_the_document_changes() {
