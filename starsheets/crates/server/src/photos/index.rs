@@ -206,13 +206,18 @@ impl std::fmt::Display for NewerIndex {
 
 impl std::error::Error for NewerIndex {}
 
-fn newer_error() -> rusqlite::Error {
+pub(super) fn newer_error() -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(NewerIndex))
 }
 
 /// Whether `e` is [`NewerIndex`].
 pub fn is_newer(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::ToSqlConversionFailure(b) if b.downcast_ref::<NewerIndex>().is_some())
+}
+
+/// An error [`is_place`] knows, with these words.
+pub(super) fn place_error(why: String) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), Some(why))
 }
 
 /// Whether `e` is about the disk or the rights there, not about what the file holds: such a file
@@ -501,72 +506,30 @@ impl Index {
     }
 
     /// [`Self::open`], and when the file can't be used (damaged, or not a database at all), it is
-    /// moved aside (`index.sqlite.broken-<time>`, with its journal) and repaired from the first of
-    /// `copies` that opens and passes the check (index_copy.rs, card 196); with none usable, a new
-    /// one is started (pictures are read again). Only the newest two broken files are kept.
+    /// moved aside (`index.sqlite.broken-<time>`) and repaired from the newest good one of `copies`
+    /// (index_copy.rs, card 196); with none usable, a new one is started (pictures are read again).
+    /// Not when a copy that can't be read now may be the newest, or the copy can't be written here:
+    /// then nothing is touched. Only the newest two broken files are kept.
     pub fn open_or_rebuild(path: &Path, copies: &[std::path::PathBuf]) -> rusqlite::Result<(Index, Opened)> {
         match Index::open(path) {
             Ok(ix) => Ok((ix, Opened::default())),
             Err(e) if is_newer(&e) || is_place(&e) => Err(e),
             Err(e) => {
+                let good = super::index_start::good_copy(copies)?;
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let aside = path.with_extension(format!("sqlite.broken-{stamp}"));
-                if std::fs::rename(path, &aside).is_err() {
+                if let Some(c) = &good {
+                    super::index_start::repair(c, path, &aside)?;
+                } else if std::fs::rename(path, &aside).is_err() {
                     return Err(e);
+                } else {
+                    let _ = super::index_start::drop_journals(path);
                 }
-                let sides = || {
-                    for ext in ["-wal", "-shm", "-journal"] {
-                        let mut side = path.as_os_str().to_owned();
-                        side.push(ext);
-                        let _ = std::fs::remove_file(std::path::PathBuf::from(side));
-                    }
-                };
-                sides();
                 super::index_copy::prune_broken(path);
-                let mut unread = None;
-                let tmp = super::index_copy::tmp_of(path);
-                for c in copies {
-                    match std::fs::metadata(c) {
-                        Ok(m) if m.is_file() => {}
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                            unread = Some(format!("{}: {e}", c.display()));
-                            continue;
-                        }
-                        _ => continue,
-                    }
-                    let age = std::fs::metadata(c).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
-                    // Under another name until it says that it is a copy (card 702).
-                    let mut noted = Ok(());
-                    let put = std::fs::copy(c, &tmp).and_then(|_| {
-                        noted = super::index_start::note_copied(&tmp);
-                        std::fs::rename(&tmp, path)
-                    });
-                    if let Err(e) = put {
-                        unread = Some(format!("{}: {e}", c.display()));
-                    } else {
-                        match Index::open(path).and_then(|ix| noted.map(|()| ix)) {
-                            Ok(ix) => return Ok((ix, Opened { aside: Some(aside), restored: Some((c.clone(), age)) })),
-                            Err(e) if is_newer(&e) => {
-                                // A copy from a newer Starbase: keep it where it is, put the file back, refuse.
-                                let _ = std::fs::remove_file(path);
-                                sides();
-                                let _ = std::fs::rename(&aside, path);
-                                return Err(e);
-                            }
-                            Err(e) if is_place(&e) => unread = Some(format!("{}: {e}", c.display())),
-                            Err(_) => {}
-                        }
-                    }
-                    let _ = std::fs::remove_file(&tmp);
-                    let _ = std::fs::remove_file(path);
-                    sides();
-                }
-                // Card 702: a copy that is there but can't be read now may be a good one.
-                if let Some(why) = unread {
-                    let _ = std::fs::rename(&aside, path);
-                    return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), Some(why)));
-                }
-                Ok((Index::open(path)?, Opened { aside: Some(aside), restored: None }))
+                let ix = Index::open(path)?;
+                let age = |c: &Path| std::fs::metadata(c).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+                let restored = good.map(|c| (c.clone(), age(&c)));
+                Ok((ix, Opened { aside: Some(aside), restored }))
             }
         }
     }

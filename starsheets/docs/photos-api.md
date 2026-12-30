@@ -246,7 +246,9 @@ fails, the request answers 500 and changes nothing), and each start does what th
 readable `photos-choices.json` no copy is taken; a healthy list goes on. With copies there and none usable, or one that can't be read and may be the newest, Photos doesn't
 start and tells the owner why. (`index.good-2.sqlite` is always older than `index.good-1.sqlite` beside it, so
 it is passed over when the first one is good.) A damaged index is moved aside (`index.sqlite.broken-<time>`) and repaired
-from a copy in the same way; only when every copy is damaged too, a new one is made. Thumbnails of deleted pictures, or of folders where
+from the newest good copy; when every copy is damaged too, a new one is made. A copy that can't be read is
+passed over when `index.good-1.sqlite` is good; else it may be the newest, and Photos doesn't start and leaves
+every file as it is. It does the same when there is no room for the copy. Thumbnails of deleted pictures, or of folders where
 Photos was turned off, are deleted straight away.
 
 ## Photos and NAS storage

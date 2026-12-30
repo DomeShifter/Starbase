@@ -133,17 +133,32 @@ fn the_mark_only_goes_up() {
     assert_eq!(setting(ix.conn(), USED).unwrap(), Some((far + 1).to_string()));
 }
 
-/// No room for the newest copy: Photos says so, and doesn't take an older one instead.
+/// No room for the newest copy: Photos says what to do about that, and doesn't take an older one
+/// instead. The copy is good: nobody is told to move it.
 #[test]
 fn a_copy_that_cannot_be_written_is_not_replaced_by_an_older_one() {
-    let (index, meta) = dirs("ixs-room");
-    list(&meta.join(index_copy::META_COPY), Some("ada/New"), 20);
-    list(&meta.join("photos-cache/index.sqlite"), Some("ada/Old"), 10);
-    // A folder where the new file must go: it can't be written there.
-    std::fs::create_dir(index_copy::tmp_of(&index)).unwrap();
-    let said = ready(&index, &meta).unwrap_err();
-    assert!(said.contains(index_copy::META_COPY) && said.contains("Nothing was changed"), "{said}");
-    assert!(!index.exists());
+    for old_list in [false, true] {
+        let (index, meta) = dirs("ixs-room");
+        list(&meta.join(index_copy::META_COPY), Some("ada/New"), 20);
+        list(&meta.join("photos-cache/index.sqlite"), Some("ada/Old"), 10);
+        if old_list {
+            list(&index, Some("ada/Older"), 5);
+        }
+        let was = std::fs::read(&index).ok();
+        // A folder where the new file must go: it can't be written there.
+        let in_the_way = index_copy::tmp_of(&index);
+        std::fs::create_dir(&in_the_way).unwrap();
+        let said = ready(&index, &meta).unwrap_err();
+        assert!(said.contains(index_copy::META_COPY) && said.contains("Nothing was changed"), "{said}");
+        assert!(said.contains("Make room on the disk") && said.contains("start Starbase again"), "{said}");
+        assert!(said.contains(&format!("write to {}", index.parent().unwrap().display())), "{said}");
+        assert!(!said.contains("move"), "the copy stays where it is: {said}");
+        assert!(std::fs::read(&index).ok() == was, "old list {old_list}: nothing was changed");
+        // Done what it says: the newest copy is taken.
+        std::fs::remove_dir(&in_the_way).unwrap();
+        ready(&index, &meta).unwrap();
+        assert_eq!(folders(&index), ["ada/New"], "old list {old_list}");
+    }
 }
 
 #[test]
@@ -224,8 +239,8 @@ fn a_copy_that_may_be_the_newest_still_stops_photos() {
 /// What the message says happens after the named files are moved is what happens.
 #[test]
 fn moving_the_named_files_does_what_the_message_says() {
-    // Another good copy is there; none; none, and an older list is in place.
-    for (other, old_list) in [(true, false), (false, false), (false, true)] {
+    // Another good copy is there; it is, and an older list is in place; there is none.
+    for (other, old_list) in [(true, false), (true, true), (false, false)] {
         let (index, meta) = dirs("ixs-words");
         let [one, two] = index_copy::local_copies(&index);
         unreadable(&one);
@@ -234,28 +249,159 @@ fn moving_the_named_files_does_what_the_message_says() {
         }
         if old_list {
             list(&index, Some("ada/Old"), 5);
-            // Newer than the list in place, so it is wanted; it can't be put there.
-            std::fs::remove_file(&one).unwrap();
-            list(&one, Some("ada/New"), 20);
-            std::fs::create_dir(index_copy::tmp_of(&index)).unwrap();
         }
         let said = ready(&index, &meta).unwrap_err();
         assert!(said.contains(&one.display().to_string()), "{said}");
         assert!(said.contains("Photos then takes another good copy if there is one"), "{said}");
-        let last = if old_list { "goes on with the older list" } else { "starts with an empty list" };
-        assert!(said.contains(last), "{said}");
+        assert_eq!(said.contains("starts with an empty list"), !old_list, "{said}");
+        assert_eq!(said.contains("goes on with the list that is in place"), old_list, "{said}");
         std::fs::rename(&one, meta.join("moved away")).unwrap();
         let taken = ready(&index, &meta).unwrap();
         assert_eq!(taken.is_some(), other);
-        let want: &[&str] = if other {
-            &["ada/Good"]
-        } else if old_list {
-            &["ada/Old"]
-        } else {
-            &[]
-        };
+        let want: &[&str] = if other { &["ada/Good"] } else { &[] };
         assert_eq!(folders(&index), want);
     }
+}
+
+/// Every file in both folders, with its bytes (none: it can't be read).
+fn files(index: &Path, meta: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let all = [index.parent().unwrap(), meta].into_iter().flat_map(|d| std::fs::read_dir(d).unwrap());
+    let mut v: Vec<_> = all.map(|e| e.unwrap().path()).map(|p| (p.clone(), std::fs::read(p).ok())).collect();
+    v.sort();
+    v
+}
+
+/// A damaged list with a journal that holds nothing, and more broken lists than are kept.
+fn damaged(index: &Path) {
+    std::fs::write(index, [5u8; 3000]).unwrap();
+    std::fs::write(side(index, "-journal"), [0u8; 600]).unwrap();
+    for n in 1..=index_copy::KEEP_BROKEN + 1 {
+        std::fs::write(side(index, &format!(".broken-{n}")), b"broken").unwrap();
+    }
+}
+
+/// The newest good copy can't be written beside the damaged list: nothing is touched, and no older
+/// copy is taken instead.
+#[test]
+fn a_repair_without_room_leaves_every_file_as_it_was() {
+    let (index, meta) = dirs("ixs-repair-room");
+    let copies = index_copy::copies(&index, Some(&meta));
+    list(&copies[0], Some("ada/New"), 20);
+    list(&copies[1], Some("ada/Old"), 10);
+    damaged(&index);
+    // A folder where the new file must go: it can't be written there.
+    let in_the_way = index_copy::tmp_of(&index);
+    std::fs::create_dir(&in_the_way).unwrap();
+    let was = files(&index, &meta);
+    let said = Index::open_or_rebuild(&index, &copies).err().expect("no other copy is taken").to_string();
+    assert!(files(&index, &meta) == was, "every file is as it was");
+    assert!(said.contains(&copies[0].display().to_string()) && said.contains("Make room on the disk"), "{said}");
+    assert!(!said.contains(&copies[1].display().to_string()) && !said.contains("move"), "{said}");
+    std::fs::remove_dir(&in_the_way).unwrap();
+    let (ix, opened) = Index::open_or_rebuild(&index, &copies).unwrap();
+    assert_eq!(ix.enabled().unwrap(), ["ada/New"]);
+    assert_eq!(std::fs::read(opened.aside.unwrap()).unwrap(), [5u8; 3000], "the damaged list is kept");
+}
+
+/// A copy that can't be read and may be the newest stops the repair of a damaged list before
+/// anything is touched.
+#[test]
+fn a_repair_that_is_refused_leaves_every_file_as_it_was() {
+    // Which copy can't be read, and what is wrong with the first one.
+    for (unread, first) in [(0, "unread"), (1, "damaged"), (2, "missing"), (2, "empty")] {
+        let (index, meta) = dirs("ixs-repair-stop");
+        let copies = index_copy::copies(&index, Some(&meta));
+        for (n, c) in copies.iter().enumerate() {
+            match (n, first) {
+                _ if n == unread => unreadable(c),
+                (0, "damaged") => std::fs::write(c, [9u8; 3000]).unwrap(),
+                (0, "missing") => {}
+                (0, _) => list(c, None, 30),
+                _ => list(c, Some("ada/Good"), 10),
+            }
+        }
+        damaged(&index);
+        let was = files(&index, &meta);
+        let said = Index::open_or_rebuild(&index, &copies).err().unwrap_or_else(|| panic!("{unread}, {first}: another copy was taken")).to_string();
+        assert!(said.contains(&copies[unread].display().to_string()), "{unread}, {first}: {said}");
+        assert!(files(&index, &meta) == was, "{unread}, {first}: every file is as it was");
+        // Moved away, as it says: another good one is taken.
+        std::fs::rename(&copies[unread], meta.join("moved away")).unwrap();
+        let (ix, opened) = Index::open_or_rebuild(&index, &copies).unwrap();
+        assert!(opened.restored.is_some(), "{unread}, {first}");
+        assert_eq!(ix.enabled().unwrap(), ["ada/Good"], "{unread}, {first}");
+    }
+}
+
+/// The other two copies are made before the first one or from it: with that one good, neither is missed.
+#[test]
+fn a_good_first_copy_repairs_the_list_whatever_the_others_are() {
+    let (index, meta) = dirs("ixs-repair-first");
+    let copies = index_copy::copies(&index, Some(&meta));
+    list(&copies[0], Some("ada/New"), 20);
+    unreadable(&copies[1]);
+    unreadable(&copies[2]);
+    std::fs::write(&index, [5u8; 3000]).unwrap();
+    let (ix, _) = Index::open_or_rebuild(&index, &copies).unwrap();
+    assert_eq!(ix.enabled().unwrap(), ["ada/New"]);
+}
+
+/// The first copy is damaged: the one in the settings folder is newer than the second.
+#[test]
+fn a_damaged_list_is_repaired_from_the_newest_good_copy() {
+    let (index, meta) = dirs("ixs-repair-newest");
+    let copies = index_copy::copies(&index, Some(&meta));
+    std::fs::write(&copies[0], [9u8; 3000]).unwrap();
+    list(&copies[2], Some("ada/New"), 20);
+    std::thread::sleep(Duration::from_millis(20));
+    list(&copies[1], Some("ada/Old"), 10);
+    std::fs::write(&index, [5u8; 3000]).unwrap();
+    let (ix, opened) = Index::open_or_rebuild(&index, &copies).unwrap();
+    assert_eq!(opened.restored.map(|r| r.0).as_ref(), Some(&copies[2]));
+    assert_eq!(ix.enabled().unwrap(), ["ada/New"]);
+}
+
+/// Lists from before the mark: the first copy is the newer one, also when copying the folder gave
+/// the second a later file time.
+#[test]
+fn a_repair_takes_the_first_of_two_copies_without_a_mark() {
+    let (index, meta) = dirs("ixs-repair-equal");
+    let copies = index_copy::copies(&index, Some(&meta));
+    list(&copies[0], Some("ada/New"), 0);
+    list(&copies[1], Some("ada/Old"), 0);
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    File::options().write(true).open(&copies[0]).unwrap().set_modified(hour_ago).unwrap();
+    std::fs::write(&index, [5u8; 3000]).unwrap();
+    let (ix, opened) = Index::open_or_rebuild(&index, &copies).unwrap();
+    assert_eq!(opened.restored.map(|r| r.0).as_ref(), Some(&copies[0]));
+    assert_eq!(ix.enabled().unwrap(), ["ada/New"]);
+}
+
+/// The newer copy opens, but its full check can't be done, and it isn't damaged: Photos doesn't go
+/// on with the older list.
+#[test]
+fn a_newer_copy_that_cannot_be_checked_stops_photos() {
+    let (index, meta) = dirs("ixs-unchecked");
+    let [one, _] = index_copy::local_copies(&index);
+    list(&index, Some("ada/Old"), 5);
+    list(&one, Some("ada/New"), 10);
+    // An order of letters SQLite doesn't know: only the full check needs it.
+    let c = open(&one).unwrap();
+    c.execute_batch(
+        "CREATE TABLE t(v TEXT); CREATE INDEX t_v ON t(v COLLATE NOCASE); INSERT INTO t VALUES('a');
+         PRAGMA writable_schema = ON; UPDATE sqlite_master SET sql = replace(sql, 'NOCASE', 'UNKNOWN') WHERE name = 't_v';",
+    )
+    .unwrap();
+    drop(c);
+    assert!(matches!(look(&one), Found::List(_)), "control: it opens");
+    assert!(matches!(index_copy::checked(&one), Err((_, false))), "control: not damaged, not checked: {:?}", index_copy::checked(&one));
+    let was = files(&index, &meta);
+    let said = ready(&index, &meta).expect_err("the older list isn't used");
+    assert!(said.contains(&one.display().to_string()) && said.contains("goes on with the list that is in place"), "{said}");
+    assert!(files(&index, &meta) == was, "every file is as it was");
+    std::fs::rename(&one, meta.join("moved away")).unwrap();
+    assert!(ready(&index, &meta).unwrap().is_none());
+    assert_eq!(folders(&index), ["ada/Old"]);
 }
 
 /// Photos on for a folder only because it was shared: nobody chose anything in that list.
