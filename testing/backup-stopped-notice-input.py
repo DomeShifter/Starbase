@@ -55,6 +55,11 @@ def in_box(cmd):
     return r.stdout
 
 
+def head(p):
+    """What the page tells about the top of the folder shown."""
+    return (home(p).get("tree") or {}).get("head")
+
+
 def ago(days): return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -104,20 +109,24 @@ with session() as s:
 
     def open_drive(p):
         n = len(asked)
-        s.goto("/?test", page=p); wait(lambda: home(p).get("head"), 60, "Drive opens")
-        if p is page: wait(lambda: len(asked) > n, 30, "Drive asks for the notice")
+        s.goto("/?test", page=p); wait(lambda: head(p), 60, "Drive opens")
+        if p is page:
+            end = time.time() + 30
+            while len(asked) == n and time.time() < end: page.wait_for_timeout(500)
+            if len(asked) == n:
+                s.shot("not-asked", page); invalid(f"Drive doesn't ask for the notice: {json.dumps(home(page))[:1500]}")
         time.sleep(2)
 
     def look(name, words, why=None):
         """The owner's page, then the other person's."""
         open_drive(page)
-        said, answer = home(page)["head"].get("backups"), asked[-1].json()
+        said, answer = head(page).get("backups"), asked[-1].json()
         check(said == words, f"{name}: the owner reads", {"said": said, "wanted": words, "answer": answer})
         if why: check(re.search(why, said or ""), f"{name}: it says why", said)
         check(("drive:head:backups" in targets(page)) == bool(words), f"{name}: the line's button is {'there' if words else 'not there'}")
         s.shot(name, page)
         open_drive(s.page)
-        said = home(s.page)["head"].get("backups")
+        said = head(s.page).get("backups")
         r = s.ctx.request.get(s.base + "/api/backup/notice")
         check(said is None and "drive:head:backups" not in targets(s.page) and not others, f"{name}: someone else sees no line", (said, others))
         check(r.status == 403 and "last_ok" not in r.text(), f"{name}: the server doesn't tell them", (r.status, r.text()[:120]))
@@ -155,13 +164,15 @@ with session() as s:
     start(); wait(lambda: get()["running"], 30, "the long backup runs")
     time.sleep(3)
     began = ago(3)
-    set_back(started=began, last_ok=old, since=old)
+    # The good one before it ended on its own day too.
+    good = {**get()["last"], "when": old}
+    set_back(started=began, last_ok=old, since=old, last=good)
     look("long", f"The backup that started on {day(began)} is still running. The last good one is from {day(old)}.")
-    set_back(gone=["last_ok"])
+    set_back(gone=["last_ok", "last"])
     look("long-first", f"The first backup is still running, since {day(began)}.")
     if not get()["running"]: invalid("the long backup ended too soon")
 
-    set_back(last_ok=old)
+    set_back(last_ok=old, last=good)
     if docker("restart", "-t", "0", BOX).returncode: invalid("docker restart")
     wait(lambda: own.request.get(s.base + "/healthz").status == 200, 120, "the server is back")
     os.remove(BIG)
@@ -175,14 +186,14 @@ with session() as s:
     s.shot("settings", page)
 
     open_drive(page)
-    if not home(page)["head"].get("backups"): invalid("the line is gone before a backup worked")
+    if not head(page).get("backups"): invalid("the line is gone before a backup worked")
     run(True)
     n = len(asked); time.sleep(62)
     page.mouse.move(600, 500); page.mouse.move(620, 520)
     gone = False
     for _ in range(20):
         time.sleep(1)
-        if gone := home(page)["head"].get("backups") is None: break
+        if gone := head(page).get("backups") is None: break
     check(gone and len(asked) > n, "the line goes by itself, without a reload, once a backup works", asked[-1].json())
 
 print("FAILED: " + "; ".join(FAILS) if FAILS else "ALL PASS", flush=True)
