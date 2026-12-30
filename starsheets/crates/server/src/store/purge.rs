@@ -183,6 +183,8 @@ impl Store {
 
     /// [`Self::purge_bins`] with `lock` as the store lock (tests pass their own).
     pub(crate) fn purge_bins_with(&self, now_s: i64, lock: &crate::lockstat::TimedMutex) -> PurgeRun {
+        // Card 547: a full disk doesn't stop what makes room.
+        let _room = self.making_room();
         let mut run = PurgeRun::default();
         {
             // Card 381 A: the state file's own lock, not the store lock (nothing else reads or

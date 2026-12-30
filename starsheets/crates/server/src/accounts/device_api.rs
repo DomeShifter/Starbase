@@ -182,12 +182,12 @@ async fn device_api(
                 }
                 // "this": the app disconnecting itself.
                 let gone = if id == "this" {
-                    token.is_some_and(|t| devices::remove_token(&app.store, &t).unwrap_or(false))
+                    token.map_or(Ok(false), |t| devices::remove_token(&app.store, &t))
                 } else {
-                    devices::remove(&app.store, &who, &id).unwrap_or(false)
+                    devices::remove(&app.store, &who, &id)
                 };
-                if !gone {
-                    return Err("There's no such device.");
+                if !gone.map_err(|_| (500, "Removing it couldn't be saved. The server's disk may be full."))? {
+                    return Err((404, "There's no such device."));
                 }
                 log::note(&app.store, &format!("{} removed a desktop app of {who}", me.username));
                 Ok(json!({ "ok": true }))
@@ -195,7 +195,7 @@ async fn device_api(
             .await;
             match r {
                 Some(Ok(v)) => send_json(&v, 200),
-                Some(Err(why)) => error(404, why),
+                Some(Err((code, why))) => error(code, why),
                 None => error(500, "server error"),
             }
         }

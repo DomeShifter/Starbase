@@ -102,7 +102,7 @@ async fn another_persons_page_is_not_told_the_unfinished_uploads() {
 }
 
 /// A phone that left the network keeps its connection open without sending: its place (only
-/// three big bodies are read at once) is given up, not held for ten minutes.
+/// so many big bodies are read at once) is given up, not held for ten minutes.
 #[tokio::test]
 async fn a_body_that_goes_quiet_is_given_up() {
     let quiet = Duration::from_millis(80);

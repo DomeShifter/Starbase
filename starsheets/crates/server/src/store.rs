@@ -683,6 +683,11 @@ fn sidecar_of(file: &Path) -> PathBuf {
 /// file already at `dst`'s sidecar name, which may be someone else's file in a shared folder: that
 /// refuses with 409 like a taken name. If the picture can't follow, the sidecar goes back.
 fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
+    carry(src, side, dst, copy).map(|_| ())
+}
+
+/// [`with_sidecar`]; the answer is what a copy made: the sidecar, if there was one, and `dst`.
+fn carry(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<Vec<made::Made>> {
     let drop_claim = || {
         // The empty placeholder claim_name made, so a failed move leaves no stray file.
         if fs::symlink_metadata(dst).is_ok_and(|m| m.is_file() && m.len() == 0) {
@@ -690,10 +695,18 @@ fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
         }
     };
     let mut carried = None;
+    let mut made = Vec::new();
     if fs::symlink_metadata(side).is_ok_and(|m| m.is_file()) {
         let to = sidecar_of(dst);
         match if copy { copy_new(side, &to) } else { move_new(side, &to) } {
-            Ok(()) => carried = Some(to),
+            Ok(()) => {
+                if copy && let Ok(m) = fs::symlink_metadata(&to) {
+                    let mut edits = made::Made::new(&to, &m);
+                    edits.ready();
+                    made.push(edits);
+                }
+                carried = Some(to);
+            }
             Err(e) => {
                 drop_claim();
                 return Err(if e.kind() == io::ErrorKind::AlreadyExists {
@@ -705,15 +718,40 @@ fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
         }
     }
     // Never a copy across disks here: callers send those to a transfer job ([`crosses`]).
-    let moved = if copy { fs::copy(src, dst).map(|_| ()) } else { rename(src, dst) };
+    let moved = if copy { copy_over(src, dst).map(|file| made.push(file)) } else { rename(src, dst) };
     if let Err(e) = moved {
-        if let Some(to) = carried {
-            let _ = if copy { fs::remove_file(&to) } else { move_new(&to, side) };
+        // Card 547: a copy that failed took back what it wrote at `dst`; its edits go too.
+        made::take_back(&made);
+        if let Some(to) = carried.filter(|_| !copy) {
+            let _ = move_new(&to, side);
         }
         drop_claim();
         return Err(e.into());
     }
-    Ok(())
+    Ok(made)
+}
+
+/// `src` into the empty file claimed at `dst`, with its permissions. Whatever else is there by now
+/// is somebody else's and stays. After an error nothing this copy wrote is left.
+fn copy_over(src: &Path, dst: &Path) -> io::Result<made::Made> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut from = fs::File::open(src)?;
+    let mode = from.metadata()?.permissions();
+    let mut to = fs::File::options().write(true).create(true).truncate(false).custom_flags(libc::O_NOFOLLOW).open(dst)?;
+    let there = to.metadata()?;
+    if there.len() > 0 {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    let mut file = made::Made::new(dst, &there);
+    let copied = to.set_permissions(mode).and_then(|()| io::copy(&mut from, &mut to)).map(drop);
+    #[cfg(test)]
+    let copied = copied.and_then(|()| reserve_tests::no_room_for_copy());
+    if let Err(e) = copied {
+        file.take_back();
+        return Err(e);
+    }
+    file.ready();
+    Ok(file)
 }
 
 /// Renames `from` back to `to`, where it was a moment ago; never over something there now.
@@ -829,6 +867,7 @@ pub const FOLD_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std::time::Instant)>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+pub(crate) mod ahead;
 mod batch;
 #[cfg(test)]
 mod bin_crash_tests;
@@ -848,7 +887,11 @@ pub(crate) mod failed_reads;
 mod file_list;
 #[cfg(test)]
 pub(crate) mod file_list_tests;
+mod folder_id;
+#[cfg(test)]
+mod folder_id_tests;
 mod free_place;
+mod made;
 pub use file_list::{FileList, FileRow};
 #[cfg(test)]
 mod fold_unlocked_tests;
@@ -875,6 +918,9 @@ mod purge_tests;
 mod purge_unlocked_tests;
 #[cfg(test)]
 mod read_steady_tests;
+mod reserve;
+#[cfg(test)]
+pub(crate) mod reserve_tests;
 #[cfg(test)]
 mod rewalk_unlocked_tests;
 mod snap;
@@ -887,6 +933,8 @@ mod upload_cost_tests;
 mod uploads;
 #[cfg(test)]
 mod uploads_tests;
+#[cfg(test)]
+mod walk_looks_tests;
 pub(crate) mod whole_change;
 pub(crate) use batch::moves::move_items as batch_move_items;
 #[cfg(test)]
@@ -1257,14 +1305,24 @@ enum Side {
 static READ_FAILED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// The lists of people ([`of_people`]) this server has read or written since it started. Nothing in
-/// Starbase takes one away or cuts it off, so one of them that is missing later, or isn't whole, is a
-/// failed read (the sign-ins only when missing). One that never was there is empty, as on a new server.
+/// Starbase takes one away, so one of them that is missing later is a failed read. One that never was
+/// there is empty, as on a new server. One that is there but isn't whole: [`Store::load_full`].
 static HAD: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// Whether `path` is the accounts, the shares or the sign-ins: an empty one says that nobody has
 /// access any more.
 fn of_people(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| ["users.json", "sharing.json", "sessions.json"].contains(&n))
+}
+
+/// Whether `all`, read from `path`, can be used: the accounts are a list, also when it is empty.
+pub(crate) fn usable(path: &Path, all: &Map<String, Value>) -> bool {
+    !path.ends_with("users.json")
+        || match all.get("users") {
+            None => true,
+            Some(Value::Array(users)) => users.is_empty() || users.iter().any(Value::is_object),
+            Some(_) => false,
+        }
 }
 
 fn note_had(path: &Path) {
@@ -1615,11 +1673,13 @@ fn event(_e: &'static str) {
 /// file still in the page cache can leave an empty file after a power cut).
 pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let done = fs::File::create(path).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
-    if let Err(e) = done {
-        let _ = fs::remove_file(path);
-        return Err(e);
-    }
+    reserve::with_room(|| {
+        #[cfg(test)]
+        reserve_tests::no_room(path)?;
+        fs::File::create(path).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all())).inspect_err(|_| {
+            let _ = fs::remove_file(path);
+        })
+    })?;
     #[cfg(test)]
     index_unlocked_tests::on_sync(path);
     event("sync tmp");
@@ -1789,7 +1849,7 @@ impl Store {
     /// The bin folder `rel_bin`, made if missing, refused if any part of it is a link.
     fn plain_bin(&self, rel_bin: &str) -> io::Result<PathBuf> {
         let bin = self.full(rel_bin);
-        fs::create_dir_all(&bin)?;
+        reserve::with_room(|| fs::create_dir_all(&bin))?;
         if !self.plain_dir(&bin) {
             return Err(io::Error::other("the Bin folder there isn't a plain folder"));
         }
@@ -2027,7 +2087,7 @@ impl Store {
             *PARSES.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_insert(0) += 1;
         }
         let parse = |b: &[u8]| match serde_json::from_slice::<Value>(b) {
-            Ok(Value::Object(m)) => Some(m),
+            Ok(Value::Object(m)) if usable(path, &m) => Some(m),
             _ => None,
         };
         let exists = fs::symlink_metadata(path).is_ok();
@@ -2062,10 +2122,16 @@ impl Store {
             eprintln!("{} is missing or damaged: read from its last whole write ({}.tmp).", path.display(), path.display());
             (bytes, map) = (t, Some(m));
         }
-        // Sign-ins that are there but damaged heal at the next sign-in; keeping everyone out until a restart is worse.
-        let heals = missing.is_none() && path.ends_with("sessions.json");
-        if map.is_none() && !heals && HAD.lock().unwrap_or_else(|e| e.into_inner()).contains(path) {
-            return failed(&missing.unwrap_or_else(|| io::Error::other("it isn't whole: put the good file back, or restart Starbase")));
+        // Sign-ins that are there but damaged heal at the next sign-in; keeping everyone out is worse.
+        let heals = path.ends_with("sessions.json");
+        // A save never leaves the accounts or the shares empty or cut off ([`write_synced`], then a
+        // rename), so such a file is damaged, also when this server only just started. A `.tmp` beside
+        // it isn't used: nothing says how old it is.
+        let there = exists || missing.is_none();
+        let had = || HAD.lock().unwrap_or_else(|e| e.into_inner()).contains(path);
+        if map.is_none() && ((there && of_people(path) && !heals) || (missing.is_some() && had())) {
+            let not_whole = || io::Error::other("it isn't whole: put a good copy of it back, for example from a backup");
+            return failed(&missing.unwrap_or_else(not_whole));
         }
         // Card 518: it was missing and came while it was read, so it isn't whole yet.
         if !exists && missing.is_none() && map.is_none() {
@@ -3173,7 +3239,9 @@ impl Store {
     pub fn walk_checked(&self) -> (Vec<String>, Vec<String>, bool) {
         let (mut files, mut folders, mut failed) = (Vec::new(), Vec::new(), Vec::new());
         let t = std::time::Instant::now();
-        self.walk_dir("", &mut files, &mut folders, &mut failed);
+        let saved = self.raw_index();
+        let known = saved.values().map(String::as_str).collect();
+        self.walk_dir("", &known, &mut files, &mut folders, &mut failed);
         #[cfg(test)]
         tests::slow_walk(&self.root);
         if snap::timing() {
@@ -3365,8 +3433,32 @@ impl Store {
         Ok(false)
     }
 
+    /// What the folder's listing says `e` (at `path`) is, a link as a link. No call per file (card
+    /// 552: an idle server looked at every file every 3 minutes). A share whose listing doesn't
+    /// say it: `file_type` then looks at the entry itself, without following a link.
+    fn listed_type(&self, e: &fs::DirEntry, _path: &str) -> io::Result<fs::FileType> {
+        #[cfg(test)]
+        match tests::listing_of(&self.root) {
+            tests::Listing::Real => {}
+            tests::Listing::NoTypes => return self.lstat(_path).map(|m| m.file_type()),
+            tests::Listing::LinksAsFiles => return fs::metadata(self.full(_path)).map(|m| m.file_type()),
+        }
+        e.file_type()
+    }
+
     /// Adds what it could not read to `failed` ("<path>: <error>") instead of skipping it quietly.
-    fn walk_dir(&self, here: &str, files: &mut Vec<String>, folders: &mut Vec<String>, failed: &mut Vec<String>) {
+    /// `known`: the paths that have a file id. Those files are taken as the listing gives them. Looked at
+    /// itself is any other file, once, before it can get an id, and every folder, each time, before
+    /// anything in it is read: some network shares list a link as what it points to, and a link can take
+    /// a known folder's place too.
+    fn walk_dir(
+        &self,
+        here: &str,
+        known: &std::collections::HashSet<&str>,
+        files: &mut Vec<String>,
+        folders: &mut Vec<String>,
+        failed: &mut Vec<String>,
+    ) {
         let rd = fs::read_dir(self.full(here));
         #[cfg(test)]
         let rd = if tests::READ_DIR_FAILS.with(|f| f.borrow().iter().any(|d| d == here)) {
@@ -3401,31 +3493,36 @@ impl Store {
             // Symbolic links are never followed, to files or folders: one made over a file share
             // could lead to StarSheets' own data (.starsheets: sign-ins, passwords) or into
             // someone else's folder, past the sharing checks of the folder it sits in.
-            let meta = match self.lstat(&join(here, &name)) {
-                Ok(m) => m,
-                // Gone since the folder was listed: really gone.
+            let path = join(here, &name);
+            let kind = self.listed_type(&e, &path).and_then(|t| {
+                let look = t.is_dir() || (t.is_file() && !known.contains(path.as_str()));
+                if look { self.lstat(&path).map(|m| m.file_type()) } else { Ok(t) }
+            });
+            let kind = match kind {
+                Ok(t) => t,
+                // Gone since the folder was listed: really gone. (Or its name is no UTF-8: left out.)
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => {
-                    failed.push(format!("{}: {err}", join(here, &name)));
+                    failed.push(format!("{path}: {err}"));
                     continue;
                 }
             };
-            if meta.is_dir() {
+            if kind.is_dir() {
                 // An account's extra folders (bind mounts, often a NAS share with tens of
                 // thousands of files) are never walked: they're listed one folder at a time
                 // when someone opens one ([`Self::lazy_listing`]).
                 if !is_mounts_dir(here, &name) {
                     dirs.push(name);
                 }
-            } else if meta.is_file() {
+            } else if kind.is_file() {
                 // Every kind of file (not sockets or pipes, which can't be read like one).
-                files.push(join(here, &name));
+                files.push(path);
             }
         }
         dirs.sort();
         folders.extend(dirs.iter().map(|d| join(here, d)));
         for d in dirs {
-            self.walk_dir(&join(here, &d), files, folders, failed);
+            self.walk_dir(&join(here, &d), known, files, folders, failed);
         }
     }
 
@@ -3467,8 +3564,15 @@ impl Store {
             add_notebook_count(&mut row, path, &self.full(path), &version, m.len());
             out.push(row);
         }
-        if changed {
-            self.save_index(index)?;
+        let mut disk_full = false;
+        if changed && let Err(e) = self.save_index(index) {
+            // Card 547: as in [`Self::list_apply`].
+            if !reserve::is_full(&e) {
+                return Err(e.into());
+            }
+            let (saved, all) = (self.raw_index(), out.len());
+            out.retain(|row| row["id"].as_str().is_some_and(|id| saved.contains_key(id)));
+            disk_full = out.len() < all;
         }
         let mut ids = self.load_folders();
         let mut folder_ids: HashMap<String, String> = ids.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
@@ -3481,14 +3585,22 @@ impl Store {
                 id
             });
         }
-        if new_folder {
-            self.save_folders(&ids)?;
+        if new_folder && let Err(e) = self.save_folders(&ids) {
+            if !reserve::is_full(&e) {
+                return Err(e.into());
+            }
+            let saved = self.raw_folders();
+            folder_ids.retain(|_, id| saved.contains_key(id));
         }
         let mut listed = folders.clone();
         listed.push(folder.to_string());
         let folder_ids: Map<String, Value> = listed.iter().filter_map(|p| Some((p.clone(), json!(folder_ids.get(p)?)))).collect();
         let folder_dates = self.folder_dates(&listed);
-        ok(json!({"files": out, "folders": listed, "folder_ids": folder_ids, "folder_dates": folder_dates, "lazy": folder, "q": q, "capped": capped}))
+        let mut v = json!({"files": out, "folders": listed, "folder_ids": folder_ids, "folder_dates": folder_dates, "lazy": folder, "q": q, "capped": capped});
+        if disk_full {
+            v[DISK_FULL] = json!(true);
+        }
+        ok(v)
     }
 
     /// Every file and folder below `folder` (an extra folder, which `walk` never enters), for a
@@ -4021,7 +4133,7 @@ impl Store {
                 // The name is on disk before the version is: after a crash there is a named original,
                 // or none yet and the next save keeps it.
                 meta.insert(file.clone(), Value::Object(entry.clone()));
-                self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta.clone()))?;
+                self.save_json_unrelated(&folder.join(VERSIONS_META), &Value::Object(meta.clone()))?;
             }
             if who == Writer::Upload {
                 // What comes now is not our writing, also when it can't say so.
@@ -4047,7 +4159,8 @@ impl Store {
             None => None,
         };
         thin(&folder, &mut meta, self.keep, now)?;
-        self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta))?;
+        // Decides nobody's view: a save leaves everybody's kept one as it is (card 364).
+        self.save_json_unrelated(&folder.join(VERSIONS_META), &Value::Object(meta))?;
         if let Some(before) = before {
             change_line::later(&folder, before, &file, &ext);
         }
@@ -4172,6 +4285,7 @@ impl Store {
     /// [`Self::to_bin_many`] for the person `who`; `job`: the id of the job that does it ("" = none), which the
     /// records keep, so that after a stop it knows its own.
     pub(crate) fn to_bin_many_by(&self, relpaths: &[String], index: &mut Index, who: &str, job: &str) -> Vec<io::Result<String>> {
+        let _room = self.making_room();
         let listed: BTreeSet<&str> = relpaths.iter().map(String::as_str).collect();
         let mut seen = BTreeSet::new();
         let mut out: Vec<io::Result<String>> = Vec::with_capacity(relpaths.len());
@@ -4295,7 +4409,7 @@ impl Store {
         let mut gone = BTreeSet::new();
         let mut unrecorded = false;
         for it in items {
-            if let Err(e) = fs::rename(&it.src, it.bin.join(&it.target)) {
+            if let Err(e) = reserve::with_room(|| fs::rename(&it.src, it.bin.join(&it.target))) {
                 bins.remove(&it.key);
                 unrecorded = true;
                 out[it.i] = Err(e);
@@ -4307,7 +4421,9 @@ impl Store {
             }
             let side = sidecar_of(&it.src);
             out[it.i] = if it.was_file && fs::symlink_metadata(&side).is_ok_and(|m| m.is_file()) {
-                fs::create_dir_all(it.bin.join(".sidecars")).and_then(|()| fs::rename(&side, binned_sidecar(&it.bin, &it.target))).map(|()| it.target)
+                reserve::with_room(|| fs::create_dir_all(it.bin.join(".sidecars")))
+                    .and_then(|()| reserve::with_room(|| fs::rename(&side, binned_sidecar(&it.bin, &it.target))))
+                    .map(|()| it.target)
             } else {
                 Ok(it.target)
             };
@@ -4351,8 +4467,12 @@ impl Store {
     }
 
     /// A file in `folder` (not below it) whose bytes are exactly `body`: sizes first, then the bytes.
+    /// Never a hidden one: an upload under way (this very one's too, ahead.rs) is no file yet.
     fn same_bytes_in(&self, folder: &str, body: &[u8]) -> Option<String> {
         for e in fs::read_dir(self.full(folder)).ok()?.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             let Ok(m) = e.metadata() else { continue };
             if m.is_file() && m.len() == body.len() as u64 && fs::read(e.path()).is_ok_and(|b| b == body) {
                 return Some(join(folder, &e.file_name().to_string_lossy()));
@@ -4448,20 +4568,35 @@ impl Store {
     /// Answers one /api/ request (after the login check). `p` = path parts after "api"; `q` = what
     /// the person sent in the address; `by` = who asks, from the gate ([`Caller`]), never from `q`.
     pub fn route(&self, method: &str, p: &[String], q: &HashMap<String, String>, by: &Caller, if_match: Option<&str>, body: &[u8]) -> R<Reply> {
+        self.route_ahead((method, p, q), by, if_match, body, None)
+    }
+
+    /// [`Self::route`] for a request whose body may be on the disk already (ahead.rs).
+    pub(crate) fn route_ahead(
+        &self,
+        (method, p, q): (&str, &[String], &HashMap<String, String>),
+        by: &Caller,
+        if_match: Option<&str>,
+        body: &[u8],
+        ahead: Option<&ahead::Ahead>,
+    ) -> R<Reply> {
         // Card 701: a request whose answer was lost and that is sent again makes nothing twice.
         let asked = once::Asked::of(method, p, q, body)?;
-        self.once(by, asked, || self.route_new(Asked { method, p, q, by, body }, if_match))
+        self.once(by, asked, || self.route_new(Asked { method, p, q, by, body, ahead }, if_match))
     }
 
     /// [`Self::route`] for a request that was not answered before.
     fn route_new(&self, asked: Asked, if_match: Option<&str>) -> R<Reply> {
-        let Asked { method, p, q, by, body } = asked;
+        let Asked { method, p, q, by, .. } = asked;
         // Card 277: the name placeholders this request makes are filled (or handed to a job) by
         // the time it ends; their journal entries go then.
         let _claims = claims::Scope::enter();
         // Card 514: refused before anything changes when this request (the look at who asks, the
         // names hidden from them) already failed to read the records it would write.
         let changes = method != "GET";
+        // Card 547: what deletes may use the room kept for it.
+        let deletes = method == "DELETE" && matches!(p.first().map(String::as_str), Some("files" | "folders" | "bin"));
+        let _room = deletes.then(|| self.making_room());
         if changes {
             self.records_read()?;
         }
@@ -4475,11 +4610,7 @@ impl Store {
         if (method == "POST" && p.len() == 1 && p[0] == "files") || pieces {
             let path = self.index_path();
             let mut index = snap::take(&path, || self.read_ids(&path));
-            let r = if pieces {
-                self.route_uploads(method, p, q, by, body, &mut index)
-            } else {
-                self.route_files(Asked { method, p, q, by, body }, if_match, &mut index)
-            };
+            let r = if pieces { self.route_uploads(asked, &mut index) } else { self.route_files(asked, if_match, &mut index) };
             // A failed upload may have added an id it never saved: the next read loads the file.
             if r.is_ok() {
                 snap::put(&path, index);
@@ -4492,9 +4623,9 @@ impl Store {
         }
         let head = p.first().map(String::as_str);
         match head {
-            Some("files") => self.route_files(Asked { method, p, q, by, body }, if_match, &mut index),
+            Some("files") => self.route_files(asked, if_match, &mut index),
             Some("folders") => self.route_folders(method, p, q, by, &mut index),
-            Some("bin") => self.route_bin_with(Asked { method, p, q, by, body }, &mut index, None),
+            Some("bin") => self.route_bin_with(asked, &mut index, None),
             Some("transfers") => self.route_transfers(method, p, by),
             Some("usage") if p.len() == 1 && method == "GET" => self.storage(by),
             _ => Err(Bad::new(404, "not found")),
@@ -4559,7 +4690,7 @@ impl Store {
                         files.retain(|path| !crate::mounts::private_path(path));
                         folders.retain(|path| !crate::mounts::private_path(path));
                     }
-                    Ok(ListSnap { files, folders, ids, folder_ids })
+                    Ok(ListSnap { files, folders, ids, folder_ids, disk_full: false })
                 }
                 _ => self.list_apply(&mut self.load_index(), files, folders, complete),
             };
@@ -4605,13 +4736,26 @@ impl Store {
     fn list_apply(&self, index: &mut Index, mut files: Vec<String>, mut folders: Vec<String>, complete: bool) -> R<ListSnap> {
         #[cfg(test)]
         tests::note_apply(&self.root, files.len());
-        self.reconcile_files(index, &files, complete, "list")?;
-        let folder_ids = if self.spaces {
+        let in_line = self.reconcile_files(index, &files, complete, "list").and_then(|_| {
+            if !self.spaces {
+                return Ok(None);
+            }
             let mut ids = self.load_folders();
             self.reconcile_folders(&mut ids, &folders, complete, "list")?;
-            Some(ids)
-        } else {
-            None
+            Ok(Some(ids))
+        });
+        let mut no_room = false;
+        let folder_ids = match in_line {
+            Ok(ids) => ids,
+            // Card 547: with a full disk the list shows what has a saved id. An id that isn't saved
+            // would open nothing, so what is new is left out until there is room.
+            Err(e) if reserve::is_full(&e) => {
+                eprintln!("files list: the disk is full, so new files are not shown yet: {e}");
+                no_room = true;
+                *index = self.load_index();
+                self.spaces.then(|| self.load_folders())
+            }
+            Err(e) => return Err(e.into()),
         };
         if !self.spaces {
             files.retain(|path| !crate::mounts::private_path(path));
@@ -4619,18 +4763,23 @@ impl Store {
         }
         let by_path: HashMap<String, String> = index.iter().filter(|(k, _)| !self.held('f', k)).map(|(k, v)| (v.clone(), k.clone())).collect();
         let folder_ids = folder_ids.map(|ids| ids.into_iter().filter(|(k, _)| !self.held('d', k)).collect());
-        Ok(ListSnap { files, folders, ids: by_path, folder_ids })
+        let all = files.len();
+        if no_room {
+            files.retain(|path| by_path.contains_key(path));
+        }
+        Ok(ListSnap { disk_full: files.len() < all, files, folders, ids: by_path, folder_ids })
     }
 
     /// The full file list, step 2 (no lock needed): one row per file. A file removed since the
     /// walk is left out (the next list, after that change, is worked out again).
     pub fn list_rows(&self, snap: ListSnap) -> FileList {
-        let ListSnap { files, folders, ids, folder_ids } = snap;
+        let ListSnap { files, folders, ids, folder_ids, disk_full } = snap;
         let mut out = Vec::with_capacity(files.len());
         let mut kept_paths = Vec::with_capacity(files.len());
         for path in &files {
             let full = self.full(path);
-            let Ok(m) = fs::metadata(&full) else { continue };
+            // Not through a link that took a known file's place since.
+            let Some(m) = fs::symlink_metadata(&full).ok().filter(fs::Metadata::is_file) else { continue };
             // card 125: the full list (Drive, Notes side menu) carries the count too, not only the lazy one
             out.push(row_of(ids.get(path).map(String::as_str).unwrap_or(""), path, &full, &m));
             kept_paths.push(path);
@@ -4649,6 +4798,9 @@ impl Store {
         drop(kept_paths);
         let mut rest = Map::new();
         rest.insert("folders".into(), json!(&folders));
+        if disk_full {
+            rest.insert(DISK_FULL.into(), json!(true));
+        }
         if let Some(ids) = folder_ids {
             let by_path: HashMap<String, String> = ids.into_iter().map(|(id, path)| (path, id)).collect();
             rest.insert("folder_ids".into(), json!(by_path));
@@ -4672,7 +4824,7 @@ impl Store {
     }
 
     fn route_files(&self, asked: Asked, if_match: Option<&str>, index: &mut Index) -> R<Reply> {
-        let Asked { method, p, q, by, body } = asked;
+        let Asked { method, p, q, by, body, ahead } = asked;
         // Many files as one job (card 189): store/batch.rs.
         if p.get(1).map(String::as_str) == Some("batch") {
             return self.route_batch(method, p, by, body);
@@ -4714,7 +4866,7 @@ impl Store {
             };
             let name = self.reserve_name(&folder, &stem, &ext, None)?;
             let path = join(&folder, &name);
-            let fid = self.new_file(index, &path, body)?;
+            let fid = self.new_file(index, &path, body, ahead)?;
             let version = self.version_of(&self.full(&path))?;
             return Ok(Reply::Json(json!({"id": fid, "name": name, "folder": folder, "version": version}), 201));
         }
@@ -4953,7 +5105,7 @@ impl Store {
                 let stem = cleaned.strip_suffix(".docx").unwrap_or(&cleaned).to_string();
                 let name = self.reserve_name(&folder, &stem, ".docx", None)?;
                 let new_path = join(&folder, &name);
-                let new_id = self.new_file(index, &new_path, body)?;
+                let new_id = self.new_file(index, &new_path, body, None)?;
                 let version = self.version_of(&self.full(&new_path))?;
                 let beside = folder == parent;
                 Ok(Reply::Json(json!({"id": new_id, "name": name, "folder": folder, "version": version, "beside": beside}), 201))
@@ -4977,12 +5129,18 @@ impl Store {
                 let new_path = join(&folder, &name);
                 let new_id = random_hex(8);
                 self.at_claimed(index, &new_path, |index, placed| {
-                    let copied = with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&new_path), true);
+                    let copied = carry(&fpath, &sidecar_of(&fpath), &self.full(&new_path), true);
                     // Refused, a part of it may still be there.
                     *placed = copied.is_ok() || !matches!(probe(self.lstat(&new_path)), Probe::Absent);
-                    copied?;
+                    let made = copied?;
                     index.insert(new_id.clone(), new_path.clone());
-                    Ok(self.save_index(index)?)
+                    if let Err(e) = self.save_index(index) {
+                        // Card 547: a copy that failed leaves nothing of its own behind.
+                        made::take_back(&made);
+                        *placed = !matches!(probe(self.lstat(&new_path)), Probe::Absent);
+                        return Err(e.into());
+                    }
+                    Ok(())
                 })?;
                 ok(json!({"id": new_id, "name": name}))
             }
@@ -5092,9 +5250,7 @@ impl Store {
         {
             return Err(Bad::new(403, "The deployment manages this mount folder."));
         }
-        let folder_ids = self.synced_folders()?;
-        // The last one, as the lists give it, where an id was left behind at this path (card 535).
-        let fid = folder_ids.iter().rev().find(|(_, p)| **p == path).map(|(k, _)| k.clone()).unwrap_or_default();
+        let fid = self.folder_id_at(&path)?.unwrap_or_default();
         // ?id=<the folder's id> (an Undo): the folder at `path` must still be the one the action
         // being undone moved or renamed, not another that has taken its name since.
         if qs(q, "id").is_some_and(|want| want != fid) {
@@ -5153,12 +5309,13 @@ impl Store {
                     self.at_free_place(index, &new, |_, placed| {
                         self.make_top(&new, placed)?;
                         // Nothing gets locked meanwhile: this holds the store lock.
-                        transfer::copy_into(&self.full(&path), &self.full(&new), &Default::default(), Some((self, &locks)))?;
+                        let run = transfer::Run::noting(&self.full(&new));
+                        let copied = transfer::copy_into(&self.full(&path), &self.full(&new), &run, Some((self, &locks)));
                         // Nobody could tell of a picture whether it is locked: asked once more.
-                        if locks.unsure()
-                            && let Err(e) = locks.take_out(self, &self.full(&new))
-                        {
-                            remove_any(&self.full(&new));
+                        let whole = copied.and_then(|()| if locks.unsure() { locks.take_out(self, &self.full(&new)).map(|_| ()) } else { Ok(()) });
+                        // Card 547: a copy that failed leaves nothing of its own behind.
+                        if let Err(e) = whole {
+                            run.take_back();
                             *placed = !matches!(probe(self.lstat(&new)), Probe::Absent);
                             return Err(e.into());
                         }
@@ -5180,10 +5337,13 @@ impl Store {
         }
     }
 
-    /// Writes `body` as a new file at `path` (a name just claimed); its id.
-    fn new_file(&self, index: &mut Index, path: &str, body: &[u8]) -> R<String> {
+    /// Writes `body` as a new file at `path` (a name just claimed); its id. `ahead`: these very bytes,
+    /// if they are on the disk already.
+    fn new_file(&self, index: &mut Index, path: &str, body: &[u8], ahead: Option<&ahead::Ahead>) -> R<String> {
         self.at_claimed(index, path, |index, placed| {
-            let written = self.write_file(&self.full(path), body);
+            let full = self.full(path);
+            let there = ahead.is_some_and(|a| a.becomes(&full, body.len() as u64));
+            let written = if there { Ok(()) } else { self.write_file(&full, body) };
             // After an error: more than the empty claim is there, so it was written all the same.
             *placed = written.is_ok() || self.lstat(path).is_ok_and(|m| m.len() > 0);
             written?;
@@ -5505,12 +5665,12 @@ impl Store {
         index: &mut Index,
         listed: Option<BinListing>,
     ) -> R<Reply> {
-        self.route_bin_with(Asked { method, p, q, by, body: &[] }, index, listed)
+        self.route_bin_with(Asked { method, p, q, by, body: &[], ahead: None }, index, listed)
     }
 
     /// [`Self::route_bin`] with the request body (the batch call's names).
     fn route_bin_with(&self, asked: Asked, index: &mut Index, listed: Option<BinListing>) -> R<Reply> {
-        let Asked { method, p, q, by, body } = asked;
+        let Asked { method, p, q, by, body, .. } = asked;
         let space = if self.spaces { rel(Some(&by.space))? } else { String::new() };
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "which bin?"));
@@ -5527,8 +5687,12 @@ impl Store {
         let now_s = now() as i64;
         let listing = listed.unwrap_or_else(|| self.list_space_bins(&space));
         let (where_, changed) = self.bin_tidy(&space, &mut bins, now_s, &listing);
-        if changed {
-            self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
+        if changed
+            && let Err(e) = self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))
+            // Card 547: with a full disk the Bin can still be looked at; the next look saves it.
+            && !(method == "GET" && reserve::is_full(&e))
+        {
+            return Err(e.into());
         }
         let present: Vec<String> = where_.keys().cloned().collect();
         let bin_of = |name: &str| -> PathBuf { where_.get(name).cloned().unwrap_or_else(|| self.bin(&space)) };
@@ -6000,7 +6164,7 @@ impl Store {
     /// tombstone that can't be deleted stays and is retried by the hourly job.
     fn forget_aside(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<(PathBuf, Vec<PathBuf>)> {
         let aside = bin.join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6)));
-        fs::rename(bin.join(name), &aside)?;
+        reserve::with_room(|| fs::rename(bin.join(name), &aside))?;
         purge::mark(&aside);
         #[cfg(test)]
         crash_point();
@@ -6011,7 +6175,7 @@ impl Store {
         {
             for id in ids.values().filter_map(Value::as_str) {
                 let (v, t) = (self.versions().join(id), self.versions().join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6))));
-                let moved = fs::rename(&v, &t);
+                let moved = reserve::with_room(|| fs::rename(&v, &t));
                 match moved {
                     Ok(()) => {
                         purge::mark(&t);
@@ -6041,7 +6205,12 @@ pub struct ListSnap {
     folders: Vec<String>,
     ids: HashMap<String, String>,
     folder_ids: Option<Index>,
+    /// Files are left out because their new ids can't be saved.
+    disk_full: bool,
 }
+
+/// The list's key that says files are left out of it because the disk is full (Drive shows it).
+pub(crate) const DISK_FULL: &str = "disk_full";
 
 // pub(crate): live.rs tests reuse the walk-failure seam (card 177 follow-up).
 #[cfg(test)]

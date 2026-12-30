@@ -561,6 +561,10 @@ impl Link {
     pub fn previewing(&self) -> bool {
         false
     }
+    /// Only a folder on the server is moved while its documents are open.
+    pub fn moving(&self) -> bool {
+        false
+    }
     #[cfg_attr(not(test), allow(dead_code, reason = "the test state only"))]
     pub fn page_word(&self) -> &'static str {
         "live"

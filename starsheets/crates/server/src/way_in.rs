@@ -25,8 +25,7 @@ const LEN: usize = 16;
 pub(crate) const WRONG: &str = "That code isn't right or has run out.";
 
 /// The password is saved, the earlier sign-ins are still there.
-pub(crate) const NOT_ENDED: &str =
-    "Your new password is saved, but your other devices couldn't be signed out just now. Change your password once more to sign them out.";
+pub(crate) const NOT_ENDED: &str = "Your new password is saved, but your other devices may not all be signed out: that couldn't be saved. Change your password once more to sign them out.";
 
 /// The answer when the password is saved and the new sign-in isn't: with all that the page would
 /// have said after signing in (`note`, and the single sign-on `link`).
@@ -75,7 +74,11 @@ fn make(store: &Store, who: Option<&str>) -> Result<(String, String), String> {
         io::ErrorKind::NotFound => none(),
         _ => format!("Can't read the accounts in {folder}: {e}"),
     })?;
-    let all: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| format!("The list of accounts in {folder} is damaged."))?;
+    let damaged = || format!("The list of accounts in {folder} is damaged.");
+    let all: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
+    if !crate::store::usable(&auth::users_path(store), &all) {
+        return Err(damaged());
+    }
     let users = auth::accounts(&all);
     if users.is_empty() {
         return Err(none());

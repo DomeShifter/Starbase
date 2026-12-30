@@ -14,6 +14,7 @@ names still work, and when both are set the `STARBASE_` one wins.
 | Web page | port `8080` in the container |
 | Your files (`.xlsx`, `.docx`, versions, accounts) | `/data` in the container |
 | Backups (optional, recommended) | `/backups` in the container: best another disk or share |
+| Photos' list of pictures and previews | `/cache` in the container, on a disk of the machine itself. Needed when your files are on a NAS share: Photos can't keep its list there. Otherwise optional: without it the list is kept in the data folder |
 | One server per data folder | never point two Starbase servers (or two containers) at the same data folder: each keeps its own unsaved lists and they would overwrite each other |
 | User the server runs as | `1000` (named `starbase` inside the container; change with `--user`, see below) |
 
@@ -174,7 +175,9 @@ Starbase backs itself up once a day, encrypted, to the folder mounted as `/backu
 last 7 days, 4 weeks and 12 months.
 
 1. **Mount a backups folder** (the Quick start already does). Best on another disk or a NAS
-   share than your files. To add one to a container that is already running, make the folder,
+   share than your files. (Settings says that the data folder won't last? First
+   [copy your files out](#a-folder-that-wont-last): these commands remove the container.)
+   To add one to a container that is already running, make the folder,
    give it to user 1000, and recreate the container with both `-v` lines (your files stay in the
    data folder):
 
@@ -192,8 +195,8 @@ last 7 days, 4 weeks and 12 months.
    `#` in front of the `/backups` line in `compose.yml` and put your folder there, then
    `docker compose up -d`.
 
-   Don't skip this step: without a mounted folder the backups are written inside the container, and they
-   are gone after the next update.
+   Don't skip this step: without a mounted folder the backups would be written inside the container and be
+   gone after the next update, so Starbase refuses that.
 2. **As the owner:** avatar › Settings… › Backups, check the folder (`/backups` is filled in), pick the hour
    and press **Set up backups**. The first backup starts straight away (within a minute); after
    that it runs daily at the hour you chose. Pick an empty folder. If the folder already holds backups you
@@ -378,17 +381,47 @@ the new place, or an older one is still there, Photos takes the newest good copy
 
 ## Updating
 
+With `docker run` you need the command you installed Starbase with again, with the same `-v`, `-p`, `--user`
+and other settings. Lost it? `docker inspect starbase` shows them, but only until you remove the container.
+"No such container"? `docker ps` says what yours is called: use that name below. For Compose, Unraid and
+TrueNAS, see under the commands.
+
+Finish the cell you are typing in, and close every open Starbase tab before you update.
+
+**First look where your files are.** With `docker run` or Compose (`docker ps` says the name of the container):
+
+```sh
+docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Name}} {{.Source}}{{end}}{{end}}' starbase
+```
+
+- It shows `bind` and a folder of your machine, or `volume` and a name that you chose, such as `starbase`: go on.
+- It shows nothing, or `volume` and a long row of letters and digits? **Stop here.** No folder was connected at
+  `/data`, and the new container would start empty. Don't stop, update or remove the old one, as that can lose your
+  files, and don't clean up Docker volumes. Copy your files out first; not sure how, then
+  [ask](https://github.com/DomeShifter/Starbase/issues) before you go on.
+
 Coming from 0.4.0 or older: first wait until every open spreadsheet says Saved, then close it. From 0.5.0
 on, Starbase saves open spreadsheets itself when it is stopped.
+
+Does Settings or the log say that the data folder won't last? Then don't update yet, as that can lose your files:
+[copy them out first](#a-folder-that-wont-last).
 
 ```sh
 docker pull ghcr.io/domeshifter/starbase:latest
 docker stop -t 30 starbase   # gives Starbase time to save open spreadsheets
-docker rm starbase           # your files stay in the data folder
-# then the same docker run as above
+docker rm starbase           # your files stay in the folder or volume you connected at /data
+# then your own docker run command again
 ```
 
-With Compose: `docker compose pull && docker compose up -d`.
+Does your command name a version, such as `starbase:0.4.0`? Write the new number there, or `latest`; otherwise
+the old version starts again. If the browser then asks for a first account, make none: the `-v` for `/data`
+isn't the one you had. Remove the new container and run the command with the right one.
+
+With Compose, in the folder with your `compose.yml`: `docker compose pull && docker compose up -d`. If the
+file names a version, change it there first.
+
+On [Unraid](unraid.md#updating) and [TrueNAS](truenas.md#updating) you update on their own pages. What stands
+above about 0.4.0 or older holds there too.
 
 To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.5.0` instead of `latest`.
 
@@ -416,6 +449,7 @@ folder: with `-v ~/starbase/data:/data` it is `sudo chown -R 1000:1000 ~/starbas
 | `something else forbids it` | A share of a NAS (SMB): `chown` does nothing there. Mount it on the machine with `uid=1000,gid=1000`, or allow the user on the NAS. Fedora, RHEL and the like (SELinux): write `:Z` at the end of the line, as in `-v ~/starbase/data:/data:Z` |
 | `your files are kept in …, and that folder is missing or empty` | The disk with your files isn't connected. Mount it on the machine, look whether the files are there, then start Starbase again |
 | `… the folder .starsheets is missing there` | The files were copied without Starbase's own folder, which holds the accounts, versions and shares. Its name begins with a dot, so `cp data/*` leaves it out; `cp -a data/. new/` takes it along |
+| `it can't read the accounts in …, and … is missing` | Two files of `.starsheets` are damaged or missing: `users.json` (the accounts) and `layout.json` (it says that everyone has a folder of their own). Put both back from the same backup, with the steps below: take `layout.json` in the same way as `users.json`. No good copy of `layout.json`? Only if everyone's files are in folders with their usernames already, make the file yourself, with just `{"layout": "spaces"}` in it. Don't start Starbase with only one of them back |
 | `.starsheets-root says which folder your files are in, and it can't be used` | Write the name of that folder into it as its only text, or empty the file when your files are at the top of the data folder |
 
 **Proxmox**, with Docker in an unprivileged container: a folder that comes from the Proxmox host
@@ -430,8 +464,66 @@ and this server had accounts before? Make no account. When the disk behind `/dat
 `.starsheets` (`cp data/*` leaves it out), Starbase can't tell that from a new server. Stop it,
 connect the disk or copy `.starsheets` too, and start it again.
 
+**The browser says that Starbase can't read its records, and it stays so?** The server's log names the
+file. When it says that the file isn't whole, a crash or a full disk may have damaged it. Starbase leaves
+it as it is and waits for a good copy, for example from a backup. For `users.json`, the list of accounts,
+take it out of a backup with the steps further below; without a good copy, see the next paragraph. For `sharing.json`, who your files are shared with, take that name in the same
+steps. Without a good copy of `sharing.json`, move it out of `.starsheets` and start Starbase again: what you shared with
+people is then no longer shared, and you share it again.
+
+**`users.json` is damaged and there is no good copy?** Then you make the accounts again. Everyone's files
+stay where they are. You need to be the owner of this server, and you use your own path in the first line:
+
+1. Stop Starbase and keep a copy of `.starsheets` (it holds password hashes, so keep it private). The last
+   command must show `"layout": "spaces"`. If it doesn't, stop here: put `layout.json` right first, as
+   the table above says.
+
+   ```sh
+   DATA=~/starbase/data                        # the data folder
+   docker stop starbase
+   sudo cp -a "$DATA/.starsheets" ~/starsheets-copy
+   sudo cat "$DATA/.starsheets/layout.json"
+   ```
+
+   Without a good copy of `layout.json`, and only if everyone's files are in folders with their usernames
+   already, this makes it anew:
+
+   ```sh
+   echo '{"layout": "spaces"}' | sudo tee "$DATA/.starsheets/layout.json"
+   sudo chown --reference="$DATA/.starsheets" "$DATA/.starsheets/layout.json"
+   ```
+
+2. Move the damaged list away, start Starbase, and read the setup code in its log (if you chose a setup code
+   yourself, with `STARBASE_PASSWORD`, it is that one):
+
+   ```sh
+   sudo mv "$DATA/.starsheets/users.json" ~/users-damaged.json
+   docker start starbase
+   sleep 5; docker logs --tail 20 starbase
+   ```
+
+3. Open Starbase in the browser. It says "This server had accounts before" and tells you to make no account
+   yet. This time you do make it: with **the username you had yourself** and a new password. Your files are
+   there again. `ls "$DATA"` shows everyone's username, as each has a folder with that name.
+
+4. Make the other people again (avatar › People). Starbase refuses their old usernames, as their files
+   are still there, so give each a new one. Then move their files into the new folder, here from `carol` to
+   `carol2`:
+
+   ```sh
+   sudo find "$DATA/carol" -mindepth 1 -maxdepth 1 ! -name ".*" -exec mv -n -t "$DATA/carol2/" {} +
+   ```
+
+   Shares don't come along, neither what `carol` had shared nor what others had shared with `carol`: share
+   those again. Earlier versions of the moved files don't come along either, and photos that were in Locked
+   show among the others again.
+
+   What is still in `carol` was not moved: a name that `carol2` has already, and the Bin. Look there before
+   you delete the folder. If your `docker run` line or compose file puts a folder into
+   `carol/starbase-mounts/`, change `carol` to `carol2` in that line too.
+
 **The browser says "This server had accounts before"?** Make no account, as that would start a new
-list. The list of accounts, `.starsheets/users.json` in the data folder, is missing or damaged. If your
+list (only when you follow the steps just above, you do). The list of accounts, `.starsheets/users.json` in the data folder, is missing. If your
 files were copied or moved here, stop Starbase, keep a copy of `.starsheets`, and copy `.starsheets` again
 from the old place (`cp -a`). If not, take `users.json` out of a backup, as below. You need the
 [recovery key](#backups) for that. The app can't show it while you are locked out, so use the copy you
@@ -510,25 +602,171 @@ sudo cp -a /old/place/.starsheets "$DATA/.starsheets"
 docker start starbase
 ```
 
+### A folder that won't last
+
+The log or Settings says `The data folder /data won't last` when no folder of the machine is connected
+there: your files are in the container, in a Docker volume without a name, or in memory, and the next update
+can lose them. **Don't stop, update or remove the container yet**: stopping alone can already empty the
+folder. Copy everything out first, with Starbase frozen, so that nothing changes meanwhile.
+
+**1. Close every open file** in Starbase, in every browser. Does something restart containers that look
+unhealthy (autoheal, for example)? Switch that off until you are done.
+
+**2. Say what to copy, and where to.** The copy gets a new folder, on a disk with room for all of it:
+
+| You use | `C`: the container's name | `NEW`: the new folder |
+|---|---|---|
+| `docker run` | `starbase`, or what `docker ps` says under NAMES | `~/starbase-saved` |
+| Compose | what `docker compose ps` says, such as `office-starbase-1` | `"$PWD/starbase-saved"`, in the folder with your `compose.yml` |
+| Unraid | the name on the Docker page | `/mnt/user/appdata/starbase-saved`. Never `~`: that is in memory there. Leave out `sudo` below |
+| TrueNAS | what `docker ps` says | a folder on your pool, such as `/mnt/tank/starbase-saved` |
+
+```sh
+C=starbase
+NEW=~/starbase-saved
+DIRS="data"
+```
+
+Settings says that the backups in `/backups` won't last either? Write `DIRS="data backups"`, or `DIRS="backups"`
+when it is only them. For another folder than `/data`, say `/files`, write `files` here and `/files` in step 5.
+
+**3. Freeze Starbase and copy**, in the same terminal (bash):
+
+```sh
+mkdir "$NEW" && docker kill --signal=STOP "$C" &&
+docker exec -u 0 "$C" sh -c 'kill -STOP -1 2>/dev/null; true' &&
+for d in $DIRS; do
+  mkdir -p "$NEW/$d"
+  docker exec -u 0 "$C" tar -C "/$d" -cf - . | sudo tar -C "$NEW/$d" --numeric-owner -xpf -
+done
+```
+
+Starbase stands still from now on, until step 5 or the lines that wake it in step 4. Stopped half way? Type step 2
+again, then those lines; never `docker restart`. (If you gave the container `--pid=host`, ask for help first: these
+lines would freeze other programs of the machine too.)
+
+`File exists`? Then nothing was done: choose another name for `NEW`. The files keep their owner, so you need no
+`chown`. Folders connected inside `/data` are copied too; of a link to a folder elsewhere in the container, only
+the link is.
+
+**4. Look at the copy:**
+
+```sh
+for d in $DIRS; do
+  sudo ls -A "$NEW/$d"
+  docker exec -u 0 "$C" find "/$d/" -type f | wc -l    # how many files there are
+  sudo find "$NEW/$d/" -type f | wc -l                 # how many were copied
+done
+```
+
+Go on only if step 3 gave no error, the two numbers are **the same**, and the list has `.starsheets` and your
+files in it (for backups: `config`, `keys` and `snapshots`). If not, nothing is lost. Wake Starbase up, put it
+right, and start again at step 2 with another new folder:
+
+```sh
+docker exec -u 0 "$C" sh -c 'kill -CONT -1 2>/dev/null; true'
+docker kill --signal=CONT "$C"
+```
+
+**5. Make the container again with the copy.** With Compose, Unraid, TrueNAS or `--rm` the old container goes
+now, and the copy is the only one. In a new terminal, type the lines of step 2 again first.
+
+**Copied only the backups?** Then leave your line for `/data` (on Unraid: *Files*) exactly as it is, and change only
+the one for `/backups`.
+
+*`docker run`:* put the old container aside:
+
+```sh
+docker update --restart=no "$C"
+docker stop -t 1 "$C"
+docker rename "$C" "$C-old"    # "No such container" is fine: it was started with --rm
+```
+
+Then run your own `docker run` command again, with everything you had in it and `-v "$NEW/data:/data"`, and for
+copied backups `-v "$NEW/backups:/backups"`. Take out another `-v` or `--tmpfs` for the same place.
+
+*Compose:* in `compose.yml`, under `volumes:` of Starbase, these lines take the place of the ones for `/data` and
+`/backups` (also of one under `tmpfs:`). For what you didn't copy, your own line stays. Then `docker compose up -d`.
+
+```yaml
+      - ./starbase-saved/data:/data
+      - ./starbase-saved/backups:/backups
+```
+
+*Unraid:* Docker › starbase › **Edit**: put `/mnt/user/appdata/starbase-saved/data` in *Files* (no such field? Add
+a *Path* with container path `/data`), for copied backups `/mnt/user/appdata/starbase-saved/backups` in *Backups*,
+then **Apply**.
+
+*TrueNAS:* change the same `volumes` lines in the app's YAML, with the whole path of the new folder.
+
+**6. Sign in and look at your files.** If the browser asks for a first account, make none: the new folder isn't
+connected at `/data`, so look at that line again. If Starbase doesn't start, do what the log says: with rootless
+Docker, say, the folder needs another owner. When all is well, and with `docker run`, remove the old container:
+`docker rm starbase-old`. Leave the new folder where it is: your files are in it now.
+
+Starbase refuses a folder that won't last for new backups; one that was chosen earlier goes on, and Settings says it.
+If you connect an empty folder at `/backups` instead of a copy, press **Back up now** once: until then the daily
+backup stops, because the old backups aren't there.
+
+Starbase says nothing when it can't tell, for example in Kubernetes.
+
 ## From outside your home
 
 Put it behind your reverse proxy with HTTPS (browsers only allow full clipboard use on secure
 pages) and set:
 
-- `STARBASE_PUBLIC_URL=https://office.example.com`: the address people use from outside. From then on Starbase
-  answers only to that name and to IP addresses.
+- `STARBASE_PUBLIC_URL=https://office.example.com`: the address people use from outside, as the browser shows it.
+  Is there a port in it? Then here too: `https://office.example.com:8443`. From then on Starbase answers only to
+  that name and to IP addresses.
 - `STARBASE_ALLOWED_HOSTS=nas,nas.lan`: the other names you use for it at home, if any.
 - `STARBASE_TRUSTED_PROXY=172.17.0.1`: your proxy's address as Starbase sees it (a range such as `172.16.0.0/12`
   works too). Then the limit on sign-in tries counts each visitor on their own.
 
-The proxy must pass the `Host` name and WebSockets (live editing, who else has a file open) through. Caddy does both by itself; nginx needs
-these lines, and the usual `Upgrade` and `Connection` headers:
+The proxy must pass the `Host` name and WebSockets (live editing, who else has a file open) through, and
+let large files in. Caddy does all of this by itself.
+
+### nginx
+
+By itself nginx refuses everything over 1 MB, so larger files can't be uploaded or saved. Put these lines
+in the `location /` block for Starbase, with your own address in the last one:
 
 ```nginx
+client_max_body_size 0;          # no limit here: Starbase has its own
+proxy_http_version 1.1;          # these three: live editing (WebSockets)
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection "upgrade";
 proxy_set_header Host $host;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 proxy_set_header X-Forwarded-Proto $scheme;
+proxy_read_timeout 600s;         # a large file or a restore can take minutes
+proxy_send_timeout 600s;
+proxy_pass http://192.0.2.10:8080;
 ```
+
+Then `nginx -t && nginx -s reload`. Leave `proxy_request_buffering` as it is (on): nginx then takes in a
+slow upload by itself and hands it to Starbase in one go. For that it needs some room on its own disk:
+Drive uploads in pieces of 8 MB, and saving one very large document can take up to 200 MB.
+
+### Nginx Proxy Manager
+
+1. **Hosts › Proxy Hosts › Add Proxy Host**. On **Details**: your name, `http`, the address of the machine
+   Starbase runs on, port `8080`. Turn **Websockets Support** on, and leave **Cache Assets** off.
+2. On **SSL**: choose or request a certificate, and turn **Force SSL** on.
+3. In the field for your own nginx settings (**Advanced**, or the cog wheel in newer versions), paste:
+
+   ```nginx
+   client_max_body_size 0;
+   proxy_read_timeout 600s;
+   proxy_send_timeout 600s;
+   ```
+
+It sends the other lines from the nginx block by itself, so don't paste those.
+
+**"Too large for the server, or for a proxy in front of it"** when you upload or save something, while it
+works by the address at home? Then the size line is missing in the proxy, or in a second one in front of it.
+
+**"Refused: this page's address isn't the one this server knows"** when you sign in? Then `STARBASE_PUBLIC_URL`
+is missing, or its port is: some proxies don't pass the port on. Set it and make the container again.
 
 More settings for proxies: [deploy.md, Security settings](../../starsheets/docs/deploy.md).
 
@@ -539,7 +777,7 @@ More settings for proxies: [deploy.md, Security settings](../../starsheets/docs/
 | `STARBASE_PASSWORD` | Your own setup code for the owner's account (12+ characters) |
 | `STARBASE_AUTH=off` | No sign-in at all, for a private network you trust |
 | `STARBASE_OIDC_*` | Single sign-on through your own sign-in service ([details](../../starsheets/docs/oidc.md)) |
-| `STARBASE_PUBLIC_URL` | The address people use from outside, e.g. `https://office.example.com` |
+| `STARBASE_PUBLIC_URL` | The address people use from outside, with its port if it has one, e.g. `https://office.example.com` |
 | `STARBASE_LANGUAGETOOL_URL` | Grammar checking on the server by LanguageTool, e.g. `http://languagetool:8010` (see below). Not set: off |
 | `STARBASE_MAP_DIR` | Another folder for the world map of Photos > Places. Not needed: the map is in the image. Only the map files this version knows are used. A larger map the owner downloads (Settings › Photos › **Map detail**) is kept with Photos' previews, in `/cache` when that is mounted |
 | `TZ` | Time zone for the backup hour, e.g. `Europe/London` (default UTC) |

@@ -505,7 +505,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Sep,
                     Cmd(menus::INDENT_MORE.name, "para.indent", NO, menus::INDENT_MORE.keys),
                     Cmd(menus::INDENT_LESS.name, "para.outdent", NO, menus::INDENT_LESS.keys),
-                    Cmd("Indentation options", "ui.dialog:paragraph", NO, ""),
+                    Cmd("Indentation options…", "ui.dialog:paragraph", NO, ""),
                 ],
             ),
             Sub(menus::LINE_SPACING.name, LINE_SPACING),
@@ -706,6 +706,7 @@ pub struct Shell {
     pub(crate) borders: crate::borders_window::BordersWindow,
     pub(crate) page_setup: crate::page_setup::PageSetup,
     pub(crate) columns: crate::columns_window::ColumnsWindow,
+    pub(crate) paragraph: crate::paragraph_window::ParagraphWindow,
     pub(crate) link_window: crate::link_window::LinkWindow,
     pub(crate) details: crate::details::Details,
     pub(crate) without_names: crate::without_names_window::WithoutNames,
@@ -1060,7 +1061,6 @@ fn behind(id: &str) -> Option<&'static str> {
         "ui.dialog:insertTable" => "insert.table",
         "ui.dialog:pageNumbers" => "layout.pageNumberFormat",
         "ui.dialog:bookmark" => "insert.bookmark",
-        "ui.dialog:paragraph" => "para.lineSpacing",
         "stardocs.columns1" | "stardocs.columns2" | "stardocs.columns3" => "layout.columns",
         "stardocs.emoji" => "text.insert",
         "stardocs.useMyStyles" | "stardocs.resetStyles" => "styles.updateToMatch",
@@ -1217,13 +1217,39 @@ pub fn set_mode(app: &mut WordApp, mode: Mode) {
 
 /// The version history shows the document read-only: the mode to go back to when it closes (from
 /// the one `kept` so far), and the mode to switch to now. While the page is held (`held`: the file is
-/// still being read) its Viewing is not the reader's own, so it is not kept.
+/// still being read, or its folder is being moved) its Viewing is not the reader's own, so it is not kept.
 pub(crate) fn history_mode(open: bool, kept: Option<Mode>, now: Mode, held: bool) -> (Option<Mode>, Option<Mode>) {
     match (open, kept) {
         (true, None) if held => (None, (now != Mode::Viewing).then_some(Mode::Viewing)),
         (true, None) => (Some(now), Some(Mode::Viewing)),
         (true, Some(_)) => (kept, (now != Mode::Viewing).then_some(Mode::Viewing)),
         (false, mode) => (None, mode),
+    }
+}
+
+/// While the document's folder is being moved it is read-only. Which mode to switch to, for a move
+/// that begins and ends and for a page that was held (`was_held`: the file was not on it).
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's, browser and tests only"))]
+#[derive(Default)]
+pub(crate) struct MoveHold {
+    applied: bool,
+    /// The Viewing on screen during the move is the person's own choice.
+    own_viewing: bool,
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's, browser and tests only"))]
+impl MoveHold {
+    /// One frame: `now` is the mode on screen, `tracking` the document's own switch, which nothing
+    /// here changes: who was editing or suggesting goes on with what the document says.
+    pub(crate) fn frame(&mut self, moving: bool, was_held: bool, now: Mode, tracking: bool) -> Option<Mode> {
+        let before = std::mem::replace(&mut self.applied, moving);
+        if moving {
+            // A held page is in Viewing too, and that isn't the person's either.
+            self.own_viewing = now == Mode::Viewing && !was_held && (self.own_viewing || !before);
+            return (now != Mode::Viewing).then_some(Mode::Viewing);
+        }
+        let ended = before && !std::mem::take(&mut self.own_viewing);
+        (ended || was_held).then_some(if tracking { Mode::Suggesting } else { Mode::Editing })
     }
 }
 
@@ -1474,7 +1500,7 @@ pub(crate) struct Current {
     /// The face it is drawn in when that font isn't available.
     shown_as: Option<String>,
     /// Points; 0 when the selection mixes sizes.
-    size: f64,
+    pub(crate) size: f64,
     /// The caret paragraph's style name, as the style box shows it; blank when the selection mixes styles.
     style: String,
     bold: bool,
@@ -1772,6 +1798,7 @@ impl Shell {
         // On its own: json! can take no more lines above.
         state["dialogs"]["wordCount"] = json!(self.word_count.is_open());
         state["dialogs"]["columns"] = self.columns.state();
+        state["dialogs"]["paragraph"] = self.paragraph.state(app);
         state["filePage"] = json!(app.ui.backstage.then(|| app.ui.backstage_page.clone()));
         state["find"] = find;
         // Card 418: "live" (the file), "older", "returning" or "not opened".
@@ -2034,6 +2061,7 @@ impl Shell {
         self.borders.ui(app, ui.ctx());
         self.page_setup.ui(app, ui.ctx());
         self.columns.ui(app, ui.ctx(), self.history.open);
+        self.paragraph.ui(app, ui.ctx(), self.history.open);
         self.link_window.wait(ui.ctx());
         self.link_window.ui(app, ui.ctx(), self.history.open);
         self.details.ui(app, ui.ctx(), crate::details::may_change(link));
@@ -2058,7 +2086,11 @@ impl Shell {
             target(ui.ctx(), &name, rect);
         }
         let over = self.window_over(ui.ctx());
-        let closed = self.columns.just_closed() || self.link_window.just_closed() || self.details.just_closed() || self.without_names.just_closed();
+        let closed = self.columns.just_closed()
+            || self.paragraph.just_closed()
+            || self.link_window.just_closed()
+            || self.details.just_closed()
+            || self.without_names.just_closed();
         self.after_window.end(app, ui.ctx(), over, closed);
         self.flags.sync(&before);
     }
@@ -2312,7 +2344,7 @@ impl Shell {
         // Checked every frame, not only when the history opens: showing an older version loads
         // it as a new session (not viewing), and in Chromium that can land after the history
         // opened, which left the old version editable.
-        let held = link.is_some_and(Link::previewing);
+        let held = link.is_some_and(|l| l.previewing() || l.moving());
         let (kept, mode) = history_mode(self.history.open, self.history_mode, Mode::of(app), held);
         self.history_mode = kept;
         if let Some(mode) = mode {
@@ -3011,6 +3043,13 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) -> f32 {
     };
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
     let button = starbase_design::ui::dropdown_button(look, icons::icon(icon), label).height(28.0);
+    // In colour while Suggesting, so nobody suggests or edits by mistake. The accent doesn't read on
+    // the dark fill: the word keeps the text's colour there, as in `icon_chip`.
+    let button = if mode == Mode::Suggesting && !commenting {
+        button.fill(look.selected).colour(if crate::theme::is_dark() { look.text } else { look.accent })
+    } else {
+        button
+    };
     let longest = ["Editing", "Suggesting", "Viewing"].iter().map(|w| button.width_with(ui, w)).fold(0.0, f32::max);
     let spare = (longest - button.width_with(ui, label)).max(0.0);
     if !may_edit {
@@ -3840,7 +3879,8 @@ fn line_spacing_menu(app: &mut WordApp, ui: &mut Ui) {
     use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
     let button = icons::icon("format_line_spacing").map_or_else(|| Button::new("Spacing"), Button::image);
     let config = MenuConfig::new().style(docs_menu_style()).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    let rows = |ui: &mut Ui| menu_items(app, ui, &mut Flags::default(), "", LINE_SPACING, None);
+    let mut flags = Flags::default();
+    let rows = |ui: &mut Ui| menu_items(app, ui, &mut flags, "", LINE_SPACING, None);
     let r = if is_in_menu(ui) {
         SubMenuButton::from_button(button).config(config).ui(ui, rows).0
     } else {
@@ -3849,6 +3889,10 @@ fn line_spacing_menu(app: &mut WordApp, ui: &mut Ui) {
     named(ui, &r, "Line and paragraph spacing");
     target(ui.ctx(), "toolbar:line-spacing", r.rect);
     r.on_hover_text("Line and paragraph spacing");
+    // The toolbar can't open Docs' own window itself: asked for as WordCraft's, `take_dialogs` opens ours.
+    if let Some((id, params)) = flags.asked {
+        run(app, id, params);
+    }
 }
 
 /// Names a picture-only control for screen readers (and the window's tests) by its tooltip.

@@ -17,7 +17,19 @@ pub(crate) fn applied(root: &Path) -> usize {
     APPLIED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(r, _)| r == root).map(|(_, n)| n).sum()
 }
 
+/// Card 364: the store folder of every reading of the whole tree made while that thread held a store
+/// lock (everybody's saves wait for it).
+static WALKED_LOCKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// How many of those there were so far for store folder `root`.
+pub(crate) fn walks_under_lock(root: &Path) -> usize {
+    WALKED_LOCKED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|r| *r == root).count()
+}
+
 pub(super) fn slow_walk(root: &Path) {
+    if failed_reads::lock_held() {
+        WALKED_LOCKED.lock().unwrap_or_else(|e| e.into_inner()).push(root.to_path_buf());
+    }
     let wait = {
         let mut all = SLOW_WALK.lock().unwrap_or_else(|e| e.into_inner());
         all.iter().position(|(r, _)| r == root).map(|i| all.remove(i).1)
@@ -1068,6 +1080,30 @@ fn a_name_whose_sidecar_exists_counts_as_taken() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The kinds of folder listing a disk or a network share gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Listing {
+    Real,
+    /// The type is not in the listing: each entry is looked at.
+    NoTypes,
+    /// A link is listed as what it points to.
+    LinksAsFiles,
+}
+
+/// Per store folder, what its listings say about their entries ([`Store::listed_type`]), in any thread:
+/// a request walks on another one than its test.
+static LISTINGS: std::sync::Mutex<Vec<(PathBuf, Listing)>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn set_listing(root: &Path, kind: Listing) {
+    let mut all = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(r, _)| r != root);
+    all.push((root.to_path_buf(), kind));
+}
+
+pub(super) fn listing_of(root: &Path) -> Listing {
+    LISTINGS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(r, _)| r == root).map_or(Listing::Real, |(_, k)| *k)
+}
+
 thread_local! {
     /// How many folder listings [`Store::listing`] read in this test thread (card 345 S2).
     pub(crate) static LISTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -1955,21 +1991,25 @@ fn deleting_one_file_in_a_non_empty_folder_still_drops_at_once() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// One file whose stat fails (not "not found") during a walk keeps its id; a partial walk
-/// still gives NEW files their ids (add-only), so one bad folder never blocks new files.
+/// One file whose stat fails (not "not found") during a walk keeps its id. A new one that can't
+/// be looked at makes the walk partial and has no id yet; other NEW files still get theirs.
 #[test]
 fn a_file_that_cannot_be_checked_keeps_its_id_and_new_files_still_get_ids() {
     let (dir, store, files, _) = walkfail_store();
     let c = id_at(&files, "Other/c.xlsx").unwrap();
     fs::write(dir.join("Other/new.xlsx"), b"n").unwrap();
-    STAT_FAILS.with(|f| f.borrow_mut().push("Other/c.xlsx".into()));
+    fs::write(dir.join("Other/unsure.xlsx"), b"u").unwrap();
+    STAT_FAILS.with(|f| f.borrow_mut().extend(["Other/c.xlsx".to_string(), "Other/unsure.xlsx".to_string()]));
     let (_, _, complete) = store.walk_checked();
     let after = store.synced_index().unwrap();
     STAT_FAILS.with(|f| f.borrow_mut().clear());
     assert!(!complete, "a stat error makes the walk partial");
     assert_eq!(after.get(&c).map(String::as_str), Some("Other/c.xlsx"), "unreadable file keeps its id");
+    assert!(id_at(&after, "Other/unsure.xlsx").is_none(), "no id before it could be looked at");
     assert!(id_at(&store.load_index(), "Other/new.xlsx").is_some(), "new file got an id (saved)");
-    assert_eq!(id_at(&store.synced_index().unwrap(), "Other/c.xlsx"), Some(c), "same id once readable");
+    let later = store.synced_index().unwrap();
+    assert_eq!(id_at(&later, "Other/c.xlsx"), Some(c), "same id once readable");
+    assert!(id_at(&later, "Other/unsure.xlsx").is_some(), "an id once it can be looked at");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -2206,21 +2246,26 @@ fn a_folder_that_is_back_in_time_keeps_its_ids() {
     }
 }
 
-/// Card 535: half a copy is there: the earlier folder's ids stay away from it.
+/// Card 535 and 547: a folder copy that failed leaves nothing, and the ids left there are as they were.
+/// When half of it can't be taken away again, the earlier folder's ids stay away from it.
 #[test]
 fn half_a_copy_has_no_ids_of_an_earlier_folder() {
-    let (dir, store, files, folders) = walkfail_store();
-    let (_, url) = ways_to_deep(&dir)[3];
-    fs::remove_dir_all(dir.join("Work/Deep")).unwrap();
-    let _socket = std::os::unix::net::UnixListener::bind(dir.join("Src/Deep/s")).unwrap(); // can't be copied
-    let (code, v) = call(&store, "POST", url);
-    assert!(code >= 400, "{code} {v}");
-    let (f, d) = (store.load_index(), store.load_folders());
-    for id in [id_at(&folders, "Work/Deep").unwrap(), id_at(&files, "Work/Deep/b.xlsx").unwrap()] {
-        assert!(!f.contains_key(&id) && !d.contains_key(&id), "{id} was given up");
+    for stays in [false, true] {
+        let (dir, store, files, folders) = walkfail_store();
+        let (_, url) = ways_to_deep(&dir)[3];
+        fs::remove_dir_all(dir.join("Work/Deep")).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(dir.join("Src/Deep/s")).unwrap(); // can't be copied
+        reserve_tests::STAYS.set(stays);
+        let (code, v) = call(&store, "POST", url);
+        reserve_tests::STAYS.set(false);
+        assert!(code >= 400, "{code} {v}");
+        assert_eq!(dir.join("Work/Deep").is_dir(), stays, "half a copy is there only when it can't be removed");
+        let (f, d) = (store.load_index(), store.load_folders());
+        let (folder, file) = (id_at(&folders, "Work/Deep").unwrap(), id_at(&files, "Work/Deep/b.xlsx").unwrap());
+        assert_eq!(!d.contains_key(&folder), stays, "the folder's id");
+        assert_eq!(!f.contains_key(&file), stays, "the file's id");
+        let _ = fs::remove_dir_all(&dir);
     }
-    assert!(dir.join("Work/Deep").is_dir(), "control: the copy had begun");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn log_of(store: &Store) -> String {

@@ -511,7 +511,7 @@ async fn a_link_belongs_to_the_password_it_was_started_with() {
     assert_eq!(send(&app, "POST", "/api/me", &s, json!({"password": "a brand new one"})).await.status, 200);
     let g = send(&app, "GET", &back, &pending, Value::Null).await;
     assert!(g.location.ends_with("sso=expired"), "{}", g.location);
-    assert!(auth::linked(&app.store, &f.issuer, "sub-other").is_none());
+    assert!(auth::linked(&app.store, &f.issuer, "sub-other").unwrap().is_none());
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
@@ -558,7 +558,7 @@ async fn a_one_time_code_keeps_the_link_and_says_whose_it_is() {
         std::fs::write(&sessions, whole).unwrap();
         let said = failed.json["error"].as_str().unwrap_or_default();
         assert_eq!(failed.status, 500, "{:?}", failed.json);
-        assert!(said.contains("couldn't be signed out") && said.contains("also opens with Example ID: bossy@example.org."), "{said}");
+        assert!(said.contains("may not all be signed out") && said.contains("also opens with Example ID: bossy@example.org."), "{said}");
         assert_eq!(send(&app, "POST", "/api/oidc/unlink", &boss, json!({})).await.status, 200, "Remove link");
         assert!(!auth::is_linked(&app.store, "boss"));
         assert_eq!(me(&app, &boss).await["signed_in"], true);
@@ -741,6 +741,74 @@ async fn an_accounts_file_that_is_put_back_in_parts_is_waited_for() {
         assert_eq!(me(&app, &session(&sign_in(&app, &f, &boss).await)).await["user"]["username"], "boss");
         // Back to the same start.
         std::fs::write(&users, &whole).unwrap();
+    }
+}
+
+/// The server starts while its accounts file is damaged: single sign-on waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_restart_a_damaged_accounts_file_is_waited_for() {
+    let f = provider().await;
+    let mut cfg = config(&f.issuer);
+    cfg.owner_group = Some("admins".into());
+    let app = server(cfg);
+    let (boss, eve) = (person("sub-boss", "boss", &["admins"]), person("sub-eve", "eve", &["admins"]));
+    session(&sign_in(&app, &f, &boss).await);
+    let users = app.store.meta().join("users.json");
+    let whole = std::fs::read(&users).unwrap();
+    for bad in [&whole[..0], &whole[..whole.len() / 2], br#"{"users": 5}"#] {
+        for who in [&eve, &boss] {
+            std::fs::write(&users, bad).unwrap();
+            crate::store::as_after_a_restart(&users);
+            let g = sign_in(&app, &f, who).await;
+            assert!(g.location.contains("sso=failed"), "{}", g.location);
+            assert_eq!(std::fs::read(&users).unwrap(), bad, "nothing is written over it");
+        }
+        std::fs::write(&users, &whole).unwrap();
+        assert_eq!(me(&app, &session(&sign_in(&app, &f, &boss).await)).await["user"]["username"], "boss");
+    }
+}
+
+/// One read of the accounts fails, each in turn: the sign-in works or failed, and gives no other reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_read_of_the_accounts_is_never_another_reason() {
+    let f = provider().await;
+    let mut cfg = config(&f.issuer);
+    cfg.owner_group = Some("admins".into());
+    cfg.allowed_group = Some("staff".into());
+    let app = server(cfg);
+    let ann = person("sub-ann", "ann", &["staff"]);
+    session(&sign_in(&app, &f, &person("sub-boss", "boss", &["admins"])).await);
+    session(&sign_in(&app, &f, &ann).await);
+    let users = app.store.meta().join("users.json");
+    crate::store::UNKEPT.lock().unwrap().insert(users.clone());
+    let whole = std::fs::read(&users).unwrap();
+    let gone = person("sub-ann", "ann", &[]);
+    for case in ["known", "new", "left the group"] {
+        for n in 0.. {
+            assert!(n < 60, "{case}: the reads never ended");
+            std::fs::write(&users, &whole).unwrap();
+            let before = session(&sign_in(&app, &f, &ann).await);
+            std::fs::write(&users, &whole).unwrap();
+            // A name of its own each time: the folder of the last one is still there.
+            let new = person(&format!("sub-new{n}"), &format!("new{n}"), &["staff"]);
+            let (who, right) = match case {
+                "known" => (&ann, ""),
+                "new" => (&new, ""),
+                _ => (&gone, "sso=not-allowed"),
+            };
+            crate::store::fail_read_anywhere(&users, n);
+            let g = sign_in(&app, &f, who).await;
+            let failed = crate::store::end_fail_anywhere(&users);
+            let said = g.location.split(['&', '?']).find(|q| q.starts_with("sso=")).unwrap_or("");
+            assert!(said == right || failed && said == "sso=failed", "{case}, read {n}: {}", g.location);
+            if said == "sso=not-allowed" {
+                assert_eq!(me(&app, &before).await["signed_in"], false, "read {n}: said, so their sign-ins ended");
+            }
+            if !failed {
+                assert!(n > 0);
+                break;
+            }
+        }
     }
 }
 

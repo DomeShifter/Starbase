@@ -38,6 +38,7 @@ pub(crate) const WINDOWS: &[OwnWindow] = &[
     crate::borders_window::PAGE,
     crate::page_setup::WINDOW,
     crate::columns_window::WINDOW,
+    crate::paragraph_window::WINDOW,
     crate::link_window::WINDOW,
     crate::wordcount::WINDOW,
     crate::details::WINDOW,

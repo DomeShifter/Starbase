@@ -25,6 +25,10 @@ Noto Sans Math, Copyright 2022 Google LLC, and Noto Sans Symbols 2, Copyright 20
 Colour emoji in Docs (stardocs/app/fonts/emoji): Noto Color Emoji, Copyright The Noto Project Authors
 (https://github.com/googlefonts/noto-emoji), SIL Open Font License 1.1.
 
+Test file for tracked changes in Docs (stardocs/app/src/testdata/word-tracked.docx): test-data/document/Tika-792.docx,
+unchanged, from Apache POI (https://github.com/apache/poi), Copyright The Apache Software Foundation, Apache License 2.0.
+It is not part of the program.
+
 Names and search words of the special characters and the emoji (starsheets/crates/design/src/ui/character_picker): from the
 Unicode Character Database and the Unicode CLDR, Copyright Unicode, Inc., Unicode License v3 (LICENSE-UNICODE.txt there).
 

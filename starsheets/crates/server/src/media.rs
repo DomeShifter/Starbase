@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, Response, header};
 use serde_json::json;
 
 use crate::store::Bad;
-use crate::{App, Shared, auth, blocking, error, old_previews, photos, send_json, sharing, store, thumbs};
+use crate::{App, Shared, auth, blocking, error, no_picture, old_previews, photos, send_json, sharing, store, thumbs};
 
 /// POST /api/files/ID/add-sheets: copies the sheets of the spreadsheet in the body (?name= gives
 /// its type) to the end of file ID, through its live room. Needs edit rights on ID.
@@ -95,7 +95,7 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
         Draw(String, PathBuf, String),
         Photo(String, String),
         Video(String, String),
-        Pdf(PathBuf, String),
+        Pdf(String, String),
         /// A document with only this light picture of this version, and a dark one asked for.
         Turn {
             path: String,
@@ -172,10 +172,11 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
             return Ok(Got::Photo(path, version));
         }
         if path.to_ascii_lowercase().ends_with(".pdf") {
-            if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(u64::MAX) > thumbs::MAX_PDF {
-                return Err(error(404, "too big for a picture"));
+            let m = std::fs::metadata(&full).ok().filter(|m| m.len() <= thumbs::MAX_PDF).ok_or_else(|| error(404, "too big for a picture"))?;
+            if no_picture::known(&app.store, f2, &m) {
+                return Err(error(404, "no picture"));
             }
-            return Ok(Got::Pdf(full, version));
+            return Ok(Got::Pdf(path, version));
         }
         if !store::is_editable(&path) && !store::is_board(&path) {
             return Err(error(404, "no picture for this kind of file"));
@@ -240,6 +241,14 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
         }
         Ok(got) => {
             let (store_root, f3) = (app.clone(), file.clone());
+            // A 503 would tell the page that the server is away.
+            let turn = match &got {
+                Got::Pdf(path, _) => match thumbs::pdf_turn().await {
+                    Ok(turn) => Some((turn, app.store.full(path))),
+                    Err(_) => return error(404, "no picture"),
+                },
+                _ => None,
+            };
             let read = |full: &Path| std::fs::read(full).map_err(|_| "no such file".to_string());
             let (job, v): (DrawJob, String) = match got {
                 Got::Draw(path, full, v) => {
@@ -248,7 +257,10 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
                     (Box::new(draw), v)
                 }
                 Got::Photo(path, v) => (Box::new(move |a| thumbs::tile(&photos::drive_thumb(&a.store, &path)?)), v),
-                Got::Pdf(full, v) => (Box::new(move |_| thumbs::from_pdf(read(&full)?)), v),
+                Got::Pdf(path, v) => {
+                    let id = file.clone();
+                    (Box::new(move |a: &App| thumbs::from_pdf(&a.store, &id, &path)), v)
+                }
                 Got::Have(..) | Got::Video(..) | Got::Turn { .. } => unreachable!(),
             };
             let v2 = v.clone();
@@ -258,6 +270,12 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
                 one_drawing(&store_root.store.root, &f3, &v2, || {
                     if let Some(png) = thumbs::cached(&store_root.store, &f3, &v2) {
                         return Ok(png);
+                    }
+                    // Found out while this one waited for its turn.
+                    if let Some((_turn, full)) = &turn
+                        && std::fs::metadata(full).is_ok_and(|m| no_picture::known(&store_root.store, &f3, &m))
+                    {
+                        return Err("no picture".into());
                     }
                     #[cfg(test)]
                     {

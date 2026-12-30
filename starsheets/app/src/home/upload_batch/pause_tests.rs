@@ -101,6 +101,40 @@ fn a_file_that_always_breaks_does_not_stop_the_others() {
     assert_eq!(status(&b, "p0.txt"), Status::Failed("no connection".into()));
 }
 
+/// Card 693: others upload for an hour and there is no place for these: refused, cut by a proxy or by the
+/// browser, no file ends as failed, and the server isn't asked all the time. Then all are saved.
+#[test]
+fn a_busy_server_fails_no_file_however_long() {
+    let mut b = batch(40, true);
+    let (mut t, mut tries) = (0.0, 0);
+    while t < 3600.0 {
+        t += 1.0;
+        for s in b.next_to_send(t) {
+            let a = match s.id {
+                LIST => reply(200, json!({"uploads": [], "busy": true})),
+                _ => {
+                    tries += 1;
+                    match tries % 3 {
+                        0 => lost(),
+                        1 => reply(503, json!({"error": "The server is busy. Try again in a moment."})),
+                        _ => reply(504, json!({})),
+                    }
+                }
+            };
+            b.answer(s.id, a, t);
+        }
+        assert_eq!(b.failed(), 0, "at {t}, after {tries} tries");
+    }
+    assert!((400..=1500).contains(&tries), "{tries} tries in an hour");
+    for _ in 0..200 {
+        t += 1.0;
+        for s in b.next_to_send(t) {
+            b.answer(s.id, if s.id == LIST { none_waiting() } else { saved() }, t);
+        }
+    }
+    assert_eq!((b.done(), b.failed(), b.busy()), (41, 0, false));
+}
+
 /// The answer to the last piece is lost: the file is there, and is not sent a second time.
 #[test]
 fn a_big_file_whose_last_answer_was_lost_is_saved_once() {
@@ -428,6 +462,72 @@ fn the_other_screens_upload_is_no_line_here() {
     assert_eq!(drive.total(), 1);
 }
 
+/// Card 556: a big file of this page that waits, whose bytes were given back (they can be read again).
+fn waits_without_its_bytes(named: bool) -> UploadBatch {
+    let mut b = batch(0, true);
+    let s = b.next_to_send(0.0);
+    if named {
+        b.answer(s[0].id, reply(200, json!({"upload": "u1", "offset": 4, "size": 10})), 0.0);
+    }
+    b.park_unfinished();
+    b.items[0].bytes = None;
+    b
+}
+
+/// The list leaves a part out for two minutes after its page last sent some of it, so a file of this
+/// page is never dropped because the list doesn't have it.
+#[test]
+fn a_file_of_this_page_without_its_bytes_stays_and_is_sent() {
+    let mut b = waits_without_its_bytes(true);
+    b.answer(LIST, none_waiting(), 1.0);
+    assert_eq!((b.total(), b.resumable(), b.held()), (1, 1, 1), "still there, and closing the page asks");
+    b.resume();
+    assert!(!b.take_want_pick(), "it need not be picked again");
+    b.items[0].bytes = Some(Rc::new((0..10).collect()));
+    let s = b.next_to_send(2.0);
+    assert_eq!((urls(&s), s[0].body.as_deref()), (vec!["api/files/uploads/u1?offset=4&tab=t1"], Some(&[4u8, 5, 6, 7][..])));
+}
+
+/// Nor is it taken for the upload of an earlier page that a file picked now carries on.
+#[test]
+fn a_file_of_this_page_without_its_bytes_is_no_upload_to_resume() {
+    let mut b = waits_without_its_bytes(true);
+    assert_eq!(b.expect_resumed("big.bin", 10, 7, false), None);
+    let id = b.expect("ann/Trip", "big.bin", "big.bin", 10, 7, false);
+    assert!(id.is_some() && id != Some(b.items[0].id) && b.total() == 2);
+    let mut b = waits_without_its_bytes(true);
+    b.add("ann/Trip", "big.bin".into(), (0..10).collect(), 8, false);
+    assert_eq!((b.total(), b.drops.len()), (2, 0), "its part is not deleted for a file with another date");
+}
+
+/// Cancelled before the server had named its part: the part goes when the list names it.
+#[test]
+fn a_cancelled_file_without_its_bytes_takes_its_part_along() {
+    let mut b = waits_without_its_bytes(false);
+    let key = b.items[0].server_key.clone();
+    b.cancel();
+    b.answer(LIST, listed(&[("u2", &key)]), 1.0);
+    assert_eq!((b.resumable(), urls(&b.next_to_send(2.0))), (0, vec!["api/files/uploads/u2?tab=t1"]));
+}
+
+/// The server fails while the bytes are not here: it goes on by itself later, it does not fail, and says so.
+#[test]
+fn a_file_without_its_bytes_waits_out_a_failing_server() {
+    let mut b = batch(0, true);
+    let mut t = 0.0;
+    for _ in 0..TRIES {
+        t += 100.0;
+        let s = b.next_to_send(t);
+        let bytes = b.items[0].bytes.take();
+        b.answer(s[0].id, reply(500, json!({})), t);
+        assert_eq!(b.failed(), 0);
+        b.items[0].bytes = bytes;
+    }
+    b.items[0].bytes = None;
+    assert_eq!((b.resumable(), b.held()), (1, 1));
+    assert!(b.items[0].missing().is_some_and(|w| w.contains("tries again by itself")));
+}
+
 #[test]
 fn a_lost_question_about_copies_is_asked_again() {
     let mut b = batch(0, false);
@@ -457,6 +557,7 @@ fn a_disk_error_is_no_lost_connection() {
 fn the_browser_is_not_asked_to_keep_uploads_going() {
     use crate::store::outlives_page;
     assert!(outlives_page("api/files/f9", 100) && outlives_page("api/photos/person", 100));
+    assert!(outlives_page("api/files?name=a.xlsx&folder=x&once=copy.1a2b", 100), "a copy of what is open");
     assert!(!outlives_page("api/files/f9", 60_000));
     for url in ["api/files/uploads/u1?offset=0", "api/files?name=a.txt&folder=x&as_is=1&once=f1.t1", "api/photos/have"] {
         assert!(!outlives_page(url, 100), "{url}");

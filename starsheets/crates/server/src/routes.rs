@@ -64,6 +64,8 @@ pub enum Owner {
     PhotosLocked,
     Photos,
     Backup,
+    /// Whether a new version is out (owner only; updatecheck.rs).
+    Updates,
     /// "Add sheets" to a workbook (`add_sheets()` in media.rs).
     AddSheets,
     /// Per-file media: thumbnails, pictures, previews, playable copies, audio tags, zips.
@@ -90,7 +92,7 @@ pub enum Body {
     Form,
     /// `SMALL_BYTES`.
     Small,
-    /// A whole file (`MAX_BYTES`, one big body at a time).
+    /// A whole file (`MAX_BYTES`; its place: bodies.rs).
     File,
     /// Picture edits and exports (`photos::edits::MAX_BODY`).
     PhotosEdit,
@@ -386,6 +388,9 @@ pub static ROUTES: &[Route] = &[
     // Backup answers `backup` and `backup/<word>`; anything longer has no row (the store's 404).
     row(ANY, &[Lit("backup")], Owner::Backup, Needed, Small),
     row(ANY, &[Lit("backup"), Any], Owner::Backup, Needed, Small),
+    row(&["GET", "POST"], &[Lit("updates")], Owner::Updates, Needed, Small),
+    row(POST, &[Lit("updates"), Lit("away")], Owner::Updates, Needed, Small),
+    row(POST, &[Lit("updates"), Lit("look")], Owner::Updates, Needed, Small),
     // Per-file media and add-sheets, answered before the gate.
     row(POST, &[Lit("files"), Any, Lit("add-sheets")], Owner::AddSheets, Needed, File),
     media(&["GET", "PUT"], &[Lit("files"), Any, Lit("thumb")]),

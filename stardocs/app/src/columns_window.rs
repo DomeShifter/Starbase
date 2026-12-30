@@ -5,9 +5,7 @@
 use egui::{Context, RichText, Ui, vec2};
 use serde_json::{Value, json};
 use starbase_design::current::{space, text};
-use starbase_design::ui::{
-    self, CountField, Dropdown, FormButtons, FormEnd, FormOptions, Look, MenuChoice, PickForm, field_name, list_below, named_field,
-};
+use starbase_design::ui::{self, CountField, FormButtons, FormEnd, FormOptions, Look, PickForm, field_name, named_field};
 use wordcraft_engine::cmd::page::apply::{self, SAME, line_length};
 use wordcraft_engine::cmd::page::columns::{self, Apply, ColumnsPatch, LEAST, MOST, MOST_SPACE, Piece};
 use wordcraft_engine::cmd::page::selection_sectionable;
@@ -26,7 +24,6 @@ const PICTURE: egui::Vec2 = vec2(84.0, 120.0);
 /// The window without its scrolling middle: margins, title, buttons, and a little of the page.
 const REST: f32 = 200.0;
 const NOTE_HEIGHT: f32 = 22.0;
-const SWITCH_HEIGHT: f32 = 28.0;
 /// The number before a column's own width.
 const NUMBER: f32 = 20.0;
 /// Two widths are the same choice within half a point.
@@ -689,26 +686,11 @@ impl Open {
     }
 
     fn line(&self, ui: &mut Ui, look: &Look, acts: &mut Vec<Act>) {
-        const NAME: &str = "Line between columns";
         let s = &self.shown;
-        let width = ui.available_width();
         ui.add_enabled_ui(s.many, |ui| {
-            ui.allocate_ui_with_layout(vec2(width, SWITCH_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_min_size(vec2(width, SWITCH_HEIGHT));
-                ui.label(RichText::new(NAME).size(text::BODY).color(look.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = space::S;
-                    let mut on = s.separator == Some(true);
-                    let r = ui::switch(ui, look, &mut on, NAME);
-                    target(ui.ctx(), "columns:line", r.rect);
-                    if r.changed() {
-                        acts.push(Act::Separator(on));
-                    }
-                    if s.separator.is_none() {
-                        ui.label(RichText::new(ui::MIXED).size(text::BODY).color(look.dim));
-                    }
-                });
-            });
+            let (to, rect) = ui::switch_field(ui, look, "Line between columns", s.separator);
+            target(ui.ctx(), "columns:line", rect);
+            acts.extend(to.map(Act::Separator));
         });
     }
 
@@ -731,18 +713,13 @@ impl Open {
         let choices = &self.shown.choices;
         field_name(ui, look, "Apply to");
         let word = choices.iter().find(|(to, _)| *to == self.to).map_or("", |(_, l)| l);
-        let r = ui.add(Dropdown::field(look, word, ui.available_width()).name(format!("Apply to: {word}")));
-        target(ui.ctx(), "columns:to", r.rect);
-        list_below(ui, &r, |ui| {
-            ui::shared_style(ui);
-            let rows = choices.iter().map(|(to, l)| MenuChoice::new(l, "", *to == self.to)).collect();
-            for ((to, _), r) in choices.iter().zip(ui::menu_choices(ui, look, rows)) {
-                target(ui.ctx(), &format!("columns:to:{to:?}"), r.rect);
-                if r.clicked() {
-                    acts.push(Act::To(*to));
-                }
-            }
-        });
+        let rows: Vec<_> = choices.iter().map(|(to, l)| (l.as_str(), *to == self.to)).collect();
+        let out = ui::choice_field(ui, look, "Apply to", ui.available_width(), word, &rows);
+        target(ui.ctx(), "columns:to", out.rect);
+        for ((to, _), rect) in choices.iter().zip(out.rows) {
+            target(ui.ctx(), &format!("columns:to:{to:?}"), rect);
+        }
+        acts.extend(out.picked.and_then(|i| choices.get(i)).map(|(to, _)| Act::To(*to)));
     }
 
     /// Its room is always kept, so nothing under it moves.
@@ -773,20 +750,16 @@ impl Open {
         ui.add_space(space::S);
         let word = WIDTHS.iter().find(|(w, _)| Some(*w) == s.widths).map_or(ui::MIXED, |(_, l)| l);
         named_field(ui, look, "Widths", ui.available_width(), !s.rows.is_empty(), |ui, width| {
-            let r = ui.add(Dropdown::field(look, word, width).name(format!("Widths: {word}")));
-            target(ui.ctx(), "columns:widths", r.rect);
-            list_below(ui, &r, |ui| {
-                ui::shared_style(ui);
-                // One narrow column is a choice between two.
-                let kinds: Vec<_> = WIDTHS.iter().filter(|(w, _)| s.rows.len() == 2 || matches!(w, Widths::Equal | Widths::Own)).collect();
-                let rows = kinds.iter().map(|(w, l)| MenuChoice::new(l, "", Some(*w) == s.widths)).collect();
-                for ((w, _), r) in kinds.iter().zip(ui::menu_choices(ui, look, rows)) {
-                    target(ui.ctx(), &format!("columns:widths:{w:?}"), r.rect);
-                    if r.clicked() && Some(*w) != s.widths {
-                        acts.push(Act::Widths(*w));
-                    }
-                }
-            });
+            // One narrow column is a choice between two.
+            let kinds: Vec<_> = WIDTHS.iter().filter(|(w, _)| s.rows.len() == 2 || matches!(w, Widths::Equal | Widths::Own)).collect();
+            let rows: Vec<_> = kinds.iter().map(|(w, l)| (*l, Some(*w) == s.widths)).collect();
+            let out = ui::choice_field(ui, look, "Widths", width, word, &rows);
+            target(ui.ctx(), "columns:widths", out.rect);
+            for ((w, _), rect) in kinds.iter().zip(out.rows) {
+                target(ui.ctx(), &format!("columns:widths:{w:?}"), rect);
+            }
+            let picked = out.picked.and_then(|i| kinds.get(i)).map(|(w, _)| *w);
+            acts.extend(picked.filter(|w| Some(*w) != s.widths).map(Act::Widths));
         });
         if s.widths == Some(Widths::Own) {
             ui.add_space(space::M);

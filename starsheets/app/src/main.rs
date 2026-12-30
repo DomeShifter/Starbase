@@ -44,6 +44,10 @@ mod account_set_password;
 #[path = "account/start.rs"]
 mod account_start;
 #[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[path = "account/updates.rs"]
+mod account_updates;
+#[cfg(any(target_arch = "wasm32", test))]
 mod aitags;
 mod appearance;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -112,6 +116,8 @@ mod unload_guard;
 mod continueto;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod copy_name_tests;
+#[cfg(any(target_arch = "wasm32", test))]
+mod copyjob;
 #[cfg(target_arch = "wasm32")]
 mod copyto;
 mod currency;

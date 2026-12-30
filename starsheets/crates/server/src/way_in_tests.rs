@@ -222,7 +222,7 @@ async fn sign_ins_that_could_not_be_ended_are_told() {
     std::fs::write(&sessions, whole).unwrap();
     let said = got.json["error"].as_str().unwrap_or_default();
     assert_eq!(got.status, 500, "{:?}", got.json);
-    assert!(said.contains("Your new password is saved") && said.contains("your other devices couldn't be signed out"), "{said}");
+    assert!(said.contains("Your new password is saved") && said.contains("your other devices may not all be signed out"), "{said}");
     assert_eq!(signed_in(&app, &ip, &before).await, true, "it is true: they are still signed in");
     assert_eq!(login(&app, &ip, "boss", NEW).await.status, 200, "and the new password works");
 }

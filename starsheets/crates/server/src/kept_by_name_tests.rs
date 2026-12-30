@@ -82,10 +82,12 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("store/whole_change.rs", "\"transfers.json\"", K("moves")),
     ("store/whole_change.rs", "name", Not("whichever of these the caller says")),
     ("thumbs.rs", "\"thumbs\"", Not("a cache of pictures")),
+    ("updatecheck.rs", "\"updates.json\"", Not("about new versions of Starbase: no names")),
     ("way_in.rs", "\"users.json\"", Not("the accounts: a removed one is not in it")),
     ("way_in.rs", "\"way-in.json\"", Not("a code for 15 minutes, for the account's id")),
     ("way_in.rs", "format!(\"way-in.{}.tmp\", random_hex(8))", Not("half written, never read")),
     ("words.rs", "\"people\"", K("own words")),
+    ("store/reserve.rs", "NAME", Not("random bytes, room for deleting on a full disk")),
 ];
 
 /// Every table of Photos' index, the same way.

@@ -12,6 +12,8 @@ pub(in crate::home) const BREAKS: u32 = 10;
 const ASK_AGAIN: f64 = 15.0;
 /// The server leaves a part out of the list for 120 s after its page last sent some of it.
 const LIST_AGAIN: f64 = 125.0;
+/// While others' uploads have all the places at the server: the files here go on after this long (s).
+const BUSY_AGAIN: f64 = 5.0;
 /// Why a file failed whose answers name no file.
 pub(super) const NOT_UNDERSTOOD: &str = "the server's answer was not understood";
 
@@ -230,6 +232,14 @@ impl UploadBatch {
         }
         let Ok((200, b)) = a else { return };
         let Ok(v) = serde_json::from_slice::<Json>(&b) else { return };
+        if v["busy"] == true && self.items.iter().any(|u| u.breaks > 0) {
+            // Card 693: others are uploading and there was no place. That is no fault of a file, so it
+            // never ends one, however long it goes on.
+            for u in self.items.iter_mut().filter(|u| u.status == Status::Waiting) {
+                u.breaks = 0;
+                u.retry_at = u.retry_at.max(now + BUSY_AGAIN);
+            }
+        }
         let Some(list) = v["uploads"].as_array() else { return };
         self.items.retain(|u| !u.left_behind() || list.iter().any(|x| x["upload"].as_str() == u.upload.as_deref()));
         for x in list {
@@ -252,6 +262,7 @@ impl UploadBatch {
             self.items.push(Item {
                 sent: x["offset"].as_u64().unwrap_or(0).min(size),
                 status: Status::WaitingToResume,
+                earlier: true,
                 key: base_key(&server_key).to_string(),
                 server_key,
                 upload: Some(up.to_string()),
@@ -296,9 +307,9 @@ impl UploadBatch {
 }
 
 impl Item {
-    /// Waits to resume, and its bytes are not on this page.
+    /// Waits to resume, and only the person can bring its file: an earlier page had it.
     pub(super) fn left_behind(&self) -> bool {
-        self.status == Status::WaitingToResume && self.bytes.is_none()
+        self.status == Status::WaitingToResume && self.earlier
     }
 
     /// Its tries count from the start again.

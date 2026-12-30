@@ -88,7 +88,8 @@ impl Room {
         // Hashed before the lock: a big file takes a while.
         let sha = super::points::hash(&bytes);
         let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
-        crate::listcache::changed();
+        let mut hold = super::counted::Hold::new(&self.app);
+        hold.changed();
         let store = &self.app.store;
         if store.known_place(&self.file).is_none_or(|p| parent_of(&p) != kept.folder) {
             return false;

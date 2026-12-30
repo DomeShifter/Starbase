@@ -1124,8 +1124,70 @@ pub(crate) fn below(root: &std::path::Path) -> std::collections::BTreeSet<String
 pub(crate) fn container_place(real: &std::path::Path) -> Option<PathBuf> {
     let table = mount_table();
     let overlay = table.get(std::path::Path::new("/")).is_some_and(|m| m.as_ref().is_some_and(|m| m.fstype == b"overlay"));
-    let inside = overlay || ["/.dockerenv", "/run/.containerenv"].iter().any(|f| std::path::Path::new(f).exists());
-    if inside { crate::chown::nearest(real, table.keys()) } else { None }
+    if overlay || marked() { crate::chown::nearest(real, table.keys()) } else { None }
+}
+
+/// Card 692: why what is written in a folder doesn't last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fleeting {
+    /// On the container's own disk: gone when the container is made again.
+    Container,
+    /// In a volume nobody named (the image's VOLUME line makes one): a new container gets another.
+    Unnamed,
+    /// In the machine's memory: gone at a restart.
+    Memory,
+}
+
+/// Card 692: whether what is written in `dir` (or the folder it would be made in) is lost with the
+/// container. None: it lasts, there is no container, or it can't be told.
+pub(crate) fn fleeting(dir: &std::path::Path) -> Option<Fleeting> {
+    let there = dir.ancestors().find(|a| !matches!(fs::symlink_metadata(a), Err(e) if e.kind() == io::ErrorKind::NotFound))?;
+    // A link that leads nowhere, or a folder that can't be looked into: it can't be told.
+    let real = fs::canonicalize(there).ok()?;
+    let table = mount_table();
+    #[cfg(not(test))]
+    let inside = is_container(marked(), &table);
+    #[cfg(test)]
+    let inside = FAKE_CONTAINERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|c| real.starts_with(c));
+    if inside { fleeting_in(&real, &table) } else { None }
+}
+
+/// The file Docker or Podman puts in every container.
+fn marked() -> bool {
+    ["/.dockerenv", "/run/.containerenv"].iter().any(|f| std::path::Path::new(f).exists())
+}
+
+/// `table` is the one of a Docker or Podman container; `marked`: their marker file is there. The
+/// file alone isn't enough: it comes along when an image is made into a Proxmox container, whose
+/// disk lasts. Docker and Podman also connect their own name files, whatever kind of disk they use.
+fn is_container(marked: bool, table: &MountTable) -> bool {
+    marked && ["/etc/hosts", "/etc/resolv.conf"].iter().any(|f| table.contains_key(std::path::Path::new(f)))
+}
+
+/// The same for a real path in a container with these mounts.
+fn fleeting_in(real: &std::path::Path, table: &MountTable) -> Option<Fleeting> {
+    let (at, mount) = real.ancestors().find_map(|a| Some((a, table.get(a)?)))?;
+    // Two on one place: which of them is seen isn't known here.
+    let mount = mount.as_ref()?;
+    if at.parent().is_none() {
+        return Some(Fleeting::Container);
+    }
+    if matches!(mount.fstype.as_slice(), b"tmpfs" | b"ramfs" | b"rootfs") {
+        return Some(Fleeting::Memory);
+    }
+    // `.../volumes/<64 letters and digits>/_data`: Docker and Podman name such a volume themselves.
+    let volume = mount.source.parent().filter(|_| mount.source.ends_with("_data"))?.file_name()?.to_str()?;
+    (volume.len() == 64 && volume.bytes().all(|b| b.is_ascii_hexdigit())).then_some(Fleeting::Unnamed)
+}
+
+/// Tests: everything in here counts as inside a container. The machine the tests run on never does:
+/// the checks themselves run in one.
+#[cfg(test)]
+static FAKE_CONTAINERS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn fake_container(path: &std::path::Path) {
+    FAKE_CONTAINERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(fs::canonicalize(path).unwrap());
 }
 
 fn read_mounts(parse: fn(&[u8]) -> MountTable) -> MountTable {
@@ -1187,7 +1249,7 @@ fn shown_with(dir: &std::path::Path, tops: &[&std::path::Path], table: &MountTab
 
 /// Every settings file under `.starsheets` that `sharing::Access::build` reads (card 312 S2
 /// review 1). An administrator may edit any of them by hand (mounts.json is meant to be), which
-/// moves no `access_gen`, so the kept views key on their size, time and inode too.
+/// moves no `access_gen`, so the kept views key on their size, times and inode too.
 const ACCESS_FILES: &[&str] = &[
     "mounts.json",       // linked folders given out: `choices`, `owner_roots`
     "mount-access.json", // view-only server folders: `view_only_roots`
@@ -1200,14 +1262,17 @@ const ACCESS_FILES: &[&str] = &[
     "folders.json",      // folder ids
 ];
 
-/// Size, modified time (s, ns) and inode of a file, or why it could not be read.
-fn file_stamp(path: &std::path::Path) -> Result<(u64, i64, i64, u64), io::ErrorKind> {
+/// Size, modified time (s, ns), inode and time of the last change to the inode (s, ns: the one time no program can
+/// put back) of a file, or why it could not be read.
+type FileStamp = Result<(u64, i64, i64, u64, i64, i64), io::ErrorKind>;
+
+fn file_stamp(path: &std::path::Path) -> FileStamp {
     use std::os::unix::fs::MetadataExt as _;
     #[cfg(test)]
     if FAIL_STATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|r| path.starts_with(r)) {
         return Err(io::ErrorKind::Other);
     }
-    fs::metadata(path).map(|m| (m.len(), m.mtime(), m.mtime_nsec(), m.ino())).map_err(|e| e.kind())
+    fs::metadata(path).map(|m| (m.len(), m.mtime(), m.mtime_nsec(), m.ino(), m.ctime(), m.ctime_nsec())).map_err(|e| e.kind())
 }
 
 /// Card 312 S2: a stamp of everything a kept permission view (`sharing::Access::cached`) is
@@ -1221,6 +1286,16 @@ fn file_stamp(path: &std::path::Path) -> Result<(u64, i64, i64, u64), io::ErrorK
 /// the mount table (`/proc`, local) is still read per request. Starbase's own saves move
 /// `access_gen` at once, so only a HAND edit waits for the next refresh (about 1 s).
 pub(crate) fn table_stamp(store: &Store) -> u64 {
+    stamp_with(store, files_stamp)
+}
+
+/// [`table_stamp`] with the settings files stat'ed now, whenever that was last done (card 364): for a
+/// save, where a hand edit may not wait for the next refresh.
+pub(crate) fn table_stamp_now(store: &Store) -> u64 {
+    stamp_with(store, files_stamp_now)
+}
+
+fn stamp_with(store: &Store, files: fn(&Store) -> u64) -> u64 {
     use std::hash::{Hash, Hasher};
     // Tests: held whole, the machine's mount table too, which other jobs on the box move at any
     // moment (see `hold_files_stamp`).
@@ -1230,7 +1305,7 @@ pub(crate) fn table_stamp(store: &Store) -> u64 {
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     fs::read("/proc/self/mountinfo").unwrap_or_default().hash(&mut h);
-    files_stamp(store).hash(&mut h);
+    files(store).hash(&mut h);
     #[cfg(test)]
     {
         // Only this test's own fake mounts: another test's never moves this one's stamp.
@@ -1360,16 +1435,25 @@ fn files_stamp(store: &Store) -> u64 {
             s.refreshing = true;
         }
     }
-    let stamp = {
-        let _done = Refreshing(&store.root);
-        stat_files(store)
-    };
+    let _done = Refreshing(&store.root);
+    files_stamp_now(store)
+}
+
+/// A stat round now, kept for the requests after it.
+fn files_stamp_now(store: &Store) -> u64 {
+    let at = std::time::Instant::now();
+    let stamp = stat_files(store);
     let mut stamps = FILES_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // Tests make many server folders; a server has one. Keep the map small either way.
     if stamps.len() >= 64 && !stamps.contains_key(&store.root) {
         stamps.clear();
     }
-    stamps.insert(store.root.clone(), FilesStamp { at: std::time::Instant::now(), stamp, refreshing: false });
+    // Two rounds can be under way at once: the one that began last has seen the most.
+    match stamps.get_mut(&store.root) {
+        Some(kept) if kept.at > at => {}
+        Some(kept) => (kept.at, kept.stamp) = (at, stamp),
+        None => drop(stamps.insert(store.root.clone(), FilesStamp { at, stamp, refreshing: false })),
+    }
     stamp
 }
 
@@ -1384,7 +1468,7 @@ fn stat_files(store: &Store) -> u64 {
     note_stat_round(&store.root);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut failed = false;
-    let mut add = |stamp: &Result<(u64, i64, i64, u64), io::ErrorKind>| {
+    let mut add = |stamp: &FileStamp| {
         failed |= matches!(stamp, Err(kind) if *kind != io::ErrorKind::NotFound);
         stamp.hash(&mut h);
     };
@@ -1417,8 +1501,8 @@ fn stat_files(store: &Store) -> u64 {
 /// server folder itself changed (a `+<id>` folder made or removed, by hand too). `None` when the
 /// folder can't be listed; a failed listing (or a failed stat of the folder) is never kept, and
 /// the listing is read outside the lock.
-fn drive_records(store: &Store, seen: &Result<(u64, i64, i64, u64), io::ErrorKind>) -> Option<Vec<PathBuf>> {
-    type Lists = HashMap<PathBuf, (Result<(u64, i64, i64, u64), io::ErrorKind>, Vec<PathBuf>)>;
+fn drive_records(store: &Store, seen: &FileStamp) -> Option<Vec<PathBuf>> {
+    type Lists = HashMap<PathBuf, (FileStamp, Vec<PathBuf>)>;
     static LISTS: std::sync::LazyLock<std::sync::Mutex<Lists>> = std::sync::LazyLock::new(Default::default);
     if let Some((at, list)) = LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&store.root)
         && seen.is_ok()

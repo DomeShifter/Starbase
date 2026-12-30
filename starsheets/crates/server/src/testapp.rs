@@ -12,7 +12,9 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
+use crate::updatecheck::GitHub;
 use crate::{App, Shared, live, oidc, store};
 
 pub(crate) struct TestApp {
@@ -21,11 +23,17 @@ pub(crate) struct TestApp {
     background: bool,
     oidc: Option<oidc::Config>,
     site: Option<std::path::PathBuf>,
+    github: GitHub,
+}
+
+/// Card 713: no test asks the real GitHub. Nobody listens here.
+fn no_github() -> GitHub {
+    GitHub::fake("http://127.0.0.1:1", Duration::from_secs(1))
 }
 
 impl TestApp {
     pub(crate) fn new() -> TestApp {
-        TestApp { name: "test", auth: true, background: false, oidc: None, site: None }
+        TestApp { name: "test", auth: true, background: false, oidc: None, site: None, github: no_github() }
     }
 
     /// The web apps' folder (`App::site`); none by default.
@@ -49,6 +57,12 @@ impl TestApp {
     /// Single sign-on through this identity provider.
     pub(crate) fn oidc(mut self, cfg: oidc::Config) -> TestApp {
         self.oidc = Some(cfg);
+        self
+    }
+
+    /// The server that stands in for GitHub (updatecheck.rs); by default there is none.
+    pub(crate) fn github(mut self, github: GitHub) -> TestApp {
+        self.github = github;
         self
     }
 
@@ -77,6 +91,8 @@ impl TestApp {
             rooms: live::Rooms::default(),
             imports: Default::default(),
             oidc: self.oidc.map(|c| Arc::new(oidc::Oidc::new(c))),
+            github: self.github,
+            bodies: Default::default(),
             tmp: Some(tmp),
         })
     }
@@ -179,6 +195,8 @@ impl AppBuilder {
             rooms: live::Rooms::default(),
             imports: Default::default(),
             oidc: None,
+            github: no_github(),
+            bodies: Default::default(),
             tmp: None,
         }
     }

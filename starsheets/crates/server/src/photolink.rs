@@ -181,6 +181,11 @@ pub(crate) fn extract_cover(file: File) -> Result<Vec<u8>, String> {
     photos::video::extract_cover(file)
 }
 
+/// The tile of an open PDF file, drawn in a child process as a photo is (the outer error: not tried).
+pub(crate) fn pdf_tile(store: &Store, file: File) -> Result<Result<Vec<u8>, String>, String> {
+    photos::pdf_tile(store, file)
+}
+
 /// The folder Photos keeps its index and thumbnails in (a local disk).
 pub(crate) fn cache_root(store: &Store) -> PathBuf {
     photos::cache_root(store)

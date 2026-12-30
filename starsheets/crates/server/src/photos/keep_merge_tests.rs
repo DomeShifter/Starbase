@@ -403,6 +403,7 @@ async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
         assert!(t.elapsed() < std::time::Duration::from_secs(60), "never read");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
+    super::lookalike_cache_tests::worker_done(&app).await;
     let (ka, kb) = if keys[0] <= keys[1] { (&keys[0], &keys[1]) } else { (&keys[1], &keys[0]) };
     service(&app.store).unwrap().with_db(|ix| {
         ix.conn()

@@ -13,8 +13,8 @@ use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use serde_json::{Map, Value, json};
 
-use crate::kept_by_name;
 use crate::store::{Store, now, random_hex};
+use crate::{ended, kept_by_name};
 
 pub const SESSION_DAYS: u64 = 30;
 
@@ -52,7 +52,7 @@ pub fn fingerprint(parts: &[&str]) -> String {
     format!("{h:016x}")
 }
 
-fn users_path(store: &Store) -> std::path::PathBuf {
+pub(crate) fn users_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("users.json")
 }
 
@@ -372,7 +372,7 @@ pub fn add_hashed(store: &Store, username: &str, name: &str, hash: String) -> Re
 
 /// Card 514: a change was saved, but the sign-ins it should end could not be read or saved.
 fn still_signed_in(done: &str) -> String {
-    format!("{done}, but the other devices couldn't be signed out just now. Do it once more to sign them out.")
+    format!("{done}, but the other devices may not all be signed out: that couldn't be saved. Do it once more.")
 }
 
 /// Changes someone's name, colour or password (`None` leaves it).
@@ -456,8 +456,8 @@ fn has_link(u: &Map<String, Value>, iss: &str, sub: &str) -> bool {
 /// The account linked to a provider's sign-in (issuer and subject: never by email or username,
 /// which anyone could set to someone else's at their provider). The link is kept on the account
 /// itself, so it goes when the account is removed.
-pub fn linked(store: &Store, iss: &str, sub: &str) -> Option<User> {
-    load(store).iter().find(|u| has_link(u, iss, sub)).map(to_user)
+pub fn linked(store: &Store, iss: &str, sub: &str) -> std::io::Result<Option<User>> {
+    Ok(accounts(&*records(store)?).iter().find(|u| has_link(u, iss, sub)).map(to_user))
 }
 
 /// Whether `username` has a single sign-on link.
@@ -501,7 +501,7 @@ pub(crate) fn link_in(u: &Map<String, Value>) -> Option<Link> {
 pub fn note_link_names(store: &Store, username: &str, iss: &str, sub: &str, email: &str, at_provider: &str) -> Result<(), String> {
     let clean = |s: &str| s.trim().chars().filter(|c| !c.is_control()).take(200).collect::<String>();
     let (email, at_provider) = (clean(email), clean(at_provider));
-    let mut users = load(store);
+    let mut users = load_to_change(store)?;
     let Some(l) = users
         .iter_mut()
         .find(|u| u.get("username").and_then(Value::as_str) == Some(username))
@@ -534,7 +534,7 @@ pub fn drop_links(store: &Store, username: &str) -> Result<(), String> {
 
 /// Links `username` to a provider's sign-in (one link per account; a new one replaces it).
 pub fn link(store: &Store, username: &str, iss: &str, sub: &str) -> Result<User, String> {
-    let mut users = load(store);
+    let mut users = load_to_change(store)?;
     if users.iter().any(|u| has_link(u, iss, sub) && u.get("username").and_then(Value::as_str) != Some(username)) {
         return Err("That sign-in is already linked to another account.".into());
     }
@@ -568,7 +568,7 @@ pub fn unlink(store: &Store, username: &str) -> Result<(), String> {
 /// sign-in they link is in (so linking can't lock them out). Never takes it from the last owner
 /// (nobody could manage the server then). Unchanged: the account as it is.
 pub fn set_owner_by_group(store: &Store, username: &str, owner: bool) -> Result<User, String> {
-    let mut users = load(store);
+    let mut users = load_to_change(store)?;
     let owners = users.iter().filter(|u| u.get("owner").and_then(Value::as_bool) == Some(true)).count();
     let u = users.iter_mut().find(|u| u.get("username").and_then(Value::as_str) == Some(username)).ok_or("No such person.")?;
     let was = u.get("owner").and_then(Value::as_bool).unwrap_or(false);
@@ -695,7 +695,9 @@ pub struct SsoSession<'a> {
 pub fn new_session_with(store: &Store, username: &str, sso: Option<SsoSession>) -> std::io::Result<String> {
     let token = random_hex(32);
     let t = now();
-    let mut sessions = store.load_json(&sessions_path(store));
+    let path = sessions_path(store);
+    let mut sessions = store.load_json(&path);
+    ended::without(&path, &mut sessions);
     // Sessions from before accounts (a bare expiry time) and expired ones go.
     sessions.retain(|_, v| kept_until(v) > t);
     let days = (SESSION_DAYS * 86400) as f64;
@@ -708,20 +710,37 @@ pub fn new_session_with(store: &Store, username: &str, sso: Option<SsoSession>) 
         s["renew_until"] = json!(t + days);
     }
     sessions.insert(token_hash(&token), s);
-    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+    save_sessions(store, sessions)?;
     Ok(token)
+}
+
+/// The sign-ins as they are now: an error when the list can't be read.
+fn read_sessions(store: &Store) -> std::io::Result<Map<String, Value>> {
+    let path = sessions_path(store);
+    let mut sessions = store.try_load_json(&path)?;
+    ended::without(&path, &mut sessions);
+    Ok(sessions)
+}
+
+fn save_sessions(store: &Store, sessions: Map<String, Value>) -> std::io::Result<()> {
+    let (path, sessions) = (sessions_path(store), Value::Object(sessions));
+    store.save_json_unrelated(&path, &sessions)?;
+    ended::saved(&path, sessions.as_object().unwrap_or(&Map::new()));
+    Ok(())
 }
 
 /// The sign-ins, for a check that only looks: a read that fails counts as "not signed in" and
 /// does not stop this request from saving a sign-in later (card 514).
 fn look_sessions(store: &Store) -> Map<String, Value> {
-    store.try_load_json(&sessions_path(store)).unwrap_or_default()
+    read_sessions(store).unwrap_or_default()
 }
 
 /// The sign-ins that are good now, by hash. An error: nobody can tell (the list can't be read, is
 /// damaged, or is missing although there was one).
 pub(crate) fn sessions_now(store: &Store) -> std::io::Result<std::collections::HashSet<String>> {
-    let (sessions, t) = (crate::spaces::try_json_strict(store, &sessions_path(store))?, now());
+    let (path, t) = (sessions_path(store), now());
+    let mut sessions = crate::spaces::try_json_strict(store, &path)?;
+    ended::without(&path, &mut sessions);
     Ok(sessions.into_iter().filter(|(_, v)| v.get("expires").and_then(Value::as_f64).unwrap_or(0.0) > t).map(|(hash, _)| hash).collect())
 }
 
@@ -767,35 +786,53 @@ pub fn session_id_token(store: &Store, token: &str) -> Option<String> {
     look_sessions(store).get(&token_hash(token))?.get("id_token")?.as_str().map(str::to_string)
 }
 
-/// Ends one sign-in. The browser forgets its cookie whatever happens here, so a sign-in that
-/// stays in the list is tried once more and then logged (card 514). Its open lines end either way:
-/// that was asked for, and no page loses anything by it (lines.rs).
-pub fn end_session(store: &Store, token: &str) {
+/// Ends one sign-in. The browser forgets its cookie whatever happens here, and the sign-in counts
+/// no more ([`ended`]); the list is tried once more, then it is logged (card 514). Its open lines
+/// end either way: that was asked for, and no page loses anything by it (lines.rs). An error: the
+/// end couldn't be saved.
+pub fn end_session(store: &Store, token: &str) -> std::io::Result<()> {
+    let (path, hash) = (sessions_path(store), token_hash(token));
+    let _room = store.making_room();
     let end = || {
-        let mut sessions = store.try_load_json(&sessions_path(store))?;
-        if sessions.remove(&token_hash(token)).is_some() {
-            store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+        // Also one that has ended here but is still in the list.
+        let mut sessions = store.try_load_json(&path)?;
+        if sessions.remove(&hash).is_some() {
+            ended::without(&path, &mut sessions);
+            save_sessions(store, sessions)?;
         }
         Ok::<(), std::io::Error>(())
     };
-    if let Err(e) = end().or_else(|_| end()) {
-        eprintln!("a sign-in could not be ended: {e}");
+    let done = end().or_else(|_| end());
+    if let Err(e) = &done {
+        eprintln!("the end of a sign-in could not be saved: {e}");
+        ended::add(&path, [hash.clone()]);
     }
-    crate::lines::end(store, &[token_hash(token)]);
+    crate::lines::end(store, &[hash]);
+    done
 }
 
-/// Ends the sign-ins `which` picks, and then their open lines (lines.rs).
+/// Ends the sign-ins `which` picks, and then their open lines (lines.rs). An error: the list
+/// couldn't be read, or be saved without them.
 fn end_where(store: &Store, which: impl Fn(&Value) -> bool) -> std::io::Result<()> {
-    let mut sessions = store.try_load_json(&sessions_path(store))?;
+    let path = sessions_path(store);
+    let mut sessions = store.try_load_json(&path)?;
     let gone: Vec<String> = sessions.iter().filter(|(_, v)| which(v)).map(|(hash, _)| hash.clone()).collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
     sessions.retain(|_, v| !which(v));
-    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+    ended::without(&path, &mut sessions);
+    let _room = store.making_room();
+    let saved = save_sessions(store, sessions);
+    if saved.is_err() {
+        ended::add(&path, gone.iter().cloned());
+    }
     crate::lines::end(store, &gone);
-    Ok(())
+    saved
 }
 
-/// Signs `username` out everywhere, desktop apps included. An error = some sign-ins are
-/// still there (card 514): the caller says so.
+/// Signs `username` out everywhere, desktop apps included. An error: it couldn't all be read or
+/// saved (card 514); the caller says so.
 pub fn end_all_sessions(store: &Store, username: &str) -> std::io::Result<()> {
     // Desktop apps connected to the account too (devices.rs).
     let devices = crate::devices::remove_all(store, username);
@@ -826,7 +863,7 @@ fn session_name(sessions: &Map<String, Value>, token: &str) -> Option<String> {
 /// Whether a session is over: its time is up, or its account is gone. An error: nobody can tell
 /// now, and then nothing may be ended for it (card 518).
 pub(crate) fn session_over(store: &Store, token: &str) -> std::io::Result<bool> {
-    let Some(username) = session_name(&store.try_load_json(&sessions_path(store))?, token) else { return Ok(true) };
+    let Some(username) = session_name(&read_sessions(store)?, token) else { return Ok(true) };
     Ok(entry(&accounts(&*records(store)?), &username).is_none())
 }
 

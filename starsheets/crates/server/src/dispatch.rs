@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::routes::{Owner, Route};
 use crate::{
     Ask, Shared, accounts, audiotags, auth, blocking, changesource, drives, error, notes, playable, please_sign_in, preview, send_json, sharenotices,
-    sharing, zipdl,
+    sharing, store, updatecheck, zipdl,
 };
 
 /// What one request carries into a handler.
@@ -97,6 +97,7 @@ pub async fn route(app: &Shared, row: Option<&'static Route>, stage: Stage, r: R
             | Owner::PhotosLocked
             | Owner::Photos
             | Owner::Backup
+            | Owner::Updates
             | Owner::AddSheets
             | Owner::Media
             | Owner::Store,
@@ -106,6 +107,7 @@ pub async fn route(app: &Shared, row: Option<&'static Route>, stage: Stage, r: R
         (Stage::SignedIn, Owner::Drives) => Some(drives_http(app, r).await),
         (Stage::SignedIn, Owner::StorageWatch) => Some(storage_watch(app, r)),
         (Stage::SignedIn, Owner::Backup) => Some(crate::backup_api(app, r.m, r.p, r.me.clone(), r.body, r.if_match()).await),
+        (Stage::SignedIn, Owner::Updates) => Some(updates(app, r).await),
         (Stage::SignedIn, Owner::AddSheets) => Some(crate::media::add_sheets(app, r.me.clone(), r.id(), r.q, r.body.clone()).await),
         (Stage::SignedIn, Owner::Media) => media(app, r).await,
         // The account family was answered (or let go on) at the first stage; the rest is
@@ -203,6 +205,24 @@ fn storage_watch(app: &Shared, r: Req<'_>) -> Response<Body> {
     // Card 303: a drive's `+<id>` is for its members only, never in this list.
     let roots: Vec<_> = changesource::status().into_iter().filter(|r| !sharing::drive_top(&r.label)).collect();
     send_json(&json!({ "roots": roots }), 200)
+}
+
+/// Whether a new version is out (card 713), for the owner only. Not through `blocking()`: that
+/// holds the store lock, and Look now waits for GitHub.
+async fn updates(app: &Shared, r: Req<'_>) -> Response<Body> {
+    if !app.auth {
+        return error(404, "Not available without accounts.");
+    }
+    if !r.me.as_ref().is_some_and(|u| u.owner) {
+        return error(403, "Only the owner of this server can see or change this.");
+    }
+    let what = r.p.get(1).cloned().unwrap_or_default();
+    let (app, m, body) = (app.clone(), r.m.to_string(), json_of(r.body));
+    match crate::lockstat::spawn_blocking(move || updatecheck::route(&app, &m, &what, &body, store::now() as i64)).await {
+        Ok(Ok(v)) => send_json(&v, 200),
+        Ok(Err((code, why))) => error(code, &why),
+        Err(_) => error(500, "Something went wrong. Please try again."),
+    }
 }
 
 /// Per-file media: thumbnails, pictures, previews (preview.rs says how they are kept safe),

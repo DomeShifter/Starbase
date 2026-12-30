@@ -25,6 +25,8 @@ use crate::store::now;
 
 #[path = "live_away.rs"]
 mod away;
+#[path = "live_counted.rs"]
+mod counted;
 #[path = "live_disk.rs"]
 mod disk;
 #[path = "live_layout.rs"]
@@ -562,7 +564,7 @@ async fn serve(
         let (app, user) = (app.clone(), user.clone());
         crate::lockstat::spawn_blocking(move || {
             let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
-            crate::listcache::changed();
+            let mut hold = counted::Hold::new(&app);
             let mut file = file;
             let mut role = live_role(&app, user.as_ref(), &file)?;
             if role == crate::sharing::Role::None {
@@ -578,6 +580,7 @@ async fn serve(
                 return Some((file, role));
             }
             if let Some(u) = &user {
+                hold.changed(); // Recent
                 let _ = crate::spaces::note_opened(&app.store, u, &file);
             }
             let name = app.store.path_of(&file).ok().flatten().unwrap_or_else(|| format!("{file:?}"));
@@ -884,6 +887,8 @@ struct Room {
     /// `seq` right after the file was read: while it's still that, the room's workbook is
     /// exactly what opening the file gives, so a tab that opened that version needn't get it.
     pristine_seq: Option<u64>,
+    /// The version of the file on the disk that the lists of Drive were last told of (live_counted.rs).
+    listed: Option<String>,
     /// The hash of the file as it was read, the revisions of earlier rooms that showed exactly
     /// that, and the one it is here (`points::opened`).
     read_sha: String,
@@ -1014,6 +1019,7 @@ impl Room {
             copy_failed_at: None,
             unread: None,
             pristine_seq: None,
+            listed: None,
             read_sha: String::new(),
             same: (Vec::new(), 0),
             hash: None,
@@ -1954,7 +1960,7 @@ impl Room {
         let place = recheck_place(&self.app, &self.file);
         let roles: Vec<(String, crate::sharing::Role)> = {
             let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
-            crate::listcache::changed();
+            let _hold = counted::Hold::new(&self.app);
             // Accounts as they are now: removed ones are gone, owners may have changed.
             let users = crate::auth::users(&self.app.store);
             let mut seen: HashMap<Option<String>, crate::sharing::Role> = HashMap::new();
@@ -2097,6 +2103,7 @@ impl Room {
         self.saving = None;
         match saved.result {
             Ok(version) => {
+                self.listed = version.clone(); // `save_file` counted it
                 self.disk = version;
                 self.file_several = saved.several;
                 self.typists.saved(seq);
@@ -2152,11 +2159,13 @@ impl Room {
     }
 
     /// The file's version on disk now (None: gone, moved to the bin, or unreadable).
-    fn disk_now(&self) -> Option<String> {
+    fn disk_now(&mut self) -> Option<String> {
         let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
-        crate::listcache::changed();
+        let mut hold = counted::Hold::new(&self.app);
         let path = self.app.store.path_of(&self.file).ok()??;
-        self.app.store.version_of(&self.app.store.full(&path)).ok()
+        let version = self.app.store.version_of(&self.app.store.full(&path)).ok();
+        self.on_disk(version.as_deref(), &mut hold);
+        version
     }
 
     /// Notices the file being renamed, moved (here or in another tab, by anyone) or put in the bin,
@@ -2165,8 +2174,11 @@ impl Room {
     fn check_place(&mut self) {
         let now = {
             let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
-            crate::listcache::changed();
+            let mut hold = counted::Hold::new(&self.app);
             let now = self.look();
+            if now != self.path {
+                hold.changed();
+            }
             if let Some(now) = &now {
                 self.seen_at(now);
             } else if self.last_place.is_some() && self.app.store.in_bin(&self.file) {
@@ -2243,7 +2255,8 @@ impl Room {
         // the copy over it, a new inode), not at the next start.
         let _claims = crate::store::claims::Scope::enter();
         let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
-        crate::listcache::changed();
+        let mut hold = counted::Hold::new(&self.app);
+        hold.changed();
         let store = &self.app.store;
         let found = store.path_of(&self.file);
         let (path, folder, place) = if let Ok(Some(path)) = &found {
@@ -2380,6 +2393,7 @@ fn save_file(
     };
     let name = {
         let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _hold = counted::Hold::new(app);
         crate::store::base_of(&find()?)
     };
     #[cfg(test)]
@@ -2393,7 +2407,7 @@ fn save_file(
     // The contents are hashed before the lock too: a big file takes a while.
     let shown = points::Shown { sha: points::hash(&bytes), look };
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
-    crate::listcache::changed();
+    let mut hold = counted::Hold::new(app);
     let path = find()?;
     let full = app.store.full(&path);
     if app.store.version_of(&full).ok().as_deref() != expected {
@@ -2403,6 +2417,7 @@ fn save_file(
     if one && several && bytes.is_empty() && !std::fs::metadata(&full).is_ok_and(|m| m.len() == 0) {
         return Err(SaveError::Sheets);
     }
+    hold.changed();
     app.store.keep_version_before(id, &full, crate::store::Writer::App).map_err(|e| failed(plain(&e)))?;
     if !app.store.write_over(&full, &bytes, expected).map_err(|e| failed(plain(&e)))? {
         return Err(SaveError::Outside);

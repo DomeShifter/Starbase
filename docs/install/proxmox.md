@@ -60,6 +60,11 @@ docker run -d --name starbase --restart unless-stopped -p 8080:8080 \
 docker logs starbase   # shows the setup code
 ```
 
+Is `/srv/starbase` on a NAS share? Then Photos needs a folder on the container's own disk for its list of
+pictures and the previews. Make it with
+`mkdir -p /srv/starbase-cache && chown 1000:1000 /srv/starbase-cache`, and add
+`-v /srv/starbase-cache:/cache` to the `docker run`. Give the container a larger disk for a large library.
+
 Use your own time zone in `TZ` (it sets the hour backups run; without it, UTC). Open
 `http://<container address>:8080` and make the owner's account with the setup code. Starbase Docs is at `/docs/`.
 

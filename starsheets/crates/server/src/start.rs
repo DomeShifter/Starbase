@@ -11,7 +11,7 @@ use crate::store::Store;
 use crate::{App, Shared, chosen_root, env, router, setting};
 use crate::{
     auth, backup, changesource, drives, folderlive, imports, kanbanbin, listcache, live, log, mounts, notes, oidc, photos, spaces, start_check,
-    store, storemove,
+    store, storemove, updatecheck,
 };
 
 /// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
@@ -58,6 +58,8 @@ async fn bin_purge_schedule(app: Shared) {
         let app2 = app.clone();
         let _ = crate::lockstat::spawn_blocking(move || {
             let run = app2.store.purge_bins(store::now() as i64);
+            // Card 547: the room that deleting needs when the disk is full.
+            app2.store.keep_room(false);
             if run.first || run.paused || !run.purged.is_empty() || !run.failed.is_empty() {
                 log::note(&app2.store, &run.summary());
             }
@@ -273,7 +275,13 @@ pub(crate) fn accounts_said(store: &Store) -> (String, bool) {
             )
         }
         Ok(users) => (format!("Sign-in is on ({} accounts).", users.len()), false),
-        Err(_) => ("Sign-in is on. The accounts can't be read right now: nobody can sign in until they can.".into(), false),
+        Err(_) => (
+            format!(
+                "Sign-in is on. The accounts can't be read right now: nobody can sign in until they can. If this stays, put a good copy of {} back, for example from a backup.",
+                auth::users_path(store).display()
+            ),
+            false,
+        ),
     }
 }
 
@@ -286,6 +294,10 @@ fn into_own_folders(store: &Store) {
     match moved {
         Ok(0) => {}
         Ok(n) => println!("Moved {n} files and folders into people's own folders (once, for accounts)."),
+        Err(e) if e.to_string() == spaces::ACCOUNTS_UNREAD => {
+            eprintln!("Starbase can't start: {}", spaces::both_lists(store));
+            std::process::exit(1);
+        }
         Err(e) => {
             eprintln!("Starbase can't start: the files from before accounts can't go into people's own folders. {e}");
             std::process::exit(1);
@@ -361,6 +373,8 @@ pub(crate) async fn serve() {
         rooms: live::Rooms::default(),
         imports: import_index,
         oidc,
+        github: updatecheck::GitHub::real(),
+        bodies: Default::default(),
         #[cfg(test)]
         tmp: None,
     });
@@ -405,6 +419,9 @@ pub(crate) async fn serve() {
     }
     start_change_source(&app.store);
     tokio::spawn(backup_schedule(app.clone()));
+    if auth {
+        tokio::spawn(updatecheck::schedule(app.clone()));
+    }
     tokio::spawn(bin_purge_schedule(app.clone()));
     // Card 193 (review 1 L7): once a day, uploads in pieces nobody carried on for a day go (the
     // records under the store lock; the walk for part files left in moved folders without it).

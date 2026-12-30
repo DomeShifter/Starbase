@@ -217,6 +217,12 @@ async fn a_line_ends_with_its_sign_in() {
             // Found by a look at the list; until then it stands.
             let (_, code) = closes(ann.sock.as_mut().unwrap(), way).await;
             assert_eq!(code, crate::lines::SIGN_IN_OVER);
+            // The look tells one line after the other: the folder line may be a moment later than ann's.
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            while !crate::lines::all_over(&w.app.store, cookie.split_once('=').unwrap().1) {
+                assert!(std::time::Instant::now() < end, "{way}: a line was not told");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         }
         types(&mut ann, "B5", "after").await;
         types(&mut boss, "C5", "of others").await;
@@ -271,7 +277,7 @@ async fn a_change_that_waits_its_turn_is_not_taken_after_the_sign_in_ended() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     types(&mut ann, "B5", "too late").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    auth::end_session(&w.app.store, cookie.split_once('=').unwrap().1);
+    auth::end_session(&w.app.store, cookie.split_once('=').unwrap().1).unwrap();
     go.send(()).unwrap();
     holder.join().unwrap();
     closes(ann.sock.as_mut().unwrap(), "signed out").await;
@@ -294,7 +300,7 @@ async fn a_room_hands_nothing_to_a_line_whose_sign_in_ended() {
     let out = w.app.rooms.join_for_tests(&w.app, &w.file, "ann-1", user, line);
     types(&mut boss, "B5", "first word").await;
     boss.all_taken().await;
-    auth::end_session(&w.app.store, &token);
+    auth::end_session(&w.app.store, &token).unwrap();
     types(&mut boss, "B6", "second word").await;
     boss.all_taken().await;
     let heard: Vec<String> = std::iter::from_fn({
