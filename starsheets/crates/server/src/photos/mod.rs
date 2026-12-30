@@ -611,6 +611,21 @@ pub fn drive_picture(store: &Store, path: &str, size: u32) -> Result<Vec<u8>, St
     made.thumbs.into_iter().find(|t| t.size == size).map(|t| t.bytes).ok_or_else(|| "no thumbnail".into())
 }
 
+/// The Drive tile of the PDF in `file` (thumbs.rs), drawn as a photo's is: in a child process, with
+/// the same limits, but never less memory than [`decode::MIN_PDF_MEMORY`]; none when the server doesn't know its own program (unit tests draw it on their thread).
+pub(crate) fn pdf_tile(store: &Store, file: std::fs::File) -> Result<Vec<u8>, String> {
+    let memory = service(store).as_ref().map_or(decode::CHILD_MEMORY, |s| s.cfg.child_memory);
+    match WORKER_EXE.get() {
+        Some(exe) => decode::run_pdf(exe, file, memory.max(decode::MIN_PDF_MEMORY)),
+        None if !cfg!(test) => Err("the server doesn't know its own program".into()),
+        None => {
+            let mut bytes = Vec::new();
+            file.take(MAX_FILE).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            std::panic::catch_unwind(move || crate::thumbs::draw_pdf(bytes)).unwrap_or_else(|_| Err("the PDF reader failed".into()))
+        }
+    }
+}
+
 fn sidecar_edits_at(store: &Store, path: &str, geo: impl FnOnce() -> Option<sidecar::Geo>) -> (index::Side, Option<model::Edits>) {
     let (folder, name) = index::split(path);
     let Some(dir) = sidecar::Folder::open(store, folder) else { return (index::Side::default(), None) };
