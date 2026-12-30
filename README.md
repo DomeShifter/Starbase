@@ -351,12 +351,15 @@ Starbase is free and open source, under your choice of the [MIT](LICENSE-MIT) or
   that sum. The other way round, a table, row or footnote that was empty before, without an automatic number either,
   and only holds suggested words is left out. A new paragraph before a table can leave an empty line.
   Rejecting a pasted table takes out its words, but leaves the empty table in the document: delete it yourself.
+  Changes Word makes to table cells and formulas aren't shown yet, and the Comments panel doesn't count them. When
+  two people change the formatting of the same words, that is one change under the last one's name: rejecting it
+  brings back the formatting from before both.
 - **Docs, suggested table rows:** a row you add or delete while suggesting, and one that was suggested in Word, is
   marked in the file (.docx), and its card says "Add row" or "Delete row". Deleting a whole table suggests deleting
-  all its rows. Docs does not colour the row itself, and a row from Word with no suggestion inside its cells has no
-  card: select the whole row and accept or reject that, or use Accept all or Reject all. If a row that should go
-  still holds somebody else's open suggestion, it stays as an ordinary row; when that is refused later too, an empty
-  row can be left, which you delete yourself. Reject all brings the old rows back. Not marked yet: a table
+  all its rows. Docs does not colour the row itself. A row from Word with no suggestion inside its cells has no
+  card: it is among the "other changes" at the end of the Comments panel, where "Go to" leads to it. If a row that
+  should go still holds somebody else's open suggestion, it stays as an ordinary row; when that is refused later too,
+  an empty row can be left, which you delete yourself. Reject all brings the old rows back. Not marked yet: a table
   you put in, columns, single cells, merging and splitting, and the rows of a table that you cut, or delete together
   with text around it. Marks on single cells from Word are lost when Docs saves the file, and a row moved in Word
   stays behind empty when you accept the move. Saved as .odt, .rtf or Word 2003 XML the marks on rows are lost: an
