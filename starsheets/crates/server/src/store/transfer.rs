@@ -267,6 +267,8 @@ fn copy_open(r: &mut fs::File, meta: &fs::Metadata, dst: &Path, run: &Run) -> Re
         #[cfg(test)]
         tests::fault(run, n as u64).map_err(write)?;
         w.write_all(&buf[..n]).map_err(write)?;
+        #[cfg(test)]
+        reserve_tests::no_room_for_copy().map_err(write)?;
         run.done.fetch_add(n as u64, Relaxed);
         unflushed += n as u64;
         if unflushed >= FLUSH_EVERY {
