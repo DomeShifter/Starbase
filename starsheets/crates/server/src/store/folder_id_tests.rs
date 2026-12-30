@@ -374,7 +374,8 @@ fn an_extra_folder_gets_no_id_here() {
 /// that would be untrue, and the person would not try again.
 #[test]
 fn an_extra_folder_with_an_id_that_cannot_be_read_now() {
-    let store = world();
+    // Server folders are there only with accounts.
+    let store = Store { root: world().root.clone(), keep: 3, spaces: true };
     let path = format!("{}/Archive/Set", crate::mounts::account_mount_dir("ann"));
     fs::create_dir_all(store.full(&path)).unwrap();
     let mut ids = store.load_folders();
