@@ -699,21 +699,28 @@ impl super::Photos {
 
 /// Logs one plain line for how a move ended.
 fn told(r: Moved) -> Moved {
-    match &r {
-        Moved::Already => {}
-        Moved::Done(rep) => {
-            eprintln!("Photos: decisions moved to {FILE}: {} lines, {} written now", rep.counts.values().map(|n| n.1).sum::<usize>(), rep.written)
-        }
-        Moved::CheckFailed(rep, p) => {
-            eprintln!(
+    if let Some(line) = r.line() {
+        eprintln!("{line}");
+    }
+    r
+}
+
+impl Moved {
+    /// The log line for how the move ended; none when there is nothing to say.
+    pub(super) fn line(&self) -> Option<String> {
+        Some(match self {
+            Moved::Already => return None,
+            Moved::Done(rep) => {
+                format!("Photos: decisions moved to {FILE}: {} lines, {} written now", rep.counts.values().map(|n| n.1).sum::<usize>(), rep.written)
+            }
+            Moved::CheckFailed(rep, p) => format!(
                 "Photos: decisions not moved, the check failed ({}); kept as {}; Photos stays on the index",
                 rep.problems.join("; "),
                 p.display()
-            )
-        }
-        Moved::Refused(why) => eprintln!("Photos: decisions not moved: {why}; tried again at the next start"),
+            ),
+            Moved::Refused(why) => format!("Photos: decisions not moved: {why}; tried again at the next start"),
+        })
     }
-    r
 }
 
 impl super::Photos {

@@ -72,7 +72,7 @@ pub enum Synced {
 
 impl Synced {
     /// The log line for this result ("" = nothing to say).
-    fn say(&self) -> String {
+    pub(super) fn say(&self) -> String {
         match self {
             // The move logs its own line; once in place, the lines go to the file from now on.
             Synced::Moved(Moved::Done(_)) => "decisions go to their own file from now on".into(),

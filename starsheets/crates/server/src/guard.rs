@@ -587,6 +587,11 @@ mod tests {
         let none = headers(&[("host", "192.168.1.5:8080")]);
         assert!(check(&Method::POST, &uri, &same, None, &open).is_ok());
         assert_eq!(check(&Method::PUT, &uri, &other, None, &open).unwrap_err().0, 403);
+        // Card 692: a proxy that drops the port (`Host $host`), and what the person is told to set.
+        let port = headers(&[("host", "office.example.com"), ("origin", "https://office.example.com:8443")]);
+        let (code, told) = check(&Method::POST, &uri, &port, None, &open).unwrap_err();
+        assert!(code == 403 && told.contains("STARBASE_PUBLIC_URL") && told.contains("port"), "{told}");
+        assert!(check(&Method::POST, &uri, &port, None, &cfg(&[("STARBASE_PUBLIC_URL", "https://office.example.com:8443")])).is_ok());
         assert_eq!(check(&Method::GET, &live, &other, None, &open).unwrap_err().0, 403, "the live WebSocket too");
         assert!(check(&Method::GET, &uri, &other, None, &open).is_ok(), "reading is left to sign-in");
         assert!(check(&Method::POST, &uri, &none, None, &open).is_ok(), "no Origin: not a cross-site browser request");
