@@ -238,7 +238,7 @@ def main(group):
         def keys_case(name, before, start, keys, want, active=None, selection=None, rate=8):
             new_sheet(); fill(before); run("selection.set", range=start); time.sleep(0.2)
             at_speed(keys, rate); settle(None); st = state()
-            here = {"active": st.get("active"), "selection": st.get("selection"), "open": bool(st.get("typing"))}
+            here = {"active": st.get("active"), "selection": st.get("selection"), "open": bool(st.get("typing")), "typing": st.get("typing")}
             ok = (active in (None, here["active"])) and (selection is None or (here["selection"] or "").startswith(selection)) and not here["open"]
             if not ok: WRONG.append(name)
             if here["open"]: xdo("key", "Escape"); time.sleep(0.3)
@@ -256,7 +256,7 @@ def main(group):
             attempt("Ctrl+C calm", copy_calm, False); attempt("Ctrl+X calm", copy_calm, True)
             attempt("Ctrl+C right after a value, 8/s", copy_soon, 8); attempt("Ctrl+C right after a value, burst", copy_soon, 0)
             six = {"A1": "one", "B1": "two", "A2": "three", "B2": "four", "A3": "five", "B3": "six"}
-            attempt("Shift+Space selects the row", keys_case, six, "B2", ["shift+space"], six, "B2", "A2:")
+            attempt("Shift+Space selects the row", keys_case, six, "B2", ["shift+space"], six, "B2", "2:2")
             attempt("Shift+Space, then a letter", keys_case, six, "B2", ["shift+space", "x", "Return"], {**six, "B2": "x"})
             attempt("arrows", keys_case, six, "A1", ["Right", "Down", "Left", "Down", "Right"], six, "B3", "B3")
             digits = [str(i % 9 + 1) for i in range(5)]
@@ -268,11 +268,11 @@ def main(group):
             def checkbox(name):
                 """Space on a checkbox ticks it, and opens nothing."""
                 new_sheet(); run("selection.set", range="A1"); run("insert.checkbox"); time.sleep(0.3); was = cells("A1:B2")
-                run("selection.set", range="A1"); time.sleep(0.2); xdo("key", "space"); settle(None); open_ = bool(state().get("typing"))
+                run("selection.set", range="A1"); time.sleep(0.2); xdo("key", "space"); settle(None); typing_ = state().get("typing"); open_ = bool(typing_)
                 if open_: xdo("key", "Escape"); time.sleep(0.3)
                 if set(was) != {"A1"} or was["A1"].upper() != "FALSE": raise Invalid(f"no empty checkbox to begin with: {was}")
                 if open_: WRONG.append(name)
-                report(name, {"A1": "TRUE"}, cells("A1:B2"), cell_opened=open_)
+                report(name, {"A1": "TRUE"}, cells("A1:B2"), cell_opened=open_, typing=typing_)
             attempt("Space on a checkbox", checkbox)
 
             def seen(name):
