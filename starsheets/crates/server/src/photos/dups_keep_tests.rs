@@ -375,6 +375,7 @@ pub(super) async fn saved_pairs(app: &crate::Shared, kept: &str, others: &[&str]
         assert!(t.elapsed() < Duration::from_secs(60), "never read");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    super::lookalike_cache_tests::worker_done(app).await;
     let tk = thumb(kept).unwrap();
     for o in others {
         let to = thumb(o).unwrap();
