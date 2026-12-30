@@ -417,7 +417,8 @@ impl Open {
     }
 
     fn act(&mut self, app: &WordApp, act: Act, units: &Units) {
-        self.stale = false;
+        // Pressing Save leaves a field too: that is no choice made after a look at the changed document.
+        self.stale &= matches!(act, Act::LeftCount | Act::LeftSpace | Act::LeftRow | Act::More(_));
         match act {
             Act::To(to) => self.to = to,
             Act::Count(n) => {
@@ -466,6 +467,10 @@ impl Open {
             self.typed_count = None;
         }
         if empty(&self.typed_space) && self.shown.space.is_none() {
+            self.typed_space = None;
+        }
+        // One column has no space between: what can't be read there doesn't hold up Save.
+        if !self.shown.many && self.space.is_none() {
             self.typed_space = None;
         }
         self.work_out(app);
