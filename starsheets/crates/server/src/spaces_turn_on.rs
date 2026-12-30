@@ -68,7 +68,11 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
     if !store.spaces || migrated(store)? {
         return Ok(0);
     }
-    let users = crate::auth::users(store);
+    let users: Vec<User> = crate::auth::load_to_change(store)
+        .map_err(|_| io::Error::other("Starbase can't read the accounts right now, so nothing was moved. Try again in a moment."))?
+        .iter()
+        .map(crate::auth::to_user)
+        .collect();
     let Some(owner) = users.iter().find(|u| u.owner).map(|u| u.username.clone()) else { return Ok(0) };
     let names: Vec<String> = users.iter().map(|u| u.username.clone()).collect();
     let (tops, left) = what_moves(store, &owner)?;

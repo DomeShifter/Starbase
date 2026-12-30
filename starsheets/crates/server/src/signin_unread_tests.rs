@@ -470,3 +470,20 @@ async fn the_storage_page_without_sign_in_needs_no_accounts() {
     store::end_fail_anywhere(&users);
     assert_eq!(g.status, 200, "{:?}", g.json);
 }
+
+/// What the log says about the accounts at the start.
+#[tokio::test]
+async fn the_start_says_when_the_accounts_cant_be_read() {
+    let said = |app: &Shared| crate::start::accounts_said(&app.store);
+    let new = app(true);
+    let (text, none) = said(&new);
+    assert!(none && text.starts_with("No accounts yet.") && text.contains(&auth::setup_code(&new.store)), "{text}");
+    let p = plain().await;
+    assert_eq!(said(&p.app), ("Sign-in is on (1 accounts).".to_string(), false));
+    let users = unkept(users_file(&p.app));
+    store::fail_read_anywhere(&users, 0);
+    let (text, none) = said(&p.app);
+    assert!(store::end_fail_anywhere(&users));
+    assert!(!none && text.contains("can't be read right now"), "{text}");
+    assert!(!text.contains("0 accounts") && !text.contains("setup code"), "{text}");
+}

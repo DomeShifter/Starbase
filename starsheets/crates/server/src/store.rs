@@ -1225,8 +1225,8 @@ enum Side {
 static READ_FAILED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// The lists of people ([`of_people`]) this server has read or written since it started. Nothing in
-/// Starbase takes one away, so one of them that is missing later is a failed read. One that never was
-/// there is empty, as on a new server.
+/// Starbase takes one away or cuts it off, so one of them that is missing later, or isn't whole, is a
+/// failed read (the sign-ins only when missing). One that never was there is empty, as on a new server.
 static HAD: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// Whether `path` is the accounts, the shares or the sign-ins: an empty one says that nobody has
@@ -2030,10 +2030,10 @@ impl Store {
             eprintln!("{} is missing or damaged: read from its last whole write ({}.tmp).", path.display(), path.display());
             (bytes, map) = (t, Some(m));
         }
-        if let Some(e) = missing.as_ref().filter(|_| map.is_none())
-            && HAD.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
-        {
-            return failed(e);
+        // Sign-ins that are there but damaged heal at the next sign-in; keeping everyone out until a restart is worse.
+        let heals = missing.is_none() && path.ends_with("sessions.json");
+        if map.is_none() && !heals && HAD.lock().unwrap_or_else(|e| e.into_inner()).contains(path) {
+            return failed(&missing.unwrap_or_else(|| io::Error::other("it isn't whole: put the good file back, or restart Starbase")));
         }
         // Card 518: it was missing and came while it was read, so it isn't whole yet.
         if !exists && missing.is_none() && map.is_none() {

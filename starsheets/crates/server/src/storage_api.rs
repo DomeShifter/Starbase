@@ -68,8 +68,11 @@ fn has_starsheets(dir: &Path) -> bool {
 /// while a spreadsheet is open. The server then restarts itself (exit; Docker starts it again)
 /// so nothing still points at the old place.
 pub(crate) async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: &HashMap<String, String>, ask: Ask) -> Response<Body> {
-    let Ok(any) = auth::any_users(&app.store) else { return unread(NO_RECORDS) };
-    let setting_up = app.auth && !any;
+    let setting_up = match app.auth.then(|| auth::any_users(&app.store)) {
+        None => false,
+        Some(Ok(any)) => !any,
+        Some(Err(_)) => return unread(NO_RECORDS),
+    };
     if app.auth && !setting_up && !me.as_ref().is_some_and(|u| u.owner) {
         return error(403, "Only the owner of this server can choose where files are kept.");
     }

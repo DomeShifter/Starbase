@@ -104,12 +104,12 @@ pub(crate) async fn route(
                 let user = spaces::first_owner(&app.store, &wanted, make, |e| (400, e))?;
                 // Only now: until the account is there the code is needed to try again.
                 let _ = std::fs::remove_file(app.store.meta().join("setup-code"));
-                Ok(session_reply(app, &user, secure))
+                Ok(session_reply(app, &user, secure, false))
             })
             .await;
             match r {
                 Some(Ok(resp)) => resp,
-                Some(Err((code, why))) => error(code, &why),
+                Some(Err((code, why))) => refused(code, &why),
                 None => error(500, "server error"),
             }
         }
@@ -146,7 +146,7 @@ pub(crate) async fn route(
             match r {
                 Some(Ok(resp)) => resp,
                 Some(Err((401, why))) => wrong(401, &why).await,
-                Some(Err((code, why))) => error(code, &why),
+                Some(Err((code, why))) => refused(code, &why),
                 None => error(500, "server error"),
             }
         }
@@ -184,12 +184,12 @@ pub(crate) async fn route(
                 auth::signup_in(&all).on.then_some(()).ok_or((403, "This server doesn't let people make their own account.".to_string()))?;
                 let user = auth::add_hashed(&app.store, &username, &name, hash).map_err(|e| (400, e))?;
                 let _ = spaces::ensure_space(&app.store, &user.username);
-                Ok(session_reply(app, &user, secure))
+                Ok(session_reply(app, &user, secure, false))
             })
             .await;
             match r {
                 Some(Ok(resp)) => resp,
-                Some(Err((code, why))) => error(code, &why),
+                Some(Err((code, why))) => refused(code, &why),
                 None => error(500, "server error"),
             }
         }
@@ -372,7 +372,8 @@ fn finish(app: &App, user: &auth::User, checked: Option<String>, code: &str, sec
     let users = auth::load_to_change(&app.store).map_err(|_| NotIn::Unsure)?;
     let now = auth::entry(&users, &user.username).filter(|u| auth::password_in(u) == checked).ok_or(NotIn::Changed)?;
     // Two-step sign-in: a right password is not enough.
-    if twostep::is_on(now) {
+    let two_step = twostep::is_on(now);
+    if two_step {
         if code.trim().is_empty() {
             return Err(NotIn::NeedsCode);
         }
@@ -384,5 +385,5 @@ fn finish(app: &App, user: &auth::User, checked: Option<String>, code: &str, sec
             No::Unsure(_) => NotIn::Unsure,
         })?;
     }
-    Ok(session_reply(app, user, secure))
+    Ok(session_reply(app, user, secure, two_step))
 }
