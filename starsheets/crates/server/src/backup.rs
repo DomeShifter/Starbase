@@ -60,7 +60,7 @@ static FILE: Mutex<()> = Mutex::new(());
 /// By data folder, what couldn't be saved (a full disk, card 703): how the last run went, and the
 /// backups made. Saved with the next change; until then a full disk isn't a backup a minute.
 static UNSAVED: Mutex<BTreeMap<PathBuf, Map<String, Value>>> = Mutex::new(BTreeMap::new());
-const REMEMBERED: &[&str] = &["last", "last_ok", MADE];
+const REMEMBERED: &[&str] = &["last", "last_ok", "started", "since", MADE];
 /// The settings' list of when this server's own backups were made.
 const MADE: &str = "made";
 /// Days before anything goes that can't be brought back. Pieces no backup uses: another server may
@@ -87,8 +87,18 @@ pub fn load(base: &Path) -> Map<String, Value> {
 /// Whether the settings can be read, or what to do about it: asked before a folder is set up with
 /// a key that then couldn't be saved.
 pub fn settings_readable(base: &Path) -> Result<(), String> {
+    settings_or_why(base).map(|_| ())
+}
+
+/// The settings, or why they can't be read ([`load`] takes those for none).
+pub fn settings_or_why(base: &Path) -> Result<Map<String, Value>, String> {
     let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    read_settings(base).map(|_| ())
+    read_settings(base)
+}
+
+/// A time in the settings. One still to come (over an hour: a clock that ran ahead) is no time at all.
+pub fn moment(v: Option<&Value>, now: jiff::Timestamp) -> Option<jiff::Timestamp> {
+    v.and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok()).filter(|t| (*t - now).get_seconds() <= 3600)
 }
 
 pub fn enabled(settings: &Map<String, Value>) -> bool {
@@ -848,6 +858,10 @@ fn run_reserved(base: &Path, root: &Path, why: &str) -> Result<String, String> {
     let started = jiff::Timestamp::now();
     update(base, |s| {
         s.insert("started".into(), json!(started.to_string()));
+        // Never a good one, and settings from before `since`: the notice (backup_notice.rs) counts from here.
+        if moment(s.get("last_ok"), started).or_else(|| moment(s.get("since"), started)).is_none() {
+            s.insert("since".into(), json!(started.to_string()));
+        }
     })
     .ok();
     // Extra folders (bind mounts) the owner left out, or on a network share by default: skipped.
@@ -856,7 +870,7 @@ fn run_reserved(base: &Path, root: &Path, why: &str) -> Result<String, String> {
     // A fresh checked copy of the photo index in the settings folder, for this backup to carry
     // (the live index is left out: a file copy of a live database may not open; card 196).
     crate::photolink::copy_index_of(&store);
-    let r = run_inner(base, root, why, &crate::mounts::backup_excludes(&folders));
+    let r = run_inner(base, root, why, &crate::mounts::backup_excludes(&folders)).map_err(|e| crate::backup_notice::reason(base, e));
     let finished = jiff::Timestamp::now();
     update(base, |s| {
         s.remove("started");
@@ -1113,9 +1127,12 @@ fn unreadable(what: &str, e: impl std::fmt::Display) -> String {
     went_wrong("That backup couldn't be read.", what, e)
 }
 
+/// How a failure begins that says nothing about its cause.
+pub const DIDNT_WORK: &str = "The backup didn't work.";
+
 /// `unreadable` for making a backup (the line at the top of Settings > Backups).
 fn failed(what: &str, e: impl std::fmt::Display) -> String {
-    went_wrong("The backup didn't work.", what, e)
+    went_wrong(DIDNT_WORK, what, e)
 }
 
 /// `said` for people, rustic's own words (`e`) only in the server's log.
@@ -1318,16 +1335,19 @@ pub fn restore_skipping(
 }
 
 /// Is a backup due? Once a day at the hour chosen (server time), and straight away if the last
-/// good one is more than a day and a bit old (the server was off at that hour).
+/// good one is more than a day and a bit old (the server was off at that hour). A time still to come
+/// counts as none.
 pub fn due(s: &Map<String, Value>, now: &jiff::Zoned) -> bool {
     if !enabled(s) || !s.get("on").and_then(Value::as_bool).unwrap_or(false) || s.get("to").and_then(Value::as_str).unwrap_or("").is_empty() {
         return false;
     }
     let hour = num(s, "hour", 3);
-    let last = s.get("last_ok").and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok());
-    // A failed run is tried again an hour later, not every minute.
-    let last_try = s.get("last").and_then(|l| l.get("when")).and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok());
-    if last_try.is_some_and(|t| (now.timestamp() - t).get_seconds() < 3600) {
+    let known = |v| moment(v, now.timestamp());
+    let last = known(s.get("last_ok"));
+    // A failed run is tried again an hour later, not every minute; one cut off (`started` is still
+    // there) an hour after it began.
+    let tries = [known(s.get("last").and_then(|l| l.get("when"))), known(s.get("started"))];
+    if tries.into_iter().flatten().any(|t| (now.timestamp() - t).get_seconds() < 3600) {
         return false;
     }
     let Some(last) = last else { return true };

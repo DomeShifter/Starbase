@@ -10,8 +10,8 @@ use std::time::Duration;
 use crate::store::Store;
 use crate::{App, Shared, chosen_root, env, router, setting};
 use crate::{
-    auth, backup, changesource, drives, folderlive, imports, kanbanbin, listcache, live, log, mounts, notes, oidc, photos, spaces, start_check,
-    store, storemove,
+    auth, backup, backup_notice, changesource, drives, folderlive, imports, kanbanbin, listcache, live, log, mounts, notes, oidc, photos, spaces,
+    start_check, store, storemove,
 };
 
 /// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
@@ -298,6 +298,7 @@ pub(crate) async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
         healthcheck();
     }
+    backup_notice::mark_start();
     let base = PathBuf::from(env("STORE", "/data"));
     // Card 331 B4: finishes or rolls back a storage-folder move from its journal phase (the
     // state table at the top of storemove.rs).

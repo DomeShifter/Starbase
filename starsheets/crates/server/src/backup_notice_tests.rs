@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::tests::{app, cookie_of, owned, post, send};
-use crate::{Shared, backup};
+use crate::{Shared, backup, backup_notice as notice};
 
 fn ago(hours: i64) -> Value {
     json!((jiff::Timestamp::now() - jiff::SignedDuration::from_hours(hours)).to_string())
@@ -65,6 +65,8 @@ async fn with_sign_in_off_whoever_opens_drive_hears_it() {
 /// A power cut or a crash during the backup, night after night: no failure is ever written down.
 #[tokio::test]
 async fn a_backup_cut_off_is_told_and_a_running_one_is_not() {
+    // As the server does when it starts: a run can only have begun after that.
+    notice::mark_start();
     let (app, ip, boss) = owned().await;
     let mut s = failing(500);
     s["last"] = json!({ "when": s["last_ok"], "ok": true, "message": "Backed up 3 files", "why": "daily" });
@@ -136,4 +138,75 @@ async fn a_first_backup_that_never_works_is_told_after_three_days() {
     let n = ask(&app, &ip, &boss).await;
     assert_eq!((&n["last_ok"], &n["never"]), (&Value::Null, &json!(true)), "{n}");
     assert!(n["reason"].as_str().unwrap().contains("isn't there"), "{n}");
+}
+
+// ---- what takes days, or a disk of its own: asked of the rule itself
+
+const DAY: i64 = 86_400;
+
+/// The rule's reason, with the server up for `up` days.
+fn told(s: &Value, up: i64, busy: bool) -> Value {
+    notice::notice(s.as_object().unwrap(), jiff::Timestamp::now(), up * DAY, busy)["reason"].clone()
+}
+
+/// A dead share: the run never comes back, so nothing fails and nothing else is tried.
+#[test]
+fn a_backup_that_never_ends_is_told_after_a_day() {
+    let mut s = failing(100);
+    s["last"] = json!({ "when": s["last_ok"], "ok": true });
+    s["started"] = ago(23);
+    assert_eq!(told(&s, 9, true), Value::Null, "a big first backup may take a while");
+    s["started"] = ago(25);
+    assert_eq!(told(&s, 9, true), "A backup has been running for more than a day.");
+    // Begun before the server was: cut off, though the place is taken (a backup being deleted, say).
+    assert_eq!(told(&s, 1, true), "The server stopped during the backup.");
+}
+
+/// Something else hangs in the backup's place: no try is ever made.
+#[test]
+fn no_try_at_all_is_told_once_the_server_is_up_for_a_day() {
+    let mut s = failing(100);
+    s["last"] = json!({ "when": s["last_ok"], "ok": true });
+    assert_eq!(told(&s, 0, true), Value::Null, "the server was off: its next backup comes by itself");
+    assert_eq!(told(&s, 2, true), "No backup has started for more than a day.");
+    s["last_ok"] = ago(71);
+    assert_eq!(told(&s, 2, true), Value::Null, "not three days yet");
+}
+
+/// The clock ran a year ahead for a while: its times say nothing, and no date is shown.
+#[test]
+fn a_last_good_backup_still_to_come_is_no_good_backup() {
+    let mut s = failing(-9000);
+    s["since"] = ago(9000);
+    let n = notice::notice(s.as_object().unwrap(), jiff::Timestamp::now(), 0, false);
+    assert_eq!(n, json!({ "last_ok": null, "never": false, "reason": "The disk said no." }));
+}
+
+#[test]
+fn a_failed_backup_says_if_the_disk_is_full_or_locked() {
+    use std::io::{Error, ErrorKind};
+    let no = |k: ErrorKind| Err(Error::from(k));
+    assert_eq!(notice::cause(Some(1 << 40), &Ok(())), None);
+    assert_eq!(notice::cause(None, &Ok(())), None, "the room can't be told");
+    assert_eq!(notice::cause(Some(1000), &Ok(())), Some("The backup disk is full."));
+    assert_eq!(notice::cause(Some(1 << 40), &no(ErrorKind::QuotaExceeded)), Some("The backup disk is full."));
+    assert_eq!(notice::cause(Some(1 << 40), &no(ErrorKind::ReadOnlyFilesystem)), Some("Starbase can't write in the backup folder."));
+
+    let base = crate::testapp::temp_folder("starbase-backup-notice");
+    let to = base.join("backups");
+    std::fs::create_dir_all(&to).unwrap();
+    backup::update(&base, |s| {
+        s.insert("to".into(), json!(to.to_str().unwrap()));
+    })
+    .unwrap();
+    let vague = format!("{} The server's log has the details.", backup::DIDNT_WORK);
+    assert!(notice::try_to_write(&to).is_ok(), "control");
+    assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0, "the try leaves nothing behind");
+    // A folder in the place of the file it tries with.
+    std::fs::create_dir(to.join(".starbase-write-test")).unwrap();
+    assert_eq!(notice::reason(&base, vague.clone()), "Starbase can't write in the backup folder.");
+    assert_eq!(notice::reason(&base, "It knew why.".into()), "It knew why.");
+    std::fs::remove_dir_all(&to).unwrap();
+    assert_eq!(notice::reason(&base, vague.clone()), vague, "no folder: nothing to try");
+    std::fs::remove_dir_all(&base).ok();
 }

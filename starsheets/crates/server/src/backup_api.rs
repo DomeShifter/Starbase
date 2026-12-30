@@ -7,11 +7,12 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use crate::{App, Shared, auth, backup, drives, driveview, error, log, mounts, send_json, sharing};
+use crate::{App, Shared, auth, backup, backup_notice, drives, driveview, error, log, mounts, send_json, sharing};
 
 /// /api/backup… (the owner only; anyone with sign-in off): scheduled, encrypted backups in
 /// restic's format (see backup.rs).
 /// GET backup: settings and how the last one went. GET backup/key: the recovery key.
+/// GET backup/notice: whether backups have stopped, and why (backup_notice.rs).
 /// GET backup/list: the backups kept. POST backup {to, on, hour, key?}: choose the folder (an empty
 /// one is set up; one with backups in it opens with the key given, or this server's key).
 /// POST backup {enabled}: turn all new backups on or off, keeping settings and restore access.
@@ -56,6 +57,7 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                     Ok(json!(all.iter().map(|b| json!({ "id": b["id"], "time": b["time"], "label": b["label"] })).collect::<Vec<_>>()))
                 }
                 ("GET", "") => Ok(backup_settings(&app, &base)),
+                ("GET", "notice") => Ok(json!({ "notice": backup_notice::now(&base) })),
                 ("POST", "folder") => {
                     let path = json.get("path").and_then(Value::as_str).ok_or_else(|| bad("Which folder?".into()))?;
                     let included = json.get("included").and_then(Value::as_bool).ok_or_else(|| bad("Expected included: true or false.".into()))?;
@@ -75,7 +77,9 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                     backup_unchanged(&base, &if_match)?;
                     let enabled = json["enabled"].as_bool().ok_or_else(|| bad("Expected a boolean backup setting.".into()))?;
                     backup::update(&base, |s| {
+                        let was = s.clone();
                         s.insert("enabled".into(), json!(enabled));
+                        backup_notice::count_anew(&was, s);
                     })
                     .map_err(|e| (500, e.to_string()))?;
                     Ok(json!({ "ok": true, "enabled": enabled }))
@@ -114,6 +118,7 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                         said = backup::prepare(&to, &key).map_err(bad)?;
                     }
                     backup::update(&base, |s| {
+                        let was = s.clone();
                         s.insert("to".into(), json!(to));
                         if outside {
                             s.insert(backup::OUTSIDE.into(), backup::outside_now(&to));
@@ -128,6 +133,7 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                         if said == "made" {
                             s.remove("damaged");
                         }
+                        backup_notice::count_anew(&was, s);
                     })
                     .map_err(|e| (500, e.to_string()))?;
                     log::note(&app.store, &format!("backups: {said} in {to}, daily at {hour}:00, {}", if on { "on" } else { "off" }));
