@@ -521,13 +521,12 @@ docker start starbase
 The log or Settings says `The data folder /data won't last` when no folder of the machine is connected
 there: your files are in the container, in a Docker volume without a name, or in memory, and the next update
 can lose them. **Don't stop, update or remove the container yet**: stopping alone can already empty the
-folder. Copy everything out while it runs, and look at the copy, before you change anything.
+folder. Copy everything out first, with Starbase frozen, so that nothing changes meanwhile.
 
-**1. Close every open file** in Starbase, in every browser. What is saved between the copy (step 3) and the
-new container (step 5) isn't in the copy, so let nobody work in Starbase until you are done.
+**1. Close every open file** in Starbase, in every browser. Does something restart containers that look
+unhealthy (autoheal, for example)? Switch that off until you are done.
 
-**2. Say what the container is called and where the copy goes.** The copy gets a new folder of its own, on a
-disk with room for all of it:
+**2. Say what to copy, and where to.** The copy gets a new folder, on a disk with room for all of it:
 
 | You use | `C`: the container's name | `NEW`: the new folder |
 |---|---|---|
@@ -539,84 +538,82 @@ disk with room for all of it:
 ```sh
 C=starbase
 NEW=~/starbase-saved
+DIRS="data"
 ```
 
-**3. Copy**, in the same terminal:
+Settings says that the backups in `/backups` won't last either? Write `DIRS="data backups"`, or `DIRS="backups"`
+when it is only them. For another folder than `/data`, say `/files`, write `files` here and `/files` in step 5.
+
+**3. Freeze Starbase and copy**, in the same terminal (bash):
 
 ```sh
-mkdir "$NEW" "$NEW/data" &&
-docker exec -u 0 "$C" tar -C /data -cf - . | sudo tar -C "$NEW/data" -xpf -
+mkdir "$NEW" && docker kill --signal=STOP "$C" &&
+docker exec -u 0 "$C" sh -c 'kill -STOP -1 2>/dev/null; true' &&
+for d in $DIRS; do
+  mkdir -p "$NEW/$d"
+  docker exec -u 0 "$C" tar -C "/$d" -cf - . | sudo tar -C "$NEW/$d" --numeric-owner -xpf -
+done
 ```
 
-`File exists`? Then nothing was copied: choose another name for `NEW`, so that two servers don't get mixed.
-The files keep their owner, so you need no `chown`.
-
-- When the message names another folder than `/data`, use that one here and below.
-- A folder you connected inside `/data`, say `/data/films`, is copied too. To leave it out, write
-  `--exclude=./films` before the last dot of the `docker exec` line, and keep its own `-v` or `volumes` line in step 5.
-
-If you have backups in a folder that won't last (Settings says so), copy them as well. This is for `/backups`:
-
-```sh
-mkdir "$NEW/backups" &&
-docker exec -u 0 "$C" tar -C /backups -cf - . | sudo tar -C "$NEW/backups" -xpf -
-```
+`File exists`? Then nothing was done: choose another name for `NEW`. The files keep their owner, so you need no
+`chown`. Folders connected inside `/data` are copied too; of a link to a folder elsewhere in the container, only
+the link is.
 
 **4. Look at the copy:**
 
 ```sh
-sudo ls -A "$NEW/data"                              # .starsheets must be in the list
-docker exec -u 0 "$C" find /data -type f | wc -l    # how many files there are
-sudo find "$NEW/data" -type f | wc -l               # how many were copied
+for d in $DIRS; do
+  sudo ls -A "$NEW/$d"
+  docker exec -u 0 "$C" find "/$d/" -type f | wc -l    # how many files there are
+  sudo find "$NEW/$d/" -type f | wc -l                 # how many were copied
+done
 ```
 
-Go on only if `.starsheets` and your files are there, step 3 gave no error, and the two numbers are the same
-or a few apart (Starbase keeps records of its own meanwhile; a folder you left out counts too).
-`file changed as we read it` is no error when it is about something in `.starsheets`; about a file of yours,
-close that file and copy again. If anything else is wrong,
-nothing is lost, as the container still runs: put it right and copy again, to another new folder.
+Go on only if step 3 gave no error, the two numbers are **the same**, and the list has `.starsheets` and your
+files in it (for backups: `config`, `keys` and `snapshots`). If not, nothing is lost. Wake Starbase up, put it
+right, and start again at step 2 with another new folder:
 
-**5. Make the container again with the copy.**
+```sh
+docker exec -u 0 "$C" sh -c 'kill -CONT -1 2>/dev/null; true'
+docker kill --signal=CONT "$C"
+```
+
+**5. Make the container again with the copy.** With Compose, Unraid, TrueNAS or `--rm` the old container goes
+now, and the copy is the only one. In a new terminal, type the lines of step 2 again first.
 
 *`docker run`:* put the old container aside:
 
 ```sh
-docker update --restart=no "$C"    # it doesn't come back by itself
-docker stop -t 30 "$C"
-docker rename "$C" "$C-old"
+docker update --restart=no "$C"
+docker stop -t 1 "$C"
+docker rename "$C" "$C-old"    # "No such container" is fine: it was started with --rm
 ```
 
-`No such container` at the last line is fine: it was started with `--rm`, and is gone now. Then run your own
-`docker run` command again, with everything you had in it, and with
-`-v "$NEW/data:/data"` in it (and `-v "$NEW/backups:/backups"` if you copied backups). Take out another `-v` or
-`--tmpfs` for the same place.
+Then run your own `docker run` command again, with everything you had in it and `-v "$NEW/data:/data"`, and for
+copied backups `-v "$NEW/backups:/backups"`. Take out another `-v` or `--tmpfs` for the same place.
 
-*Compose:* in `compose.yml`, under `volumes:` of Starbase, the line for `/data` must name the new folder, or
-Starbase starts empty. Take out another line for `/data`, also under `tmpfs:`. The second line is only for copied backups:
+*Compose:* in `compose.yml`, under `volumes:` of Starbase, these lines take the place of the ones for `/data` and
+`/backups` (also of one under `tmpfs:`). Leave out the one you didn't copy. Then `docker compose up -d`.
 
 ```yaml
-    volumes:
       - ./starbase-saved/data:/data
       - ./starbase-saved/backups:/backups
 ```
 
-Then `docker compose up -d`. Compose removes the old container, so from then on the copy is the only one.
-
 *Unraid:* Docker › starbase › **Edit**: put `/mnt/user/appdata/starbase-saved/data` in *Files* (no such field? Add
-a *Path* with container path `/data`), and `/mnt/user/appdata/starbase-saved/backups` in *Backups* if you copied
-those, then **Apply**. Unraid removes the old container, so from then on the copy is the only one.
+a *Path* with container path `/data`), for copied backups `/mnt/user/appdata/starbase-saved/backups` in *Backups*,
+then **Apply**.
 
 *TrueNAS:* change the same `volumes` lines in the app's YAML, with the whole path of the new folder.
 
 **6. Sign in and look at your files.** If the browser asks for a first account, make none: the new folder isn't
-connected at `/data`, so look at that line again. If Starbase doesn't start, do what the
-log says: with rootless Docker, say, the folder needs another owner. When all is well, and with `docker run`,
-remove the old container: `docker rm starbase-old`. Leave the new folder where it is: your files are in it now.
+connected at `/data`, so look at that line again. If Starbase doesn't start, do what the log says: with rootless
+Docker, say, the folder needs another owner. When all is well, and with `docker run`, remove the old container:
+`docker rm starbase-old`. Leave the new folder where it is: your files are in it now.
 
-**Only the backups won't last?** Do the same with `mkdir "$NEW"` and the backups lines alone, and keep your line for
-`/data` as it is. Starbase refuses such a folder for backups, but one that was chosen earlier goes on, and Settings
-says it. If you connect an empty folder at `/backups` instead, press **Back up now** once afterwards: until then the
-daily backup stops, because the old backups aren't there.
+Starbase refuses a folder that won't last for new backups; one that was chosen earlier goes on, and Settings says it.
+If you connect an empty folder at `/backups` instead of a copy, press **Back up now** once: until then the daily
+backup stops, because the old backups aren't there.
 
 Starbase says nothing when it can't tell, for example in Kubernetes.
 
