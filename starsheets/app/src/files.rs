@@ -1629,6 +1629,11 @@ async fn fetch_send(
         Method::Put => "PUT",
         Method::Delete => "DELETE",
     });
+    if url == "api/info" {
+        // Chromium lets a second question for the same address wait for the first one's answer, in case it can be kept. The
+        // settings ask this too, without a time limit: behind a question that is never answered every new one waited in vain.
+        let _ = js_sys::Reflect::set(init, &"cache".into(), &"no-store".into());
+    }
     if let Some(b) = body {
         // A small save survives the tab closing straight after (the browser's keepalive limit is 64 KB).
         if crate::store::outlives_page(url, b.len()) {
