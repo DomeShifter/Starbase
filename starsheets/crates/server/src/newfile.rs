@@ -40,6 +40,11 @@ const WAIT: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy)]
 pub(crate) struct MadeHere;
 
+/// Marks every inner request of `api/new`, also one with a person's own template: nobody sends this body,
+/// it is here already, so it waits for no upload (card 693). An extension, as [`MadeHere`].
+#[derive(Clone, Copy)]
+pub(crate) struct FromNew;
+
 /// A remembered token: its time and, once the file is made, the reply.
 struct Seen {
     token: String,
@@ -316,6 +321,7 @@ pub(crate) async fn handle(app: Shared, req: Request) -> Response<Body> {
     inner.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
     inner.headers_mut().remove(header::CONTENT_TYPE);
     *inner.extensions_mut() = parts.extensions;
+    inner.extensions_mut().insert(FromNew);
     // Without it the upload is "from outside": its content from the web stays blocked.
     if made_here {
         inner.extensions_mut().insert(MadeHere);

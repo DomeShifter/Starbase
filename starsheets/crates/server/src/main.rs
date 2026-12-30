@@ -960,6 +960,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let known_me = parts.extensions.get::<Me>().cloned();
     // The inner upload of `api/new`: the server's own content (newfile.rs).
     let made_here = parts.extensions.get::<newfile::MadeHere>().is_some();
+    let from_new = parts.extensions.get::<newfile::FromNew>().is_some();
     let ask = Ask { ip: guard::client_ip(peer, &headers, guard::config()), secure: guard::secure(peer, &headers, guard::config()) };
     let path = uri.path().to_string();
     if path == "/healthz" {
@@ -1130,7 +1131,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return please_sign_in(&app, &headers);
     }
     let kind = routes::body(&m, &p);
-    let upload = kind == routes::Body::File && bodies::is_upload(&m, &p, &q);
+    let upload = kind == routes::Body::File && !from_new && bodies::is_upload(&m, &p, &q);
     // Kept until the request is done: its body is in memory that long.
     let mut place = None;
     let body: Bytes = if kind == routes::Body::File {

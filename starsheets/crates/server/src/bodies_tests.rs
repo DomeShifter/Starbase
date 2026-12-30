@@ -223,6 +223,9 @@ async fn one_upload_too_many_is_refused_at_once_and_a_save_is_not() {
     let more = t.ask("POST", &whole_url("more.txt"), &t.ben, b"more".to_vec()).await;
     assert_eq!(more.status, 503, "{:?}", more.json);
     t.owner_saves("Doc").await;
+    // "New" is no upload, though it goes the same way inside the server.
+    let new = t.ask("POST", "/api/new?kind=doc&name=Plan&token=s693new", &t.boss, vec![]).await;
+    assert_eq!(new.status, 201, "{:?}", new.json);
     all.shutdown().await;
     assert_eq!(t.ask("POST", &whole_url("more.txt"), &t.ben, b"more".to_vec()).await.status, 201);
 }
