@@ -155,7 +155,7 @@ fn the_storage_number_is_the_same_as_before() {
     for (spaces, space) in [(true, "ann"), (true, "bob"), (true, "nobody"), (false, "")] {
         store.spaces = spaces;
         let (mut files, mut folders) = (Vec::new(), Vec::new());
-        store.walk_dir(space, &mut files, &mut folders, &mut Vec::new());
+        store.walk_dir(space, &Default::default(), &mut files, &mut folders, &mut Vec::new());
         let used: u64 = files.iter().filter_map(|f| fs::symlink_metadata(store.full(f)).ok()).map(|m| m.len()).sum();
         let v = usage(&store, space);
         let want = json!([used, files.len(), dir_bytes(&store.bin(space), 0)]);

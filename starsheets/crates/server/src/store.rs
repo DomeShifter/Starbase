@@ -858,6 +858,8 @@ mod upload_cost_tests;
 mod uploads;
 #[cfg(test)]
 mod uploads_tests;
+#[cfg(test)]
+mod walk_looks_tests;
 pub(crate) mod whole_change;
 pub(crate) use batch::moves::move_items as batch_move_items;
 #[cfg(test)]
@@ -3144,7 +3146,9 @@ impl Store {
     pub fn walk_checked(&self) -> (Vec<String>, Vec<String>, bool) {
         let (mut files, mut folders, mut failed) = (Vec::new(), Vec::new(), Vec::new());
         let t = std::time::Instant::now();
-        self.walk_dir("", &mut files, &mut folders, &mut failed);
+        let saved = self.raw_index();
+        let known = saved.values().map(String::as_str).collect();
+        self.walk_dir("", &known, &mut files, &mut folders, &mut failed);
         #[cfg(test)]
         tests::slow_walk(&self.root);
         if snap::timing() {
@@ -3336,8 +3340,32 @@ impl Store {
         Ok(false)
     }
 
+    /// What the folder's listing says `e` (at `path`) is, a link as a link. No call per file (card
+    /// 552: an idle server looked at every file every 3 minutes). A share whose listing doesn't
+    /// say it: `file_type` then looks at the entry itself, without following a link.
+    fn listed_type(&self, e: &fs::DirEntry, _path: &str) -> io::Result<fs::FileType> {
+        #[cfg(test)]
+        match tests::listing_of(&self.root) {
+            tests::Listing::Real => {}
+            tests::Listing::NoTypes => return self.lstat(_path).map(|m| m.file_type()),
+            tests::Listing::LinksAsFiles => return fs::metadata(self.full(_path)).map(|m| m.file_type()),
+        }
+        e.file_type()
+    }
+
     /// Adds what it could not read to `failed` ("<path>: <error>") instead of skipping it quietly.
-    fn walk_dir(&self, here: &str, files: &mut Vec<String>, folders: &mut Vec<String>, failed: &mut Vec<String>) {
+    /// `known`: the paths that have a file id. Those files are taken as the listing gives them. Looked at
+    /// itself is any other file, once, before it can get an id, and every folder, each time, before
+    /// anything in it is read: some network shares list a link as what it points to, and a link can take
+    /// a known folder's place too.
+    fn walk_dir(
+        &self,
+        here: &str,
+        known: &std::collections::HashSet<&str>,
+        files: &mut Vec<String>,
+        folders: &mut Vec<String>,
+        failed: &mut Vec<String>,
+    ) {
         let rd = fs::read_dir(self.full(here));
         #[cfg(test)]
         let rd = if tests::READ_DIR_FAILS.with(|f| f.borrow().iter().any(|d| d == here)) {
@@ -3372,31 +3400,36 @@ impl Store {
             // Symbolic links are never followed, to files or folders: one made over a file share
             // could lead to StarSheets' own data (.starsheets: sign-ins, passwords) or into
             // someone else's folder, past the sharing checks of the folder it sits in.
-            let meta = match self.lstat(&join(here, &name)) {
-                Ok(m) => m,
-                // Gone since the folder was listed: really gone.
+            let path = join(here, &name);
+            let kind = self.listed_type(&e, &path).and_then(|t| {
+                let look = t.is_dir() || (t.is_file() && !known.contains(path.as_str()));
+                if look { self.lstat(&path).map(|m| m.file_type()) } else { Ok(t) }
+            });
+            let kind = match kind {
+                Ok(t) => t,
+                // Gone since the folder was listed: really gone. (Or its name is no UTF-8: left out.)
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => {
-                    failed.push(format!("{}: {err}", join(here, &name)));
+                    failed.push(format!("{path}: {err}"));
                     continue;
                 }
             };
-            if meta.is_dir() {
+            if kind.is_dir() {
                 // An account's extra folders (bind mounts, often a NAS share with tens of
                 // thousands of files) are never walked: they're listed one folder at a time
                 // when someone opens one ([`Self::lazy_listing`]).
                 if !is_mounts_dir(here, &name) {
                     dirs.push(name);
                 }
-            } else if meta.is_file() {
+            } else if kind.is_file() {
                 // Every kind of file (not sockets or pipes, which can't be read like one).
-                files.push(join(here, &name));
+                files.push(path);
             }
         }
         dirs.sort();
         folders.extend(dirs.iter().map(|d| join(here, d)));
         for d in dirs {
-            self.walk_dir(&join(here, &d), files, folders, failed);
+            self.walk_dir(&join(here, &d), known, files, folders, failed);
         }
     }
 
@@ -4602,7 +4635,8 @@ impl Store {
         let mut kept_paths = Vec::with_capacity(files.len());
         for path in &files {
             let full = self.full(path);
-            let Ok(m) = fs::metadata(&full) else { continue };
+            // Not through a link that took a known file's place since.
+            let Some(m) = fs::symlink_metadata(&full).ok().filter(fs::Metadata::is_file) else { continue };
             // card 125: the full list (Drive, Notes side menu) carries the count too, not only the lazy one
             out.push(row_of(ids.get(path).map(String::as_str).unwrap_or(""), path, &full, &m));
             kept_paths.push(path);
