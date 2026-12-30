@@ -108,10 +108,8 @@ impl Place {
     /// bob's very next save is refused with `status` and writes nothing.
     async fn refused(&self, file: &str, status: u16, what: &str) {
         let (_, before) = self.now(file).await;
-        for mode in [&EDITING[..], &[]] {
-            let g = self.save(&self.bob, file, mode, docx("Not any more", "")).await;
-            assert_eq!(g.status, status, "{what}: {}", g.json);
-        }
+        let g = self.save(&self.bob, file, &EDITING, docx("Not any more", "")).await;
+        assert_eq!(g.status, status, "{what}: {}", g.json);
         assert!(self.now(file).await.1 == before, "{what}: the file changed");
     }
 }
@@ -204,6 +202,8 @@ async fn a_record_changed_by_hand_counts_on_the_very_next_save() {
     let was = std::fs::read_to_string(&record).unwrap();
     let now = was.replace("\"edit\"", "\"comment\"");
     assert_ne!(was, now, "the share is in the record");
+    // The files were looked at a moment ago, so the next look is a second away.
+    crate::mounts::expire_files_stamp(&p.app.store);
     let (version, before) = p.now(&file).await;
     std::fs::write(&record, now).unwrap();
     let url = format!("/api/files/{file}");

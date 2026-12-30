@@ -619,6 +619,17 @@ impl Access {
     /// which every saved setting and id change moves on, so nobody is ever given another person's
     /// view, and a share removed counts on the very next request.
     pub fn cached(store: &Store, auth: bool, user: Option<&User>, with_locked: bool) -> Arc<Access> {
+        Self::kept(store, auth, user, with_locked, crate::mounts::table_stamp(store))
+    }
+
+    /// [`Self::cached`] for a save (card 364): the settings files are looked at now, so a record
+    /// changed by hand counts at once too, as it does for a view made anew.
+    pub fn cached_now(store: &Store, auth: bool, user: Option<&User>) -> Arc<Access> {
+        Self::kept(store, auth, user, false, crate::mounts::table_stamp_now(store))
+    }
+
+    /// The kept view under `stamp` ([`crate::mounts::table_stamp`]), or a new one.
+    fn kept(store: &Store, auth: bool, user: Option<&User>, with_locked: bool, stamp: u64) -> Arc<Access> {
         // Card 312 S2: the last part is `mounts::table_stamp`: what is mounted right now and the
         // size/time/inode of every settings file the build reads (mounts.json, mount-access.json,
         // sharing.json, users.json, locked.json, retired.json, missing.json, index.json,
@@ -635,7 +646,6 @@ impl Access {
         // now is part of the key; the view is built with that same state, so a Locked closing
         // mid-build can only hide more, never show a closed Locked's pictures.
         let open = with_locked && user.is_some_and(|u| crate::photolink::is_open(store, &u.username, true));
-        let stamp = crate::mounts::table_stamp(store);
         // Tests: a view made with the hiding switched off is never given once it is on again.
         #[cfg(test)]
         let stamp = stamp ^ u64::from(crate::hidepath::shown_whole::sources_off(&store.root));

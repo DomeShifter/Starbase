@@ -134,7 +134,8 @@ pub(crate) async fn put(
     let (me2, file2) = (me.clone(), file.clone());
     let old_page = mode.is_none();
     let first = crate::blocking(app, move |a| {
-        let role = sharing::file_role(&a.store, a.auth, Some(&me2), &file2);
+        // Asked for every save there is, so from the kept view (card 364).
+        let role = sharing::Access::cached_now(&a.store, a.auth, Some(&me2)).file_role(&file2);
         if role != Role::Comment {
             return First::NotMine;
         }
