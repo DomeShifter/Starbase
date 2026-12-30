@@ -64,6 +64,15 @@ pub(crate) fn first_owner<E>(
 /// Why nothing was moved while the accounts can't be read.
 pub(crate) const ACCOUNTS_UNREAD: &str = "Starbase can't read the accounts right now, so nothing was moved. Try again in a moment.";
 
+/// The same for the log of a server that can't start: a damaged list doesn't mend by itself.
+pub(crate) fn both_lists(store: &Store) -> String {
+    format!(
+        "it can't read the accounts in {}, and {} is missing or doesn't say whether everyone has a folder of their own. Nothing was moved. Put good copies of both files back, from the same backup. Without a good copy of the second one: if everyone's files are in folders with their usernames already, write {{\"layout\": \"spaces\"}} into it as its only text. Then start Starbase again. The Docker guide has more under \"Starbase doesn't start\".",
+        crate::auth::users_path(store).display(),
+        layout_path(store).display()
+    )
+}
+
 /// Moves a server from before into people's own folders (see the top of spaces.rs). Returns how
 /// many things were moved. Safe to call at every start: it does nothing once done. After an error
 /// everything is where it was. Call under the store lock.
@@ -425,9 +434,9 @@ pub(crate) fn left_behind(store: &Store, known: &[PathBuf]) -> Vec<String> {
     let Ok(all) = fs::read_dir(&store.root) else { return Vec::new() };
     let mut names: Vec<OsString> = all.flatten().map(|e| e.file_name()).collect();
     names.sort();
-    // After the names: the folder of an account made meanwhile is known then. Unread accounts: whose
-    // folder it is can't be told, so none is named (the start says they can't be read).
-    let Ok(users) = crate::auth::load_to_change(store) else { return Vec::new() };
+    // After the names: the folder of an account made meanwhile is known then. Accounts unread
+    // or gone: whose folder it is can't be told, so none is named (the start says what is wrong).
+    let Some(users) = crate::auth::load_to_change(store).ok().filter(|u| !u.is_empty()) else { return Vec::new() };
     let users: Vec<User> = users.iter().map(crate::auth::to_user).collect();
     let mounts = crate::mounts::below(&store.root);
     let (mut files, mut said) = (Vec::new(), Vec::new());

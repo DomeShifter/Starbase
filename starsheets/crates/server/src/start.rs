@@ -292,6 +292,10 @@ fn into_own_folders(store: &Store) {
     match moved {
         Ok(0) => {}
         Ok(n) => println!("Moved {n} files and folders into people's own folders (once, for accounts)."),
+        Err(e) if e.to_string() == spaces::ACCOUNTS_UNREAD => {
+            eprintln!("Starbase can't start: {}", spaces::both_lists(store));
+            std::process::exit(1);
+        }
         Err(e) => {
             eprintln!("Starbase can't start: the files from before accounts can't go into people's own folders. {e}");
             std::process::exit(1);
