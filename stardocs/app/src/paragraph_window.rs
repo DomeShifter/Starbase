@@ -552,25 +552,10 @@ impl Open {
         changed
     }
 
-    /// The paragraphs that need room, when another one would move with them although its first line stays:
-    /// the engine moves every selected paragraph that starts before `startAtLeast`.
-    fn apart(&self, app: &WordApp) -> Vec<(wordcraft_doc::Path, f32)> {
-        let Some(by) = self.now.iter().find_map(|p| self.room(p)) else { return Vec::new() };
-        if !self.now.iter().any(|p| self.room(p).is_none() && p.indent_left < by - SAME) {
-            return Vec::new();
-        }
-        let paths = wordcraft_engine::cmd::selected_paths(&app.session);
-        paths.into_iter().zip(&self.now).filter_map(|(at, p)| Some((at, self.room(p)?))).collect()
-    }
-
     /// Save: whether the window closes.
     fn save(&mut self, app: &mut WordApp) -> bool {
         let what = self.patch();
         let mut params = what.clone();
-        let each = self.apart(app);
-        if !each.is_empty() {
-            params["onPage"]["startAtLeast"] = Value::Null;
-        }
         (params["document"], params["revision"]) = (json!(self.key.0), json!(self.key.1));
         app.canvas.keep_view = true;
         let done = app.run(COMMAND, params);
@@ -582,15 +567,6 @@ impl Open {
             app.status(e);
             return false;
         }
-        let (sel, column) = (app.session.sel.clone(), app.session.column.clone());
-        for (path, by) in each {
-            app.session.sel = wordcraft_engine::Selection::caret(wordcraft_doc::Pos { story: sel.focus.story, path, off: 0 });
-            app.session.join_next_undo();
-            if let Err(e) = app.run(COMMAND, json!({ "props": {}, "onPage": { "startAtLeast": by } })) {
-                log::warn!("{COMMAND}: {e}");
-            }
-        }
-        (app.session.sel, app.session.column) = (sel, column);
         // Repeat (F4) can do it again elsewhere, without this document's revision.
         app.session.last_command = Some((COMMAND.into(), what));
         true
