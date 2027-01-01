@@ -25,6 +25,7 @@ pub(crate) fn sheet() -> Sheet {
             app.logic(&ctx);
             shell.ui(app, ui);
             keys.before_grid(&ctx, focus);
+            keys.cell_again(&ctx, app);
             app.ui(ui);
             keys.after_grid(&ctx);
             shell::own_about(app, &ctx);

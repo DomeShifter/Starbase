@@ -18,6 +18,7 @@
 //!    cell keeps its letters, and the grid takes none then anyway.
 //! 4. Keys after the one that closed a menu or Share, in the same frame (somebody fast), are for the
 //!    cells: they are replayed on the next frame. What came before it stays with what was open.
+//!    A cell that was open under a menu has the keyboard again ([`Router::cell_again`]).
 //! 5. Otherwise the grid gets the keys as usual.
 //!
 //! Every house dialog marks itself with [`note_modal`] (house::dialog does it), so a new dialog
@@ -96,6 +97,8 @@ pub struct Router {
     held: Vec<Event>,
     /// They were an open menu's (rule 3): the grid doesn't get them later either.
     for_menu: bool,
+    /// A menu closed in this frame.
+    menu_closed: bool,
     /// Keys to give the grid next frame: held for a dialog or menu that turned out to be closed.
     replay: Vec<Event>,
 }
@@ -115,6 +118,7 @@ impl Router {
     pub fn before_grid(&mut self, ctx: &Context, focus_at_start: Option<Id>) {
         self.held.clear();
         self.for_menu = false;
+        self.menu_closed = false;
         if focus_at_start.is_some() && ctx.memory(|m| m.focused()).is_none() {
             ctx.input_mut(|i| i.events.retain(|e| !is_key(e)));
             return;
@@ -130,8 +134,21 @@ impl Router {
             });
         }
         // Rule 4, a menu: it was drawn just now, so it has closed already.
-        if self.for_menu && !egui::Popup::is_any_open(ctx) {
+        self.menu_closed = self.for_menu && !egui::Popup::is_any_open(ctx);
+        if self.menu_closed {
             self.replay_after_closing(ctx);
+        }
+    }
+
+    /// After [`Self::before_grid`]: the click on the menu took the keyboard from the open cell, so
+    /// it gets it back once the menu is closed, unless the row picked gave it to something else.
+    pub fn cell_again(&self, ctx: &Context, app: &mut gridcraft_ui_egui::SheetApp) {
+        if self.menu_closed
+            && ctx.memory(|m| m.focused()).is_none()
+            && let Some(cell) = app.editor.as_mut()
+        {
+            cell.request_focus = true;
+            cell.keep_selection = true;
         }
     }
 

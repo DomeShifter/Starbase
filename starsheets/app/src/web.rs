@@ -547,6 +547,7 @@ impl eframe::App for WebShell {
         // a dialog is showing (input.rs has the rules).
         self.calc.before(&ctx);
         self.input.before_grid(&ctx, focus_at_start);
+        self.input.cell_again(&ctx, &mut self.app);
         // The file of the address isn't open: a page in place of the cells (card 647).
         self.app.grid.text_goes = Default::default(); // the grid says it again when it is drawn
         if !self.files.absent_ui(&mut self.app, ui) {

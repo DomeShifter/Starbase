@@ -779,6 +779,9 @@ fn a_menu_over_an_open_cell_leaves_its_words() {
     assert_eq!(open_cell(&h), Some("ab"), "the letter over the menu is for no cell");
     type_in(&mut h, "d");
     assert_eq!(open_cell(&h), Some("abd"), "typing goes on in the cell");
+    open_menu(&mut h, "File");
+    in_one_frame(&mut h, &["Escape", "e", "f"]);
+    assert_eq!(open_cell(&h), Some("abdef"), "also in the frame of the Escape");
 }
 
 /// The borders stay open after a pick, for the next one: a letter then is for the cell.
