@@ -146,6 +146,15 @@ pub fn test_state() -> serde_json::Value {
     v
 }
 
+fn field_id(name: &str) -> egui::Id {
+    egui::Id::NULL.with(("kanban_field", name))
+}
+
+/// Every card uses the same boxes, so Undo in a new card would bring the words of the one before it.
+pub(super) fn forget_undo(ctx: &egui::Context, name: &str) {
+    egui::text_edit::TextEditState::default().store(ctx, field_id(name));
+}
+
 /// Draws a text box with spell checking. `name` is a stable field name (`title`, `description`,
 /// `checklist:3`); the underlines are targets `kanban:spell:<name>:<n>`.
 /// A one-line field inside a horizontal row that must also fit something of `reserve` points after it
@@ -164,7 +173,7 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
     let before = text.clone();
     // A fixed id per field: with a position-based id, the "changed by someone else" banner that a
     // poll can add above the fields moved them to a new id mid-typing and the rest was lost (#112).
-    let id = egui::Id::NULL.with(("kanban_field", name));
+    let id = field_id(name);
     // Card 94: a merge can swap this field's text while the user is typing in it (someone else's
     // newer card arrived). The cursor is a character index, so without this the next keys landed
     // somewhere else in the new text and split the word being typed ("peop|c|le", 2026-12-05).
