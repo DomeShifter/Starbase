@@ -94,6 +94,8 @@ mod kanban_fields_window;
 #[cfg(test)]
 mod kanban_fields_window_tests;
 mod kanban_model;
+#[cfg(test)]
+mod kanban_new_card_tests;
 mod kanban_open;
 #[cfg(test)]
 mod kanban_open_tests;

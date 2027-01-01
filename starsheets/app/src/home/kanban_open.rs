@@ -8,11 +8,12 @@
 
 use std::collections::HashMap;
 
-use egui::{Id, Ui, UiBuilder};
+use egui::{Id, Response, Ui, UiBuilder};
 
 use starbase_design::ui::not_open::Why;
 
 use super::kanban_model::{Board, Card, CardPosition, Column, new_uid};
+use super::kanban_spell;
 
 /// Card 647: an answer of the server came, and the board the address names is not among the files here.
 /// None: the list is being read once more, that answer decides. `failed`: why it could not be read. Only
@@ -22,6 +23,20 @@ pub(super) fn not_listed(read_again: bool, failed: Option<&str>) -> Option<Why> 
         return None;
     }
     Some(failed.map_or(Why::NotHere, |why| Why::Trouble(if why.is_empty() { "you're signed out" } else { why }.into())))
+}
+
+/// The title box of the card window. `at`: where the card stands in its column, None for a new one. Only a new
+/// card opens with the cursor in it: in a card that was there, a letter typed by accident would change its title.
+pub(super) fn card_title(ui: &mut Ui, title: &mut String, at: Option<usize>, first_frame: bool) -> Response {
+    let starts = first_frame && at.is_none();
+    if starts {
+        kanban_spell::forget_undo(ui.ctx(), "title");
+    }
+    let field = kanban_spell::edit(ui, "title", title, kanban_spell::Kind::Title);
+    if starts {
+        field.request_focus();
+    }
+    field
 }
 
 fn card_at(board: &Board, (column, i): CardPosition) -> Option<&Card> {
