@@ -639,6 +639,12 @@ static MID_BUILD: LazyLock<Mutex<MidBuild>> = LazyLock::new(Default::default);
 #[cfg(test)]
 pub(crate) static TIMED_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Tests outside this file: [`MID_BUILD`]'s next change for the store at `root`.
+#[cfg(test)]
+pub(super) fn at_mid_build(root: &std::path::Path, f: impl FnOnce() + Send + 'static) {
+    MID_BUILD.lock().unwrap_or_else(|e| e.into_inner()).push((root.to_path_buf(), Box::new(f)));
+}
+
 #[cfg(test)]
 fn mid_build(root: &std::path::Path) {
     let f = {
