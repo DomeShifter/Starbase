@@ -127,8 +127,7 @@ impl Fullscreen {
         self.cover(over);
         // Not in the frame that carries the click: a show started there would take the same click
         // as its first "next slide" (and end a one-slide show at once).
-        let clicking = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
-        if !clicking
+        if !crate::show_start::clicking(ctx)
             && let Some(show) = self.shared.start.take()
             && app.show.is_none()
             && !no_file
