@@ -79,7 +79,10 @@ def run(case):
             assert s.wait_for(lambda: rq.get(f"{s.base}/api/notes/{nb}").status == 404, 20), nt()
 
         def undo_book():
-            s.click_text("Undo")
+            # From the Notebook Bin: the Undo on the message bar is gone after a few seconds.
+            s.click_text("notes:nav:notebook-bin")
+            assert s.wait_for(lambda: "notes:bin:restore:0" in targets(), 15), sorted(targets())
+            s.click_text("notes:bin:restore:0")
             assert s.wait_for(lambda: rq.get(f"{s.base}/api/notes/{nb}").status == 200, 20), nt()
 
         def restore_note():
