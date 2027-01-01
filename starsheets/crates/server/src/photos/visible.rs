@@ -43,6 +43,29 @@ impl Visible {
         LibraryCheck { a, acc, shows: Box::new(svc.shows()), share_only: Box::new(svc.share_only()), dirs: HashMap::new() }
     }
 
+    /// [`Visible::library`] of the pictures uploaded since a kept list was built (card 687), (file id, path)
+    /// each: those in my library now, and those to ask again because only their folder couldn't be looked at.
+    /// The view may be newer than the kept list's: it lets in no more than I may see now, and the
+    /// permission count that moved has the list built again at the next question.
+    pub(super) fn library_added(
+        a: &App,
+        me: Option<&crate::auth::User>,
+        svc: &super::Photos,
+        ids: Vec<(String, String)>,
+    ) -> (Vec<Seen>, Vec<(String, String)>) {
+        let acc = sharing::Access::cached(&a.store, a.auth, me, false);
+        let mut check = Self::library_check(a, &acc, svc);
+        let (mut mine, mut again) = (Vec::new(), Vec::new());
+        for (id, at) in ids {
+            match check.has(&id) {
+                Some(seen) => mine.push(seen),
+                None if check.only_its_folder_refuses(&id) => again.push((id, at)),
+                None => {}
+            }
+        }
+        (mine, again)
+    }
+
     /// The counts a kept answer is checked against, in the order they must be read: BEFORE the
     /// sharing view and before any picture is checked, so a change made meanwhile throws the
     /// answer away (vis_cache.rs).
@@ -133,7 +156,7 @@ impl LibraryCheck<'_> {
 
     /// Whether only the look at its folder keeps `id` out of my library: it may be let in later with
     /// nothing else changed (a folder that couldn't be listed for a moment). Never itself a yes.
-    pub(super) fn only_its_folder_refuses(&self, id: &str) -> bool {
+    fn only_its_folder_refuses(&self, id: &str) -> bool {
         self.by(id, |_| true).is_some()
     }
 

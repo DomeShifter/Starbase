@@ -750,7 +750,7 @@ pub(super) fn unreadable() -> Response<Body> {
 }
 
 /// Card 687: takes the pictures uploaded since into who may see what ([`Entry::seen`]), by the rule the
-/// list was built with ([`Visible::library_check`]). An upload moves no permission count (card 276), so
+/// list was built with ([`Visible::library_added`]). An upload moves no permission count (card 276), so
 /// nothing else tells a kept list of it. Call before [`refresh`]: a row that is there already is noted in
 /// the journal, as a star is, and read by it, so the stamp moves and the page hears of the picture.
 /// `false` = the list must be built again.
@@ -763,25 +763,19 @@ fn take_in(a: &App, svc: &Photos, me: Option<&auth::User>, e: &mut Entry) -> boo
     if ids.is_empty() {
         return true;
     }
-    // This view may be newer than `perm`: it lets in no more than it may now, and the count that moved
-    // has the list built again at the next question.
-    let acc = sharing::Access::cached(&a.store, a.auth, me, false);
-    let mut check = Visible::library_check(a, &acc, svc);
+    let (mine, waiting) = Visible::library_added(a, me, svc, ids);
+    e.ids_waiting = waiting;
     let mut fresh: Vec<String> = Vec::new();
-    for (id, at) in ids {
-        match check.has(&id) {
-            Some((id, path, gps)) => match e.seen.get(&path) {
-                Some((had, _)) if *had == id => {}
-                // Another picture was here: what the list says of this place is out of date.
-                Some(_) => return false,
-                None => {
-                    e.bytes += 80 + path.len() + id.len();
-                    e.seen.insert(path.clone(), (id, gps));
-                    fresh.push(path);
-                }
-            },
-            None if check.only_its_folder_refuses(&id) => e.ids_waiting.push((id, at)),
-            None => {}
+    for (id, path, gps) in mine {
+        match e.seen.get(&path) {
+            Some((had, _)) if *had == id => {}
+            // Another picture was here: what the list says of this place is out of date.
+            Some(_) => return false,
+            None => {
+                e.bytes += 80 + path.len() + id.len();
+                e.seen.insert(path.clone(), (id, gps));
+                fresh.push(path);
+            }
         }
     }
     if fresh.is_empty() {
