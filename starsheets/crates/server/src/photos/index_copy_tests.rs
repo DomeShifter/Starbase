@@ -120,7 +120,7 @@ fn only_the_newest_two_broken_files_are_kept() {
 #[test]
 fn the_note_says_how_old_the_copy_was() {
     let h = |n: u64| Duration::from_secs(n * 3600);
-    let lost = "Some choices made in Photos after that are lost";
+    let lost = "Some choices made in Photos after that may be lost";
     let says = |age, when: &str| assert_eq!(note(age, false), format!("Repaired from the copy made {when}. {lost}"));
     assert_eq!(note(h(5), true), format!("Repaired from the copy made 5 hours ago, catching up on recent pictures. {lost}"));
     says(Duration::from_secs(20), "1 minute ago");

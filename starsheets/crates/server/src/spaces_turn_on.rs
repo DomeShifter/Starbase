@@ -16,6 +16,10 @@ use crate::store::whole_change::twice;
 /// Where things wait while they are moved (`.moving-` and 8 letters of a random number).
 const WAITING: &str = ".moving-";
 
+/// An empty folder in the waiting folder, made once everyone has a folder of their own: from then on
+/// a top folder with a person's name is theirs. A top name with a dot never waits, so none is it.
+const PLACING: &str = ".placing";
+
 /// Folders a NAS, Windows or the disk itself keeps at the top of a share: nobody's files.
 const SYSTEM: [&str; 7] = ["@eaDir", "#recycle", "#snapshot", "@Recycle", "lost+found", "$RECYCLE.BIN", "System Volume Information"];
 
@@ -28,7 +32,7 @@ pub(crate) fn system(name: &str) -> bool {
 fn migrated(store: &Store) -> io::Result<bool> {
     let layout = try_json_strict(store, &layout_path(store)).map_err(|e| {
         io::Error::new(e.kind(), format!(
-            "{} can't be read ({e}). Put a good copy back, for example from a backup. Without one: if everyone's files are in folders with their usernames already, write {{\"layout\": \"spaces\"}} into it as its only text. Then start Starbase again.",
+            "{OWN_FOLDERS}{} can't be read ({e}). Nothing was moved. Put a good copy back, for example from a backup. Without one: if everyone's files are in folders with their usernames already, write {{\"layout\": \"spaces\"}} into it as its only text. Then start Starbase again.",
             layout_path(store).display()
         ))
     })?;
@@ -44,16 +48,37 @@ pub(crate) fn first_owner<E>(
     make: impl FnOnce() -> Result<User, E>,
     refused: impl Fn(String) -> E,
 ) -> Result<User, E> {
-    let checked = migrated(store).and_then(|done| if store.spaces && !done { what_moves(store, username).map(|_| ()) } else { Ok(()) });
-    if let Err(e) = checked {
-        eprintln!("The first account was not made: {e}");
-        return Err(refused(e.to_string()));
+    let checked = migrated(store).and_then(|done| {
+        let moves = store.spaces && !done;
+        if moves {
+            let found = own_folders(store, &[])?;
+            if !found.is_empty() {
+                return Err(no_layout(store, &found, false));
+            }
+            what_moves(store, username)?;
+        }
+        Ok(moves)
+    });
+    let moves = match checked {
+        Ok(moves) => moves,
+        Err(e) => {
+            eprintln!("The first account was not made: {e}");
+            return Err(refused(e.to_string()));
+        }
+    };
+    // There before the account is: cut off between the two, the next start knows the move isn't done.
+    let begun = store.full(&format!("{WAITING}{}", crate::store::random_hex(4)));
+    if moves && fs::create_dir(&begun).is_ok() {
+        crate::store::sync_dir(&store.root);
     }
-    let user = make()?;
-    let Err(e) = migrate(store) else { return Ok(user) };
+    let user = make().inspect_err(|_| remove_waiting(&begun))?;
+    let Err(e) = move_in(store) else { return Ok(user) };
     eprintln!("The first account was not made: {e}");
     match twice(|| crate::auth::forget_first(store, &user.username)) {
-        Ok(()) => Err(refused(e.to_string())),
+        Ok(()) => {
+            remove_waiting(&begun);
+            Err(refused(e.to_string()))
+        }
         Err(also) => {
             eprintln!("The account {:?} could not be taken back: {also}", user.username);
             Err(refused(format!("{e} The account is there all the same. Restart Starbase once this is mended.")))
@@ -73,10 +98,94 @@ pub(crate) fn both_lists(store: &Store) -> String {
     )
 }
 
+/// How the text begins when layout.json is missing, can't be read or doesn't say so.
+pub(crate) const OWN_FOLDERS: &str = "It looks as if everyone has a folder of their own already, and ";
+
+/// The folders waiting things are in, also an empty one: a move was cut off, and isn't done yet.
+fn waiting(store: &Store) -> Vec<PathBuf> {
+    let Ok(all) = fs::read_dir(&store.root) else { return Vec::new() };
+    let mut out: Vec<PathBuf> = all.flatten().filter(|e| ours(&e.file_name()) && e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
+    out.sort();
+    out
+}
+
+/// Whether a move that was cut off had begun to put things in people's own folders.
+fn placing(store: &Store) -> bool {
+    waiting(store).iter().any(|dir| dir.join(PLACING).is_dir())
+}
+
+/// Folders at the top that are people's own already: named after one of `names` with something in
+/// it, or with a bin of its own (not one connected from outside), and shared drives.
+fn own_folders(store: &Store, names: &[String]) -> io::Result<Vec<String>> {
+    let mounts = crate::mounts::below(&store.root);
+    // One that can't be looked into may have something in it.
+    let filled = |rel: &str| match fs::read_dir(store.full(rel)) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+    };
+    let mut found = Vec::new();
+    for e in fs::read_dir(&store.root)? {
+        let name = e?.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || system(&name) {
+            continue;
+        }
+        let bin = join(&name, ".bin");
+        if (names.contains(&name) && filled(&name))
+            || (store.full(&bin).is_dir() && !mounts.contains(&bin))
+            || (name.starts_with('+') && store.full(&join(&name, ".drive.json")).exists())
+        {
+            found.push(name);
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Which file is missing, what was `found`, and what to do. `rename`: whether they can be folders
+/// from before there were accounts.
+fn no_layout(store: &Store, found: &[String], rename: bool) -> io::Error {
+    let shown = found.iter().take(5).map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ");
+    let there = match found.len() {
+        0 => String::new(),
+        1..=5 => format!(" In the files folder there is {shown}."),
+        n => format!(" In the files folder there is {shown} and {} more.", n - 5),
+    };
+    let rename = if rename { " If they are folders from before there were accounts, give them other names." } else { "" };
+    io::Error::other(format!(
+        "{OWN_FOLDERS}{} is missing or doesn't say so.{there} Nothing was moved. Put a good copy of that file back, for example from a backup. Without one: if everyone's files are in folders with their usernames already, write {{\"layout\": \"spaces\"}} into it as its only text.{rename} Then start Starbase again. The Docker guide has more under \"Starbase doesn't start\".",
+        layout_path(store).display()
+    ))
+}
+
 /// Moves a server from before into people's own folders (see the top of spaces.rs). Returns how
-/// many things were moved. Safe to call at every start: it does nothing once done. After an error
-/// everything is where it was. Call under the store lock.
+/// many things were moved. Safe to call at every start: it does nothing once done. More than one
+/// account without layout.json is an error, whatever is there: the first account wrote that file.
+/// The owner alone may be one whose move was cut off. After an error everything is where it was.
+/// Call under the store lock.
 pub fn migrate(store: &Store) -> io::Result<usize> {
+    if !store.spaces || migrated(store)? {
+        return Ok(0);
+    }
+    let users = crate::auth::load_to_change(store).map_err(|_| io::Error::other(ACCOUNTS_UNREAD))?;
+    let names: Vec<String> = users.iter().map(|u| crate::auth::to_user(u).username).collect();
+    if !users.iter().any(|u| crate::auth::to_user(u).owner) {
+        return Ok(0);
+    }
+    let mut found = own_folders(store, &names)?;
+    let alone = names.len() <= 1;
+    if alone && !waiting(store).is_empty() {
+        // Made by the move that was cut off.
+        found.retain(|f| !names.contains(f));
+    }
+    if !alone || !found.is_empty() {
+        // One with a bin of its own, or a drive, is not from before; another name wouldn't help.
+        return Err(no_layout(store, &found, alone && found.iter().all(|f| names.contains(f))));
+    }
+    move_in(store)
+}
+
+/// The move, for a server that [`migrate`] or [`first_owner`] looked at.
+pub(super) fn move_in(store: &Store) -> io::Result<usize> {
     if !store.spaces || migrated(store)? {
         return Ok(0);
     }
@@ -84,7 +193,11 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
         crate::auth::load_to_change(store).map_err(|_| io::Error::other(ACCOUNTS_UNREAD))?.iter().map(crate::auth::to_user).collect();
     let Some(owner) = users.iter().find(|u| u.owner).map(|u| u.username.clone()) else { return Ok(0) };
     let names: Vec<String> = users.iter().map(|u| u.username.clone()).collect();
-    let (tops, left) = what_moves(store, &owner)?;
+    let (mut tops, left) = what_moves(store, &owner)?;
+    if placing(store) {
+        // These have their place already.
+        tops.retain(|t| !(names.iter().any(|n| t == n.as_str()) && store.root.join(t).is_dir()));
+    }
     let mut index = store.synced_index()?;
     store.synced_folders()?;
     let before = store.before(&index, &["bin.json", "sharing.json"])?;
@@ -94,6 +207,8 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
             for dir in &steps.emptied {
                 let _ = fs::remove_dir(dir);
             }
+            // Of a move that was cut off before this one; only when nothing is left in them.
+            waiting(store).iter().for_each(|dir| remove_waiting(dir));
             for line in left {
                 println!("{line}");
             }
@@ -149,6 +264,12 @@ fn move_all(
             can_write(&own)?;
         }
     }
+    // On the disk before anything has its place.
+    let begun = staging.join(PLACING);
+    steps.make(&begun)?;
+    for dir in [&staging, &store.root] {
+        crate::store::sync_dir(dir);
+    }
     let mut moves: Vec<(String, String)> = Vec::new();
     for name in waiting {
         let from = staging.join(name);
@@ -203,7 +324,7 @@ fn move_all(
     // is true.
     steps.flush();
     store.save_json(&layout_path(store), &json!({ "layout": "spaces", "since": now() as i64, "moved": moves.len() })).map_err(cant_save)?;
-    steps.emptied.push(staging);
+    steps.emptied.extend([begun, staging]);
     Ok(moves.len())
 }
 
@@ -525,17 +646,15 @@ fn whose(at: &Path, e: &io::Error) -> String {
 
 /// Files an earlier version (or a power cut) left hidden in `.moving-…` come back: to the top, from
 /// where [`migrate`] takes them along, or, when everyone has a folder already, into the owner's.
-/// A name that is taken gets " (2)"; nothing is replaced. Returns what to say in the log. Call
+/// A name that is taken gets " (2)"; nothing is replaced. The emptied folder stays until [`migrate`]
+/// is done, which knows by it that a move was cut off. Returns what to say in the log. Call
 /// under the store lock, before anything walks the folder.
 pub(crate) fn put_back(store: &Store) -> Vec<String> {
     let mut said = Vec::new();
-    let Ok(all) = fs::read_dir(&store.root) else { return said };
-    let mut left: Vec<PathBuf> =
-        all.flatten().filter(|e| ours(&e.file_name()) && e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
+    let left = waiting(store);
     if left.is_empty() {
         return said;
     }
-    left.sort();
     let space = match migrated(store) {
         Ok(false) => String::new(),
         Ok(true) => match crate::auth::users(store).into_iter().find(|u| u.owner) {
@@ -554,6 +673,9 @@ pub(crate) fn put_back(store: &Store) -> Vec<String> {
         };
         for e in entries.flatten() {
             let (from, name) = (e.path(), e.file_name());
+            if name == PLACING {
+                continue;
+            }
             let done = free_name(store, &space, &name.to_string_lossy(), from.is_dir()).and_then(|free| {
                 let free = if name.to_str().is_some() { OsString::from(free) } else { name.clone() };
                 rename_new(&from, &store.full(&space).join(free))
@@ -567,7 +689,9 @@ pub(crate) fn put_back(store: &Store) -> Vec<String> {
                 )),
             }
         }
-        let _ = fs::remove_dir(&dir);
+        if !space.is_empty() {
+            remove_waiting(&dir);
+        }
     }
     if n > 0 {
         said.push(format!(
@@ -576,6 +700,14 @@ pub(crate) fn put_back(store: &Store) -> Vec<String> {
         ));
     }
     said
+}
+
+/// Removes a waiting folder nothing waits in any more.
+fn remove_waiting(dir: &Path) {
+    if fs::read_dir(dir).is_ok_and(|all| all.flatten().all(|e| e.file_name() == PLACING)) {
+        let _ = fs::remove_dir(dir.join(PLACING));
+        let _ = fs::remove_dir(dir);
+    }
 }
 
 /// A waiting folder this file made, not one somebody gave such a name.

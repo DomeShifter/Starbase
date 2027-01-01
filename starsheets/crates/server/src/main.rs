@@ -34,6 +34,9 @@ mod auth;
 mod avatar;
 mod backup;
 mod backup_api;
+mod backup_notice;
+#[cfg(test)]
+mod backup_notice_tests;
 #[cfg(test)]
 mod bin_roles_tests;
 #[cfg(test)]
@@ -176,6 +179,7 @@ mod removal_answers_tests;
 #[cfg(test)]
 mod removal_tests;
 mod respond;
+mod restored_to;
 #[cfg(test)]
 mod role_first_tests;
 mod routes;

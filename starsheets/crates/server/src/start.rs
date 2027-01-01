@@ -10,8 +10,8 @@ use std::time::Duration;
 use crate::store::Store;
 use crate::{App, Shared, chosen_root, env, router, setting};
 use crate::{
-    auth, backup, changesource, drives, folderlive, imports, kanbanbin, listcache, live, log, mounts, notes, oidc, photos, spaces, start_check,
-    store, storemove, updatecheck,
+    auth, backup, backup_notice, changesource, drives, folderlive, imports, kanbanbin, listcache, live, log, mounts, notes, oidc, photos, spaces,
+    start_check, store, storemove, updatecheck,
 };
 
 /// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
@@ -70,12 +70,13 @@ async fn bin_purge_schedule(app: Shared) {
 
 /// Checks once a minute whether a scheduled backup is due (backup::due) and makes it.
 async fn backup_schedule(app: Shared) {
+    let began = std::time::Instant::now();
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     loop {
         tick.tick().await;
         let app2 = app.clone();
         let _ = crate::lockstat::spawn_blocking(move || {
-            if backup::running(&app2.base) || !backup::due(&backup::load(&app2.base), &jiff::Zoned::now()) {
+            if backup::running(&app2.base) || !backup::due(&backup::load(&app2.base), &jiff::Zoned::now(), began.elapsed()) {
                 return;
             }
             let Ok(run) = backup::start(&app2.base) else { return };
@@ -298,6 +299,10 @@ fn into_own_folders(store: &Store) {
             eprintln!("Starbase can't start: {}", spaces::both_lists(store));
             std::process::exit(1);
         }
+        Err(e) if e.to_string().starts_with(spaces::OWN_FOLDERS) => {
+            eprintln!("Starbase can't start: {e}");
+            std::process::exit(1);
+        }
         Err(e) => {
             eprintln!("Starbase can't start: the files from before accounts can't go into people's own folders. {e}");
             std::process::exit(1);
@@ -310,6 +315,7 @@ pub(crate) async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
         healthcheck();
     }
+    backup_notice::mark_start();
     let base = PathBuf::from(env("STORE", "/data"));
     // Card 331 B4: finishes or rolls back a storage-folder move from its journal phase (the
     // state table at the top of storemove.rs).
