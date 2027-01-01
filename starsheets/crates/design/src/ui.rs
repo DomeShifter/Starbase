@@ -1742,10 +1742,16 @@ fn strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str, b
                 if let Some(img) = icon {
                     ui.add(img.fit_to_exact_size(vec2(16.0, 16.0)));
                 }
-                ui.add(copyable(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
+                let button = button.map(|b| secondary_button(look, b));
+                // On a narrow page the words wrap beside the button instead of pushing it off.
+                let room = ui.available_width() - button.as_ref().map_or(0.0, |b| b.width(ui) + 3.0 * space::S);
+                ui.scope(|ui| {
+                    ui.set_max_width(room.max(0.0));
+                    ui.add(copyable(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
+                });
                 if let Some(b) = button {
                     ui.add_space(space::S);
-                    pressed = Some(ui.add(secondary_button(look, b)));
+                    pressed = Some(ui.add(b));
                 }
             });
         })
@@ -1766,6 +1772,17 @@ mod reason_tests {
         h.run();
         let (words, button) = (h.get_by_label("This is a template.").rect(), h.get_by_label("New document from it").rect());
         assert!((words.center().y - button.center().y).abs() < 1.5, "{words:?} {button:?}");
+    }
+
+    #[test]
+    fn a_strips_button_stays_on_a_narrow_page() {
+        let words = "Backups stopped. The last good one is from 14 December. The backup disk is full.";
+        let mut h = Harness::builder().with_size(vec2(360.0, 200.0)).build_ui(|ui| {
+            notice_strip_button(ui, &Look::LIGHT, None, words, "Open Settings");
+        });
+        h.run();
+        let (words, button) = (h.get_by_label(words).rect(), h.get_by_label("Open Settings").rect());
+        assert!(button.right() <= 360.0 && words.right() <= button.left(), "{words:?} {button:?}");
     }
 
     /// The segmented switch: one part per label, a click on the other part reports it.

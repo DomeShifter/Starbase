@@ -29,6 +29,16 @@ fn a_restore_says_how_many_shared_drives_were_left_out() {
     );
 }
 
+#[test]
+fn a_restore_says_to_whom_the_files_went() {
+    let said = |to: Json, yours: bool| restored_words(&json!({"ok": true, "folder": "F", "files": 3, "to": to, "yours": yours}));
+    let copied = "Copied 3 files into the folder \"F\".";
+    assert_eq!(said(json!("ann"), false), format!("{copied} They are in ann's files now."));
+    assert_eq!(said(json!("boss"), true), format!("{copied} They are in your own files now."));
+    // A shared drive, or a server without accounts.
+    assert_eq!(said(json!(null), false), copied);
+}
+
 /// Under the folder in Settings > Backups, from what `GET /api/backup` says.
 #[test]
 fn a_backup_folder_among_the_files_is_said_in_settings() {

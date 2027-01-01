@@ -68,7 +68,7 @@ pictures and the previews. Make it with
 Use your own time zone in `TZ` (it sets the hour backups run; without it, UTC). Open
 `http://<container address>:8080` and make the owner's account with the setup code. Starbase Docs is at `/docs/`.
 
-**The owner can't sign in** (forgotten password, lost phone): with a version newer than 0.5.0, open the
+**The owner can't sign in** (forgotten password, lost phone): with 0.6.0 or newer, open the
 container's **Console** in Proxmox, make a one-time code as the
 [Docker guide](docker.md#the-owner-cant-sign-in) shows, and use it on the sign-in page. Update first if
 yours is older.

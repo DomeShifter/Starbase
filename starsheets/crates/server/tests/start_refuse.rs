@@ -315,6 +315,27 @@ fn a_damaged_list_of_accounts_without_a_layout_stops_it() {
     assert!(p.at("boss/Note.txt").exists());
 }
 
+/// The accounts are good and layout.json is not: the log says which file to put back, and with a
+/// good copy it starts.
+#[test]
+fn a_missing_layout_stops_it() {
+    let p = Place::used();
+    let layout = p.at(".starsheets/layout.json");
+    let good = fs::read(&layout).unwrap();
+    for text in [None, Some(""), Some("{}")] {
+        fs::remove_file(&layout).unwrap();
+        if let Some(text) = text {
+            fs::write(&layout, text).unwrap();
+        }
+        let begins = "Starbase can't start: It looks as if everyone has a folder of their own already, and ";
+        p.stops("on", &[begins, layout.to_str().unwrap(), "good copy", r#"{"layout": "spaces"}"#]);
+        assert!(p.at("boss/Note.txt").exists() && !p.at("boss/boss").exists(), "{text:?}");
+        fs::write(&layout, &good).unwrap();
+        p.starts("on", &["Sign-in is on (1 accounts)."]);
+        assert!(p.at("boss/Note.txt").exists(), "{text:?}");
+    }
+}
+
 #[test]
 fn a_chosen_folder_that_isnt_there_stops_it() {
     for auth in ["on", "off"] {

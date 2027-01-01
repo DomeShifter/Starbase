@@ -87,7 +87,7 @@ username and password kept on your server.
 ### The owner can't sign in
 
 Forgotten the owner's password, or lost the phone for two-step sign-in? Make a one-time code on the
-server. This needs a version newer than 0.5.0, so [update](#updating) first: an older one doesn't know
+server. This needs 0.6.0 or newer, so [update](#updating) first: an older one doesn't know
 the command and would start a second server on your files.
 
 1. On the server:
@@ -280,12 +280,12 @@ folders).
 The restored `starbase` folder is a complete data folder: use it as the new `/data` and everyone's
 accounts, passwords and files come back.
 
-**Don't connect the new server to the old backups folder while you still need what is in it.** After
-each backup Starbase thins out *every* backup in the folder, also those another server made: of each day
-only the newest stays, then the last 7 days, 4 weeks and 12 months. So the first backup of a new, nearly
-empty server can delete the good one from that morning, for good. Starbase 0.5.0, the newest version, and all
-versions before it do this; the release notes will say when it has changed. Until then, give the new
-server a new, empty backups folder, as in step 4.
+**With Starbase 0.5.0 or older, don't connect the new server to the old backups folder while you still need
+what is in it.** After each backup those versions thin out *every* backup in the folder, also those another
+server made: of each day only the newest stays, then the last 7 days, 4 weeks and 12 months. So the first
+backup of a new, nearly empty server can delete the good one from that morning, for good. From 0.6.0 on, a
+backup only thins out the backups of its own server. A new, empty backups folder, as in step 4, is right with
+every version.
 
 1. On the new machine, install Docker and restic, and reach the old backups folder (the disk or
    share). Don't start Starbase yet.
@@ -386,7 +386,8 @@ and other settings. Lost it? `docker inspect starbase` shows them, but only unti
 "No such container"? `docker ps` says what yours is called: use that name below. For Compose, Unraid and
 TrueNAS, see under the commands.
 
-Finish the cell you are typing in, and close every open Starbase tab before you update.
+Finish the cell you are typing in, and close every open Starbase tab before you update. Reload any tab that was
+still open afterwards.
 
 **First look where your files are.** With `docker run` or Compose (`docker ps` says the name of the container):
 
@@ -413,7 +414,7 @@ docker rm starbase           # your files stay in the folder or volume you conne
 # then your own docker run command again
 ```
 
-Does your command name a version, such as `starbase:0.4.0`? Write the new number there, or `latest`; otherwise
+Does your command name a version, such as `starbase:0.5.0`? Write the new number there, or `latest`; otherwise
 the old version starts again. If the browser then asks for a first account, make none: the `-v` for `/data`
 isn't the one you had. Remove the new container and run the command with the right one.
 
@@ -423,10 +424,16 @@ file names a version, change it there first.
 On [Unraid](unraid.md#updating) and [TrueNAS](truenas.md#updating) you update on their own pages. What stands
 above about 0.4.0 or older holds there too.
 
-To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.5.0` instead of `latest`.
+To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.6.0` instead of `latest`.
 
 To go back to an earlier version, make a backup first (**Back up now** in Settings › Backups), then do the same
-steps with the older tag. Going back from 0.5.0 to 0.4.0 keeps accounts, files, sharing and backups.
+steps with the older tag. Going back from 0.6.0 to 0.5.0 or from 0.5.0 to 0.4.0 keeps
+accounts, files and sharing. Backups made by 0.6.0 can be restored with 0.5.0; this was tried on a small server with
+one account and no shared drive.
+
+**Your backups when you go back:** 0.5.0 and older thin out *every* backup in the backups folder again, also those of
+another server and those 0.6.0 had left alone. If you want to keep them all, copy that folder somewhere else before you
+start the older version.
 
 ## Starbase doesn't start
 
@@ -450,6 +457,7 @@ folder: with `-v ~/starbase/data:/data` it is `sudo chown -R 1000:1000 ~/starbas
 | `your files are kept in …, and that folder is missing or empty` | The disk with your files isn't connected. Mount it on the machine, look whether the files are there, then start Starbase again |
 | `… the folder .starsheets is missing there` | The files were copied without Starbase's own folder, which holds the accounts, versions and shares. Its name begins with a dot, so `cp data/*` leaves it out; `cp -a data/. new/` takes it along |
 | `it can't read the accounts in …, and … is missing` | Two files of `.starsheets` are damaged or missing: `users.json` (the accounts) and `layout.json` (it says that everyone has a folder of their own). Put both back from the same backup, with the steps below: take `layout.json` in the same way as `users.json`. No good copy of `layout.json`? Only if everyone's files are in folders with their usernames already, make the file yourself, with just `{"layout": "spaces"}` in it. Don't start Starbase with only one of them back |
+| `It looks as if everyone has a folder of their own already, and …` | `layout.json` in `.starsheets` is missing, empty or damaged, for example after a copy or a restore of only some files. Put it back from a backup, with the steps below: take `layout.json` in the same way as `users.json`. Without a backup, look into the data folder. Are everyone's files in folders with their usernames? Then write `{"layout": "spaces"}` into `layout.json` as its only text. If the log says so, folders from before there were accounts can get other names instead |
 | `.starsheets-root says which folder your files are in, and it can't be used` | Write the name of that folder into it as its only text, or empty the file when your files are at the top of the data folder |
 
 **Proxmox**, with Docker in an unprivileged container: a folder that comes from the Proxmox host
