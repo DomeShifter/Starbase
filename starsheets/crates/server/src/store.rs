@@ -838,6 +838,8 @@ static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std
 pub(crate) mod ahead;
 mod batch;
 #[cfg(test)]
+mod bin_copy_tests;
+#[cfg(test)]
 mod bin_crash_tests;
 pub(crate) mod bin_handover;
 mod binroles;
@@ -3867,6 +3869,8 @@ impl Store {
             stamped(self, json!({"original": relpath, "deleted": now() as i64, "files": {}, "folders": {}, "bin": rel_bin}), who),
         );
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        #[cfg(test)]
+        bin_copy_tests::stops_half_way(&bin.join(&target), &data)?;
         fs::write(bin.join(&target), data)
     }
 
