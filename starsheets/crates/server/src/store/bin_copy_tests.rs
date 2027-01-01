@@ -246,7 +246,8 @@ async fn a_new_version_without_room_for_the_earlier_one_is_refused_in_words() {
     let id = made.json["id"].as_str().unwrap().to_string();
     let film = app.store.full(&app.store.path_of(&id).unwrap().unwrap());
     fill(&film);
-    let put = || send(&app, &ip, "PUT", &format!("/api/files/{id}"), &boss, &[("if-match", "*")], b"newer".to_vec());
+    let uri = format!("/api/files/{id}");
+    let put = || send(&app, &ip, "PUT", &uri, &boss, &[("if-match", "*")], b"newer".to_vec());
 
     goes_wrong(&app.store.root, Stop::Full);
     let refused = put().await;
