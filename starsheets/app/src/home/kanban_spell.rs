@@ -166,7 +166,16 @@ pub(super) fn forget_undo(name: &str) {
 /// opened anew ([`clear`], [`forget_undo`]) and when its text is not what the person left in it: another
 /// line moved into it, or somebody else's newer text came in (the cursor stays then).
 pub(super) fn own_undo<R>(ctx: &egui::Context, id: egui::Id, name: &str, text: &mut String, draw: impl FnOnce(&mut String) -> R) -> R {
-    let _ = (ctx, id);
+    let left = with(|s| s.left.remove(name));
+    if left.as_ref() != Some(text)
+        && let Some(mut state) = egui::TextEdit::load_state(ctx, id)
+    {
+        if left.is_none() {
+            state = Default::default();
+        }
+        state.clear_undoer();
+        state.store(ctx, id);
+    }
     let out = draw(text);
     with(|s| s.left.insert(name.to_string(), text.clone()));
     out
