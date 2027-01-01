@@ -48,7 +48,9 @@ pub fn not_a_menu<R>(ctx: &Context, draw: impl FnOnce() -> R) -> R {
     let before = ctx.data(|d| d.get_temp::<u64>(id));
     let r = draw();
     ctx.data_mut(|d| match before {
-        Some(frame) => d.insert_temp(id, frame),
+        Some(frame) => {
+            d.insert_temp(id, frame);
+        }
         None => d.remove::<u64>(id),
     });
     r
