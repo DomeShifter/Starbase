@@ -2,7 +2,7 @@
 """Card 680: words in Notes that were lost after a refused save, restore or delete.
 
 Real mouse and keyboard, in SBK_BROWSER (chromium or firefox), each case with a person of its own and two tabs of that person:
- gone     a note is being typed in; the other tab deletes the notebook. Done: the page says it isn't saved, offers to keep the
+ gone     a note is being typed in; the other tab deletes the notebook; typing goes on. Done: the page says it isn't saved, offers to keep the
           text, and the text is still somewhere after a reload.
  restore  a note is in the Bin; the other tab deletes the notebook; here the note is restored. The other tab brings the notebook
           back, "Try again" here: the note is there.
@@ -115,9 +115,13 @@ def run(case):
                 on(other, show)
 
         if case == "gone":
-            type_in("n1", " brown and fresh", done=False)
+            type_in("n1", " brown", done=False)
             with s.setup():
+                # An open note is saved at every pause: only what is typed after the delete is at stake.
+                assert s.wait_for(lambda: "six brown" in everywhere(), 15), everywhere()
                 on(other, delete_book)
+            s.pg.keyboard.type(" and fresh", delay=30)
+            s.pg.wait_for_timeout(300)
             s.click_text("notes:note-done")
             rec("the page says it isn't saved", s.wait_for(lambda: nt().get("error"), 20), nt())
             s.shot(f"{BR}-gone")
