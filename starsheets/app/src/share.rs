@@ -242,7 +242,10 @@ impl Share {
             house::target(ctx, &format!("share: general {w}"), *r);
         }
         match o.event.clone() {
-            Some(ShareEvent::Close) => self.open.dialog = None,
+            Some(ShareEvent::Close) => {
+                crate::input::note_closed(ctx);
+                self.open.dialog = None;
+            }
             Some(ShareEvent::Retry) => {
                 self.open.again();
                 self.fetch(ctx);

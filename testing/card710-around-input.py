@@ -11,6 +11,7 @@ repair, so the same run on the version before it tells what changed.
   places     back to Drive, its search box, into another file; an accent there
   accents    a capital with an accent; ^ and Space; ^ waiting, then another tab, another window or a click, over a value
   elsewhere  a word half composed in the text of a Kanban card, then a click (Chromium: only it lets a script compose)
+  menus      keys in the frame of the Escape that closes File or Share; an open cell under File; a letter after picking borders
   two        a second person types, puts a row in, or takes the row, column or sheet away, while an accent or a word waits
   reader     what a screen reader is told about the element with the focus
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card710-around-input.py [group ...]
@@ -20,7 +21,7 @@ from urllib.parse import quote
 from starbase_browser import session, _store_js, _login, J
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-ALL = ("clipboard", "moving", "boxes", "places", "accents", "elsewhere", "two", "reader")
+ALL = ("clipboard", "moving", "boxes", "places", "accents", "elsewhere", "menus", "two", "reader")
 GROUPS = [g for g in ALL if g in sys.argv[1:]] or list(ALL)
 if set(sys.argv[1:]) - set(ALL): sys.exit(f"unknown: {set(sys.argv[1:]) - set(ALL)}")
 B = os.environ.get("SBK_BROWSER") or "chromium"
@@ -234,12 +235,35 @@ def main(group):
                     else: cdp.send("Input.insertText", {"text": "日本"})
                     time.sleep(0.8); word = "日本" if how == "word" else "ê"; check(not state().get("typing"), f"the {how} opens no cell under Share", state().get("typing"))
                     key("Escape"); time.sleep(0.6); said = told(); print("NOTE", how, "under Share, told:", said[:300], flush=True); s.shot(f"under-share-{how}")
-                    if how == "word": check(word in said, "the word is named in the message", said[:300])
+                    check(word in said, f"the {how} is named in the message", said[:300])
                     same(dict(want), f"the {how} under Share is in no cell")
                 finally: keyboard("us")
                 after(f"the {how} under Share", "E7" if how == "accent" else "E8")
             sel("E4"); p.mouse.click(*state()["activeXY"], button="right"); time.sleep(0.6); check(not state().get("typing"), "a right-click opens no cell"); key("Escape"); after("a right-click", "E4")
             key("Escape"); sel("A1:B2"); sel("E5"); run("home.bold"); after("a command", "E5")
+
+        # ---- menus
+        def menus():
+            new(); want = dict(START)
+            p.evaluate("""() => { window.__f = 0; window.__k = []; const t = () => { window.__f++; requestAnimationFrame(t); }; requestAnimationFrame(t);
+                window.addEventListener('keydown', e => window.__k.push([e.key, window.__f]), true); }""")
+            def burst(*keys):
+                """The page is busy while the keys come, so one frame gets them all."""
+                p.evaluate("() => { window.__k = []; setTimeout(() => { const end = performance.now() + 1200; while (performance.now() < end); }, 30); }")
+                time.sleep(0.3); xdo("key", "--delay", 40, *keys); time.sleep(1.8); got = p.evaluate("window.__k")
+                if [k for k, _ in got] != list(keys) or len({f for _, f in got}) != 1: raise Invalid(f"not one frame: {got}")
+            def typed(cell, value, what):
+                t = (state().get("typing") or {}).get("text"); key("Return"); want[cell] = value
+                if not same(dict(want), what, t): key("Escape", "Escape"); want.clear(); want.update(cells()); print("NOTE the cell held", t, flush=True)
+            sel("D1"); click("File"); burst("9", "Escape", "1", "2", "3"); typed("D1", "123", "typed in the frame of the Escape that closes File")
+            sel("D2"); click("Share"); wait(lambda: state().get("share"), 6); time.sleep(1); burst("Escape", "1", "2", "3"); check(not state().get("share"), "control: Share is closed"); typed("D2", "123", "typed in the frame of the Escape that closes Share")
+            sel("D3"); type_("ab"); click("File"); print("NOTE File over an open cell:", state().get("typing"), flush=True); type_("c"); print("NOTE and a letter:", state().get("typing"), flush=True)
+            key("Escape"); t = (state().get("typing") or {}).get("text") or ""; check(t.startswith("ab"), "an open cell keeps its words when File opens and closes over it", t); type_("d"); typed("D3", "abd", "and typing goes on in it")
+            at = targets().get("toolbar:borders") or json.loads(os.environ.get("BORDERS_AT") or "null")
+            if not at: raise Invalid("where is the borders button?")
+            print("NOTE borders button", at, flush=True); sel("D5"); p.mouse.click(*at[:2]); time.sleep(0.8); got = {k: v for k, v in targets().items() if k.startswith("borders:")}
+            outer = got.get("borders:Outer borders") or [at[0] + 5, at[1] + 40]; print("NOTE", outer, len(got), flush=True); p.mouse.click(*outer[:2]); time.sleep(0.6); type_("5x"); s.shot("borders"); typed("D5", "5x", "letters after picking borders, the menu still open")
+            key("Escape"); sel("D6"); type_("ok"); typed("D6", "ok", "and after the borders are closed")
 
         # ---- places
         def places():
@@ -363,7 +387,7 @@ def main(group):
                 print("NOTE tree:", [(n["role"]["value"], (n.get("name") or {}).get("value"), (n.get("value") or {}).get("value")) for n in nodes if not n.get("ignored")][:12], flush=True)
             check(el["tag"] == "CANVAS" or el["label"], "a text box with the focus has a name", el)
 
-        parts = {"clipboard": [("copy and cut", copy_cut), ("from another program", from_outside), ("pictures", pictures), ("undo in turns", undo_turns)], "moving": [("moving", moving)], "boxes": [("boxes", boxes)], "places": [("places", places)], "accents": [("accents", accents)], "elsewhere": [("elsewhere", elsewhere)], "two": [("two people", two)], "reader": [("screen reader", reader)]}
+        parts = {"clipboard": [("copy and cut", copy_cut), ("from another program", from_outside), ("pictures", pictures), ("undo in turns", undo_turns)], "moving": [("moving", moving)], "boxes": [("boxes", boxes)], "menus": [("menus", menus)], "places": [("places", places)], "accents": [("accents", accents)], "elsewhere": [("elsewhere", elsewhere)], "two": [("two people", two)], "reader": [("screen reader", reader)]}
         for name, f in parts[group]: part(name, f)
 
 

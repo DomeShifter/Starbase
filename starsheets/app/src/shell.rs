@@ -1009,7 +1009,6 @@ impl Shell {
     /// line style (thin, medium, thick, dashed, dotted, double) that the next preset uses.
     fn borders(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         let body = |ui: &mut Ui| {
-            crate::input::note_menu(ui.ctx());
             flat(ui);
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             ui.horizontal_top(|ui| {
@@ -1074,10 +1073,12 @@ impl Shell {
         // Picking a preset, colour or line style keeps the menus open (to-do 2 row 26): they close
         // only on a click outside. The submenus inherit this from the outer menu.
         let stay = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        let r = match icons::icon("border_all") {
+        // So a letter is for the cell, also while this is still open after a pick.
+        let ctx = ui.ctx().clone();
+        let r = crate::input::not_a_menu(&ctx, || match icons::icon("border_all") {
             Some(img) => egui::containers::menu::MenuButton::new(img).config(stay).ui(ui, body).0,
             None => egui::containers::menu::MenuButton::new("Borders").config(stay).ui(ui, body).0,
-        };
+        });
         house::target(ui.ctx(), "toolbar:borders", r.rect);
         r.on_hover_text("Borders");
     }
