@@ -802,11 +802,24 @@ fn move_new(src: &Path, dst: &Path) -> io::Result<()> {
 /// Copies a file to `dst`, which must not exist yet (not even as a link: never followed), keeping
 /// its permissions and modified time.
 fn copy_new(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    copy_open(fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(src)?, dst)
+}
+
+/// [`copy_new`] of a file already open. After an error nothing of it is left.
+fn copy_open(mut from: fs::File, dst: &Path) -> io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mut from = fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(src)?;
     let m = from.metadata()?;
     let mut to = fs::File::options().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW).mode(m.permissions().mode() & 0o777).open(dst)?;
-    let done = io::copy(&mut from, &mut to).and_then(|_| to.sync_all());
+    let copied = io::copy(&mut from, &mut to);
+    #[cfg(test)]
+    let copied = copied.and_then(|n| bin_copy_tests::half_way(&to, dst).map(|()| n));
+    let flush = || {
+        #[cfg(test)]
+        bin_copy_tests::flushing(dst)?;
+        to.sync_all()
+    };
+    let done = copied.and_then(|_| flush());
     if let Err(e) = done {
         let _ = fs::remove_file(dst);
         return Err(e);
@@ -815,6 +828,37 @@ fn copy_new(src: &Path, dst: &Path) -> io::Result<()> {
         let _ = to.set_modified(t);
     }
     Ok(())
+}
+
+/// A copy on its way into a Bin, under a hidden name there: in no list, search or backup. It goes when
+/// this is dropped, unless it has been given its real name. What a stopped server leaves is cleared as
+/// a tombstone of an earlier run ([`Store::bin_tidy`]).
+struct BinPart(PathBuf);
+
+impl BinPart {
+    fn new(bin: &Path) -> BinPart {
+        BinPart(bin.join(format!(".purging-{}-{}.tmp", BOOT.as_str(), random_hex(6))))
+    }
+}
+
+impl Drop for BinPart {
+    fn drop(&mut self) {
+        // A server that stops clears nothing.
+        #[cfg(test)]
+        if bin_copy_tests::stopped(&self.0) {
+            return;
+        }
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// What a person reads when the file's earlier version can't be kept in the Bin.
+fn not_kept_in_bin(e: io::Error) -> Bad {
+    eprintln!("bin: the earlier version of a file could not be kept ({e}); the file stays as it was");
+    if reserve::is_full(&e) {
+        return Bad::new(507, "There isn't enough space on the server to keep the earlier version in the Bin, so nothing was replaced.");
+    }
+    Bad::new(Bad::from(e).code, "The earlier version couldn't be kept in the Bin, so nothing was replaced.")
 }
 
 /// Where the sidecar of `name` in a bin is kept (a hidden folder: not listed as its own item).
@@ -3847,9 +3891,9 @@ impl Store {
 
     /// Keeps a copy of the file at `relpath` in its owner's bin (restorable, under its own name),
     /// before it is replaced by an upload: files without versions don't lose what they held.
-    /// Inside a server folder that is the share's own Bin. The record is written first.
+    /// Inside a server folder that is the share's own Bin. It has its real name there only when all of
+    /// it is on the disk, and its record is written before that. After an error neither is left.
     pub fn copy_to_bin(&self, relpath: &str, who: &str) -> io::Result<()> {
-        use std::io::Read;
         let space = if self.spaces { space_of(relpath) } else { "" };
         let rel_bin = self.bin_rel_for(relpath);
         let bin = self.plain_bin(&rel_bin)?;
@@ -3862,16 +3906,29 @@ impl Store {
             n += 1;
             target = numbered(&stem, n, &ext);
         }
-        let mut data = Vec::new();
-        self.open_safe(relpath).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))?.read_to_end(&mut data)?;
+        let from = self.open_safe(relpath).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))?;
+        let part = BinPart::new(&bin);
+        copy_open(from, &part.0)?;
+        let key = self.bin_key(space, &target);
         bins.insert(
-            self.bin_key(space, &target),
+            key.clone(),
             stamped(self, json!({"original": relpath, "deleted": now() as i64, "files": {}, "folders": {}, "bin": rel_bin}), who),
         );
-        self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
-        #[cfg(test)]
-        bin_copy_tests::stops_half_way(&bin.join(&target), &data)?;
-        fs::write(bin.join(&target), data)
+        let kept = self.save_json(&self.bin_index_path(), &Value::Object(bins.clone())).and_then(|()| {
+            #[cfg(test)]
+            bin_copy_tests::before_its_name(&part.0)?;
+            back_to(&part.0, &bin.join(&target))
+        });
+        if kept.is_err() {
+            // The copy first: on a full disk its room is what the list needs to be saved. When that
+            // fails too, a look at the Bin drops a record without its file.
+            drop(part);
+            bins.remove(&key);
+            let _ = self.save_json(&self.bin_index_path(), &Value::Object(bins));
+            return kept;
+        }
+        sync_dir(&bin);
+        Ok(())
     }
 
     /// Where file `id` is now. The index is trusted while the file is still at the path it
@@ -4930,7 +4987,7 @@ impl Store {
                     if is_editable(&path) || fs::metadata(&fpath).map_or(0, |m| m.len()) <= MAX_VERSIONED_OTHER {
                         self.keep_version_before(fid, &fpath, if replace { Writer::Upload } else { Writer::App })?;
                     } else {
-                        self.copy_to_bin(&path, by.who.as_str())?;
+                        self.copy_to_bin(&path, by.who.as_str()).map_err(not_kept_in_bin)?;
                     }
                 }
                 let replaced = is_board(&path) && if_match.map(str::trim) == Some("*");
