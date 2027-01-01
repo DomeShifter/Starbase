@@ -1,6 +1,6 @@
 //! A Kanban board uses Drive for file access and conditional saves.
 
-use starbase_design::half_written::{SavedAsTyped, WindowField};
+use starbase_design::half_written::WindowField;
 use std::{cell::RefCell, rc::Rc};
 
 use egui::{Color32, RichText, Ui, vec2};
@@ -408,14 +408,14 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
         let has_fields = !kanban_model::tags::live(f.board).is_empty();
         let label = |ui: &mut Ui, f: &mut CardFlow| {
             ui.label("Label");
-            house::text_box(ui, "kanban:card-label", &mut SavedAsTyped(&mut f.card.label), "");
+            super::kanban_spell::text_box(ui, "label", "kanban:card-label", &mut f.card.label, "");
             ui.add_space(house::S);
         };
         if !has_fields {
             label(ui, f);
         }
         ui.label("Due date");
-        house::text_box(ui, "kanban:card-due", &mut SavedAsTyped(&mut f.card.due), "YYYY-MM-DD or 5 Jan");
+        super::kanban_spell::text_box(ui, "due", "kanban:card-due", &mut f.card.due, "YYYY-MM-DD or 5 Jan");
         if f.board.columns.len() > 1 {
             ui.add_space(house::S);
             ui.label("Column");
@@ -470,6 +470,7 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
         }
         if let Some(i) = remove {
             f.card.checklist.remove(i);
+            super::kanban_spell::forget_undo("checklist:");
         }
         if kanban_model::offers_checklist_changes(writable) {
             let add_item = ui.add(house::quiet("+ Add checklist item"));
@@ -1045,9 +1046,16 @@ impl Kanban {
                                                         }
                                                         let title_size = vec2((ui.available_width() - 42.0).max(38.0), 28.0);
                                                         if let Some(r) = self.renaming.as_mut().filter(|r| r.is_at(position)) {
-                                                            let edit = ui.add_sized(
-                                                                title_size,
-                                                                starbase_design::half_written::edit_line(&mut WindowField(&mut r.text)).id(r.id),
+                                                            let ctx = ui.ctx().clone();
+                                                            let edit = super::kanban_spell::own_undo(
+                                                                &ctx,
+                                                                r.id,
+                                                                super::kanban_spell::RENAME,
+                                                                &mut r.text,
+                                                                |text| {
+                                                                    let line = &mut WindowField(text);
+                                                                    ui.add_sized(title_size, starbase_design::half_written::edit_line(line).id(r.id))
+                                                                },
                                                             );
                                                             house::target(ui.ctx(), "kanban:inline-title", edit.rect);
                                                             if !edit.has_focus() && !edit.lost_focus() {
@@ -1541,7 +1549,10 @@ impl Kanban {
     }
 
     fn column_ui(&mut self, ctx: &egui::Context) {
-        let (Some(board), Some(window)) = (&mut self.board, &mut self.column) else { return };
+        let (Some(board), Some(window)) = (&mut self.board, &mut self.column) else {
+            super::kanban_spell::forget_undo(super::kanban_spell::COLUMN);
+            return;
+        };
         let mut close = false;
         let mut act = None;
         let has_remote = self.remote.is_some();
@@ -1556,7 +1567,11 @@ impl Kanban {
                 ui.separator();
             }
             ui.label("Name");
-            house::text_box(ui, "kanban:column-name", &mut WindowField(&mut window.name), "");
+            const NAME: &str = "kanban:column-name";
+            let id = starbase_design::ui::text_field_id(ui, NAME);
+            super::kanban_spell::own_undo(ctx, id, super::kanban_spell::COLUMN, &mut window.name, |name| {
+                house::text_box(ui, NAME, &mut WindowField(name), "")
+            });
             ui.horizontal(|ui| {
                 ui.label("Work in progress limit");
                 ui.add(egui::DragValue::new(&mut window.limit).range(0..=999));

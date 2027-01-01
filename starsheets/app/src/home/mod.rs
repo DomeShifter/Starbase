@@ -108,6 +108,8 @@ mod kanban_spell;
 #[cfg(test)]
 mod kanban_tags_tests;
 mod kanban_tags_ui;
+#[cfg(test)]
+mod kanban_undo_tests;
 mod photo_bin;
 mod photo_copy;
 pub(crate) use kanban_tags_ui::TAG_LIST;
