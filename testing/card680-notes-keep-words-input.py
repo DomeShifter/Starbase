@@ -45,7 +45,7 @@ def run(case):
 
         def everywhere():
             """The text of every note in every notebook of this person."""
-            mine = js(rq.get(s.base + "/api/notes"))["notebooks"]
+            mine = js(rq.get(s.base + "/api/notes"))["rows"]
             return [n["text"] for b in mine for n in js(rq.get(f"{s.base}/api/notes/{b['id']}"))["notes"]]
 
         def show():
