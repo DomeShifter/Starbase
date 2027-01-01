@@ -290,6 +290,10 @@ struct Entry {
     gone: HashMap<i64, Vec<String>>,
     /// Paths this person may see → (picture id, may see its position).
     seen: HashMap<String, (String, bool)>,
+    /// Card 687: how many of the ids uploads added under `perm` are taken in ([`take_in`]).
+    ids_seen: usize,
+    /// Ids among those whose folder couldn't be listed: asked again at the next question.
+    ids_waiting: Vec<(String, String)>,
     stars: HashSet<String>,
     used: Instant,
     bytes: usize,
@@ -330,6 +334,8 @@ impl Entry {
             pics: HashMap::new(),
             gone: HashMap::new(),
             seen: HashMap::new(),
+            ids_seen: 0,
+            ids_waiting: Vec::new(),
             stars: HashSet::new(),
             used: Instant::now(),
             bytes: 0,
@@ -616,6 +622,8 @@ fn build(a: &App, svc: &Photos, me: Option<&auth::User>, stars: HashSet<String>,
         super::give_mount_ids(&a.store);
     }
     let t0 = Instant::now();
+    // Before the view: an id added after this is taken in at the next question ([`take_in`]).
+    let ids_seen = sharing::ids_position(&a.store.root, perm);
     let acc = sharing::Access::cached(&a.store, a.auth, me, false);
     t.access_ms = t0.elapsed().as_millis();
     let t0 = Instant::now();
@@ -624,7 +632,7 @@ fn build(a: &App, svc: &Photos, me: Option<&auth::User>, stars: HashSet<String>,
     t.seen_ms = t0.elapsed().as_millis();
     #[cfg(test)]
     mid_build(&a.store.root);
-    entry_of(svc, mine, stars, perm, t)
+    Ok(Entry { ids_seen, ..entry_of(svc, mine, stars, perm, t)? })
 }
 
 /// Tests (card 344 S4): a change to run once in the next list build for the store at this root,
@@ -715,6 +723,8 @@ fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t:
         pics,
         gone: HashMap::new(),
         seen,
+        ids_seen: 0,
+        ids_waiting: Vec::new(),
         stars,
         used: Instant::now(),
         bytes: 0,
@@ -737,6 +747,52 @@ pub(super) struct Unreadable;
 /// keeps what it showed).
 pub(super) fn unreadable() -> Response<Body> {
     error(503, "Photos couldn't read its index just now. Try again shortly.")
+}
+
+/// Card 687: takes the pictures uploaded since into who may see what ([`Entry::seen`]), by the rule the
+/// list was built with ([`Visible::library_check`]). An upload moves no permission count (card 276), so
+/// nothing else tells a kept list of it. Call before [`refresh`]: a row that is there already is noted in
+/// the journal, as a star is, and read by it, so the stamp moves and the page hears of the picture.
+/// `false` = the list must be built again.
+fn take_in(a: &App, svc: &Photos, me: Option<&auth::User>, e: &mut Entry) -> bool {
+    let Some((upto, added)) = sharing::ids_added(&a.store.root, e.perm, e.ids_seen) else { return false };
+    let mut ids = std::mem::take(&mut e.ids_waiting);
+    // Cheap, before any view or folder is read. A folder switched on later moves the count.
+    ids.extend(added.into_iter().filter(|(_, path)| super::media_of(path).is_some() && svc.covers(path)));
+    e.ids_seen = upto;
+    if ids.is_empty() {
+        return true;
+    }
+    // This view may be newer than `perm`: it lets in no more than it may now, and the count that moved
+    // has the list built again at the next question.
+    let acc = sharing::Access::cached(&a.store, a.auth, me, false);
+    let mut check = Visible::library_check(a, &acc, svc);
+    let mut fresh: Vec<String> = Vec::new();
+    for (id, at) in ids {
+        match check.has(&id) {
+            Some((id, path, gps)) => match e.seen.get(&path) {
+                Some((had, _)) if *had == id => {}
+                // Another picture was here: what the list says of this place is out of date.
+                Some(_) => return false,
+                None => {
+                    e.bytes += 80 + path.len() + id.len();
+                    e.seen.insert(path.clone(), (id, gps));
+                    fresh.push(path);
+                }
+            },
+            None if check.only_its_folder_refuses(&id) => e.ids_waiting.push((id, at)),
+            None => {}
+        }
+    }
+    if fresh.is_empty() {
+        return true;
+    }
+    // One without a row yet is noted when its row is written.
+    let Ok(rows) = svc.rows_of_paths(&fresh.iter().map(String::as_str).collect::<Vec<_>>()) else { return false };
+    for r in rows {
+        svc.journal().note_photo(r.id);
+    }
+    true
 }
 
 /// Brings a kept list up to the journal's present. `false` = it can't be (too far behind, or
@@ -1222,9 +1278,9 @@ fn with_current<R>(
         _ if e.boot == 0 => "no kept list (new or evicted)",
         _ if e.boot != svc.journal().boot() => "boot moved",
         _ if e.perm != perm => "access number moved",
-        _ => "refresh refused (stars or journal too far behind)",
+        _ => "refresh refused (stars, new ids or journal too far behind)",
     };
-    let hit = e.boot != 0 && e.boot == svc.journal().boot() && e.perm == perm && refresh(svc, &mut e, stars.clone());
+    let hit = e.boot != 0 && e.boot == svc.journal().boot() && e.perm == perm && take_in(a, svc, me, &mut e) && refresh(svc, &mut e, stars.clone());
     let built = if hit {
         Ok(())
     } else {

@@ -125,9 +125,22 @@ pub(super) struct LibraryCheck<'a> {
 impl LibraryCheck<'_> {
     /// The picture `id` if it is in my library, with whether its position may be given to me.
     pub(super) fn has(&mut self, id: &str) -> Option<Seen> {
+        let mut dirs = std::mem::take(&mut self.dirs);
+        let seen = self.by(id, |p| self.a.store.safe_files_in(p, &mut dirs));
+        self.dirs = dirs;
+        seen
+    }
+
+    /// Whether only the look at its folder keeps `id` out of my library: it may be let in later with
+    /// nothing else changed (a folder that couldn't be listed for a moment). Never itself a yes.
+    pub(super) fn only_its_folder_refuses(&self, id: &str) -> bool {
+        self.by(id, |_| true).is_some()
+    }
+
+    /// The rule, with the file's own check (`safe`) given.
+    fn by(&self, id: &str, safe: impl FnOnce(&str) -> bool) -> Option<Seen> {
         let (a, acc) = (self.a, self.acc);
-        let dirs = &mut self.dirs;
-        seen_if(acc, id, |p| a.store.safe_files_in(p, dirs), a)
+        seen_if(acc, id, safe, a)
             // Card 316 decision 4 / 303 1b: mine only, never a drive, never shared with me by name
             // (its folder, or the file itself: card 345 S2b, only in Shared with me).
             .filter(|s| acc.photo_file_in_library(&a.store, &s.0, &s.1))
