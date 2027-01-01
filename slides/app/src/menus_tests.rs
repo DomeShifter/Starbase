@@ -417,7 +417,12 @@ fn a_show_begins_on_the_slide_it_should_however_it_is_started() {
 fn button_after(h: &mut Deck, at: egui::Pos2, after: f64, pressed: bool) {
     let now = h.ctx.input(|i| i.time);
     h.input_mut().time = Some(now + after);
-    h.input_mut().events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
     steps(h, 1);
 }
 
