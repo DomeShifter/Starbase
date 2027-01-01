@@ -86,7 +86,12 @@ fn lib(extra: bool) -> Lib {
     fill(&film);
     let store = Store { root, keep: 3, spaces: true };
     let path = format!("{folder}/film.bin");
-    let id = store.synced_index().unwrap().iter().find(|(_, p)| **p == path).map(|(id, _)| id.clone()).unwrap();
+    let id = if extra {
+        crate::mounts::fake_mount(&store, &folder);
+        store.give_id(&path)
+    } else {
+        store.synced_index().unwrap().iter().find(|(_, p)| **p == path).map(|(id, _)| id.clone()).unwrap()
+    };
     Lib { film, bin: store.full(&bin), store, id }
 }
 
