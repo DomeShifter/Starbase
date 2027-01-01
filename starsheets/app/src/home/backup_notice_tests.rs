@@ -213,6 +213,7 @@ fn a_clock_set_back_does_not_hold_up_the_question() {
 /// The disk of the server first: it says why files are missing on this very page.
 #[test]
 fn a_full_disk_stands_above_stopped_backups() {
+    use egui_kittest::kittest::Queryable;
     let (s, _) = server(true, full());
     s.on_fn(Method::Get, "api/files", |_| {
         let mut v = list(true);

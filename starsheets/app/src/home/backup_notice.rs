@@ -61,11 +61,13 @@ impl Told {
 }
 
 /// The line's words for the `notice` in an answer of the server's, for the backup settings too.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the Settings dialog that calls it is browser-only"))]
 pub(crate) fn sentence(answer: &Json) -> Option<String> {
     Told::read(answer).map(|t| t.words(filters::now_unix()))
 }
 
 /// The day of a moment as the server writes it, in the same words.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the Settings dialog that calls it is browser-only"))]
 pub(crate) fn day_of(iso: &str) -> Option<String> {
     day_words(starbase_design::ui::version_client::iso_secs(iso)?, filters::now_unix())
 }
