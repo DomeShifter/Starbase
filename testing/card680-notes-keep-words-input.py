@@ -128,10 +128,15 @@ def run(case):
             s.click_text("notes:note-done")
             rec("the page says it isn't saved", s.wait_for(lambda: nt().get("error"), 20), nt())
             s.shot(f"{BR}-gone")
-            rec("it offers to keep the text", KEEP in targets() or "notes:keep" in targets(), nt().get("error"))
             s.click_text("notes:retry")
             s.pg.wait_for_timeout(2500)
-            rec("Try again saves it", not nt().get("error"), nt().get("error"))
+            # Trying again can't help while the notebook is away.
+            s.need(nt().get("error"), "the notebook is still refused")
+            keep = next((k for k in ("notes:keep", KEEP) if k in targets()), None)
+            rec("it offers to keep the text", keep, nt().get("error"))
+            if keep:
+                s.click_text(keep)
+                rec("and the copy is saved", s.wait_for(lambda: idle() and "six brown and fresh" in everywhere(), 20), nt())
             reload()
             rec("the text is still somewhere after a reload", "six brown and fresh" in everywhere(), everywhere())
             return
