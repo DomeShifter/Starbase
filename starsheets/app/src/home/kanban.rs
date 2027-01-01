@@ -1340,7 +1340,7 @@ impl Kanban {
                     return;
                 }
                 ui.add_enabled_ui(writable, |ui| {
-                    let title = super::kanban_spell::edit(ui, "title", &mut f.card.title, super::kanban_spell::Kind::Title);
+                    let title = kanban_open::card_title(ui, &mut f.card.title, f.index, first_frame);
                     house::target(ui.ctx(), "kanban:card-title", title.rect);
                 });
             },
