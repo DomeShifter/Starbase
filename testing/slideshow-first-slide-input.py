@@ -50,6 +50,27 @@ def start(s, way, gap):
     click(gap)
 
 
+def click_show(s):
+    """One click on the show itself: beside the presenter window, which may have opened under the mouse. The page must
+    have heard it, or the run judges nothing."""
+    for p in s.ctx.pages:
+        if p != s.pg:
+            x, y, w, h = p.evaluate("[screenX, screenY, outerWidth, outerHeight]")
+            ox, oy = s.origin()
+            size = s.pg.evaluate("[innerWidth, innerHeight]")
+            free = [(px, py) for px in range(20, size[0], 40) for py in range(100, size[1], 40)
+                    if not (x - 30 <= ox + px <= x + w + 30 and y - 60 <= oy + py <= y + h + 30)]
+            print(f"  presenter window at {x},{y}, {w} x {h}; free spots of the show: {len(free)}", flush=True)
+            s.need(free, "a spot of the show beside the presenter window")
+            s._at(*free[len(free) // 2])
+    s.pg.evaluate("""() => { window.clicks = 0; if (!window.counts) { window.counts = 1;
+        addEventListener('pointerup', e => { if (e.isTrusted) window.clicks++; }, true); } }""")
+    click(0)
+    time.sleep(0.5)
+    heard = s.pg.evaluate("window.clicks")
+    s.need(heard == 1, "the show's page heard the click", heard)
+
+
 def end(s):
     for _ in range(3):
         s.hook("show.end")
@@ -105,8 +126,7 @@ def main():
                 if gap in (0, 120):
                     s.shot(f"show-{br}-{way.replace(' ', '')}-{on + 1}-{gap}")
                 check(f"{name}: begins on slide {want + 1}", now == (want, False), now)
-                click(0)
-                time.sleep(0.5)
+                click_show(s)
                 then = showing(s)
                 if now == (want, False):
                     check(f"{name}: then a click goes on by one", then == ((2, True) if want == 2 else (want + 1, False)), then)
