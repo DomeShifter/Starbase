@@ -163,3 +163,18 @@ fn the_title_of_a_new_card_can_be_left() {
     let card = open(&h);
     assert_eq!((card.title.as_str(), card.label.as_str()), ("Buy", "Home"));
 }
+
+/// All cards share the title box: what Undo knows of the last card is not for this one.
+#[test]
+fn undo_in_a_new_card_does_not_bring_another_title() {
+    let mut h = page();
+    press(&mut h, "add");
+    letters(&mut h, "Buy milk");
+    h.run_steps(90);
+    click(&mut h, "done");
+    press(&mut h, "add");
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(open(&h).title, "");
+}

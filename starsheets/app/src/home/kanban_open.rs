@@ -25,10 +25,14 @@ pub(super) fn not_listed(read_again: bool, failed: Option<&str>) -> Option<Why> 
     Some(failed.map_or(Why::NotHere, |why| Why::Trouble(if why.is_empty() { "you're signed out" } else { why }.into())))
 }
 
-/// The title box of the card window. `at`: where the card stands in its column, None for a new one.
+/// The title box of the card window. `at`: where the card stands in its column, None for a new one. Only a new
+/// card opens with the cursor in it: in a card that was there, a letter typed by accident would change its title.
 pub(super) fn card_title(ui: &mut Ui, title: &mut String, at: Option<usize>, first_frame: bool) -> Response {
-    let _ = (at, first_frame);
-    kanban_spell::edit(ui, "title", title, kanban_spell::Kind::Title)
+    let field = kanban_spell::edit(ui, "title", title, kanban_spell::Kind::Title);
+    if first_frame && at.is_none() {
+        field.request_focus();
+    }
+    field
 }
 
 fn card_at(board: &Board, (column, i): CardPosition) -> Option<&Card> {
