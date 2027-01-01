@@ -532,6 +532,8 @@ pub struct Shell {
     presenting: bool,
     /// The show a button, menu row or menu search asked for, begun by [`Self::begin_show`].
     show_next: Option<(String, Value)>,
+    /// What still belongs to the start of a show never reaches it.
+    pub show_start: crate::show_start::ShowStart,
     /// Compact mode: the name and menus row hidden, only the toolbar shown (Ctrl+Shift+F), kept
     /// per browser under the shared key `starbase.compact.slides`.
     compact: bool,
@@ -769,6 +771,7 @@ impl Shell {
         if self.show_next.is_some() {
             ctx.request_repaint();
         }
+        self.show_start.after(app, ctx);
     }
 
     /// Whether a window lies over the slides (the menu search doesn't count: its own key works in it).
@@ -1258,10 +1261,8 @@ impl Shell {
         if self.show_next.is_none() {
             return;
         }
-        let busy = ctx.input(|i| {
-            i.pointer.any_pressed() || i.pointer.any_released() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
-        });
-        if busy {
+        let key = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
+        if key || crate::show_start::clicking(ctx) {
             ctx.request_repaint();
         } else if let Some((id, p)) = self.show_next.take()
             && let Err(e) = self.command(app, drive, &id, p)
