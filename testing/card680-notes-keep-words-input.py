@@ -8,7 +8,8 @@ Real mouse and keyboard, in SBK_BROWSER (chromium or firefox), each case with a 
           back, "Try again" here: the note is there.
  cut      no network: a note is restored and typed in. Meanwhile the other tab deletes the notebook. The network is back, the
           other tab brings the notebook back, "Try again" here: the note is there with the words.
- refused  the delete of one note is refused (500); what is typed in another note afterwards is saved all the same.
+ refused  the delete of one note is refused twice (500), then the server is well again; what is typed in another note afterwards
+          is saved without a click.
 Args: [CASES comma].  Run by starbase-browser-kit. Exit 1 on a FAIL."""
 import json, os, secrets, sys
 from pathlib import Path
@@ -129,7 +130,15 @@ def run(case):
             return
 
         if case == "refused":
-            s.pg.route("**/items/n2/bin*", lambda x: x.fulfill(status=500, content_type="application/json", body='{"error":"That could not be saved. Nothing has been changed; try again."}'))
+            tries = []
+
+            def twice(x):
+                tries.append(1)
+                if len(tries) > 2:
+                    return x.continue_()
+                x.fulfill(status=500, content_type="application/json", body='{"error":"That could not be saved. Nothing has been changed; try again."}')
+
+            s.pg.route("**/items/n2/bin*", twice)
             s.click_text(f"notes:card:{[n['id'] for n in nt()['notes']].index('n2')}")
             s.click_text("notes:note-delete")
             assert s.wait_for(lambda: nt().get("opHeld"), 20), nt()

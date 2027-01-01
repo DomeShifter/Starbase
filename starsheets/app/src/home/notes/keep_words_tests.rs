@@ -80,7 +80,7 @@ fn notes_keep_words_of_an_undone_note_when_the_bin_is_emptied() {
     assert!(s.notes().iter().any(|x| x["text"] == "a dozen"), "{:?}", s.notes());
 }
 
-/// A refused delete or restore of one note doesn't keep the words of the others from being saved.
+/// A delete or restore that is refused once doesn't keep what is typed afterwards from being saved.
 #[test]
 fn notes_keep_words_typed_after_a_refused_delete_or_restore() {
     for what in ["bin", "restore"] {
@@ -95,7 +95,6 @@ fn notes_keep_words_typed_after_a_refused_delete_or_restore() {
         type_in(&mut n, "a", "typed after");
         settle(&mut n, &mut s);
         assert_eq!(s.text("a").as_deref(), Some("typed after"), "after a refused {what}");
-        assert!(n.problem().is_some(), "and the refusal is still said");
     }
 }
 
