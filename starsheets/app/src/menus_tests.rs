@@ -725,3 +725,75 @@ fn letters_and_delete_over_an_open_menu_leave_the_cells_alone() {
         assert_eq!(h.state().0.editor.as_ref().map(|e| e.text.as_str()), Some("x"), "{menu}: the next letter counts");
     }
 }
+
+fn open_cell(h: &Sheet) -> Option<&str> {
+    h.state().0.editor.as_ref().map(|e| e.text.as_str())
+}
+
+/// Keys as the canvas sends them (a letter's text before its key), all in one frame.
+fn in_one_frame(h: &mut Sheet, keys: &[&str]) {
+    for k in keys {
+        if k.chars().count() == 1 {
+            h.input_mut().events.push(Event::Text((*k).into()));
+        }
+        h.input_mut().events.extend(menus::press(k).unwrap_or_else(|| panic!("no such key: {k}")));
+    }
+    h.run_steps(4);
+}
+
+/// Somebody fast: what comes after the Escape that closes the menu is for the cell, what came before it isn't.
+#[test]
+fn letters_in_the_frame_of_the_escape_reach_the_cell_once() {
+    for menu in ["File", "Format"] {
+        let mut h = sheet();
+        open_menu(&mut h, menu);
+        in_one_frame(&mut h, &["9", "Escape", "1", "2"]);
+        assert!(!egui::Popup::is_any_open(&h.ctx), "control: Escape closed {menu}");
+        in_one_frame(&mut h, &["3"]);
+        assert_eq!(open_cell(&h), Some("123"), "{menu}");
+    }
+}
+
+/// The same after Enter on a row; the Enter itself is the menu's.
+#[test]
+fn letters_in_the_frame_of_a_pick_by_enter_reach_the_cell_once() {
+    let mut h = on_server(SaveState::Saved);
+    open_menu(&mut h, "File");
+    row(&h, "Version history").focus();
+    h.run_steps(2);
+    in_one_frame(&mut h, &["Enter", "1", "2"]);
+    assert_eq!(asked(&h).as_deref(), Some("versions"), "control: the row was picked");
+    assert_eq!(open_cell(&h), Some("12"));
+}
+
+/// A menu opened over a cell being typed in: what was typed stays, closing the menu doesn't cancel it.
+#[test]
+fn a_menu_over_an_open_cell_leaves_its_words() {
+    let mut h = sheet();
+    type_in(&mut h, "ab");
+    open_menu(&mut h, "File");
+    assert!(egui::Popup::is_any_open(&h.ctx), "control: File is open");
+    type_in(&mut h, "c");
+    press(&mut h, "Escape");
+    assert!(!egui::Popup::is_any_open(&h.ctx), "control: Escape closed File");
+    assert_eq!(open_cell(&h), Some("ab"), "the letter over the menu is for no cell");
+    type_in(&mut h, "d");
+    assert_eq!(open_cell(&h), Some("abd"), "typing goes on in the cell");
+}
+
+/// The borders stay open after a pick, for the next one: a letter then is for the cell.
+#[test]
+fn a_letter_after_picking_borders_reaches_the_cell() {
+    let mut h = sheet();
+    let at = crate::house::targets(&h.ctx)["toolbar:borders"].clone();
+    let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+    for pressed in [true, false] {
+        h.event(Event::PointerMoved(at));
+        h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.step();
+    }
+    h.run_steps(4);
+    assert!(egui::Popup::is_any_open(&h.ctx), "control: the borders are open");
+    type_in(&mut h, "5");
+    assert_eq!(open_cell(&h), Some("5"));
+}
