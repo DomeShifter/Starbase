@@ -530,6 +530,10 @@ pub struct Shell {
     presenter: Rc<Cell<bool>>,
     /// A show has been seen since [`Self::presenter`] was set (it is cleared when that show ends).
     presenting: bool,
+    /// The show a button, menu row or menu search asked for, begun by [`Self::begin_show`].
+    show_next: Option<(String, Value)>,
+    /// What still belongs to the start of a show never reaches it.
+    pub show_start: crate::show_start::ShowStart,
     /// Compact mode: the name and menus row hidden, only the toolbar shown (Ctrl+Shift+F), kept
     /// per browser under the shared key `starbase.compact.slides`.
     compact: bool,
@@ -608,6 +612,7 @@ impl Shell {
         // Bars that show whenever something doesn't fit, as in the other apps.
         starbase_design::ui::keep_scroll_bars(&ctx);
         crate::pasteprompt::before(&ctx);
+        self.begin_show(app, &ctx, drive);
         if app.show.is_some() {
             self.presenting = self.presenter.get();
         } else if self.presenting {
@@ -763,6 +768,10 @@ impl Shell {
             self.search.open(starbase_cmdsearch::Mode::Search);
             ctx.request_discard("the shared menu search instead of DeckCraft's");
         }
+        if self.show_next.is_some() {
+            ctx.request_repaint();
+        }
+        self.show_start.after(app, ctx);
     }
 
     /// Whether a window lies over the slides (the menu search doesn't count: its own key works in it).
@@ -1242,8 +1251,33 @@ impl Shell {
         }
     }
 
-    /// Runs a menu or toolbar entry; a refusal goes to DeckCraft's status line, as upstream.
+    /// Begins the show that was asked for, in the first frame without a click or key press: DeckCraft reads
+    /// the frame's input again for the show, and would take the click (or Enter) that asked for it as "next slide".
+    fn begin_show(&mut self, app: &mut SlideApp, ctx: &egui::Context, drive: Option<&dyn Drive>) {
+        if app.show.is_some() {
+            // The page began it already (`fullscreen`).
+            self.show_next = None;
+        }
+        if self.show_next.is_none() {
+            return;
+        }
+        let key = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
+        if key || crate::show_start::clicking(ctx) {
+            ctx.request_repaint();
+        } else if let Some((id, p)) = self.show_next.take()
+            && let Err(e) = self.command(app, drive, &id, p)
+        {
+            app.set_status(e);
+        }
+    }
+
+    /// Runs a menu or toolbar entry; a refusal goes to DeckCraft's status line, as upstream. A show begins
+    /// a frame later ([`Self::begin_show`]).
     pub fn run(&mut self, app: &mut SlideApp, drive: Option<&dyn Drive>, id: &str, p: Value) {
+        if matches!(id, "show.fromStart" | "show.fromCurrent" | "show.start" | "slides.presenter" | "view.reading") {
+            self.show_next = Some((id.to_string(), p));
+            return;
+        }
         if let Err(e) = self.command(app, drive, id, p) {
             app.set_status(e);
         }

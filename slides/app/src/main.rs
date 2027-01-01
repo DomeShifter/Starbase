@@ -27,6 +27,7 @@ mod menu_keys;
 mod pasteprompt;
 mod print;
 mod shell;
+mod show_start;
 mod theme;
 mod under_window;
 mod waiting;

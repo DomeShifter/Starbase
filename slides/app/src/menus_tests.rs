@@ -326,6 +326,194 @@ fn what_is_typed_with_the_history_key_is_not_lost() {
     assert_eq!((histories(&h), count(&h)), (1, before + 1));
 }
 
+// ---- Starting a show
+
+/// Three slides, the one numbered `on` (from 0) picked.
+fn three_slides(on: usize) -> Deck {
+    let mut h = ready();
+    let app = &mut h.state_mut().0.app;
+    // One screen: the slides alone, also for Presenter view.
+    app.services.displays = Some(Box::new(|| Some(1)));
+    app.run("slide.new", json!({})).unwrap();
+    app.run("slide.go", json!({ "index": on })).unwrap();
+    steps(&mut h, 3);
+    let d = h.state().0.app.session.active().unwrap();
+    assert_eq!((d.doc.slides.len(), d.selection.slide), (3, on), "the deck of this test");
+    h
+}
+
+/// The slide on the screen in the show, and whether it says "End of slide show".
+fn showing(h: &Deck) -> Option<(usize, bool)> {
+    h.state().0.app.show.as_ref().map(|s| (s.state.slide, s.ended || s.state.ended))
+}
+
+/// A real click: the move, the press and the release each in a frame of their own, `held` frames down.
+/// With no frame between, press and release share one, as a finger's tap can.
+fn click_at(h: &mut Deck, at: egui::Pos2, held: usize) {
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    steps(h, 1);
+    h.input_mut().events.push(button(true));
+    if held > 0 {
+        steps(h, held);
+    }
+    h.input_mut().events.push(button(false));
+    steps(h, 5);
+}
+
+/// However a show is started, it begins on its own slide: the click or key that starts it is not its first
+/// "next slide" too. A click in the show then goes on by one.
+#[test]
+fn a_show_begins_on_the_slide_it_should_however_it_is_started() {
+    type Start = fn(&mut Deck, usize);
+    let ways: [(&str, bool, Start); 6] = [
+        ("the button", false, |h, held| {
+            let at = h.get_by_label("Slideshow").rect().center();
+            click_at(h, at, held);
+        }),
+        ("View > Slideshow", true, |h, held| {
+            open_menu(h, &["View"]);
+            let at = row(h, "Slideshow").rect().center();
+            click_at(h, at, held);
+        }),
+        ("View > Presenter view", false, |h, held| {
+            open_menu(h, &["View"]);
+            let at = row(h, "Presenter view").rect().center();
+            click_at(h, at, held);
+        }),
+        ("the menu search and Enter", true, |h, _| {
+            press(h, "Alt+/");
+            h.input_mut().events.push(egui::Event::Text("slideshow".into()));
+            steps(h, 3);
+            press(h, "Enter");
+        }),
+        ("Ctrl+Enter", false, |h, _| press(h, "Ctrl+Enter")),
+        ("Ctrl+Shift+Enter", true, |h, _| press(h, "Ctrl+Shift+Enter")),
+    ];
+    let mut bad = Vec::new();
+    for (name, from_start, start) in ways {
+        for on in 0..3 {
+            for held in [0, 1, 2] {
+                let mut h = three_slides(on);
+                start(&mut h, held);
+                let want = if from_start { 0 } else { on };
+                let began = showing(&h);
+                if began != Some((want, false)) {
+                    bad.push(format!("{name}, slide {on} picked, held {held}: {began:?}, not slide {want}"));
+                    continue;
+                }
+                click_at(&mut h, egui::pos2(700.0, 450.0), 1);
+                let next = if want == 2 { (2, true) } else { (want + 1, false) };
+                if showing(&h) != Some(next) {
+                    bad.push(format!("{name}, slide {on} picked, a click in the show: {:?}, not {next:?}", showing(&h)));
+                }
+            }
+        }
+    }
+    assert_eq!(bad, Vec::<String>::new());
+}
+
+/// Presses or lets go at a time of its own: `after` seconds after the last frame.
+fn button_after(h: &mut Deck, at: egui::Pos2, after: f64, pressed: bool) {
+    let now = h.ctx.input(|i| i.time);
+    h.input_mut().time = Some(now + after);
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    steps(h, 1);
+}
+
+/// A frame of its own, `after` seconds after the last one.
+fn frame_after(h: &mut Deck, after: f64) {
+    let now = h.ctx.input(|i| i.time);
+    h.input_mut().time = Some(now + after);
+    steps(h, 1);
+}
+
+/// Newcomers double-click: the second click is not "next slide", wherever it falls. A click after that is, at once.
+#[test]
+fn a_show_started_with_a_double_click_begins_on_its_own_slide() {
+    let mut bad = Vec::new();
+    for (menu, name) in [(None, "Slideshow"), (Some("View"), "Slideshow"), (Some("View"), "Presenter view")] {
+        for on in 0..3 {
+            // Frames without input before the second press, and between it and its release; the seconds each takes.
+            for (before, between, each) in [(0, 0, 0.1), (0, 1, 0.1), (1, 0, 0.1), (1, 1, 0.1), (3, 1, 0.08), (1, 1, 0.9)] {
+                let mut h = three_slides(on);
+                let at = match menu {
+                    None => h.get_by_label(name).rect().center(),
+                    Some(m) => {
+                        open_menu(&mut h, &[m]);
+                        row(&h, name).rect().center()
+                    }
+                };
+                h.input_mut().events.push(egui::Event::PointerMoved(at));
+                steps(&mut h, 1);
+                button_after(&mut h, at, 0.1, true);
+                button_after(&mut h, at, 0.1, false);
+                for _ in 0..before {
+                    frame_after(&mut h, each);
+                }
+                button_after(&mut h, at, 0.05, true);
+                for _ in 0..between {
+                    frame_after(&mut h, 0.05);
+                }
+                button_after(&mut h, at, 0.05, false);
+                frame_after(&mut h, 0.05);
+                frame_after(&mut h, 0.05);
+                let case = format!("{menu:?} {name}, slide {on} picked, {before} and {between} frames of {each} s");
+                let want = if menu.is_some() && name == "Slideshow" { 0 } else { on };
+                if showing(&h) != Some((want, false)) {
+                    bad.push(format!("{case}: {:?}, not slide {want}", showing(&h)));
+                    continue;
+                }
+                // Past the double click: one step, in the very frame of its release.
+                button_after(&mut h, at, 0.5, true);
+                button_after(&mut h, at, 0.05, false);
+                let next = if want == 2 { (2, true) } else { (want + 1, false) };
+                if showing(&h) != Some(next) {
+                    bad.push(format!("{case}, then a click: {:?}, not {next:?}", showing(&h)));
+                }
+            }
+        }
+    }
+    assert_eq!(bad, Vec::<String>::new());
+}
+
+/// Enter held down in the menu search starts the show and stops there; pressed again it goes on.
+#[test]
+fn a_show_started_with_enter_held_down_stays_on_its_first_slide() {
+    let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut h = three_slides(1);
+    press(&mut h, "Alt+/");
+    h.input_mut().events.push(egui::Event::Text("slideshow".into()));
+    steps(&mut h, 3);
+    for _ in 0..6 {
+        h.input_mut().events.push(enter(true));
+        steps(&mut h, 2);
+    }
+    assert_eq!(showing(&h), Some((0, false)), "held down");
+    h.input_mut().events.push(enter(false));
+    steps(&mut h, 1);
+    assert_eq!(showing(&h), Some((0, false)), "let go");
+    press(&mut h, "Enter");
+    assert_eq!(showing(&h), Some((1, false)), "pressed again");
+}
+
+/// The show that was asked for starts once: ending it does not bring it back.
+#[test]
+fn a_show_that_ended_does_not_start_again() {
+    let mut h = three_slides(1);
+    let at = h.get_by_label("Slideshow").rect().center();
+    click_at(&mut h, at, 1);
+    assert!(showing(&h).is_some(), "it runs");
+    h.state_mut().0.app.run("show.end", json!({})).unwrap();
+    steps(&mut h, 5);
+    assert_eq!(showing(&h), None);
+}
+
 // ---- The face
 
 /// The texts drawn last, each with the font of every run.
