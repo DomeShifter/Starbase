@@ -48,6 +48,8 @@ const SKIP: &[&str] = &[
     "!**/.starsheets/photos-cache",
     "!**/.starsheets/*.unread",
     "!**/.starsheets/*.moved",
+    // Only room, no data (store/reserve.rs).
+    "!**/.starsheets/room-to-delete",
 ];
 /// The name backups are made under (restic's "host"). A container's own name changes whenever it
 /// is made again, and restic compares a backup with the last one from the same host.
@@ -1248,13 +1250,13 @@ pub fn whose_folder(asker: Option<&str>, owner: bool, whose: Option<&str>) -> Re
 }
 
 /// Where restored files go (a path in the files folder, not there yet), for backup `label`:
-/// beside the person's own folder ("ann/Restored from backup <label>"); for someone with no
-/// folder here (an account that's gone, or a server made again), or for everyone's files, into
-/// the asker's own folder, named after whose they are. With sign-in off, at the top.
-pub fn restore_into(label: &str, whose: &str, asker: Option<&str>, exists: impl Fn(&str) -> bool) -> String {
+/// beside the person's own folder ("ann/Restored from backup <label>") when they are `theirs` to get
+/// (restored_to.rs says so); otherwise, or for everyone's files, into the asker's own folder, named
+/// after whose they are. With sign-in off, at the top.
+pub fn restore_into(label: &str, whose: &str, theirs: bool, asker: Option<&str>, exists: impl Fn(&str) -> bool) -> String {
     let stem = format!("Restored from backup {label}");
     let (folder, stem) = match asker {
-        _ if !whose.is_empty() && exists(whose) => (whose.to_string(), stem),
+        _ if theirs && !whose.is_empty() => (whose.to_string(), stem),
         Some(me) if whose.is_empty() => (me.to_string(), format!("{stem} (everyone)")),
         Some(me) => (me.to_string(), format!("{stem} ({whose})")),
         None if whose.is_empty() => (String::new(), stem),

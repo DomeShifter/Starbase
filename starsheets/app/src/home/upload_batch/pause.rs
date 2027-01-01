@@ -262,6 +262,7 @@ impl UploadBatch {
             self.items.push(Item {
                 sent: x["offset"].as_u64().unwrap_or(0).min(size),
                 status: Status::WaitingToResume,
+                earlier: true,
                 key: base_key(&server_key).to_string(),
                 server_key,
                 upload: Some(up.to_string()),
@@ -306,9 +307,9 @@ impl UploadBatch {
 }
 
 impl Item {
-    /// Waits to resume, and its bytes are not on this page.
+    /// Waits to resume, and only the person can bring its file: an earlier page had it.
     pub(super) fn left_behind(&self) -> bool {
-        self.status == Status::WaitingToResume && self.bytes.is_none()
+        self.status == Status::WaitingToResume && self.earlier
     }
 
     /// Its tries count from the start again.

@@ -87,6 +87,7 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("way_in.rs", "\"way-in.json\"", Not("a code for 15 minutes, for the account's id")),
     ("way_in.rs", "format!(\"way-in.{}.tmp\", random_hex(8))", Not("half written, never read")),
     ("words.rs", "\"people\"", K("own words")),
+    ("store/reserve.rs", "NAME", Not("random bytes, room for deleting on a full disk")),
 ];
 
 /// Every table of Photos' index, the same way.

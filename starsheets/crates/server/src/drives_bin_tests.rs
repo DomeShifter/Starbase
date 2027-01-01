@@ -247,6 +247,41 @@ async fn leave_and_delete_follow_the_manager_rules() {
     assert_eq!(get(&app, &ip, &format!("/api/drives/{id}"), &ann).await.status, 404);
 }
 
+// "Empty Bin" answers once the items are set aside; the deleting itself goes on after that. The
+// drive is empty from that answer on, and what was deleted for good isn't kept with the drive.
+#[tokio::test]
+async fn a_bin_still_being_emptied_is_empty() {
+    let (app, ip, _boss, ann, bob, cy, _dan, id) = team().await;
+    // As an emptied Bin is while its deleting has not finished (or was cut off).
+    let aside = app.store.full(&format!("+{id}/.bin/.purging-0-abcdef"));
+    std::fs::create_dir_all(&aside).unwrap();
+    std::fs::write(aside.join("Plan.csv"), b"a\n").unwrap();
+    // Anything else hidden in there still counts.
+    let other = app.store.full(&format!("+{id}/.bin/.x"));
+    std::fs::write(&other, b"x").unwrap();
+    assert_eq!(drives::emptiness(&app.store, &id), drives::Emptiness::HasFiles, "a hidden file counts");
+    std::fs::remove_file(&other).unwrap();
+    assert_eq!(drives::emptiness(&app.store, &id), drives::Emptiness::Empty);
+    for who in [&bob, &cy] {
+        assert_eq!(leave(&app, &ip, who, &id, false).await.status, 200);
+    }
+    let r = leave(&app, &ip, &ann, &id, false).await;
+    assert_eq!((r.status, r.json["confirm"].as_str()), (409, Some("delete")), "{}", r.json);
+    assert!(aside.join("Plan.csv").exists(), "nothing took it away meanwhile: the order this test is about");
+    assert_eq!(leave(&app, &ip, &ann, &id, true).await.status, 200);
+    let kept = tombstones(&app, &id);
+    assert_eq!(kept.len(), 1);
+    let left = kept[0].join(".bin/.purging-0-abcdef");
+    for _ in 0..3000 {
+        if !left.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!left.exists(), "deleted for good, not kept for 30 days");
+    assert!(kept[0].join(drives::RECORD).exists(), "the drive itself is kept");
+}
+
 // Invariants 4 + 8: the tombstone, a crash mid-delete, the 30-day purge.
 #[tokio::test]
 async fn a_deleted_drive_is_kept_30_days_and_a_cut_delete_is_finished() {

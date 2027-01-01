@@ -1217,13 +1217,39 @@ pub fn set_mode(app: &mut WordApp, mode: Mode) {
 
 /// The version history shows the document read-only: the mode to go back to when it closes (from
 /// the one `kept` so far), and the mode to switch to now. While the page is held (`held`: the file is
-/// still being read) its Viewing is not the reader's own, so it is not kept.
+/// still being read, or its folder is being moved) its Viewing is not the reader's own, so it is not kept.
 pub(crate) fn history_mode(open: bool, kept: Option<Mode>, now: Mode, held: bool) -> (Option<Mode>, Option<Mode>) {
     match (open, kept) {
         (true, None) if held => (None, (now != Mode::Viewing).then_some(Mode::Viewing)),
         (true, None) => (Some(now), Some(Mode::Viewing)),
         (true, Some(_)) => (kept, (now != Mode::Viewing).then_some(Mode::Viewing)),
         (false, mode) => (None, mode),
+    }
+}
+
+/// While the document's folder is being moved it is read-only. Which mode to switch to, for a move
+/// that begins and ends and for a page that was held (`was_held`: the file was not on it).
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's, browser and tests only"))]
+#[derive(Default)]
+pub(crate) struct MoveHold {
+    applied: bool,
+    /// The Viewing on screen during the move is the person's own choice.
+    own_viewing: bool,
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's, browser and tests only"))]
+impl MoveHold {
+    /// One frame: `now` is the mode on screen, `tracking` the document's own switch, which nothing
+    /// here changes: who was editing or suggesting goes on with what the document says.
+    pub(crate) fn frame(&mut self, moving: bool, was_held: bool, now: Mode, tracking: bool) -> Option<Mode> {
+        let before = std::mem::replace(&mut self.applied, moving);
+        if moving {
+            // A held page is in Viewing too, and that isn't the person's either.
+            self.own_viewing = now == Mode::Viewing && !was_held && (self.own_viewing || !before);
+            return (now != Mode::Viewing).then_some(Mode::Viewing);
+        }
+        let ended = before && !std::mem::take(&mut self.own_viewing);
+        (ended || was_held).then_some(if tracking { Mode::Suggesting } else { Mode::Editing })
     }
 }
 
@@ -2318,7 +2344,7 @@ impl Shell {
         // Checked every frame, not only when the history opens: showing an older version loads
         // it as a new session (not viewing), and in Chromium that can land after the history
         // opened, which left the old version editable.
-        let held = link.is_some_and(Link::previewing);
+        let held = link.is_some_and(|l| l.previewing() || l.moving());
         let (kept, mode) = history_mode(self.history.open, self.history_mode, Mode::of(app), held);
         self.history_mode = kept;
         if let Some(mode) = mode {
@@ -3017,6 +3043,13 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) -> f32 {
     };
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
     let button = starbase_design::ui::dropdown_button(look, icons::icon(icon), label).height(28.0);
+    // In colour while Suggesting, so nobody suggests or edits by mistake. The accent doesn't read on
+    // the dark fill: the word keeps the text's colour there, as in `icon_chip`.
+    let button = if mode == Mode::Suggesting && !commenting {
+        button.fill(look.selected).colour(if crate::theme::is_dark() { look.text } else { look.accent })
+    } else {
+        button
+    };
     let longest = ["Editing", "Suggesting", "Viewing"].iter().map(|w| button.width_with(ui, w)).fold(0.0, f32::max);
     let spare = (longest - button.width_with(ui, label)).max(0.0);
     if !may_edit {

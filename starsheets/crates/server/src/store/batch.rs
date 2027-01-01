@@ -263,6 +263,8 @@ impl Store {
         for (k, v) in extra.as_object().into_iter().flatten() {
             rec[k] = v.clone();
         }
+        // Card 547: a delete may use the room kept for it.
+        let _room = (op == "bin").then(|| self.making_room());
         self.save_batch(&id, &rec)?;
         Ok(id)
     }
@@ -284,6 +286,7 @@ impl Store {
         if s(&rec, "state") != "running" {
             return Ok(false);
         }
+        let _room = (s(&rec, "op") == "bin").then(|| self.making_room());
         let ids = ids_of(&rec, "ids");
         let next = rec["next"].as_u64().unwrap_or(0) as usize;
         // Card 356: a move's items on their way to another disk count, and end the job, once they landed.
@@ -450,6 +453,8 @@ impl Store {
             }
             return self.save_batch(id, &rec).is_ok();
         }
+        // Card 547: or it would stay "running" on a disk that is still full.
+        let _room = (s(&rec, "op") == "bin").then(|| self.making_room());
         let _ = self.close_batch(id, rec, "failed", why);
         false
     }

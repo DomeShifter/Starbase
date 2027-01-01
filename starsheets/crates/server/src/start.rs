@@ -58,6 +58,8 @@ async fn bin_purge_schedule(app: Shared) {
         let app2 = app.clone();
         let _ = crate::lockstat::spawn_blocking(move || {
             let run = app2.store.purge_bins(store::now() as i64);
+            // Card 547: the room that deleting needs when the disk is full.
+            app2.store.keep_room(false);
             if run.first || run.paused || !run.purged.is_empty() || !run.failed.is_empty() {
                 log::note(&app2.store, &run.summary());
             }
@@ -295,6 +297,10 @@ fn into_own_folders(store: &Store) {
         Ok(n) => println!("Moved {n} files and folders into people's own folders (once, for accounts)."),
         Err(e) if e.to_string() == spaces::ACCOUNTS_UNREAD => {
             eprintln!("Starbase can't start: {}", spaces::both_lists(store));
+            std::process::exit(1);
+        }
+        Err(e) if e.to_string().starts_with(spaces::OWN_FOLDERS) => {
+            eprintln!("Starbase can't start: {e}");
             std::process::exit(1);
         }
         Err(e) => {

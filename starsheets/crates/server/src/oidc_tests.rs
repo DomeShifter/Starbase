@@ -558,7 +558,7 @@ async fn a_one_time_code_keeps_the_link_and_says_whose_it_is() {
         std::fs::write(&sessions, whole).unwrap();
         let said = failed.json["error"].as_str().unwrap_or_default();
         assert_eq!(failed.status, 500, "{:?}", failed.json);
-        assert!(said.contains("couldn't be signed out") && said.contains("also opens with Example ID: bossy@example.org."), "{said}");
+        assert!(said.contains("may not all be signed out") && said.contains("also opens with Example ID: bossy@example.org."), "{said}");
         assert_eq!(send(&app, "POST", "/api/oidc/unlink", &boss, json!({})).await.status, 200, "Remove link");
         assert!(!auth::is_linked(&app.store, "boss"));
         assert_eq!(me(&app, &boss).await["signed_in"], true);

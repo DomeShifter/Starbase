@@ -43,14 +43,14 @@ impl Item {
     }
 
     /// Why it is not there, for a file that failed or waits to go on.
-    fn missing(&self) -> Option<String> {
+    pub(super) fn missing(&self) -> Option<String> {
         match &self.status {
             Status::Failed(e) if self.maybe_there.is_some() => Some(format!("failed ({}; it may be there already)", e.trim_end_matches('.'))),
             Status::Failed(e) => Some(format!("failed ({e})")),
             Status::WaitingToResume => {
                 let sent = format!("{} of {} sent", bytes_words(self.sent), bytes_words(self.size));
                 Some(match &self.error {
-                    Some(e) if self.bytes.is_some() && self.retry_at > 0.0 => format!("{sent}, tries again by itself ({e})"),
+                    Some(e) if !self.earlier && self.retry_at > 0.0 => format!("{sent}, tries again by itself ({e})"),
                     _ => format!("{sent}, waiting to resume"),
                 })
             }

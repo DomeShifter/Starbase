@@ -47,8 +47,9 @@ pub(crate) struct Act {
     /// Ask again for the settings / the backups kept, after they couldn't be read.
     pub(crate) again: bool,
     pub(crate) list_again: bool,
-    /// The backup to restore, and whose files (None: your own, "": everyone's).
-    pub(crate) restore: Option<(String, Option<String>)>,
+    /// The backup to restore, whose files (None: your own, "": everyone's), and who gets them where
+    /// that was asked (a username).
+    pub(crate) restore: Option<(String, Option<String>, Option<String>)>,
     pub(crate) ask_delete: Option<String>,
     pub(crate) delete: Option<String>,
     pub(crate) cancel_delete: bool,
@@ -297,7 +298,7 @@ impl Backups {
                         let labels: Vec<&str> = whose.iter().map(|(l, _)| l.as_str()).collect();
                         house::select(ui, "backup_whose", 260.0, &mut self.whose, &labels, &[0, labels.len() - 2]);
                     });
-                    house::note(ui, "Someone else's come back beside their own folder; if they have no account here, into yours, named after them.");
+                    house::note(ui, "Someone else's come back beside their own folder, or into yours, named after them. Starbase says which.");
                 }
                 let shown = self.list_shown(enabled);
                 let hurt = list.as_ref().map_or(0, |l| l.iter().filter(|b| b["damaged"].is_object()).count());
@@ -317,12 +318,19 @@ impl Backups {
                             let r = ui.scope(|ui| house::note(ui, &line)).response.rect;
                             house::target(ctx, "settings:backups:damaged-line", r);
                         }
+                        let picked = whose.get(self.whose).and_then(|(_, w)| w.clone());
                         for b in l {
                             let id = b["id"].as_str().unwrap_or("").to_string();
                             let short = b["short"].as_str().unwrap_or("").to_string();
                             let when = format!("{} UTC", b["label"].as_str().unwrap_or("").replace('.', ":"));
                             let damaged = b["damaged"].is_object();
                             let unreadable = b["damaged"]["unreadable"] == true;
+                            let armed = self.armed.as_deref() == Some(id.as_str());
+                            // An account made after this backup: who gets the files is chosen first.
+                            let choose = |w: &&str| b["choose"].as_array().is_some_and(|names| names.iter().any(|n| n.as_str() == Some(*w)));
+                            let asks = picked.as_deref().filter(choose);
+                            let given = self.give.as_ref().filter(|(i, w, _)| *i == id && Some(w.as_str()) == asks).map(|g| g.2);
+                            let waits = armed && asks.is_some() && given.is_none();
                             ui.horizontal(|ui| {
                                 house::text(ui, &when);
                                 house::note(ui, &format!("{} files · {}", b["files"].as_u64().unwrap_or(0), b["size"].as_str().unwrap_or("")));
@@ -336,19 +344,40 @@ impl Backups {
                                     house::target(ui.ctx(), &format!("settings:backups:delete:{short}"), del.rect);
                                     if del.clicked() {
                                         act.ask_delete = Some(id.clone());
+                                        self.armed = None;
                                     }
-                                    let armed = self.armed.as_deref() == Some(id.as_str());
-                                    let r = ui.add_enabled(!unreadable, house::link(if armed { "Click again to restore" } else { "Restore" }));
+                                    let words = if armed && !waits { "Click again to restore" } else { "Restore" };
+                                    let r = ui.add_enabled(!unreadable && !waits, house::link(words));
                                     house::target(ui.ctx(), &format!("settings:backups:restore:{short}"), r.rect);
                                     if r.clicked() {
                                         if armed {
-                                            act.restore = Some((id.clone(), whose.get(self.whose).and_then(|(_, w)| w.clone())));
+                                            let give = asks.zip(given).map(|(them, n)| if n == 0 { them.to_string() } else { mine.to_string() });
+                                            act.restore = Some((id.clone(), picked.clone(), give));
                                         } else {
                                             self.armed = Some(id.clone());
+                                            self.give = None;
+                                            // One open question at a time.
+                                            self.delete_ask = None;
+                                            self.ask_height = 0.0;
                                         }
                                     }
                                 });
                             });
+                            if armed && let Some(w) = asks {
+                                let t = format!("settings:backups:give:{short}");
+                                let mut to = given.unwrap_or(usize::MAX);
+                                let r = ui.scope(|ui| {
+                                    house::note(ui, &format!("The account {w} was made after this backup. Give the files to:"));
+                                    house::radio_row(ui, &format!("{t}:them"), &mut to, 0, w, "");
+                                    house::radio_row(ui, &format!("{t}:me"), &mut to, 1, "Me", "");
+                                    house::note(ui, "If that is somebody else, choose Me.");
+                                });
+                                house::target(ui.ctx(), &t, r.response.rect);
+                                if to != usize::MAX {
+                                    self.give = Some((id.clone(), w.to_string(), to));
+                                }
+                                self.show_whole(ui, &t);
+                            }
                             if self.delete_ask.as_deref() == Some(id.as_str()) {
                                 let size = self.frees.as_ref().filter(|(i, _)| *i == id).map(|(_, s)| s.clone());
                                 let mut safe = match size {

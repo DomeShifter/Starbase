@@ -6,6 +6,11 @@ use serde_json::Value as Json;
 /// What a restore did, from the server's answer.
 pub fn restored_words(v: &Json) -> String {
     let mut said = format!("Copied {} files into the folder \"{}\".", v["files"].as_u64().unwrap_or(0), v["folder"].as_str().unwrap_or(""));
+    match v["to"].as_str() {
+        Some(_) if v["yours"] == true => said.push_str(" They are in your own files now."),
+        Some(to) => said.push_str(&format!(" They are in {to}'s files now.")),
+        None => {}
+    }
     // Card 407 (James, 22 Dec): how many, never which.
     match v["drives_left_out"].as_u64().unwrap_or(0) {
         0 => {}

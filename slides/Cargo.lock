@@ -4775,7 +4775,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "starbase-clipboard"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "arboard",
  "js-sys",
@@ -4785,7 +4785,7 @@ dependencies = [
 
 [[package]]
 name = "starbase-cmdsearch"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "egui",
  "starbase-design",
@@ -4793,7 +4793,7 @@ dependencies = [
 
 [[package]]
 name = "starbase-connect"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "dirs",
  "keyring",
@@ -4804,7 +4804,7 @@ dependencies = [
 
 [[package]]
 name = "starbase-design"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "egui",
  "js-sys",
@@ -4823,14 +4823,14 @@ dependencies = [
 
 [[package]]
 name = "starbase-savestate"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "starbase-spell"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "craft-proof",
  "serde_json",
@@ -4842,7 +4842,7 @@ dependencies = [
 
 [[package]]
 name = "starbase-templates"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "starslides"

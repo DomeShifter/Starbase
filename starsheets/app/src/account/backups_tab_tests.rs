@@ -1,7 +1,10 @@
 //! Card 510: Settings > Backups in the real Settings window, on the real server's answers (copied from a test
 //! server: `GET api/backup`, `GET api/backup/list`, the refusal of a damaged folder).
 
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use serde_json::{Value as Json, json};
 
 use super::super::Backups;
@@ -430,4 +433,74 @@ fn how_the_last_backup_went_can_be_read_in_both_looks() {
             }
         }
     }
+}
+
+/// The words over the choice of who gets ann's files.
+const GIVE_TO: &str = "The account ann was made after this backup. Give the files to:";
+
+fn click(h: &mut Harness<'static, Tab>, label: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(10);
+    h.state_mut().acts.clear();
+    h.get_by_label(label).click();
+    h.run_steps(20);
+}
+
+/// ann's files are chosen, and Restore was clicked once for a backup; `choose` is what the server says about it.
+fn anns_restore(choose: Json) -> Harness<'static, Tab> {
+    let mut b = list()[0].clone();
+    b["choose"] = choose;
+    let mut h = tab(settings(), Some(vec![b]));
+    h.state_mut().b.people = vec![json!({"name": "ann", "account": true, "drive": null})];
+    h.state_mut().b.whose = 1;
+    h.run_steps(2);
+    click(&mut h, "Restore");
+    h
+}
+
+/// The account is newer than the backup: the owner says who gets the files before anything is asked of the server.
+#[test]
+fn a_restore_waits_for_who_gets_the_files() {
+    let radio = egui::accesskit::Role::RadioButton;
+    for to in ["ann", "Me"] {
+        let mut h = anns_restore(json!(["ann"]));
+        assert_eq!(h.query_all_by_label(GIVE_TO).count(), 1, "it asks");
+        assert_eq!(h.query_all_by_label("If that is somebody else, choose Me.").count(), 1, "and says when not to give them away");
+        for name in ["ann", "Me"] {
+            let on = format!("{:?}", h.get_by_role_and_label(radio, name).accesskit_node().toggled());
+            assert_eq!(on, "Some(False)", "{name}: nothing is marked beforehand");
+        }
+        let words = painted(&h).into_iter().find(|(w, ..)| w == GIVE_TO).expect("drawn");
+        assert!(!words.1 && words.2, "the whole question is in view: {words:?}");
+        click(&mut h, "Restore");
+        assert!(h.state().acts.iter().all(|a| a.restore.is_none()), "nothing chosen yet");
+        h.get_by_role_and_label(radio, to).click();
+        h.run_steps(2);
+        click(&mut h, "Click again to restore");
+        let sent = h.state().acts.iter().find_map(|a| a.restore.clone()).expect("chosen, so it goes on");
+        let who = if to == "Me" { "ada" } else { to };
+        assert_eq!(sent, ("f90e8ce3".into(), Some("ann".into()), Some(who.into())), "{to}: the choice goes along");
+    }
+    // Nothing to choose, or an older server that doesn't say: the second click restores.
+    for none in [json!([]), json!(["bob"]), Json::Null] {
+        let mut h = anns_restore(none);
+        assert_eq!(h.query_all_by_label(GIVE_TO).count(), 0);
+        click(&mut h, "Click again to restore");
+        let sent = h.state().acts.iter().find_map(|a| a.restore.clone()).expect("it goes on");
+        assert_eq!(sent, ("f90e8ce3".into(), Some("ann".into()), None));
+    }
+}
+
+/// A choice made for one person's files doesn't stand for another's.
+#[test]
+fn who_gets_the_files_is_asked_for_each_person() {
+    let mut h = anns_restore(json!(["ann", "bob"]));
+    h.state_mut().b.people.push(json!({"name": "bob", "account": true, "drive": null}));
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "ann").click();
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Click again to restore").count(), 1, "chosen");
+    h.state_mut().b.whose = 2;
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Click again to restore").count(), 0, "bob's: not chosen yet");
+    assert_eq!(h.query_all_by_label("The account bob was made after this backup. Give the files to:").count(), 1);
 }

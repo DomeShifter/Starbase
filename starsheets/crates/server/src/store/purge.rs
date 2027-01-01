@@ -60,6 +60,11 @@ pub(crate) fn unmark_under(root: &Path) {
     REMOVING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| !p.starts_with(root));
 }
 
+/// The name of a tombstone: deleted for good already, no longer shown, put back or counted.
+pub(crate) fn is_tombstone(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().starts_with(".purging-")
+}
+
 /// Notes a tombstone as being deleted (so nothing else starts on it).
 pub(crate) fn mark(p: &Path) {
     REMOVING.lock().unwrap_or_else(|e| e.into_inner()).insert(p.to_path_buf());
@@ -178,6 +183,8 @@ impl Store {
 
     /// [`Self::purge_bins`] with `lock` as the store lock (tests pass their own).
     pub(crate) fn purge_bins_with(&self, now_s: i64, lock: &crate::lockstat::TimedMutex) -> PurgeRun {
+        // Card 547: a full disk doesn't stop what makes room.
+        let _room = self.making_room();
         let mut run = PurgeRun::default();
         {
             // Card 381 A: the state file's own lock, not the store lock (nothing else reads or

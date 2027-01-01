@@ -109,11 +109,17 @@ def info(what):
 EXPECTED_UPDATE = [
     (r"^drives/incomplete$", "new field in the drives list: says the list is complete", lambda x, y: x == "<absent>" and y is False),
     (r"^listing\.folder_info/.*/modified$", "new: folders now carry a modified time in the listing (0.5.0 gave none)"),
+    (r"^albums\[1\]/albums\[\d+\]/at$", "new: your own album's card gives the address that shows all of it, ME/ID (photos/albums.rs)",
+     lambda x, y: x == "<absent>" and bool(re.fullmatch(r"uptest-\w+/[0-9a-f]+", str(y)))),
+    (r"^users\[\d+\]/id$", "new, owner only: the account's fixed id, so that a removal is for this account and no later one of the same name (accounts/people.rs)",
+     lambda x, y: x == "<absent>" and bool(re.fullmatch(r"[0-9a-f]{16}|c\d+", str(y)))),
 ]
 # After going back to the old image, a recording is compared with the one the new image left.
 EXPECTED_BACK = [
     (r"^drives/incomplete$", "0.5.0 does not know the field: gone again, as before the update", lambda x, y: x is False and y == "<absent>"),
     (r"^listing\.folder_info/.*/modified$", "0.5.0 gives no folder modified time: gone again, as before the update"),
+    (r"^albums\[1\]/albums\[\d+\]/at$", "0.5.0 does not give the album's address: gone again, as before the update", lambda x, y: y == "<absent>"),
+    (r"^users\[\d+\]/id$", "0.5.0 does not give the account's id: gone again, as before the update", lambda x, y: y == "<absent>"),
 ]
 
 LOG_KNOWN = [
