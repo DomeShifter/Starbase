@@ -138,6 +138,10 @@ impl Router {
         // Rule 4, a menu: it was drawn just now, so it has closed already.
         self.menu_closed = self.for_menu && !egui::Popup::is_any_open(ctx);
         if self.menu_closed {
+            // The row picked with Enter has gone, but would keep the keyboard for a frame more.
+            if let Some(row) = focus_at_start {
+                ctx.memory_mut(|m| m.surrender_focus(row));
+            }
             self.replay_after_closing(ctx);
         }
     }
@@ -257,6 +261,7 @@ mod tests {
             let (mut grid, mut after) = (0, 0);
             let mut out = ctx.run_ui(raw, |ui| {
                 note_menu(ui.ctx());
+                egui::Popup::open_id(ui.ctx(), Id::unique("a menu"));
                 r.before_grid(ui.ctx(), None);
                 grid += ui.input(|i| i.events.len());
                 r.after_grid(ui.ctx());
