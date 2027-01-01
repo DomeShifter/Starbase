@@ -245,6 +245,72 @@ fn a_backup_cut_off_counts_for_the_settings_it_was_made_with() {
     }
 }
 
+/// Written by the two releases before this one, killed while they made their second backup (only the
+/// key is another one).
+const BY_RELEASES: [(&str, &str); 2] =
+    [("0.5.0", include_str!("testdata/backup-settings-0.5.0.json")), ("0.6.0", include_str!("testdata/backup-settings-0.6.0.json"))];
+const THEIR_KEY: &str = "0123-4567-89ab-cdef-0123-4567-89ab-cdef";
+
+/// The first start after an update reads these.
+#[tokio::test]
+async fn settings_the_releases_wrote_are_read_and_kept() {
+    let (app, ip, boss) = owned().await;
+    for (release, text) in BY_RELEASES {
+        let written: Value = serde_json::from_str(text).unwrap();
+        let mut ended = written.clone();
+        ended.as_object_mut().unwrap().remove("started").expect("killed during a backup");
+        for (s, text, cut) in [(&written, text.to_string(), true), (&ended, serde_json::to_string_pretty(&ended).unwrap(), false)] {
+            std::fs::write(backup::settings_path(&app.base), text).unwrap();
+            let r = send(&app, &ip, "GET", "/api/backup", &boss, &[], vec![]).await.json;
+            assert_eq!((&r["set_up"], &r["on"], &r["to"], &r["hour"]), (&json!(true), &json!(true), &json!("/backups"), &json!(3)), "{release}: {r}");
+            assert_eq!((&r["last"], &r["last_ok"]), (&s["last"], &s["last_ok"]), "{release}");
+            assert_eq!(r["cut_off"], json!(cut), "{release}: {r}");
+            let key = send(&app, &ip, "GET", "/api/backup/key", &boss, &[], vec![]).await.json;
+            assert_eq!(key["key"], THEIR_KEY, "{release}");
+            // Four days on, with no backup since.
+            let good = s["last_ok"].as_str().unwrap().parse::<jiff::Timestamp>().unwrap();
+            let later = good + jiff::SignedDuration::from_hours(4 * 24);
+            let n = notice::notice(s.as_object().unwrap(), later, 0, false);
+            let told = json!({ "last_ok": good.as_second(), "never": false, "reason": "The server stopped during the backup." });
+            assert_eq!(n, if cut { told } else { Value::Null }, "{release}");
+            backup::update(&app.base, |_| {}).unwrap();
+            assert_eq!(&Value::Object(backup::load(&app.base)), s, "{release}: nothing is lost when they are saved again");
+        }
+    }
+}
+
+/// A disk fault or a copy that stopped halfway. Wherever it ends: it is told at once, it is nobody's
+/// first set-up, nothing writes over it, and the whole file put back is as it was.
+#[tokio::test]
+async fn a_settings_file_cut_off_in_the_middle_is_told_and_kept() {
+    let (app, ip, boss) = owned().await;
+    let at = backup::settings_path(&app.base);
+    let whole = BY_RELEASES[1].1.trim_end();
+    for end in 0..whole.len() {
+        std::fs::write(&at, &whole[..end]).unwrap();
+        assert!(backup::settings_or_why(&app.base).is_err(), "cut off after {end} bytes");
+    }
+    for end in [0, whole.find("0123").unwrap() + 7, whole.len() / 2, whole.len() - 1] {
+        std::fs::write(&at, &whole[..end]).unwrap();
+        let r = send(&app, &ip, "GET", "/api/backup", &boss, &[], vec![]).await.json;
+        assert!(r["notice"]["reason"].as_str().unwrap_or("").starts_with("Starbase can't read its backup settings"), "{end}: {r}");
+        assert_eq!(r["cut_off"], json!(false), "{end}: nobody knows how the last backup went");
+        for (path, body) in [
+            ("/api/backup", json!({ "to": app.base.join("new").to_str().unwrap(), "on": true, "hour": 3 })),
+            ("/api/backup", json!({ "enabled": false })),
+            ("/api/backup/run", json!({})),
+        ] {
+            let r = post(&app, &ip, path, &boss, body).await;
+            assert!(r.status >= 400, "{end}: {path}: {}", r.json);
+        }
+        assert_eq!(std::fs::read(&at).unwrap(), &whole.as_bytes()[..end], "{end}: written over");
+    }
+    std::fs::write(&at, whole).unwrap();
+    let key = send(&app, &ip, "GET", "/api/backup/key", &boss, &[], vec![]).await.json;
+    assert_eq!(key["key"], THEIR_KEY);
+    assert_eq!(ask(&app, &ip, &boss).await, Value::Null);
+}
+
 // ---- what takes days, or a disk of its own: asked of the rule itself
 
 const DAY: i64 = 86_400;
