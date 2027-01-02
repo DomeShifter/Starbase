@@ -17,6 +17,7 @@ pub(crate) fn steps(h: &mut Deck, n: usize) {
         let mut raw = std::mem::take(h.input_mut());
         let ctx = h.ctx.clone();
         let State { app, shell } = &mut h.state_mut().0;
+        shell.show_start.before(app, &ctx, &mut raw);
         shell.help_keys(app, &ctx, &mut raw.events);
         app.raw_input_hook(&ctx, &mut raw);
         *h.input_mut() = raw;

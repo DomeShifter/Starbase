@@ -223,6 +223,7 @@ impl eframe::App for WebShell {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.shell.show_start.before(&self.app, ctx, raw);
         crate::emacs_keys::strip(ctx, raw);
         let refused = starbase_clipboard::last_copy().is_some_and(|(ok, _)| !ok);
         let only_here = web_sys::window().is_some_and(|w| !w.is_secure_context()) && refused && starbase_clipboard::own_copy_current();
