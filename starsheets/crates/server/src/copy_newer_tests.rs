@@ -7,17 +7,22 @@ use serde_json::json;
 struct Two {
     app: Shared,
     ip: String,
-    boss: String,
+    ann: String,
     vic: String,
 }
 
+/// Two ordinary accounts: the server's owner lists everybody's files, so would see vic's copy too.
 async fn two() -> Two {
     let (app, ip, boss) = owned().await;
-    let g = post(&app, &ip, "/api/users", &boss, json!({"username": "vic", "name": "Vic", "password": "vicpassword1"})).await;
-    assert!(g.status < 300, "{} {}", g.status, g.json);
-    let vic = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "vic", "password": "vicpassword1"})).await);
-    assert!(!vic.is_empty());
-    Two { app, ip, boss, vic }
+    let mut who = Vec::new();
+    for name in ["ann", "vic"] {
+        let g = post(&app, &ip, "/api/users", &boss, json!({"username": name, "name": name, "password": "longpassword1"})).await;
+        assert!(g.status < 300, "{} {}", g.status, g.json);
+        who.push(cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": name, "password": "longpassword1"})).await));
+    }
+    let vic = who.pop().filter(|c| !c.is_empty()).unwrap();
+    let ann = who.pop().filter(|c| !c.is_empty()).unwrap();
+    Two { app, ip, ann, vic }
 }
 
 impl Two {
@@ -27,19 +32,19 @@ impl Two {
 
     /// A file of the owner's that vic may look at.
     async fn shared(&self, name: &str, body: &[u8]) -> String {
-        let g = self.ask(&self.boss, "POST", &format!("/api/files?name={name}&as_is=1"), &[], body).await;
+        let g = self.ask(&self.ann, "POST", &format!("/api/files?name={name}&as_is=1"), &[], body).await;
         let id = g.json["id"].as_str().unwrap_or_else(|| panic!("{} {}", g.status, g.json)).to_string();
         self.share(&id, json!({"vic": "view"})).await;
         id
     }
 
     async fn share(&self, id: &str, people: serde_json::Value) {
-        let g = post(&self.app, &self.ip, &format!("/api/files/{id}/sharing"), &self.boss, json!({"people": people})).await;
+        let g = post(&self.app, &self.ip, &format!("/api/files/{id}/sharing"), &self.ann, json!({"people": people})).await;
         assert!(g.status < 300, "{} {}", g.status, g.json);
     }
 
     async fn version(&self, id: &str) -> String {
-        let g = self.ask(&self.boss, "GET", &format!("/api/files/{id}"), &[], b"").await;
+        let g = self.ask(&self.ann, "GET", &format!("/api/files/{id}"), &[], b"").await;
         g.headers["etag"].to_str().unwrap().trim_matches('"').to_string()
     }
 
@@ -65,7 +70,7 @@ async fn a_viewer_hears_that_the_copy_is_newer_than_the_page() {
         let g = t.copy(&t.vic, &id, same, "").await;
         assert_eq!((g.status, g.json.get("newer")), (200, None), "{same:?}: {}", g.json);
     }
-    let g = t.ask(&t.boss, "PUT", &format!("/api/files/{id}"), &[("if-match", &shown)], b"second, longer").await;
+    let g = t.ask(&t.ann, "PUT", &format!("/api/files/{id}"), &[("if-match", &shown)], b"second, longer").await;
     assert!(g.status < 300, "{} {}", g.status, g.json);
     let g = t.copy(&t.vic, &id, Some(&shown), "").await;
     assert_eq!((g.status, &g.json["newer"]), (200, &json!(true)), "{}", g.json);
@@ -80,22 +85,22 @@ async fn a_viewers_copy_is_their_own_and_goes_nowhere_else() {
     let t = two().await;
     let id = t.shared("plan.txt", b"plan").await;
     let shown = t.version(&id).await;
-    let bosses = t.files(&t.boss).await;
+    let anns = t.files(&t.ann).await;
     let g = t.copy(&t.vic, &id, Some(&shown), "").await;
     let made = g.json["id"].as_str().unwrap_or_else(|| panic!("{} {}", g.status, g.json)).to_string();
-    assert_eq!(t.files(&t.boss).await, bosses, "nothing new among the owner's files");
+    assert_eq!(t.files(&t.ann).await, anns, "nothing new among the owner's files");
     let g = t.ask(&t.vic, "PUT", &format!("/api/files/{made}"), &[("if-match", "*")], b"mine").await;
     assert!(g.status < 300, "vic may change it: {} {}", g.status, g.json);
     // Somebody else's folder, named outright.
     let vics = t.files(&t.vic).await;
-    let g = t.copy(&t.vic, &id, Some(&shown), "?folder=boss").await;
+    let g = t.copy(&t.vic, &id, Some(&shown), "?folder=ann").await;
     assert_eq!(g.status, 403, "{}", g.json);
-    assert_eq!((t.files(&t.boss).await, t.files(&t.vic).await), (bosses, vics), "nothing made");
+    assert_eq!((t.files(&t.ann).await, t.files(&t.vic).await), (anns.clone(), vics), "nothing made");
     // No longer shared.
     t.share(&id, json!({"vic": "remove"})).await;
     let g = t.copy(&t.vic, &id, Some(&shown), "").await;
-    assert_eq!((g.status, g.json.get("newer")), (404, None), "{}", g.json);
-    assert_eq!(t.files(&t.boss).await, bosses);
+    assert_eq!((g.status, g.json.get("newer")), (403, None), "{}", g.json);
+    assert_eq!(t.files(&t.ann).await, anns);
 }
 
 /// Over 64 MB the copying goes on after the answer.
@@ -106,9 +111,9 @@ async fn the_answer_for_a_big_file_says_it_too() {
     let shown = t.version(&id).await;
     let path = t.app.store.path_of(&id).unwrap().unwrap();
     std::fs::OpenOptions::new().write(true).open(t.app.store.full(&path)).unwrap().set_len((64 << 20) + 1).unwrap();
-    let g = t.copy(&t.boss, &id, Some(&shown), "").await;
+    let g = t.copy(&t.ann, &id, Some(&shown), "").await;
     assert_eq!((g.status, &g.json["moving"], &g.json["newer"]), (200, &json!(true), &json!(true)), "{}", g.json);
     let now = t.version(&id).await;
-    let g = t.copy(&t.boss, &id, Some(&now), "").await;
+    let g = t.copy(&t.ann, &id, Some(&now), "").await;
     assert_eq!((g.status, &g.json["moving"], g.json.get("newer")), (200, &json!(true), None), "{}", g.json);
 }

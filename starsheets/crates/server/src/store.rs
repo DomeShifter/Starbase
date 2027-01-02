@@ -5183,12 +5183,24 @@ impl Store {
                     stem = format!("Copy of {stem}");
                 }
                 self.not_busy_into(&folder)?;
+                // Card 639: the version the page shows, if it says one. The copy is of the file as it is now.
+                let newer = match if_match.map(str::trim) {
+                    None | Some("" | "*") => false,
+                    Some(shown) => shown != self.version_of(&fpath)?,
+                };
+                let told = |mut v: Value| {
+                    if newer {
+                        v["newer"] = json!(true);
+                    }
+                    v
+                };
                 // Card 277: final, not journaled: a same-disk copy writes into this very file
                 // (fs::copy keeps its inode), so it IS the copy, even an empty one. A transfer
                 // job (below) hands it to its own record.
                 let name = self.claim_name(&folder, &stem, &ext, None)?;
                 if crosses(&fpath, &self.full(&folder)) || fs::metadata(&fpath)?.len() > BIG_FILE {
-                    return self.job_on_claim(index, true, &path, &join(&folder, &name), by.who.as_str());
+                    let job = self.job_on_claim(index, true, &path, &join(&folder, &name), by.who.as_str())?;
+                    return Ok(if let Reply::Json(v, code) = job { Reply::Json(told(v), code) } else { job });
                 }
                 let new_path = join(&folder, &name);
                 let new_id = random_hex(8);
@@ -5206,7 +5218,7 @@ impl Store {
                     }
                     Ok(())
                 })?;
-                ok(json!({"id": new_id, "name": name}))
+                ok(told(json!({"id": new_id, "name": name})))
             }
             (["versions"], "GET") => ok(Value::Array(self.version_list(fid)?)),
             (["versions", v], "GET") => {
