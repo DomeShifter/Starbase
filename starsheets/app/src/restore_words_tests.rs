@@ -57,3 +57,21 @@ fn a_folder_that_wont_last_is_said_in_the_servers_words() {
     assert_eq!(wont_last_line(&json!({"to": "/backups"})), None, "an older server");
     assert_eq!(wont_last_line(&json!({"wont_last": "Backups in /backups won't last."})).as_deref(), Some("Backups in /backups won't last."));
 }
+
+/// Card 704: how far a restore is, from `GET /api/backup/restoring` (its names and values are
+/// checked in drives_restore_tests.rs).
+#[test]
+fn a_running_restore_says_how_far_it_is() {
+    let v = json!({"files": 1204, "all_files": 5000, "size": "12.0 GB", "all_size": "52.0 GB"});
+    assert_eq!(
+        restoring_words(&v).as_deref(),
+        Some(
+            "Restoring\u{2026} 1,204 of 5,000 files copied so far (12.0 GB of 52.0 GB). A large backup can take hours. Keep this page open: the result is shown here."
+        )
+    );
+    let v = json!({"files": 0, "all_files": 0, "size": "0 bytes", "all_size": "0 bytes"});
+    let said = restoring_words(&v).expect("said");
+    assert!(said.contains("looking up which files") && !said.contains("0 of 0"), "{said}");
+    assert_eq!(restoring_words(&Json::Null), None, "no restore, or an older server's answer");
+    assert_eq!(restoring_words(&json!({"error": "x"})), None);
+}

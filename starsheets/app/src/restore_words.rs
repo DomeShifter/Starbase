@@ -33,6 +33,20 @@ pub fn restored_words(v: &Json) -> String {
     said
 }
 
+/// While a restore runs (card 704), from `GET /api/backup/restoring`; None when that knows of none.
+pub fn restoring_words(v: &Json) -> Option<String> {
+    let all = v.as_object()?.get("all_files")?.as_u64()?;
+    let n = starbase_design::vscroll::thousands;
+    let now = if all == 0 {
+        "Starbase is looking up which files are in that backup.".to_string()
+    } else {
+        let (done, size, all_size) = (v["files"].as_u64()?, v["size"].as_str()?, v["all_size"].as_str()?);
+        let files = if all == 1 { "file" } else { "files" };
+        format!("{} of {} {files} copied so far ({size} of {all_size}).", n(done), n(all))
+    };
+    Some(format!("Restoring\u{2026} {now} A large backup can take hours. Keep this page open: the result is shown here."))
+}
+
 /// Under the backup folder (card 407): one that lies among the files, chosen before that was refused
 /// or linked in there since.
 pub fn backups_among_files_line(v: &Json) -> Option<String> {

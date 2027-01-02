@@ -345,3 +345,30 @@ async fn a_damaged_file_is_named_and_the_others_come_back() {
     }
     assert!(!w.app.store.full(&format!("{at}/Box/Shore3.csv")).exists());
 }
+
+/// Card 704: while a restore runs, who asked for it sees how far it is. Nobody else sees that there
+/// is one.
+#[tokio::test]
+async fn how_far_a_restore_is_is_told_to_who_asked_for_it() {
+    let w = world().await;
+    let id = backed_up(&w, vec![]).await;
+    let asks = async |who: &str| {
+        let r = w.ask("GET", "/api/backup/restoring", who, vec![]).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        r.json
+    };
+    assert_eq!(asks(&w.ann).await, Value::Null, "no restore");
+    {
+        let told = crate::backup::tell(&w.app.base, "ann");
+        let dest = w.app.base.join("far");
+        let (n, _, _) = crate::backup::restore_telling(&w.app.base, &id, "ann", &dest, &|_| None, &told.progress).unwrap();
+        let far = asks(&w.ann).await;
+        assert!(n > 0 && far["files"] == json!(n) && far["all_files"] == json!(n), "{far}");
+        assert!(far["size"].is_string() && far["size"] == far["all_size"], "{far}");
+        for other in [&w.bob, &w.boss] {
+            assert_eq!(asks(other).await, Value::Null, "somebody else's");
+        }
+    }
+    assert_eq!(asks(&w.ann).await, Value::Null, "it has ended");
+    assert!(w.ask("GET", "/api/backup/restoring", "", vec![]).await.status >= 400, "not signed in");
+}

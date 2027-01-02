@@ -34,6 +34,9 @@ fn each_backups_answer_keeps_its_own_busy_class() {
         Reply::SettingsFailed(s()),
         Reply::Saved(None),
         Reply::SaveFailed(s()),
+        Reply::Restoring(1, json!({})),
+        Reply::Restored(s()),
+        Reply::RestoreFailed(s()),
     ]
     .iter()
     .map(Reply::answer)
@@ -53,8 +56,28 @@ fn each_backups_answer_keeps_its_own_busy_class() {
             Answer::Backup,
             Answer::BackupDone,
             Answer::Error,
+            Answer::Backup,
+            Answer::BackupDone,
+            Answer::Error,
         ]
     );
+}
+
+/// Card 704: a restore is asked about every two seconds, and an answer that comes after its end
+/// (or for the one before) is not shown over the result.
+#[test]
+fn how_far_a_restore_is_is_shown_only_while_it_runs() {
+    let mut b = Backups::default();
+    let far = json!({ "files": 1, "all_files": 3, "size": "1 KB", "all_size": "3 KB" });
+    assert_eq!(b.restore_to_ask(100.0), None);
+    let first = b.restore_starts(100.0);
+    assert_eq!((b.restore_to_ask(101.0), b.restore_to_ask(102.5), b.restore_to_ask(103.0)), (None, Some(first), None));
+    assert!(b.restore_said(first, &far).is_some_and(|s| s.contains("1 of 3 files")));
+    assert_eq!(b.restore_said(first, &serde_json::Value::Null), None);
+    b.restoring = None;
+    assert_eq!((b.restore_to_ask(200.0), b.restore_said(first, &far)), (None, None));
+    let second = b.restore_starts(200.0);
+    assert!(b.restore_said(first, &far).is_none() && b.restore_said(second, &far).is_some());
 }
 
 /// Card 348 A2b: what `GET api/backup` says fills the form: before a set-up the suggested folder and

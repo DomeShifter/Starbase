@@ -216,7 +216,8 @@ could not (`/proc` is not there in a bare chroot, for example); the server's log
 Starbase in its container or as an ordinary service. Backups that are set up already go on.
 
 **Restoring files.** Restore (same dialog) copies files from a backup into a new folder, "Restored
-from backup <date>", so nothing is overwritten. Under **Whose files** the owner picks their own,
+from backup <date>", so nothing is overwritten. A file whose data in the backup is missing or damaged
+is left out and named; all the others come back. Under **Whose files** the owner picks their own,
 one other person's, or everyone's.
 
 **Shared drives.** A restore leaves out every shared drive you are not in, also for the server's

@@ -1273,7 +1273,9 @@ pub fn restore_into(label: &str, whose: &str, theirs: bool, asker: Option<&str>,
 
 #[path = "backup_restore.rs"]
 mod restore;
+#[cfg(test)]
 pub use restore::restore_skipping;
+pub use restore::{how_far, restore_telling, tell};
 
 /// Is a backup due? Once a day at the hour chosen (server time), and straight away if the last
 /// good one is more than a day and a bit old (the server was off at that hour). A time still to come

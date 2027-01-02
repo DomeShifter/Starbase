@@ -25,10 +25,15 @@ use crate::{App, Shared, auth, backup, backup_notice, drives, driveview, error, 
 /// (GET backup/list) `give` says who gets them: their name, or without it whoever asks. Shared
 /// drives the asker is not in are left out, and counted (card 407, James 22 Dec); one drive on its
 /// own (`whose` = `+<id>`) only for its Managers, who need not be the server's owner: for that they may also GET backup/list (when the backups were made, no more).
+/// GET backup/restoring: how far the restore is that the asker started, or null.
 pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, body: &[u8], if_match: Option<String>) -> Response<Body> {
     let owner = !app.auth || me.as_ref().is_some_and(|u| u.owner);
     let act = (m, p.get(1).map(String::as_str).unwrap_or(""));
     // Someone else may ask only what a drive's Manager may; which drives they manage is read below.
+    // Card 704: how far the restore is that the asker started themselves, and nobody else's.
+    if act == ("GET", "restoring") && (owner || me.is_some()) {
+        return send_json(&backup::how_far(&app.base, me.as_ref().map_or("", |u| u.username.as_str())), 200);
+    }
     if !owner && (me.is_none() || !matches!(act, ("GET", "list") | ("POST", "restore"))) {
         return error(403, OWNER_BACKUPS);
     }
@@ -199,7 +204,9 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                     // Whose files they are in now: nobody's own in a shared drive, or with sign-in off.
                     let to = asker.map(|_| crate::store::space_of(&rel)).filter(|to| !drives::is_drive_space(to));
                     let closed = |path: &str| access.unseen_drive(path).map(str::to_string);
-                    let (files, skipped, drives) = backup::restore_skipping(&base, &id, &whose, &app.store.full(&rel), &closed).map_err(bad)?;
+                    let told = backup::tell(&base, asker.unwrap_or(""));
+                    let (files, skipped, drives) =
+                        backup::restore_telling(&base, &id, &whose, &app.store.full(&rel), &closed, &told.progress).map_err(bad)?;
                     log::note(
                         &app.store,
                         &format!("backup {}: restored {files} files into {rel:?}, {} left out", snap["short"].as_str().unwrap_or(""), skipped.len()),

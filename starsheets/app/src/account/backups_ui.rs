@@ -82,6 +82,21 @@ impl Account {
             Reply::PeopleFailed(e) => self.backups.people_failed(e),
             Reply::People(p) => self.backups.people = p,
             Reply::Key(k) => self.backups.key = Some(k),
+            Reply::Restoring(n, v) => {
+                if let Some(words) = self.backups.restore_said(n, &v) {
+                    self.done = Some(words);
+                }
+            }
+            Reply::RestoreFailed(e) => {
+                self.backups.restoring = None;
+                self.done = None;
+                self.error = Some(e);
+                self.ask_backup_settings(ctx);
+            }
+            Reply::Restored(msg) => {
+                self.backups.restoring = None;
+                self.take_backups_reply(ctx, Reply::Done(msg));
+            }
             Reply::Done(msg) => {
                 self.backups.changed_here();
                 self.done = Some(msg);
@@ -145,6 +160,14 @@ impl Account {
             if t - self.backups.polled > 2.0 {
                 self.backups.polled = t;
                 self.ask_backup_settings(ctx);
+            }
+        }
+        if self.backups.restoring.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            if let Some(n) = self.backups.restore_to_ask(ctx.input(|i| i.time)) {
+                // No answer: the next one says it.
+                let (then, failed) = (move |v| Reply::Restoring(n, v).into(), move |_| Reply::Restoring(n, Json::Null).into());
+                call_timed(&self.inbox, ctx, Method::Get, "api/backup/restoring", None, None, Some(READ_MS), then, failed);
             }
         }
         let mut close = false;
@@ -215,6 +238,7 @@ impl Account {
             self.backups.armed = None;
             self.backups.give = None;
             self.done = Some("Restoring…".into());
+            self.backups.restore_starts(ctx.input(|i| i.time));
             let mut body = json!({ "id": id });
             if let Some(w) = whose {
                 body["whose"] = json!(w);
@@ -222,9 +246,8 @@ impl Account {
             if let Some(name) = give {
                 body["give"] = json!(name);
             }
-            call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| {
-                backups::Reply::Done(crate::restore_words::restored_words(&v)).into()
-            });
+            let (then, failed) = (|v: Json| Reply::Restored(crate::restore_words::restored_words(&v)).into(), |e| Reply::RestoreFailed(e).into());
+            call_with(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), None, then, failed);
         } else if let Some(id) = act.ask_delete {
             self.backups.delete_ask = Some(id.clone());
             self.backups.frees = None;

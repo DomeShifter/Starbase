@@ -1756,3 +1756,36 @@ fn no_room_for_the_restored_files_is_said_as_that() {
         assert!(name != "Box/n11.txt" && want.get(&name) == Some(&bytes), "{name} is there and not whole");
     }
 }
+
+/// Card 704: a second name of a file (a hard link) whose piece is damaged is left out with it.
+#[cfg(unix)]
+#[test]
+fn a_second_name_of_a_damaged_file_is_left_out_too() {
+    let fx = three("c704-links");
+    std::fs::create_dir_all(fx.root.join("ann")).unwrap();
+    for name in ["bad", "good"] {
+        std::fs::write(fx.root.join(format!("ann/{name}.txt")), crate::store::random_hex(700)).unwrap();
+        std::fs::hard_link(fx.root.join(format!("ann/{name}.txt")), fx.root.join(format!("ann/{name}2.txt"))).unwrap();
+    }
+    run_one(&fx.base, &fx.root).unwrap();
+    let id = ids(&fx)[0].clone();
+    damage(&fx.base, &id, "ann/bad.txt", false);
+    let back = fx.base.join("back");
+    let (_, skipped, _) = restore_skipping(&fx.base, &id, "ann", &back, &|_| None).unwrap();
+    assert_eq!(skipped, ["ann/bad.txt", "ann/bad2.txt"]);
+    let mut want = contents(&fx.root.join("ann"));
+    want.retain(|name, _| name.starts_with("good"));
+    assert!(want.len() == 2 && contents(&back) == want, "{:?}", contents(&back).keys());
+}
+
+/// Card 704: dates come back as they were, also for files that were copied before rustic ran.
+#[test]
+fn restored_files_keep_their_dates() {
+    let (fx, id) = many_small("c704-dates");
+    let back = fx.base.join("back");
+    assert_eq!(restore_skipping(&fx.base, &id, "ann", &back, &|_| None), Ok((30, vec![], 0)));
+    for i in 0..30 {
+        let date = |root: &Path| std::fs::metadata(root.join(format!("Box/n{i:02}.txt"))).unwrap().modified().unwrap();
+        assert_eq!(date(&back), date(&fx.root.join("ann")), "n{i:02}");
+    }
+}
