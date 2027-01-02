@@ -492,7 +492,7 @@ fn deleted_pieces_mark_the_damaged_backups_and_restore_brings_back_the_rest() {
     std::fs::remove_file(fx.root.join("james/f1.bin")).unwrap();
     let was = ids(&fx);
     let said = run_one(&fx.base, &fx.root).unwrap();
-    assert!(plain(&said).contains("2 backups were damaged by files deleted outside Starbase"), "{said}");
+    assert!(plain(&said).contains("2 older backups are damaged: files in the backup folder are missing or can't be read"), "{said}");
     let l = list(&fx.base).unwrap();
     assert_eq!(l.len(), 4);
     let marks: Vec<&Value> = l.iter().map(|b| &b["damaged"]).collect();
