@@ -64,6 +64,9 @@ impl AfterWindow {
         if over {
             // Opened again before the text had what was typed for it: that waits for the next closing.
             self.left = 0;
+            // WordCraft gives the page the keyboard after a click on the toolbar; that click may have opened the
+            // window.
+            app.canvas.want_focus = false;
             return;
         }
         if closed {

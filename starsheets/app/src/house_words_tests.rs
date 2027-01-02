@@ -367,6 +367,8 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/grammar.rs", include_str!("../../../stardocs/app/src/grammar.rs")),
     ("stardocs/app/src/host.rs", include_str!("../../../stardocs/app/src/host.rs")),
     ("stardocs/app/src/icons.rs", include_str!("../../../stardocs/app/src/icons.rs")),
+    ("stardocs/app/src/image_options.rs", include_str!("../../../stardocs/app/src/image_options.rs")),
+    ("stardocs/app/src/image_window.rs", include_str!("../../../stardocs/app/src/image_window.rs")),
     ("stardocs/app/src/joining.rs", include_str!("../../../stardocs/app/src/joining.rs")),
     ("stardocs/app/src/keys_out.rs", include_str!("../../../stardocs/app/src/keys_out.rs")),
     ("stardocs/app/src/lengths.rs", include_str!("../../../stardocs/app/src/lengths.rs")),
