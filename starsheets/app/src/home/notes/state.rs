@@ -242,6 +242,9 @@ pub(super) struct Editor {
     /// Counts the times the title and the text were replaced from outside: a new field each time, so that its Ctrl+Z
     /// doesn't bring back the old words over somebody else's.
     pub fields: (u32, u32),
+    /// Which opening of a note this is (`house::next_opening`): its fields undo only what was typed in them since. Not the
+    /// note's id: a new note gets that while somebody types.
+    pub opening: u64,
     pub keyboard: super::cursor::Keyboard,
     /// The "List item" field under the rows. Its words are no row until Enter, Done or a hidden tab.
     pub new_item: String,
@@ -293,6 +296,7 @@ impl Editor {
             items: note.items.clone(),
             row_ids: Vec::new(),
             fields: (0, 0),
+            opening: crate::house::next_opening(),
             keyboard: Default::default(),
             new_item: String::new(),
             pinned: note.pinned,
@@ -377,6 +381,8 @@ impl Editor {
             self.items = book::to_items(&text);
         }
         self.list = !self.list;
+        // Other rows than before: none has an old one's steps to undo.
+        self.row_ids.clear();
         self.drag = None;
         self.other = Some(Other { text, items, new_item, made: lines(self) });
         None
@@ -508,10 +514,7 @@ impl Editor {
 
     /// Every row has its id, also those just added.
     pub(super) fn count_rows(&mut self) {
-        self.row_ids.truncate(self.items.len());
-        while self.row_ids.len() < self.items.len() {
-            self.row_ids.push(self.row_ids.iter().max().map_or(0, |id| id + 1));
-        }
+        self.row_ids.resize_with(self.items.len(), crate::house::next_opening);
     }
 
     /// The rows as the notebook keeps them.
@@ -640,17 +643,13 @@ impl Editor {
             self.count_rows();
             let before = self.before();
             let mut old: Vec<(u64, Item)> = self.row_ids.drain(..).zip(self.items.drain(..)).collect();
-            let mut next = old.iter().map(|o| o.0 + 1).max().unwrap_or(0);
             for (on, words) in &note.items {
                 let (id, words) = match old.iter().position(|o| o.1.1.trim() == words) {
                     Some(at) => {
                         let (id, item) = old.remove(at);
                         (id, item.1)
                     }
-                    None => {
-                        next += 1;
-                        (next - 1, words.clone())
-                    }
+                    None => (crate::house::next_opening(), words.clone()),
                 };
                 self.row_ids.push(id);
                 self.items.push((*on, words));
@@ -771,6 +770,9 @@ pub(in crate::home) struct Notes {
     /// The "Take a note" box while a note is open, if its words couldn't go into the notebook: it comes back when the note
     /// is closed (card 700).
     pub(super) box_waits: Option<Editor>,
+    /// The `opening` the "Take a note" box gets when somebody begins to write in it: the same while it is closed, or a click
+    /// in it would be lost (0: none yet).
+    pub(super) box_next: u64,
     /// The note deleted last, for the "Undo" line.
     pub(super) undo: Option<String>,
     /// The note whose Undo is on the message bar now, and the words said there.

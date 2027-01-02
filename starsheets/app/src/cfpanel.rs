@@ -146,6 +146,8 @@ pub struct CfPanel {
     /// Opened by this frame's intercept (panels.rs).
     pub just_opened: bool,
     draft: Option<Draft>,
+    /// Which opening of a rule this is (`house::next_opening`): its boxes undo only what was typed in them since.
+    opening: u64,
     error: Option<String>,
     /// Live preview while editing, as in Sheets: the draft is on the sheet for real. Each change
     /// edits that one rule in place (`replace`), and Cancel puts the edited rule back exactly or
@@ -172,7 +174,16 @@ impl CfPanel {
             .active()
             .and_then(|d| d.wb.active())
             .is_some_and(|sh| sh.cond_formats.iter().any(|cf| !(crate::dvpanel::is_item_colour(sh, cf, &h) || crate::altcolours::is_ours(cf))));
-        self.draft = if has_rules { None } else { Some(Draft::new(selection_text(app))) };
+        self.draft = None;
+        if !has_rules {
+            self.start(Draft::new(selection_text(app)));
+        }
+    }
+
+    /// Every rule that is opened, new or from the sheet, comes in here.
+    fn start(&mut self, d: Draft) {
+        self.opening = crate::house::next_opening();
+        self.draft = Some(d);
     }
 
     /// Closes the panel (another side panel opened), undoing any preview.
@@ -315,7 +326,7 @@ impl CfPanel {
                 if let Some((condition, day)) = day {
                     (d.condition, d.value1) = (*condition, day.clone());
                 }
-                self.draft = Some(d);
+                self.start(d);
                 self.original = Some(cf.clone());
                 self.shown = Some((i, cf.clone()));
                 self.key = None;
@@ -329,7 +340,7 @@ impl CfPanel {
         let add = ui.add(crate::house::quiet_in("+  Add another rule", crate::house::green_ink()));
         crate::house::target(ui.ctx(), "cf:add", add.rect);
         if add.clicked() {
-            self.draft = Some(Draft::new(selection_text(app)));
+            self.start(Draft::new(selection_text(app)));
             self.original = None;
             self.shown = None;
             self.key = None;
@@ -362,14 +373,14 @@ impl CfPanel {
         });
         ui.add_space(10.0);
         ui.label(RichText::new("Apply to range").size(crate::house::BODY).strong());
-        crate::house::text_box(ui, "cf:range", &mut WindowField(&mut d.range), "");
+        crate::house::text_box_of(ui, self.opening, "cf:range", &mut WindowField(&mut d.range), "");
         ui.add_space(12.0);
         ui.label(RichText::new("Format rules").size(crate::house::BODY).strong());
         ui.add_space(4.0);
         if d.scale {
-            scale_editor(ui, d);
+            scale_editor(ui, self.opening, d);
         } else {
-            single_editor(ui, d);
+            single_editor(ui, self.opening, d);
         }
         if let Some(e) = &self.error {
             ui.add_space(6.0);
@@ -515,7 +526,7 @@ pub(crate) fn colour_pick(ui: &mut Ui, id: &str, colour: Option<u32>, icon: &str
     picked
 }
 
-fn single_editor(ui: &mut Ui, d: &mut Draft) {
+fn single_editor(ui: &mut Ui, opening: u64, d: &mut Draft) {
     ui.label(RichText::new("Format cells if…").size(crate::house::NOTE).color(theme::text_dim()));
     // The whole list at once, with Sheets' dividers.
     let labels: Vec<&str> = CONDITIONS.iter().map(|c| c.0).collect();
@@ -534,10 +545,10 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
         crate::house::select(ui, "cf_when", PANEL_W, &mut d.when, &labels, &[]);
     }
     if boxes >= 1 && !(kind == "date" && d.when > 0) {
-        crate::house::text_box(ui, "cf:value1", &mut WindowField(&mut d.value1), &hint);
+        crate::house::text_box_of(ui, opening, "cf:value1", &mut WindowField(&mut d.value1), &hint);
     }
     if boxes >= 2 {
-        crate::house::text_box(ui, "cf:value2", &mut WindowField(&mut d.value2), "and");
+        crate::house::text_box_of(ui, opening, "cf:value2", &mut WindowField(&mut d.value2), "and");
     }
     ui.add_space(10.0);
     ui.label(RichText::new("Formatting style").size(crate::house::NOTE).color(theme::text_dim()));
@@ -642,7 +653,7 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
         });
 }
 
-fn scale_editor(ui: &mut Ui, d: &mut Draft) {
+fn scale_editor(ui: &mut Ui, opening: u64, d: &mut Draft) {
     ui.label(RichText::new("Preview").size(crate::house::NOTE).color(theme::text_dim()));
     let (r, resp) = ui.allocate_exact_size(vec2(PANEL_W, 36.0), Sense::click());
     paint_gradient(ui.painter(), r, &scale_colours(d));
@@ -696,7 +707,10 @@ fn scale_editor(ui: &mut Ui, d: &mut Draft) {
             let takes_value = matches!(POINT_KINDS[p.kind].1, "num" | "percent" | "percentile");
             ui.add_enabled(
                 takes_value,
-                starbase_design::half_written::edit_line(&mut WindowField(&mut p.value)).hint_text("Value").desired_width(100.0),
+                starbase_design::half_written::edit_line(&mut WindowField(&mut p.value))
+                    .id(egui::Id::unique(("cf_point_value", opening, i)))
+                    .hint_text("Value")
+                    .desired_width(100.0),
             );
             if p.kind != 0
                 && let Some(Some(c)) = colour_pick(ui, "cf_point_colour", Some(p.colour), "format_color_fill", "Colour")
