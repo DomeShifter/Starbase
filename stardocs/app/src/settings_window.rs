@@ -219,6 +219,7 @@ fn spelling(ui: &mut egui::Ui, look: &Look, form: &mut SpellingForm) {
     let dictionary = words::about();
     let old = if words::info().kept == Kept::Server { words::old() } else { Vec::new() };
     let view = SpellingView {
+        place: ui::SpellingIn::SheetsAndDocs,
         on,
         grammar,
         languages: &Language::names(),

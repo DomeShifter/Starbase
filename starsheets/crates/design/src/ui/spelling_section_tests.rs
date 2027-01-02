@@ -1,9 +1,14 @@
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 const NAMES: [&str; 2] = ["British English (UK)", "American English (US)"];
 
 struct T {
+    place: SpellingIn<'static>,
+    on: bool,
     form: SpellingForm,
     dictionary: String,
     failed: bool,
@@ -14,6 +19,8 @@ struct T {
 
 fn harness() -> Harness<'static, T> {
     let t = T {
+        place: SpellingIn::SheetsAndDocs,
+        on: true,
         form: SpellingForm::default(),
         dictionary: "12 words that are never marked, in any app".into(),
         failed: false,
@@ -32,14 +39,23 @@ fn harness() -> Harness<'static, T> {
                             ui.selectable_value(k, i, *name);
                         }
                     });
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Language for new documents"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "The languages"));
                 },
                 target: |_, _, _| {},
             };
             form_style(ui, &Look::LIGHT, Look::LIGHT.accent);
             let error = t.failed.then_some("the word list could not be read");
             let languages: Vec<&str> = t.languages.iter().map(String::as_str).collect();
-            let view = SpellingView { on: true, grammar: true, languages: &languages, language: 0, dictionary: &t.dictionary, error, old: &t.old };
+            let view = SpellingView {
+                place: t.place,
+                on: t.on,
+                grammar: true,
+                languages: &languages,
+                language: 0,
+                dictionary: &t.dictionary,
+                error,
+                old: &t.old,
+            };
             let acts = spelling_section(ui, &parts, &mut t.form, &view);
             t.acts.extend(acts);
         },
@@ -121,4 +137,50 @@ fn s634_every_language_of_the_table_can_be_chosen() {
     h.get_by_label("Language 7").click();
     h.run_steps(3);
     assert_eq!(h.state().acts, [SpellingAct::Choices { on: true, grammar: true, language: 6 }]);
+}
+
+/// Everything the section says now.
+fn said(h: &Harness<'static, T>) -> String {
+    h.query_all_by(|n| n.label().is_some() || n.value().is_some())
+        .map(|n| n.accesskit_node().label().or_else(|| n.value()).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+const NEXT: &str = "until you open it again";
+
+/// Card 639: what the section says is true in the app it is open in.
+#[test]
+fn s639_slides_says_only_what_is_true_in_slides() {
+    let mut h = harness();
+    let words = said(&h);
+    for there in ["These choices apply straight away", "Language for new documents", "Grammar check (Docs)"] {
+        assert!(words.contains(there), "Sheets and Docs say what they said: {there}");
+    }
+    h.state_mut().place = SpellingIn::Slides { still_marked: false, locked: None };
+    h.run_steps(3);
+    let words = said(&h);
+    for untrue in ["Docs", "Grammar", "new documents", "cells", "These choices apply straight away", NEXT] {
+        assert!(!words.contains(untrue), "{untrue} is in: {words}");
+    }
+    assert!(words.contains("Turning it off works from the next time you open a presentation."), "{words}");
+    h.state_mut().place = SpellingIn::Slides { still_marked: true, locked: None };
+    h.state_mut().on = false;
+    h.run_steps(3);
+    assert!(said(&h).contains(NEXT), "said at the moment it is turned off");
+}
+
+/// Card 639: nothing can be chosen while the account's choice isn't known, and the reason is on the screen.
+#[test]
+fn s639_nothing_is_chosen_while_it_is_locked() {
+    let mut h = harness();
+    for (locked, acts) in [(Some("not read yet"), 0), (None, 1)] {
+        h.state_mut().place = SpellingIn::Slides { still_marked: false, locked };
+        h.run_steps(3);
+        assert_eq!(said(&h).contains("not read yet"), locked.is_some());
+        h.get_by_label("Check spelling while typing").click();
+        h.run_steps(3);
+        assert_eq!(h.state().acts.len(), acts, "{locked:?}");
+    }
+    assert_eq!(h.state().acts, [SpellingAct::Choices { on: false, grammar: true, language: 0 }]);
 }

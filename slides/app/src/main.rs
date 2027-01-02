@@ -62,6 +62,8 @@ mod once;
 mod own;
 #[cfg(target_arch = "wasm32")]
 mod server;
+#[cfg(any(target_arch = "wasm32", test))]
+mod settings_window;
 #[cfg(target_arch = "wasm32")]
 mod share;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -113,6 +115,8 @@ mod pointer_check;
 mod role_person_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod savequeue_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod settings_window_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
