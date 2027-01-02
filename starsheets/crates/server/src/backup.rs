@@ -81,12 +81,21 @@ pub fn settings_path(base: &Path) -> PathBuf {
 }
 
 pub fn running(base: &Path) -> bool {
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains_key(base)
+    at_work(base).is_some()
 }
 
-/// A backup is being made, by this process: not one being deleted.
-pub fn backing_up(base: &Path) -> bool {
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).get(base) == Some(&true)
+/// What this process does with the backups now: `Some(true)` makes one, `Some(false)` deletes one or
+/// starts again.
+pub(crate) fn at_work(base: &Path) -> Option<bool> {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).get(base).copied()
+}
+
+/// What `read` reads, and what was at work (`ask`) before or after: a backup that ends or begins in
+/// between is still open in what was read, and isn't one cut off.
+pub(crate) fn beside<T>(ask: impl Fn() -> Option<bool>, read: impl FnOnce() -> T) -> (T, Option<bool>) {
+    let before = ask();
+    let read = read();
+    (read, before.max(ask()))
 }
 
 pub fn load(base: &Path) -> Map<String, Value> {

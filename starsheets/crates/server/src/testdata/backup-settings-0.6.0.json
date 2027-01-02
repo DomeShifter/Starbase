@@ -1,0 +1,25 @@
+{
+  "dev": 64519,
+  "hour": 3,
+  "key": "0123-4567-89ab-cdef-0123-4567-89ab-cdef",
+  "last": {
+    "folders": [],
+    "message": "Backed up 16 files (308 KB new)",
+    "ok": true,
+    "when": "2027-01-01T20:58:59.075085473Z",
+    "why": "now"
+  },
+  "last_ok": "2027-01-01T20:58:59.075085473Z",
+  "made": [
+    "2027-01-01T20:58:59.058277422Z"
+  ],
+  "on": true,
+  "outside": {
+    "is": "/backups",
+    "to": "/backups"
+  },
+  "pruned": "2027-01-01T20:58:59.074520421Z",
+  "since": "2027-01-01T20:58:58.659376856Z",
+  "started": "2027-01-01T20:59:00.696260546Z",
+  "to": "/backups"
+}
