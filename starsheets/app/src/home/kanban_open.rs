@@ -29,9 +29,6 @@ pub(super) fn not_listed(read_again: bool, failed: Option<&str>) -> Option<Why> 
 /// card opens with the cursor in it: in a card that was there, a letter typed by accident would change its title.
 pub(super) fn card_title(ui: &mut Ui, title: &mut String, at: Option<usize>, first_frame: bool) -> Response {
     let starts = first_frame && at.is_none();
-    if starts {
-        kanban_spell::forget_undo(ui.ctx(), "title");
-    }
     let field = kanban_spell::edit(ui, "title", title, kanban_spell::Kind::Title);
     if starts {
         field.request_focus();
@@ -120,6 +117,7 @@ pub(super) struct Renaming {
 
 impl Renaming {
     pub(super) fn new(board: &Board, at: CardPosition) -> Self {
+        kanban_spell::forget_undo(kanban_spell::RENAME);
         let title = card_at(board, at).map(|card| card.title.clone()).unwrap_or_default();
         let card = CardAt::new(board, at);
         Self { id: Id::unique(("kanban_rename", card.uid, at)), card, was: title.clone(), text: title }

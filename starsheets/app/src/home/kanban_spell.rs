@@ -57,6 +57,8 @@ struct State {
     cache: HashMap<String, (u64, String, Vec<Range<usize>>)>,
     marks: Vec<Mark>,
     menu: Option<Menu>,
+    /// Per box: the text as the person left it there ([`own_undo`]).
+    left: HashMap<String, String>,
 }
 
 thread_local! {
@@ -119,12 +121,13 @@ pub fn set_marks(field: &str, words: &[(String, Rect)]) {
     });
 }
 
-/// Call when the card dialog is not open: forgets marks and the menu.
+/// Call when the card dialog is not open: forgets marks, the menu and the boxes' undo steps.
 pub fn clear() {
     with(|s| {
         s.marks.clear();
         s.menu = None;
         s.cache.clear();
+        s.left.retain(|name, _| [COLUMN, RENAME].contains(&name.as_str()));
     });
 }
 
@@ -150,9 +153,38 @@ fn field_id(name: &str) -> egui::Id {
     egui::Id::NULL.with(("kanban_field", name))
 }
 
-/// Every card uses the same boxes, so Undo in a new card would bring the words of the one before it.
-pub(super) fn forget_undo(ctx: &egui::Context, name: &str) {
-    egui::text_edit::TextEditState::default().store(ctx, field_id(name));
+/// The boxes outside the card window, for [`own_undo`].
+pub(super) const COLUMN: &str = "column";
+pub(super) const RENAME: &str = "rename";
+
+/// The boxes whose name starts with `name` are about something else from now on.
+pub(super) fn forget_undo(name: &str) {
+    with(|s| s.left.retain(|n, _| !n.starts_with(name)));
+}
+
+/// Every card uses the same boxes, and egui keeps the undo steps with the box. So they go when the box is
+/// opened anew ([`clear`], [`forget_undo`]) and when its text is not what the person left in it: another
+/// line moved into it, or somebody else's newer text came in (the cursor stays then).
+pub(super) fn own_undo<R>(ctx: &egui::Context, id: egui::Id, name: &str, text: &mut String, draw: impl FnOnce(&mut String) -> R) -> R {
+    let left = with(|s| s.left.remove(name));
+    if left.as_ref() != Some(text)
+        && let Some(mut state) = egui::TextEdit::load_state(ctx, id)
+    {
+        if left.is_none() {
+            state = Default::default();
+        }
+        state.clear_undoer();
+        state.store(ctx, id);
+    }
+    let out = draw(text);
+    with(|s| s.left.insert(name.to_string(), text.clone()));
+    out
+}
+
+/// The house's one-line box with [`own_undo`], without spell checking.
+pub(super) fn text_box(ui: &mut Ui, name: &str, salt: &str, text: &mut String, hint: &str) -> egui::Response {
+    let id = starbase_design::ui::text_field_id(ui, salt);
+    own_undo(&ui.ctx().clone(), id, name, text, |text| house::text_box(ui, salt, &mut SavedAsTyped(text), hint))
 }
 
 /// Draws a text box with spell checking. `name` is a stable field name (`title`, `description`,
@@ -169,6 +201,10 @@ pub fn edit_in_row(ui: &mut Ui, name: &str, text: &mut String, reserve: f32) -> 
 }
 
 pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Response {
+    own_undo(&ui.ctx().clone(), field_id(name), name, text, |text| spelled(ui, name, text, kind))
+}
+
+fn spelled(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Response {
     spelling::ensure_loaded();
     let before = text.clone();
     // A fixed id per field: with a position-based id, the "changed by someone else" banner that a
