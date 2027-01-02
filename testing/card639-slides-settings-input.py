@@ -62,6 +62,8 @@ class Page:
         s.pg.close(run_before_unload=False)
         s.pg = s.ctx.new_page()
         s.pg.route("**/api/**", self.route)
+        if mute:  # a browser that remembers no choices
+            s.pg.add_init_script("localStorage.clear()")
         s.open("slides", path=f"/slides/?file={self.fid}&test")
         s.need(s.wait_for(lambda: "menu:File" in self.targets(), 40), "Slides opens the file")
         s.need(mute or s.wait_for(self.started, 30), "the checker has the account's choice")
@@ -70,11 +72,24 @@ class Page:
     def targets(self):
         return self.s.snapshot("targets") or {}
 
+    def away_and_back(self):
+        """To another tab and back: the page needs a frame without the focus to see that it returned."""
+        s = self.s
+        other = s.ctx.new_page()
+        other.bring_to_front()
+        s.pg.evaluate("""() => { window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange'));
+            window.__was = document.activeElement; if (window.__was) window.__was.blur(); }""")
+        time.sleep(1.5)
+        other.close()
+        s.pg.bring_to_front()
+        s.pg.evaluate("""() => { window.dispatchEvent(new Event('focus'));
+            const c = window.__was || document.querySelector('canvas'); if (c) c.focus(); }""")
+
     def started(self):
         return (self.s.snapshot("spelling") or {}).get("started")
 
     def is_open(self):
-        return bool(self.s.snapshot("settingsOpen"))
+        return bool(self.s.snapshot("shell.settingsOpen"))
 
     def settings(self):
         s = self.s
@@ -151,14 +166,9 @@ def tab(s):
         f.open()
     f.settings()
     f.put(on=False, lang="en-GB", grammar=False)
-    other = s.ctx.new_page()
-    other.bring_to_front()
-    time.sleep(1)
-    other.close()
-    s.pg.bring_to_front()
-    s.pg.evaluate("() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }")
-    seen = s.wait_for(lambda: ((s.snapshot("settings") or {}).get("values") or {}).get("spell", {}).get("on") is False, 20, 0.3)
-    check("tab: this page hears of it", seen, s.snapshot("settings"))
+    f.away_and_back()
+    seen = s.wait_for(lambda: s.snapshot("spelling.on") is False, 20, 0.3)
+    check("tab: this page hears of it", seen, s.snapshot("spelling"))
     s.shot("card639d-other-tab")
     s.click_text("spell:on")
     f.kept("tab: a click turns it on again from there", on=True, lang="en-GB", grammar=False)
@@ -187,7 +197,6 @@ def unread(s):
     with s.setup("the account doesn't answer"):
         f = Page(s)
         f.put(on=True, lang="en-US", grammar=False)
-        s.pg.evaluate("() => localStorage.clear()")
         f.open(mute=True)
     f.settings()
     s.shot("card639d-unread")
@@ -195,9 +204,9 @@ def unread(s):
     time.sleep(3)
     check("unread: nothing is kept", f.account() == {"on": True, "lang": "en-US", "grammar": False}, f.account())
     f.mute = False
-    s.pg.evaluate("() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }")
-    heard = s.wait_for(lambda: ((s.snapshot("settings") or {}).get("values") or {}).get("spell"), 60, 0.5)
-    check("unread: the page hears it later", heard, s.snapshot("settings"))
+    f.away_and_back()
+    heard = s.wait_for(lambda: s.snapshot("spelling.lang") == "en-US", 60, 0.5)
+    check("unread: the page hears it later", heard, s.snapshot("spelling"))
     time.sleep(2)
     check("unread: the click isn't sent then either", f.account() == {"on": True, "lang": "en-US", "grammar": False}, f.account())
     s.click_text("spell:on")
