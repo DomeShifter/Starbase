@@ -796,7 +796,7 @@ impl Store {
                 || inside(target, path)
                 || inside(path, claimed);
             if hit {
-                return Err(crate::place::busy(src));
+                return Err(crate::place::busy(src, s(&r, "kind") == "copy"));
             }
         }
         Ok(())
@@ -806,7 +806,7 @@ impl Store {
         for r in self.open_transfers() {
             let src = s(&r, "src");
             if s(&r, "kind") == "move" && inside(folder, src) {
-                return Err(crate::place::busy(src));
+                return Err(crate::place::busy(src, false));
             }
         }
         Ok(())

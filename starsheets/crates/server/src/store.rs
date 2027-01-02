@@ -54,9 +54,9 @@ pub const MAX_VERSIONED_OTHER: u64 = 64 * 1024 * 1024;
 pub struct Bad {
     pub code: u16,
     pub msg: String,
-    /// Card 318: set only by a "being moved" refusal: the real path of what is moving. `msg` is
+    /// Card 318: set only by a "being moved" (or copied) refusal: what is moving. `msg` is
     /// then the safe wording (no name); `place::worded_for` names it for someone who may see it.
-    pub moving: Option<String>,
+    pub moving: Option<crate::place::Running>,
 }
 
 impl Bad {

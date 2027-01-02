@@ -485,7 +485,10 @@ fn card318_every_busy_refusal_goes_through_place() {
         }
         if rel != "place.rs" {
             for l in &lines {
-                assert!(!(l.contains('"') && l.contains("is being moved")), "card 318: {rel} words a busy text itself: {l}");
+                assert!(
+                    !(l.contains('"') && (l.contains("is being moved") || l.contains("is being copied"))),
+                    "card 318: {rel} words a busy text itself: {l}"
+                );
                 assert!(!l.contains("moving: Some("), "card 318: {rel} fills Bad::moving itself: {l}");
             }
         }

@@ -28,28 +28,43 @@ pub const MOVING: &str = "Its folder is being moved; try again when that finishe
 
 /// Card 318: the wording for someone who may not see what is moving (James, 10 Dec).
 pub const SOMETHING_MOVING: &str = "Something is being moved. Try again when it has finished.";
+/// The same while a big copy is made (card 639): its file stays where it is.
+pub const SOMETHING_COPIED: &str = "Something is being copied. Try again when it has finished.";
 
-/// Card 318: THE one place a "being moved" refusal is worded. `viewer` sees today's words, naming
+/// The running Move or Copy a refusal is about: the real path of what it takes.
+#[derive(Debug)]
+pub struct Running {
+    pub src: String,
+    pub copy: bool,
+}
+
+/// Card 318: THE one place a "being moved" (or copied) refusal is worded. `viewer` sees today's words, naming
 /// `src` as their Drive shows it, only when they may see `src` itself (their own, the server's
 /// owner, sign-in off, or shared with them at or above it); otherwise, and with no viewer at all
-/// (the default every store refusal starts with), [`SOMETHING_MOVING`].
-pub fn moving_text(viewer: Option<&Access>, src: &str) -> String {
+/// (the default every store refusal starts with), [`SOMETHING_MOVING`] or [`SOMETHING_COPIED`].
+pub fn moving_text(viewer: Option<&Access>, Running { src, copy }: &Running) -> String {
     let name = match viewer {
         Some(a) if a.folder_listed(src) => store::base_of(&a.shown_folder(src)),
         _ => String::new(),
     };
-    if name.is_empty() { SOMETHING_MOVING.to_string() } else { format!("\u{201c}{name}\u{201d} is being moved. Try again when it has finished.") }
+    match (name.is_empty(), copy) {
+        (true, false) => SOMETHING_MOVING.to_string(),
+        (true, true) => SOMETHING_COPIED.to_string(),
+        (false, false) => format!("\u{201c}{name}\u{201d} is being moved. Try again when it has finished."),
+        (false, true) => format!("\u{201c}{name}\u{201d} is being copied. Try again when it has finished."),
+    }
 }
 
-/// The store's 409 for `path` (inside, around or the target of) the moving `src`: safe words.
-pub(crate) fn busy(src: &str) -> store::Bad {
-    store::Bad { code: 409, msg: moving_text(None, src), moving: Some(src.to_string()) }
+/// The store's 409 for a path inside, around or the target of the running Move or Copy of `src`: safe words.
+pub(crate) fn busy(src: &str, copy: bool) -> store::Bad {
+    let running = Running { src: src.to_string(), copy };
+    store::Bad { code: 409, msg: moving_text(None, &running), moving: Some(running) }
 }
 
 /// A refusal worded for `a`: only a "being moved" one changes (card 318).
 pub fn worded_for(a: &Access, mut b: store::Bad) -> store::Bad {
-    if let Some(src) = &b.moving {
-        b.msg = moving_text(Some(a), src);
+    if let Some(running) = &b.moving {
+        b.msg = moving_text(Some(a), running);
     }
     b
 }
