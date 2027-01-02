@@ -668,6 +668,8 @@ const HIGHLIGHTS: &[(&str, &str)] = &[
 /// Our part of the window. Fonts are listed once from WordCraft (`font.list`).
 #[derive(Default)]
 pub struct Shell {
+    /// A table change refused while suggesting, and its message (card 497).
+    table_refusal: crate::table_refusal::TableRefusal,
     /// Synonyms on double-click (card 239, synonyms.rs).
     pub(crate) synonyms: crate::synonyms::Synonyms,
     fonts: Option<Vec<String>>,
@@ -1943,6 +1945,11 @@ impl Shell {
         }
         self.flags.sync(&before);
         self.settle_comments(app);
+        if self.table_refusal.frame(app, ui.ctx()) {
+            // As the menu's Editing, which knows who may.
+            run_menu(app, ui.ctx(), &mut self.flags, link, "stardocs.editing", json!({}));
+            app.canvas.want_focus = true;
+        }
         crate::pasting::frame(app, ui.ctx());
         self.synonyms.before(app, ui.ctx());
         crate::own_word_menu::before(app, ui.ctx());

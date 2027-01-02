@@ -74,6 +74,7 @@ mod spelling_panel;
 mod style_match;
 mod styles_panel;
 mod synonyms;
+mod table_refusal;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the waiting is the browser's; tests call it"))]
 mod template;
 mod theme;
