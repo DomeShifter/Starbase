@@ -63,7 +63,7 @@ class File:
     """A new presentation of ada's with a title and a table, and the page `who` has it open in."""
 
     def __init__(self, s, who):
-        self.s, self.cut = s, False
+        self.s, self.cut, self.held = s, False, None
         self.ada, self.who = self.person("ada"), self.person(who)
         r = self.ada.post(f"{s.base}/api/new?kind=slides&name=plan{time.time_ns() % 10**12}&folder=&token=c{time.time_ns()}")
         s.need(r.status == 201, "a new file", r.status)
@@ -107,12 +107,27 @@ class File:
         s = self.s
         s.pg.close(run_before_unload=False)
         s.pg = s.ctx.new_page()
-        s.pg.route("**/api/**", lambda r: r.abort() if self.cut and r.request.method in ("PUT", "POST") else r.continue_())
+        s.pg.route("**/api/**", self.passing)
         s.open("slides", path=f"/slides/?file={self.fid}&test")
         s.need(s.wait_for(lambda: "menu:File" in self.targets(), 40), "Slides opens the file")
         s.need("TITLE" in json.dumps(s.snapshot("shapeDump")), "the title is on the slide")
         time.sleep(3)
         self.page = s.pg
+
+    def passing(self, route):
+        """What the page sends: stopped while `cut`; its saves wait while `held` is a list."""
+        if self.cut and route.request.method in ("PUT", "POST"):
+            route.abort()
+        elif self.held is not None and route.request.method == "PUT":
+            self.held.append(route)
+        else:
+            route.continue_()
+
+    def release(self):
+        waiting, self.held = self.held, None
+        for route in waiting:
+            route.continue_()
+        return len(waiting)
 
     def targets(self):
         return self.s.snapshot("targets") or {}
@@ -193,9 +208,12 @@ def viewer(s):
     f.copy()
     if made := f.opened("viewer"):
         check("viewer: the copy has the slides", "TITLE" in f.words(made))
-        check("viewer: ada doesn't get it", made not in {x["id"] for x in f.ada.get(s.base + "/api/files").json()["files"]})
+        # Not "ada doesn't see it": she owns this server, and its owner lists everybody's files.
+        row = next(x for x in f.who.get(s.base + "/api/files").json()["files"] if x["id"] == made)
+        check("viewer: it is among his own files", row["folder"].split("/")[0] == "bob", row["folder"])
         s.pg = f.tab(made)
         s.pg.bring_to_front()
+        s.pg.goto(s.pg.url + "&test")  # the page tells what is on it only with this
         s.need(s.wait_for(lambda: "menu:File" in f.targets(), 40), "the copy is open")
         time.sleep(3)
         s.shot("card639c-viewer-copy")
@@ -226,8 +244,17 @@ def conflict(s):
         f = File(s, "ada")
         f.open()
     word = f"mine{time.time_ns() % 10**8}"
+    f.held = []  # else the page may have saved her words already, and there is no conflict
+
+    def theirs():
+        s.need(word not in f.words(), "her words aren't saved yet")
+        f.save(lambda xml: xml.replace("TITLE", "THEIRS"))
+
     f.type(word, leave=False)
-    f.copy(meanwhile=lambda: f.save(lambda xml: xml.replace("TITLE", "THEIRS")))
+    f.copy(meanwhile=theirs)
+    s.need(s.wait_for(lambda: f.held, 10, 0.1), "the page is saving her words")
+    check("conflict: no copy while she waits", not f.made(), f.made())
+    f.release()
     told = s.wait_for(lambda: "No copy made" in f.said(), 30, 0.2)
     s.shot("card639c-conflict")
     check("conflict: she is told that there is no copy", told and "another file" in f.said(), [f.said(), f.files()])
