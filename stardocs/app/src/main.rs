@@ -262,6 +262,10 @@ mod suggesting_count_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod suggesting_table_tests;
 
+// Card 497: Undo and Redo leave Editing or Suggesting as it is.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod mode_undo_tests;
+
 #[cfg(target_arch = "wasm32")]
 fn main() {
     web::start();

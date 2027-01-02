@@ -26,6 +26,11 @@ mod cursor;
 mod cursor_tests;
 #[cfg(test)]
 mod delete_book_tests;
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod keep_copy;
+#[cfg(test)]
+mod keep_copy_tests;
 #[cfg(test)]
 mod keep_words_tests;
 #[cfg(test)]
@@ -45,6 +50,8 @@ mod share_role_tests;
 mod state;
 #[cfg(test)]
 mod typing_tests;
+#[cfg(test)]
+mod undo_tests;
 #[cfg(test)]
 mod unsaved_tests;
 #[cfg(any(target_arch = "wasm32", test))]

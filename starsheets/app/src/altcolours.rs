@@ -196,6 +196,8 @@ pub struct AltColoursPanel {
     /// What is on the sheet now (the panel's changes go straight on, as in Sheets).
     shown: Option<Banding>,
     range_text: String,
+    /// Which opening this is (`house::next_opening`): the range undoes only what was typed in it since.
+    opening: u64,
     error: Option<String>,
 }
 
@@ -217,6 +219,7 @@ impl AltColoursPanel {
         match for_selection(app) {
             Some((b, existing)) => {
                 self.range_text = b.range.a1();
+                self.opening = house::next_opening();
                 if !existing && let Err(e) = apply(app, None, Some(&b)) {
                     self.error = Some(e);
                 }
@@ -253,7 +256,8 @@ impl AltColoursPanel {
                     house::label(ui, "Apply to range", "");
                     let r = ui.add_sized(
                         [PANEL_W, house::FIELD_HEIGHT],
-                        house::field(&mut starbase_design::half_written::WindowField(&mut self.range_text), house::BODY),
+                        house::field(&mut starbase_design::half_written::WindowField(&mut self.range_text), house::BODY)
+                            .id(egui::Id::unique(("alternating_range", self.opening))),
                     );
                     if r.lost_focus() || (r.changed() && RangeRef::parse(&crate::refs::plain(&self.range_text)).is_some()) {
                         match RangeRef::parse(&crate::refs::plain(&self.range_text)) {
