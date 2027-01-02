@@ -641,10 +641,12 @@ impl Transfer {
             let crosses = store.spaces && space_of(&src) != space_of(s(&rec, "target"));
             return if crosses { crate::text_region::keep_inside(store, &index, &src) } else { Ok(()) };
         }
-        if self.texts.is_empty() {
+        // Without what was just taken out again (`take_out`).
+        let there = |rel: &String| rel.is_empty() || fs::symlink_metadata(self.stage.join(rel)).is_ok();
+        let texts: Vec<_> = self.texts.iter().filter(|rel| there(rel)).map(|rel| (random_hex(8), rel.clone())).collect();
+        if texts.is_empty() {
             return Ok(());
         }
-        let texts: Vec<_> = self.texts.iter().map(|rel| (random_hex(8), rel.clone())).collect();
         crate::text_region::of_copy(store, &index, &src, &texts)?;
         rec["texts"] = json!(texts);
         store.save_transfer(&self.id, &rec).inspect_err(|_| crate::text_region::forget(store, texts.iter().map(|(id, _)| id.as_str())))
