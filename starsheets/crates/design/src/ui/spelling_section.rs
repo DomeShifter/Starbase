@@ -144,7 +144,7 @@ fn choices(ui: &mut Ui, parts: &SpellingParts, view: &SpellingView) -> Option<Sp
             false,
         ),
         SpellingIn::Slides { still_marked, locked } => {
-            (SLIDES_INTRO, "Language for new documents", format!("{default} is the default. {SLIDES_LANGUAGE}"), locked.filter(|_| false), still_marked && false)
+            (SLIDES_INTRO, "Language", format!("{default} is the default. {SLIDES_LANGUAGE}"), locked, still_marked)
         }
     };
     note(ui, intro);
@@ -156,7 +156,7 @@ fn choices(ui: &mut Ui, parts: &SpellingParts, view: &SpellingView) -> Option<Sp
     let (mut on, mut grammar, mut language) = (view.on, view.grammar, view.language);
     ui.add_enabled_ui(locked.is_none(), |ui| {
         target("spell:on", &(parts.tick)(ui, &mut on, "Check spelling while typing"));
-        if true {
+        if view.place == SpellingIn::SheetsAndDocs {
             // Grammar (Docs): blue underlines from the server's checker, while spelling is on.
             let r = ui.add_enabled_ui(on, |ui| (parts.tick)(ui, &mut grammar, "Grammar check (Docs)")).inner;
             target("spell:grammar", &r);

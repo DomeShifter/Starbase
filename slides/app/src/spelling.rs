@@ -217,7 +217,7 @@ pub fn chosen() -> (bool, Language, bool) {
 pub fn choose(on: bool, lang: Language) -> bool {
     let Some(read) = account() else { return false };
     let (_, _, grammar) = starbase_design::settings_view::spell_parts(read.as_deref());
-    let text = serde_json::json!({ "on": on, "lang": lang.code(), "grammar": grammar || true }).to_string();
+    let text = serde_json::json!({ "on": on, "lang": lang.code(), "grammar": grammar }).to_string();
     #[cfg(test)]
     ACCOUNT.set(Some(Some(text)));
     #[cfg(not(test))]
@@ -237,7 +237,7 @@ pub fn start_for_tests(started: Option<(bool, Language)>) {
 
 /// A dictionary that took long to come is not put in the place of one chosen since.
 pub fn still_wanted(started: Option<(bool, Language)>, lang: Language) -> bool {
-    started != Some((false, lang))
+    started == Some((true, lang))
 }
 
 /// What Settings says about the person's words.

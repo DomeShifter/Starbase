@@ -40,7 +40,7 @@ impl SettingsWindow {
         if self.open {
             return;
         }
-        (self.open, self.form) = (false, SpellingForm::default());
+        (self.open, self.form) = (true, SpellingForm::default());
         with_state(ctx, |s| {
             s.open();
             s.select(SPELLING.id);
