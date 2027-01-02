@@ -43,6 +43,29 @@ impl Visible {
         LibraryCheck { a, acc, shows: Box::new(svc.shows()), share_only: Box::new(svc.share_only()), dirs: HashMap::new() }
     }
 
+    /// [`Visible::library`] of the pictures uploaded since a kept list was built (card 687), (file id, path)
+    /// each: those in my library now, and those to ask again because only their folder couldn't be looked at.
+    /// The view may be newer than the kept list's: it lets in no more than I may see now, and the
+    /// permission count that moved has the list built again at the next question.
+    pub(super) fn library_added(
+        a: &App,
+        me: Option<&crate::auth::User>,
+        svc: &super::Photos,
+        ids: Vec<(String, String)>,
+    ) -> (Vec<Seen>, Vec<(String, String)>) {
+        let acc = sharing::Access::cached(&a.store, a.auth, me, false);
+        let mut check = Self::library_check(a, &acc, svc);
+        let (mut mine, mut again) = (Vec::new(), Vec::new());
+        for (id, at) in ids {
+            match check.has(&id) {
+                Some(seen) => mine.push(seen),
+                None if check.only_its_folder_refuses(&id) => again.push((id, at)),
+                None => {}
+            }
+        }
+        (mine, again)
+    }
+
     /// The counts a kept answer is checked against, in the order they must be read: BEFORE the
     /// sharing view and before any picture is checked, so a change made meanwhile throws the
     /// answer away (vis_cache.rs).
@@ -125,9 +148,22 @@ pub(super) struct LibraryCheck<'a> {
 impl LibraryCheck<'_> {
     /// The picture `id` if it is in my library, with whether its position may be given to me.
     pub(super) fn has(&mut self, id: &str) -> Option<Seen> {
+        let mut dirs = std::mem::take(&mut self.dirs);
+        let seen = self.by(id, |p| self.a.store.safe_files_in(p, &mut dirs));
+        self.dirs = dirs;
+        seen
+    }
+
+    /// Whether only the look at its folder keeps `id` out of my library: it may be let in later with
+    /// nothing else changed (a folder that couldn't be listed for a moment). Never itself a yes.
+    fn only_its_folder_refuses(&self, id: &str) -> bool {
+        self.by(id, |_| true).is_some()
+    }
+
+    /// The rule, with the file's own check (`safe`) given.
+    fn by(&self, id: &str, safe: impl FnOnce(&str) -> bool) -> Option<Seen> {
         let (a, acc) = (self.a, self.acc);
-        let dirs = &mut self.dirs;
-        seen_if(acc, id, |p| a.store.safe_files_in(p, dirs), a)
+        seen_if(acc, id, safe, a)
             // Card 316 decision 4 / 303 1b: mine only, never a drive, never shared with me by name
             // (its folder, or the file itself: card 345 S2b, only in Shared with me).
             .filter(|s| acc.photo_file_in_library(&a.store, &s.0, &s.1))

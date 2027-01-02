@@ -803,6 +803,7 @@ mod info_tests;
 mod keep_merge_tests;
 #[path = "library_cache_tests.rs"]
 mod library_cache_tests;
+
 #[path = "library_tests.rs"]
 mod library_tests;
 #[path = "locked_copy_tests.rs"]
@@ -943,6 +944,8 @@ mod shared_view_tests;
 mod side_facts_tests;
 #[path = "sidecar_meta_tests.rs"]
 mod sidecar_meta_tests;
+#[path = "switched_on_tests.rs"]
+mod switched_on_tests;
 #[path = "tag_cursor_tests.rs"]
 mod tag_cursor_tests;
 #[path = "tags_api_tests.rs"]

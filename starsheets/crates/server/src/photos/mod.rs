@@ -1138,9 +1138,7 @@ impl Photos {
         if followed.is_empty() {
             return;
         }
-        if let Ok(list) = self.db().enabled() {
-            *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
-        }
+        let _ = self.with_db(|db| self.keep_enabled(db));
         for folder in &followed {
             self.watch_folder(folder);
         }
@@ -1149,16 +1147,33 @@ impl Photos {
     /// Turns Photos on for `folder` (by `who`) and starts indexing it.
     pub fn enable(&self, folder: &str, who: &str) -> Result<(), String> {
         let took_over = who != index::SHARE_ON && self.share_only()(folder);
-        self.db().enable(folder, who).map_err(|e| e.to_string())?;
-        if took_over {
-            // Same rows, new owner: kept library lists must be built again (card 292).
+        let kept = {
+            let db = self.db();
+            db.enable(folder, who).map_err(|e| e.to_string())?;
+            self.keep_enabled(&db)
+        };
+        // Kept library lists hold only the pictures of folders that were on when they were built: built
+        // again when one came on (card 687), or has the same rows and a new owner (card 292). Everyone's,
+        // once for each folder switched on. After the list is kept: a library built in between would
+        // count as current without the folder.
+        if took_over || !matches!(kept, Ok(false)) {
             crate::sharing::bump_access_gen(&self.store.root);
         }
-        let list = self.db().enabled().map_err(|e| e.to_string())?;
-        *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
+        kept.map_err(|e| e.to_string())?;
         self.watch_folder(folder);
         self.request_scan(folder, true, true);
         Ok(())
+    }
+
+    /// Keeps the folders that are on as `db` has them now; whether that changed them. Read and kept under
+    /// the index lock, so that of two changes at once the older reading never stays. Order of the locks:
+    /// the index, then `enabled`.
+    fn keep_enabled(&self, db: &Index) -> rusqlite::Result<bool> {
+        let list = db.enabled()?;
+        let mut on = self.enabled.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = *on != list;
+        *on = list;
+        Ok(changed)
     }
 
     /// Card 585: a member opened the shared drive `top` (`+<id>`) and Photos isn't on for it yet:
@@ -1232,9 +1247,7 @@ impl Photos {
                 return;
             }
         }
-        if let Ok(list) = self.db().enabled() {
-            *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
-        }
+        let _ = self.with_db(|db| self.keep_enabled(db));
         if !self.covers(folder)
             && let Some(w) = self.watcher.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
         {
@@ -1287,11 +1300,9 @@ impl Photos {
             }
         }
         if !added.is_empty() {
-            // A pick that took over a share's switch keeps the same rows: kept lists are rebuilt (card 292).
+            let _ = self.with_db(|db| self.keep_enabled(db));
+            // Kept lists are built again, after the folders are kept, as in [`Self::enable`].
             crate::sharing::bump_access_gen(&self.store.root);
-            if let Ok(list) = self.db().enabled() {
-                *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
-            }
             for folder in &added {
                 self.watch_folder(folder);
             }
@@ -1304,8 +1315,7 @@ impl Photos {
     /// has Photos on (then it stays indexed through that one).
     pub fn disable(&self, folder: &str) -> Result<bool, String> {
         let hashes = self.db().disable(folder).map_err(|e| e.to_string())?;
-        let list = self.db().enabled().map_err(|e| e.to_string())?;
-        *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
+        self.with_db(|db| self.keep_enabled(db)).map_err(|e| e.to_string())?;
         if let Some(w) = self.watcher.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             use notify::Watcher;
             let _ = w.unwatch(&self.store.full(folder));
