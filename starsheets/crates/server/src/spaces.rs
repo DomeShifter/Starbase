@@ -761,19 +761,21 @@ fn picks_another_region(mut area: Map<String, Value>, changes: &Value, now: u64)
     starbase_design::settings::merge(&mut area, changes, now).is_ok() && crate::text_region::chosen(&area) != was
 }
 
+/// Card 691, before [`change_settings`] and without the store lock: another region notes the one the person's text files
+/// are read with now, and files put in by hand get their ids for that here.
+pub fn before_another_region(store: &Store, user: &User, changes: &Value, now: u64) -> Result<(), SettingsError> {
+    if !settings(store, user).is_ok_and(|area| picks_another_region(area, changes, now)) {
+        return Ok(());
+    }
+    let walked = store.rewalk_unlocked(&crate::store::LOCK);
+    walked.map(|_| ()).map_err(|e| SettingsError::Unreadable(format!("Couldn't save your settings just now ({e}). Try again.")))
+}
+
 /// Saves `changes` (`{name: {"v": value, "t": millis?}}`) to the person's own settings at server
 /// time `now` and returns them all, merged. All or nothing: one refused change saves none.
+/// The caller holds the store lock, so that no copy or move comes between another region and the notes of the old one.
 pub fn change_settings(store: &Store, user: &User, changes: &Value, now: u64) -> Result<Map<String, Value>, SettingsError> {
     let mut why = None;
-    // Card 691: another region first notes the one their text files are read with now, under the store lock, so that
-    // no copy or move comes in between. Files put in by hand get their ids before that, without the lock.
-    let formats = changes.get("sheets.formats").is_some();
-    if formats && settings(store, user).is_ok_and(|area| picks_another_region(area, changes, now)) {
-        store
-            .rewalk_unlocked(&crate::store::LOCK)
-            .map_err(|e| SettingsError::Unreadable(format!("Couldn't save your settings just now ({e}). Try again.")))?;
-    }
-    let _still = formats.then(|| crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner()));
     let out = try_update_prefs(store, &user.username, |p| {
         let fail = |e: SettingsError, why: &mut Option<SettingsError>| {
             let m = e.message().to_string();

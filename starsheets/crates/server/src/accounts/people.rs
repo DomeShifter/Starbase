@@ -128,6 +128,13 @@ pub(crate) async fn route(
                 return Some(error(400, "Send {\"changes\": {\"name\": {\"v\": value}}}."));
             };
             let now = spaces::now_millis();
+            let (walker, who, what) = (app.clone(), me.clone(), changes.clone());
+            let ready = crate::lockstat::spawn_blocking(move || spaces::before_another_region(&walker.store, &who, &what, now)).await;
+            match ready {
+                Ok(Ok(())) => {}
+                Ok(Err(why)) => return Some(error(503, why.message())),
+                Err(_) => return Some(error(500, "server error")),
+            }
             match blocking(app, move |app| spaces::change_settings(&app.store, &me, &changes, now)).await {
                 Some(Ok(all)) => send_json(&json!({ "settings": all, "now": now }), 200),
                 Some(Err(why @ spaces::SettingsError::Refused(_))) => error(400, why.message()),
