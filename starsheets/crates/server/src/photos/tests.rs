@@ -886,6 +886,8 @@ mod months_tests;
 mod newer_index_tests;
 #[path = "open_lock_tests.rs"]
 mod open_lock_tests;
+#[path = "owed_tests.rs"]
+mod owed_tests;
 #[path = "pdf_again_tests.rs"]
 mod pdf_again_tests;
 #[path = "people_copies_tests.rs"]

@@ -21,6 +21,7 @@ lookalike_route.rs	("GET", 2, _)	GET /api/photos/lookalikes
 lookalike_route.rs	("POST", 3, Some(w @ ("dismiss" | "undismiss")))	POST /api/photos/lookalikes/dismiss;POST /api/photos/lookalikes/undismiss
 lookalike_route.rs	("POST", 3, Some("keepall"))	POST /api/photos/lookalikes/keepall
 maproute.rs	let change = m == "POST" && p.len() == 3 && ["download", "stop", "discard", "remove"].contains(&p[2].as_str());	POST /api/photos/map/download;POST /api/photos/map/stop;POST /api/photos/map/discard;POST /api/photos/map/remove
+people.rs	if (p[1] == "people" || p[1] == "faces" && m == "GET" && p.len() == 3)	-
 people.rs	("faces", "GET", 2)	GET /api/photos/faces
 people.rs	("faces", "POST", 2)	POST /api/photos/faces
 people.rs	("faces", "POST", 3) if p[2] == "delete"	POST /api/photos/faces/delete

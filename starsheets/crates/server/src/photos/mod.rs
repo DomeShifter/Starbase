@@ -98,6 +98,11 @@ pub mod maproute;
 pub mod ml;
 pub mod model;
 mod others;
+mod owed;
+#[cfg(test)]
+mod owed_compare_tests;
+#[cfg(test)]
+mod owed_gain_tests;
 pub mod people;
 mod people_copies;
 mod people_merge;
@@ -825,6 +830,11 @@ pub(crate) fn watcher_for(root: &Path) {
     WITH_WATCHER.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
 }
 
+/// Card 552, tests only: store roots whose Photos runs without its face worker: the test takes the
+/// worker's turns itself.
+#[cfg(test)]
+static WITHOUT_FACES: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
 /// The photo service of `store`, started on first use.
 pub fn service(store: &Store) -> Option<Arc<Photos>> {
     let mut all = SERVICES.lock().unwrap_or_else(|e| e.into_inner());
@@ -1009,8 +1019,17 @@ impl Photos {
         p.start_watching();
         let me = p.clone();
         std::thread::Builder::new().name("photos-scan".into()).spawn(move || me.scanner()).map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        let faces = !WITHOUT_FACES.lock().unwrap_or_else(|e| e.into_inner()).contains(&p.store.root);
+        #[cfg(not(test))]
+        let faces = true;
         let me = p.clone();
-        std::thread::Builder::new().name("photos-faces".into()).spawn(move || me.face_worker()).map_err(|e| e.to_string())?;
+        let run = move || {
+            if faces {
+                me.face_worker()
+            }
+        };
+        std::thread::Builder::new().name("photos-faces".into()).spawn(run).map_err(|e| e.to_string())?;
         // Not in unit tests: they check "not read yet" and call the fill step themselves.
         if !cfg!(test) {
             let me = p.clone();
