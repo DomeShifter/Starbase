@@ -885,7 +885,8 @@ impl Store {
         let _claims = super::claims::Scope::enter();
         use std::os::unix::fs::MetadataExt;
         let mut rec = self.load_transfers().remove(id).ok_or_else(|| io::Error::other("no such transfer"))?;
-        let (copy, src, stage) = (s(&rec, "kind") == "copy", self.full(s(&rec, "src")), self.full(s(&rec, "stage")));
+        // What a restore from a backup made (landing.rs) is new too.
+        let (copy, src, stage) = (matches!(s(&rec, "kind"), "copy" | "backup"), self.full(s(&rec, "src")), self.full(s(&rec, "stage")));
         match s(&rec, "state") {
             "copying" => {
                 // The name reserved at the start, if still ours; else a free one now.
@@ -1103,11 +1104,14 @@ impl Store {
                 // simply goes back in the queue (card 177 B3), in the order it was asked for.
                 again.push((rec["started"].as_i64().unwrap_or(0), id.clone(), rec.clone()));
             } else if s(rec, "state") != "closed" && !running.contains_key(id) {
-                let why = format!(
-                    "The server restarted, so {} wasn't {}. Nothing was changed.",
-                    quoted(&base_of(s(rec, "src"))),
-                    if s(rec, "kind") == "copy" { "copied" } else { "moved" }
-                );
+                let why = match s(rec, "kind") {
+                    "backup" => "The server restarted, so the files from the backup weren't restored. Nothing was changed.".to_string(),
+                    kind => format!(
+                        "The server restarted, so {} wasn't {}. Nothing was changed.",
+                        quoted(&base_of(s(rec, "src"))),
+                        if kind == "copy" { "copied" } else { "moved" }
+                    ),
+                };
                 if s(rec, "kind") == "putback" {
                     // The Bin tidies its own half at its next call (undo_restoring).
                     let why = format!("The server restarted, so {} wasn't put back. It is still in the Bin.", quoted(&base_of(s(rec, "src"))));

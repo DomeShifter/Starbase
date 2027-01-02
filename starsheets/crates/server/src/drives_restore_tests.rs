@@ -344,6 +344,91 @@ async fn a_damaged_file_is_named_and_the_others_come_back() {
         assert!(read(format!("{at}/Box/Shore{i}.csv")) == read(format!("ann/Box/Shore{i}.csv")), "Shore{i} came back whole");
     }
     assert!(!w.app.store.full(&format!("{at}/Box/Shore3.csv")).exists());
+    assert_eq!((&r.json["skipped_list"], hidden(&w, "ann")), (&json!("Not restored.txt"), 0), "{}", r.json);
+}
+
+/// The hidden folders restores are filling in `space`.
+fn hidden(w: &World, space: &str) -> usize {
+    let all = std::fs::read_dir(w.app.store.full(space)).unwrap();
+    all.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".starbase-restoring-")).count()
+}
+
+/// Card 704: the page names ten; the file in the restored folder names every one.
+#[tokio::test]
+async fn more_damaged_files_than_the_page_names_are_all_in_a_file() {
+    let w = world().await;
+    let names: Vec<String> = (0..12).map(|i| format!("ann/Box/Shore{i:02}.csv")).collect();
+    for name in &names {
+        std::fs::write(w.app.store.full(name), crate::store::random_hex(300)).unwrap();
+    }
+    let id = backed_up(&w, vec![]).await;
+    for name in &names {
+        crate::backup::tests::damage(&w.app.base, &id, name, false);
+    }
+    let r = restore(&w, &w.boss, json!({"id": id, "whose": "ann", "give": "ann"})).await;
+    let at = restored(&r).to_string();
+    assert_eq!((&r.json["skipped"], &r.json["skipped_count"]), (&json!(names[..10]), &json!(12)), "{}", r.json);
+    let list = std::fs::read_to_string(w.app.store.full(&format!("{at}/{}", r.json["skipped_list"].as_str().unwrap()))).unwrap();
+    assert_eq!(list.lines().collect::<Vec<_>>(), names);
+}
+
+/// Card 704: until everything is in it, nobody can come at the restored folder, so nobody's work in
+/// it is written over; work in it afterwards stays.
+#[tokio::test]
+async fn a_restored_folder_is_nowhere_until_everything_is_in_it() {
+    let w = world().await;
+    std::fs::write(w.app.store.full("ann/Box/Shore.csv"), "the backup's words").unwrap();
+    let id = backed_up(&w, vec![]).await;
+    let target = "ann/Restored";
+    let before = below(&w, "ann");
+    let landing = w.app.store.landing(target, "ann").unwrap();
+    let (asked, most) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    let look = |_: &str| {
+        asked.set(asked.get() + 1);
+        let there = landing.dir.join("Box/Shore.csv").exists();
+        most.set(most.get() + usize::from(there));
+        assert!(!w.app.store.full(target).exists() && below(&w, "ann") == before, "seen too early");
+        None
+    };
+    crate::backup::restore_telling(&w.app.base, &id, "ann", &landing.dir, &look, &Default::default()).unwrap();
+    assert!(asked.get() > 0 && most.get() > 0, "control: looked while the file was there: {} {}", asked.get(), most.get());
+    let stage = format!("ann/{}", landing.dir.file_name().unwrap().to_string_lossy());
+    let path = |p: &str| form_urlencoded::byte_serialize(p.as_bytes()).collect::<String>();
+    for at in [stage.clone(), format!("{stage}/Box")] {
+        let r = w.ask("GET", &format!("/api/files?folder={}", path(&at)), &w.ann, vec![]).await;
+        assert!(!r.json.to_string().contains("Shore"), "{at}: {}", r.json);
+    }
+    // Meanwhile somebody takes the name: the next free one.
+    std::fs::create_dir(w.app.store.full(target)).unwrap();
+    assert!(w.app.store.transfers_touch("ann"), "ann isn't removed meanwhile");
+    let at = landing.land().unwrap();
+    assert!(at != target && at.starts_with(target), "{at}");
+    assert!(!w.app.store.transfers_touch("ann") && hidden(&w, "ann") == 0);
+    let file = w.app.store.full(&format!("{at}/Box/Shore.csv"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "the backup's words");
+    std::fs::write(&file, "typed in the restored file").unwrap();
+    w.app.store.recover_transfers();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "typed in the restored file");
+}
+
+/// Card 704: a restore that fails, or whose server stops, leaves nothing.
+#[tokio::test]
+async fn a_restore_that_ends_half_way_leaves_nothing() {
+    let w = world().await;
+    let begun = || {
+        let landing = w.app.store.landing("ann/Restored", "ann").unwrap();
+        std::fs::create_dir(&landing.dir).unwrap();
+        std::fs::write(landing.dir.join("Half.csv"), b"a").unwrap();
+        assert!(hidden(&w, "ann") == 1 && w.app.store.transfers_touch("ann"), "control");
+        landing
+    };
+    let gone = || hidden(&w, "ann") == 0 && !w.app.store.full("ann/Restored").exists() && !w.app.store.transfers_touch("ann");
+    drop(begun());
+    assert!(gone(), "it failed");
+    // Stopped: nothing of the restore runs any more.
+    std::mem::forget(begun());
+    w.app.store.recover_transfers();
+    assert!(gone(), "the server started again");
 }
 
 /// Card 704: while a restore runs, who asked for it sees how far it is. Nobody else sees that there

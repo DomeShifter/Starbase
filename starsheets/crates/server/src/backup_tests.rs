@@ -1733,10 +1733,42 @@ fn a_backup_folder_that_goes_away_is_not_a_damaged_backup() {
     };
     let e = restore_skipping(&fx.base, &id, "james", &back, &pull).unwrap_err();
     assert!(plain(&e).starts_with("The backup folder can't be reached any more. Is its disk or share connected?"), "{e}");
-    assert!(!e.to_lowercase().contains("nothing was changed") && e.contains("The new folder \"back\" has only part of the files."), "{e}");
+    assert!(e.ends_with(" Nothing was restored."), "{e}");
     let want = contents(&fx.root.join("james"));
     for (name, bytes) in contents(&back) {
         assert!(want.get(&name) == Some(&bytes), "{name} has other contents than the file");
+    }
+}
+
+/// Card 704: the disk is pulled out in the middle: every file that is there by then is whole. 300
+/// files, every fiftieth of several pieces; one pass over them asks for 301 names.
+#[test]
+fn files_done_before_the_backup_folder_goes_are_whole() {
+    let fx = three("c704-away-late");
+    std::fs::create_dir_all(fx.root.join("ann/Box")).unwrap();
+    for i in 0..300 {
+        let n = if i % 50 == 0 { 4_600_000 } else { 700 };
+        std::fs::write(fx.root.join(format!("ann/Box/n{i:03}.txt")), crate::store::random_hex(n)).unwrap();
+    }
+    run_one(&fx.base, &fx.root).unwrap();
+    let id = ids(&fx)[0].clone();
+    let (away, back) = (fx.base.join("unplugged"), fx.base.join("back"));
+    let calls = std::cell::Cell::new(0);
+    // The first pass counts. In the second at least 200 files were handed out by then, of which 64
+    // may wait and 8 be under way.
+    let pull = |_: &str| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 301 + 202 {
+            std::fs::rename(&fx.to, &away).unwrap();
+        }
+        None
+    };
+    let e = restore_skipping(&fx.base, &id, "ann", &back, &pull).unwrap_err();
+    assert!(e.starts_with("The backup folder can't be reached any more."), "{e}");
+    let (want, got) = (contents(&fx.root.join("ann")), contents(&back));
+    assert!(got.len() >= 100 && got.len() < 300, "control: in the middle: {} files", got.len());
+    for (name, bytes) in got {
+        assert!(want.get(&name) == Some(&bytes), "{name} isn't whole");
     }
 }
 
@@ -1750,7 +1782,7 @@ fn no_room_for_the_restored_files_is_said_as_that() {
     let back = fx.base.join("back");
     FULL.lock().unwrap().insert(back.join("Box/n11.txt"));
     let e = restore_skipping(&fx.base, &id, "ann", &back, &|_| None).expect_err("the disk is full");
-    assert_eq!(e, "There is no room left on the disk for the restored files. The new folder \"back\" has only part of the files. You can delete it.");
+    assert_eq!(e, "There is no room left on the disk for the restored files. Nothing was restored.");
     let want = contents(&fx.root.join("ann"));
     for (name, bytes) in contents(&back) {
         assert!(name != "Box/n11.txt" && want.get(&name) == Some(&bytes), "{name} is there and not whole");

@@ -29,6 +29,9 @@ pub fn restored_words(v: &Json) -> String {
             if left == 1 { "item" } else { "items" },
             names.join(", ")
         ));
+        if let Some(list) = v["skipped_list"].as_str().filter(|_| !more.is_empty()) {
+            said.push_str(&format!(". All their names are in the file \"{list}\" in that folder."));
+        }
     }
     said
 }
@@ -44,8 +47,13 @@ pub fn restoring_words(v: &Json) -> Option<String> {
         let files = if all == 1 { "file" } else { "files" };
         format!("{} of {} {files} copied so far ({size} of {all_size}).", n(done), n(all))
     };
-    Some(format!("Restoring\u{2026} {now} A large backup can take hours. Keep this page open: the result is shown here."))
+    Some(format!(
+        "Restoring\u{2026} {now} A large backup can take hours, and goes on when you close this page. The new folder appears when everything is in it. If the server restarts before that, nothing is restored: start it again then."
+    ))
 }
+
+/// A restore that ended after its page lost the connection (a proxy waits 10 minutes, say).
+pub const ENDED_UNHEARD: &str = "The restore has ended, but its result didn't reach this page. Is there a new folder \"Restored from backup\" with that date? Then it worked, and files that couldn't be restored are named in the file \"Not restored.txt\" in it. If there is no new folder, nothing was restored.";
 
 /// Under the backup folder (card 407): one that lies among the files, chosen before that was refused
 /// or linked in there since.

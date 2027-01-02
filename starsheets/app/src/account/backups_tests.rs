@@ -80,6 +80,28 @@ fn how_far_a_restore_is_is_shown_only_while_it_runs() {
     assert!(b.restore_said(first, &far).is_none() && b.restore_said(second, &far).is_some());
 }
 
+/// Card 704: a proxy gives up after ten minutes, say, and the restore goes on: the page goes on too.
+#[test]
+fn a_cut_connection_is_not_the_end_of_a_restore() {
+    let far = json!({ "files": 1, "all_files": 3, "size": "1 KB", "all_size": "3 KB" });
+    let (none, unheard) = (serde_json::Value::Null, json!({}));
+    let mut b = Backups::default();
+    let first = b.restore_starts(100.0);
+    assert_eq!(b.restore_over(first, &none), None, "its request still waits: that has the last word");
+    b.restore_failed("cut".into());
+    let n = b.restore_to_ask(100.1).expect("asked at once");
+    assert_eq!(b.restore_over(first, &none), None, "the answer to an earlier question");
+    assert_eq!((b.restore_over(n, &unheard), b.restore_over(n, &far)), (None, None));
+    assert!(b.restore_said(n, &far).is_some_and(|s| s.contains("1 of 3 files")), "it goes on, and says so");
+    assert_eq!(b.restore_over(n, &unheard), None, "no answer isn't the end");
+    assert_eq!((b.restore_over(n, &none), b.restoring), (Some(Ok(())), None));
+    // The server's own no: there is no restore.
+    b.restore_starts(200.0);
+    b.restore_failed("no room".into());
+    let n = b.restore_to_ask(200.1).unwrap();
+    assert_eq!((b.restore_over(n, &unheard), b.restore_over(n, &none), b.restoring), (None, Some(Err("no room".into())), None));
+}
+
 /// Card 348 A2b: what `GET api/backup` says fills the form: before a set-up the suggested folder and
 /// "every day" on; after it the saved folder, switch and hour; an hour that can't be is 23.
 #[test]

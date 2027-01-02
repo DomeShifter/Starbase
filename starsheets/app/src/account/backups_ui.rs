@@ -82,17 +82,21 @@ impl Account {
             Reply::PeopleFailed(e) => self.backups.people_failed(e),
             Reply::People(p) => self.backups.people = p,
             Reply::Key(k) => self.backups.key = Some(k),
-            Reply::Restoring(n, v) => {
-                if let Some(words) = self.backups.restore_said(n, &v) {
-                    self.done = Some(words);
+            Reply::Restoring(n, v) => match self.backups.restore_over(n, &v) {
+                Some(Ok(())) => self.take_backups_reply(ctx, Reply::Done(crate::restore_words::ENDED_UNHEARD.into())),
+                Some(Err(e)) => {
+                    self.done = None;
+                    self.error = Some(e);
+                    self.ask_backup_settings(ctx);
                 }
-            }
-            Reply::RestoreFailed(e) => {
-                self.backups.restoring = None;
-                self.done = None;
-                self.error = Some(e);
-                self.ask_backup_settings(ctx);
-            }
+                None => {
+                    if let Some(words) = self.backups.restore_said(n, &v) {
+                        self.done = Some(words);
+                    }
+                }
+            },
+            // Shown once it is known that the restore doesn't go on.
+            Reply::RestoreFailed(e) => self.backups.restore_failed(e),
             Reply::Restored(msg) => {
                 self.backups.restoring = None;
                 self.take_backups_reply(ctx, Reply::Done(msg));
@@ -165,8 +169,8 @@ impl Account {
         if self.backups.restoring.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
             if let Some(n) = self.backups.restore_to_ask(ctx.input(|i| i.time)) {
-                // No answer: the next one says it.
-                let (then, failed) = (move |v| Reply::Restoring(n, v).into(), move |_| Reply::Restoring(n, Json::Null).into());
+                // No answer isn't "there is none": the next one says it.
+                let (then, failed) = (move |v| Reply::Restoring(n, v).into(), move |_| Reply::Restoring(n, json!({})).into());
                 call_timed(&self.inbox, ctx, Method::Get, "api/backup/restoring", None, None, Some(READ_MS), then, failed);
             }
         }

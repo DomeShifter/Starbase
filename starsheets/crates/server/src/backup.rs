@@ -1275,7 +1275,7 @@ pub fn restore_into(label: &str, whose: &str, theirs: bool, asker: Option<&str>,
 mod restore;
 #[cfg(test)]
 pub use restore::restore_skipping;
-pub use restore::{how_far, restore_telling, tell};
+pub use restore::{NOT_LANDED, how_far, restore_telling, tell, write_left_out};
 
 /// Is a backup due? Once a day at the hour chosen (server time), and straight away if the last
 /// good one is more than a day and a bit old (the server was off at that hour). A time still to come

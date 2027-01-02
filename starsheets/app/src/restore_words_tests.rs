@@ -29,6 +29,19 @@ fn a_restore_says_how_many_shared_drives_were_left_out() {
     );
 }
 
+/// Card 704: more were left out than the page names: where the others are.
+#[test]
+fn a_restore_says_where_all_the_names_are() {
+    let said = |count: u64, list: Json| {
+        restored_words(&json!({"folder": "F", "files": 3, "skipped": ["a", "b"], "skipped_count": count, "skipped_list": list}))
+    };
+    let all = " All their names are in the file \"Not restored.txt\" in that folder.";
+    assert!(said(3, json!("Not restored.txt")).ends_with(&format!("a, b, \u{2026}.{all}")), "{}", said(3, json!("Not restored.txt")));
+    for v in [said(2, json!("Not restored.txt")), said(3, Json::Null)] {
+        assert!(!v.contains("All their names"), "{v}");
+    }
+}
+
 #[test]
 fn a_restore_says_to_whom_the_files_went() {
     let said = |to: Json, yours: bool| restored_words(&json!({"ok": true, "folder": "F", "files": 3, "to": to, "yours": yours}));
@@ -66,7 +79,7 @@ fn a_running_restore_says_how_far_it_is() {
     assert_eq!(
         restoring_words(&v).as_deref(),
         Some(
-            "Restoring\u{2026} 1,204 of 5,000 files copied so far (12.0 GB of 52.0 GB). A large backup can take hours. Keep this page open: the result is shown here."
+            "Restoring\u{2026} 1,204 of 5,000 files copied so far (12.0 GB of 52.0 GB). A large backup can take hours, and goes on when you close this page. The new folder appears when everything is in it. If the server restarts before that, nothing is restored: start it again then."
         )
     );
     let v = json!({"files": 0, "all_files": 0, "size": "0 bytes", "all_size": "0 bytes"});

@@ -186,6 +186,9 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                     let whose = backup::whose_folder(asker, true, whose).map_err(|e| (403, e))?;
                     let label = snap["label"].as_str().unwrap_or("");
                     let there = |p: &str| app.store.full(p).exists();
+                    // Who gets them, and that something is on its way there, in one go: an account or
+                    // drive is removed either before this or not until the restore is done.
+                    let held = app.lock.lock().unwrap_or_else(|e| e.into_inner());
                     let theirs = match asker {
                         Some(me) if !whose.is_empty() && !drives::is_drive_space(&whose) => {
                             // One person's files: theirs, or the asker's (restored_to.rs).
@@ -201,20 +204,26 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
                         spaces::ensure_space(&app.store, &whose).map_err(|e| (500, e.to_string()))?;
                     }
                     let rel = backup::restore_into(label, &whose, theirs, asker, there);
-                    // Whose files they are in now: nobody's own in a shared drive, or with sign-in off.
-                    let to = asker.map(|_| crate::store::space_of(&rel)).filter(|to| !drives::is_drive_space(to));
+                    let landing = app.store.landing(&rel, asker.unwrap_or("")).map_err(|e| (500, e.to_string()))?;
+                    drop(held);
                     let closed = |path: &str| access.unseen_drive(path).map(str::to_string);
                     let told = backup::tell(&base, asker.unwrap_or(""));
-                    let (files, skipped, drives) =
-                        backup::restore_telling(&base, &id, &whose, &app.store.full(&rel), &closed, &told.progress).map_err(bad)?;
+                    let (files, skipped, drives) = backup::restore_telling(&base, &id, &whose, &landing.dir, &closed, &told.progress).map_err(bad)?;
+                    let named: Vec<&String> = skipped.iter().take(NAMED).collect();
+                    let list = if skipped.is_empty() { None } else { backup::write_left_out(&landing.dir, &skipped) };
+                    let rel = landing.land().map_err(|e| {
+                        eprintln!("backup {id}: restore: {e}");
+                        bad(backup::NOT_LANDED.into())
+                    })?;
+                    // Whose files they are in now: nobody's own in a shared drive, or with sign-in off.
+                    let to = asker.map(|_| crate::store::space_of(&rel)).filter(|to| !drives::is_drive_space(to));
                     log::note(
                         &app.store,
                         &format!("backup {}: restored {files} files into {rel:?}, {} left out", snap["short"].as_str().unwrap_or(""), skipped.len()),
                     );
-                    let named: Vec<&String> = skipped.iter().take(10).collect();
                     Ok(json!({
                         "ok": true, "folder": rel, "files": files, "to": to, "yours": to.is_some() && to == asker,
-                        "skipped": named, "skipped_count": skipped.len(), "drives_left_out": drives,
+                        "skipped": named, "skipped_count": skipped.len(), "skipped_list": list, "drives_left_out": drives,
                     }))
                 }
                 // Card 212: how much deleting a backup frees, deleting it (no Undo), and starting
@@ -270,6 +279,9 @@ pub(crate) async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<a
         Err(_) => error(500, "server error"),
     }
 }
+
+/// How many of the files a restore left out the page names itself.
+const NAMED: usize = 10;
 
 /// When a backup in the list was made.
 fn made_at(b: &Value) -> Option<jiff::Timestamp> {

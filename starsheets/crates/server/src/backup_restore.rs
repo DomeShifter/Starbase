@@ -18,6 +18,10 @@ const NO_ROOM: &str = "There is no room left on the disk for the restored files.
 const CANT_WRITE: &str = "Starbase couldn't write the restored files. The server's log has the reason.";
 /// Every file was copied, and then rustic stopped.
 const NOT_ALL: &str = "Starbase couldn't finish the restored folder. The server's log has the reason.";
+/// Every file was copied, and then the folder didn't get its name.
+pub const NOT_LANDED: &str = "Starbase couldn't finish the restored folder. The server's log has the reason. Nothing was restored.";
+/// The list of everything that was left out, in the restored folder.
+const LEFT_OUT: &str = "Not restored.txt";
 /// Files copied at the same time.
 const COPIERS: usize = 8;
 
@@ -194,10 +198,6 @@ impl<S: IndexedFull + Sync> Copier<'_, S> {
         };
         let mut copied = 0;
         let Err(failed) = self.fill(&mut file, &at, n, &mut copied) else {
-            // Its date is how rustic sees that the file is done (without one it reads the file).
-            if let Some(t) = n.meta.mtime {
-                file.set_modified(t.into()).ok();
-            }
             self.progress.files.fetch_add(1, Relaxed);
             return;
         };
@@ -235,7 +235,12 @@ impl<S: IndexedFull + Sync> Copier<'_, S> {
             *copied += data.len() as u64;
             self.progress.bytes.fetch_add(data.len() as u64, Relaxed);
         }
-        Ok(())
+        // Its date is how rustic sees that the file is done (without one it reads the file).
+        if let Some(t) = n.meta.mtime {
+            file.set_modified(t.into()).ok();
+        }
+        // On the disk before the folder gets its name: a power cut leaves no half file under it.
+        file.sync_all().map_err(Failed::Write)
     }
 
     fn piece(&self, at: &Path, id: &DataId, e: &str) -> Failed {
@@ -251,6 +256,19 @@ fn write(file: &mut File, data: &[u8], _at: &Path) -> std::io::Result<()> {
         return Err(ErrorKind::StorageFull.into());
     }
     file.write_all(data)
+}
+
+/// Writes the names of everything that was left out into the restored folder `dir`; the file's name,
+/// or none when it couldn't be written or the backup has a file of that name.
+pub fn write_left_out(dir: &Path, names: &[String]) -> Option<&'static str> {
+    let at = dir.join(LEFT_OUT);
+    let mut file = File::create_new(&at).map_err(|e| eprintln!("backup: restore: {}: {e}", at.display())).ok()?;
+    if let Err(e) = file.write_all((names.join("\n") + "\n").as_bytes()).and_then(|()| file.sync_all()) {
+        eprintln!("backup: restore: {}: {e}", at.display());
+        std::fs::remove_file(&at).ok();
+        return None;
+    }
+    Some(LEFT_OUT)
 }
 
 /// [`restore_telling`] when nobody looks how far it is.
@@ -273,7 +291,8 @@ pub fn restore_skipping(
 /// and (card 212) the names of what was left out because its pieces are gone or can't be read.
 /// `closed` (card 407): the shared drive the asker is not in that a path in the files folder lies
 /// in, if any; nothing of it is copied, and only how many such drives there were is returned.
-/// `progress` (card 704) counts what is copied so far.
+/// `progress` (card 704) counts what is copied so far. After an error `dest` may hold part of the
+/// files: it is a hidden folder (store/landing.rs) that the caller then throws away.
 ///
 /// The contents are copied here, piece by piece: rustic panics at the first damaged one. Its own
 /// restore runs over the same folder afterwards. It finds the files there and sets dates, rights
@@ -383,12 +402,7 @@ pub fn restore_telling(
     progress.all_bytes.store(bytes, Relaxed);
     progress.all_files.store(files, Relaxed);
 
-    let name = dest.file_name().unwrap_or_default().to_string_lossy();
-    // Once there is a folder, a failure says what to do with it.
-    let left = |why: &str, is: &str| {
-        if dest.exists() { format!("{why} The new folder \"{name}\" {is}. You can delete it.") } else { why.to_string() }
-    };
-    let partly = |why: &str| left(why, "has only part of the files");
+    let nothing = |why: &str| format!("{why} Nothing was restored.");
     // What rustic's own words (an error's, or a panic's) mean. They are only for the log.
     let meant = |said: &str| {
         eprintln!("backup {id}: restore: {said}");
@@ -413,12 +427,12 @@ pub fn restore_telling(
     copier.copy(ls());
     let why = *held(&copier.why);
     if let Some(why) = why {
-        return Err(partly(why));
+        return Err(nothing(why));
     }
     let bad_packs = std::mem::take(&mut *held(&copier.bad_packs));
     bad.replace(std::mem::take(&mut *held(&copier.bad)));
     if !bad.borrow().is_empty() || !skipped.borrow().is_empty() {
-        still_there(&bad_packs).map_err(|e| partly(&e))?;
+        still_there(&bad_packs).map_err(|e| nothing(&e))?;
     }
 
     let opts = RestoreOptions::default();
@@ -438,12 +452,12 @@ pub fn restore_telling(
             };
             let why = meant(&said);
             let why = if why == NOT_ALL && !there(Path::new(to), None) { AWAY } else { why };
-            return Err(left(why, "isn't finished"));
+            return Err(nothing(why));
         }
     };
     // A list of files that could be read before and then not.
     if !skipped.borrow().is_empty() {
-        still_there(&bad_packs).map_err(|e| left(&e, "isn't finished"))?;
+        still_there(&bad_packs).map_err(|e| nothing(&e))?;
     }
     let skipped: Vec<String> = skipped.borrow().iter().cloned().collect();
     let left_out = drives.borrow().len();
