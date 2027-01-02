@@ -325,3 +325,23 @@ async fn a_drives_manager_is_not_told_where_the_backups_are() {
 // Into whose files one person's go.
 #[path = "restored_to_tests.rs"]
 mod restored_to;
+
+/// Card 704: what the page gets when one piece of a backup is damaged: every other file, and the
+/// name of the one that is left out.
+#[tokio::test]
+async fn a_damaged_file_is_named_and_the_others_come_back() {
+    let w = world().await;
+    for i in 0..5 {
+        std::fs::write(w.app.store.full(&format!("ann/Box/Shore{i}.csv")), crate::store::random_hex(300)).unwrap();
+    }
+    let id = backed_up(&w, vec![]).await;
+    crate::backup::tests::damage(&w.app.base, &id, "ann/Box/Shore3.csv", false);
+    let r = restore(&w, &w.boss, json!({"id": id, "whose": "ann", "give": "ann"})).await;
+    let at = restored(&r).to_string();
+    assert_eq!((&r.json["skipped"], &r.json["skipped_count"]), (&json!(["ann/Box/Shore3.csv"]), &json!(1)), "{}", r.json);
+    for i in [0, 1, 2, 4] {
+        let read = |p: String| std::fs::read(w.app.store.full(&p)).unwrap_or_default();
+        assert!(read(format!("{at}/Box/Shore{i}.csv")) == read(format!("ann/Box/Shore{i}.csv")), "Shore{i} came back whole");
+    }
+    assert!(!w.app.store.full(&format!("{at}/Box/Shore3.csv")).exists());
+}

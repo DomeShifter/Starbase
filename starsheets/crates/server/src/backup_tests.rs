@@ -1644,3 +1644,113 @@ fn a_backup_that_panics_has_failed() {
     assert!(e.starts_with(DIDNT_WORK), "{e}");
     assert_eq!(caught(|| Ok("done".into())), Ok("done".to_string()));
 }
+
+/// One byte of a file's first (or `last`) piece is changed in the pack that holds it, as on a disk
+/// that goes bad. The other pieces in that pack stay as they were.
+pub(crate) fn damage(base: &Path, id: &str, name: &str, last: bool) -> PathBuf {
+    let s = load(base);
+    let (to, key) = (s["to"].as_str().unwrap(), s["key"].as_str().unwrap());
+    let repo = open(to, key).unwrap().to_indexed().unwrap();
+    let node = repo.node_from_snapshot_path(&format!("{id}:{AS_PATH}/{name}"), |_| true).unwrap();
+    let pieces = node.content.unwrap();
+    let entry = repo.get_index_entry(if last { pieces.last().unwrap() } else { &pieces[0] }).unwrap();
+    let pack = entry.pack.to_hex().to_string();
+    let pack = Path::new(to).join("data").join(&pack[..2]).join(&pack);
+    let mut bytes = std::fs::read(&pack).unwrap();
+    bytes[entry.location.offset as usize + entry.location.length as usize / 2] ^= 1;
+    std::fs::write(&pack, bytes).unwrap();
+    pack
+}
+
+/// What lies in a restored folder: every file's path in it and its contents.
+fn contents(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    walk(dir).into_iter().map(|p| (p.strip_prefix(dir).unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap())).collect()
+}
+
+/// [`three`], and a backup of thirty small files of ann's whose pieces lie in one pack: its id.
+fn many_small(name: &str) -> (Fx, String) {
+    let fx = three(name);
+    std::fs::create_dir_all(fx.root.join("ann/Box")).unwrap();
+    for i in 0..30 {
+        std::fs::write(fx.root.join(format!("ann/Box/n{i:02}.txt")), crate::store::random_hex(700)).unwrap();
+    }
+    run_one(&fx.base, &fx.root).unwrap();
+    let id = ids(&fx)[0].clone();
+    let pack = pack_of(&fx, &id, "ann/Box/n00.txt");
+    assert!((1..30).all(|i| pack_of(&fx, &id, &format!("ann/Box/n{i:02}.txt")) == pack), "control: one pack holds them all");
+    (fx, id)
+}
+
+/// Card 704: a damaged piece costs the file it is in, not its neighbours in the same pack.
+#[test]
+fn one_damaged_piece_leaves_out_only_its_own_file() {
+    let (fx, id) = many_small("c704-one-piece");
+    damage(&fx.base, &id, "ann/Box/n07.txt", false);
+    let back = fx.base.join("back");
+    let got = restore_skipping(&fx.base, &id, "ann", &back, &|_| None);
+    assert_eq!(got, Ok((29, vec!["ann/Box/n07.txt".to_string()], 0)));
+    let mut want = contents(&fx.root.join("ann"));
+    want.remove("Box/n07.txt").unwrap();
+    assert!(contents(&back) == want, "the others, each with its own contents: {:?}", contents(&back).keys());
+}
+
+/// Card 704: a big file whose last piece is damaged isn't left there cut off.
+#[test]
+fn a_damaged_last_piece_leaves_no_half_file() {
+    let fx = three("c704-last-piece");
+    // A piece is 8 MB at most.
+    std::fs::write(fx.root.join("james/big.bin"), crate::store::random_hex(4_600_000)).unwrap();
+    run_one(&fx.base, &fx.root).unwrap();
+    let id = ids(&fx)[0].clone();
+    damage(&fx.base, &id, "james/big.bin", true);
+    let back = fx.base.join("back");
+    let got = restore_skipping(&fx.base, &id, "james", &back, &|_| None);
+    assert_eq!(got, Ok((3, vec!["james/big.bin".to_string()], 0)));
+    let mut want = contents(&fx.root.join("james"));
+    want.remove("big.bin").unwrap();
+    assert!(contents(&back) == want, "{:?}", contents(&back).keys());
+}
+
+/// Card 704: a pack that can't be read is damage (its files are named); a backup folder that is
+/// gone is not: it may come back, so it is said and no file is called lost.
+#[test]
+fn a_backup_folder_that_goes_away_is_not_a_damaged_backup() {
+    let (fx, id) = many_small("c704-away");
+    let pack = pack_of(&fx, &id, "james/f1.bin");
+    let whole = std::fs::read(&pack).unwrap();
+    std::fs::write(&pack, b"").unwrap();
+    let got = restore_skipping(&fx.base, &id, "james", &fx.base.join("cut"), &|_| None);
+    assert_eq!(got, Ok((2, vec!["james/f1.bin".to_string()], 0)), "a pack cut down to nothing");
+    std::fs::write(&pack, whole).unwrap();
+    let away = fx.base.join("unplugged");
+    let back = fx.base.join("back");
+    // Asked for each file: at the first one the disk is pulled out.
+    let pull = |_: &str| {
+        std::fs::rename(&fx.to, &away).ok();
+        None
+    };
+    let e = restore_skipping(&fx.base, &id, "james", &back, &pull).unwrap_err();
+    assert!(plain(&e).starts_with("The backup folder can't be reached any more. Is its disk or share connected?"), "{e}");
+    assert!(!e.to_lowercase().contains("nothing was changed") && e.contains("The new folder \"back\" has only part of the files."), "{e}");
+    let want = contents(&fx.root.join("james"));
+    for (name, bytes) in contents(&back) {
+        assert!(want.get(&name) == Some(&bytes), "{name} has other contents than the file");
+    }
+}
+
+/// Files a test wants the disk to be full for.
+pub(super) static FULL: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// Card 704: a full disk is said as that, not as a damaged backup.
+#[test]
+fn no_room_for_the_restored_files_is_said_as_that() {
+    let (fx, id) = many_small("c704-full");
+    let back = fx.base.join("back");
+    FULL.lock().unwrap().insert(back.join("Box/n11.txt"));
+    let e = restore_skipping(&fx.base, &id, "ann", &back, &|_| None).expect_err("the disk is full");
+    assert_eq!(e, "There is no room left on the disk for the restored files. The new folder \"back\" has only part of the files. You can delete it.");
+    let want = contents(&fx.root.join("ann"));
+    for (name, bytes) in contents(&back) {
+        assert!(name != "Box/n11.txt" && want.get(&name) == Some(&bytes), "{name} is there and not whole");
+    }
+}

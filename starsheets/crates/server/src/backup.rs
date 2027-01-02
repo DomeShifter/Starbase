@@ -1411,4 +1411,4 @@ pub fn due(s: &Map<String, Value>, now: &jiff::Zoned, up: Duration) -> bool {
 
 #[cfg(test)]
 #[path = "backup_tests.rs"]
-mod tests;
+pub(crate) mod tests;
