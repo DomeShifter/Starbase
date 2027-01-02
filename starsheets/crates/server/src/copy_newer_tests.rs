@@ -1,6 +1,7 @@
 //! Card 639: Make a copy from a page that doesn't show the newest version. The copy is of the file as it is saved now,
 //! and the answer says so.
 use crate::Shared;
+use crate::store::job_test::{pause_next, resume_job, wait_job, wait_job_copying};
 use crate::tests::{Got, cookie_of, owned, post, send};
 use serde_json::json;
 
@@ -103,7 +104,8 @@ async fn a_viewers_copy_is_their_own_and_goes_nowhere_else() {
     assert_eq!(t.files(&t.ann).await, anns);
 }
 
-/// Over 64 MB the copying goes on after the answer.
+/// Over 64 MB the copying goes on after the answer. Until it is done the file can't be copied again or saved,
+/// and the refusal says "copied": nothing is being moved.
 #[tokio::test]
 async fn the_answer_for_a_big_file_says_it_too() {
     let t = two().await;
@@ -111,8 +113,19 @@ async fn the_answer_for_a_big_file_says_it_too() {
     let shown = t.version(&id).await;
     let path = t.app.store.path_of(&id).unwrap().unwrap();
     std::fs::OpenOptions::new().write(true).open(t.app.store.full(&path)).unwrap().set_len((64 << 20) + 1).unwrap();
+    pause_next(&t.app.store);
     let g = t.copy(&t.ann, &id, Some(&shown), "").await;
     assert_eq!((g.status, &g.json["moving"], &g.json["newer"]), (200, &json!(true), &json!(true)), "{}", g.json);
+    let job = g.json["job"].as_str().unwrap().to_string();
+    wait_job_copying(&t.app.store, &job);
+    let busy = json!("\u{201c}huge.bin\u{201d} is being copied. Try again when it has finished.");
+    let again = t.copy(&t.ann, &id, None, "").await;
+    let saved = t.ask(&t.ann, "PUT", &format!("/api/files/{id}"), &[("if-match", "*")], b"new").await;
+    for g in [again, saved] {
+        assert_eq!((g.status, &g.json["error"]), (409, &busy), "{}", g.json);
+    }
+    resume_job(&job);
+    assert_eq!(wait_job(&t.app.store, &job)["state"], "done");
     let now = t.version(&id).await;
     let g = t.copy(&t.ann, &id, Some(&now), "").await;
     assert_eq!((g.status, &g.json["moving"], g.json.get("newer")), (200, &json!(true), None), "{}", g.json);
