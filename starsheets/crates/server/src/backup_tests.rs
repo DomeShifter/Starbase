@@ -540,7 +540,7 @@ fn a_backup_puts_lost_pieces_back_from_the_live_files() {
         fx.to.join("data").join(&pack[..2]).join(&pack)
     };
     std::fs::remove_file(pack("james/f1.bin")).unwrap();
-    assert!(run_one(&fx.base, &fx.root).unwrap().contains("2 backups were damaged"));
+    assert!(run_one(&fx.base, &fx.root).unwrap().contains("2 older backups are damaged"));
     for (n, id) in ids(&fx).iter().enumerate() {
         let to = fx.base.join(format!("r{n}"));
         let (_, skipped, _) = restore_skipping(&fx.base, id, "james", &to, &|_| None).unwrap();
@@ -984,7 +984,7 @@ fn a_damaged_backup_found_in_the_folder_is_only_marked() {
     let pack = repo.get_index_entry(&node.content.unwrap()[0]).unwrap().pack.to_hex().to_string();
     std::fs::remove_file(fx.to.join("data").join(&pack[..2]).join(&pack)).unwrap();
     std::fs::remove_file(fx.root.join("james/f2.bin")).unwrap();
-    assert!(run_one(&fx.base, &fx.root).unwrap().contains("1 backup was damaged"));
+    assert!(run_one(&fx.base, &fx.root).unwrap().contains("1 older backup is damaged"));
     let again = run_one(&fx.base, &fx.root).unwrap();
     assert!(!again.contains("damaged"), "said every night: {again}");
     let l = list(&fx.base).unwrap();

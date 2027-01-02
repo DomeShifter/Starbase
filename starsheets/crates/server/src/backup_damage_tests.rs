@@ -78,6 +78,8 @@ fn a_damaged_piece_that_is_still_there_costs_no_backup() {
             // So that the lists above those folders are in another file the second time.
             std::fs::write(fx.root.join("james/note.txt"), b"a note").unwrap();
             dated(&fx.to, &key, &fx.root, -216);
+            // The newest one, of last night, has what the disk has, as it always is.
+            dated(&fx.to, &key, &fx.root, -12);
             let all = times(&fx);
             update(&fx.base, |s| {
                 s.insert("made".into(), json!(all));
@@ -128,7 +130,7 @@ fn a_damaged_piece_that_is_still_there_costs_no_backup() {
                         }
                     }
                 }
-                let told_it = said.as_ref().is_ok_and(|s| s.contains("2 older backups are damaged") && s.contains("keep the old one"));
+                let told_it = said.as_ref().is_ok_and(|s| s.contains("older backups are damaged") && s.contains("keep the old one"));
                 if said.is_err() || (night == 1 && told_it == (name == "james/f1.bin")) || format!("{said:?}").contains("deleted") {
                     wrong.push(format!("{case}, night {night}: said {said:?}"));
                 }
@@ -166,12 +168,12 @@ fn a_new_backup_that_lacks_a_folder_says_so() {
     assert!(said.starts_with("Backed up"), "{said}");
     let l = list(&fx.base).unwrap();
     assert!(l[0]["damaged"].is_null() && l[1]["damaged"].is_object(), "{l:?}");
-    assert_eq!(restore_skipping(&fx.base, &ids(&fx)[0], "james/keep", &fx.base.join("back"), &|_| None), Ok((1, vec![], 0)));
+    assert_eq!(restore_skipping(&fx.base, &ids(&fx)[0], "james", &fx.base.join("back"), &|_| None), Ok((4, vec![], 0)));
     // Bad again, and again: each time another way of writing them, so an old name doesn't come back.
     for again in 0..2 {
         damage(&fx, &ids(&fx)[0], "james/keep", false);
         run_one(&fx.base, &fx.root).unwrap();
         let dest = fx.base.join(format!("again{again}"));
-        assert_eq!(restore_skipping(&fx.base, &ids(&fx)[0], "james/keep", &dest, &|_| None), Ok((1, vec![], 0)), "{again}");
+        assert_eq!(restore_skipping(&fx.base, &ids(&fx)[0], "james", &dest, &|_| None), Ok((4, vec![], 0)), "{again}");
     }
 }
