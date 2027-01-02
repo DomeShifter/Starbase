@@ -287,7 +287,9 @@ fn rustics_own_words_never_reach_a_person() {
     // And in the code: no rustic error is passed on as it is.
     let code = include_str!("backup.rs");
     let code = &code[..code.find("#[cfg(test)]").unwrap()];
-    assert!(!code.contains("e.to_string())"), "a rustic error is passed through with e.to_string()");
+    for code in [code, include_str!("backup_restore.rs")] {
+        assert!(!code.contains("e.to_string())"), "a rustic error is passed through with e.to_string()");
+    }
 }
 
 #[test]
