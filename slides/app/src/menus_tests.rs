@@ -177,7 +177,7 @@ const ADDED: [(&str, &str, &str, &str); 4] = [
 ];
 
 /// Row, command, settings, keys of the five menus now.
-fn now() -> Vec<[String; 4]> {
+pub(crate) fn now() -> Vec<[String; 4]> {
     let mut out = Vec::new();
     for (path, items) in all_menus().into_iter().filter(|(p, _)| FIVE.contains(&p.split(" › ").next().unwrap())) {
         for i in items {
