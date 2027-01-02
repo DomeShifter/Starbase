@@ -2,9 +2,13 @@
 //! Whoever may change it and picks Viewing reads the text with the suggestions accepted.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, Queryable};
 use serde_json::json;
+use starbase_design::ui::message_bar::current;
 use wordcraft_render::{RenderOptions, render_page};
 
 use crate::shell::{Mode, hold, read_only, set_mode};
@@ -114,6 +118,40 @@ fn your_own_viewing_shows_the_text_with_the_suggestions_accepted() {
     assert_eq!(shown(&mut h), (false, true, marked));
     menu(&mut h, &["View", "Mode", "Viewing: read the text with all suggestions accepted"]);
     assert_eq!(shown(&mut h), (true, false, end));
+}
+
+/// The copy by the key and by the menu: the words, and what is said when all of them are only suggested.
+#[test]
+fn a_readers_copy_by_key_and_by_menu() {
+    for commenting in [false, true] {
+        let mut h = suggested();
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let (g, ctx) = (got.clone(), h.ctx.clone());
+        crate::pasting::wire_copy(&mut h.state_mut().app.services, ctx, move |text, html| {
+            g.borrow_mut().push((text.trim_end().to_string(), html.is_some_and(|h| h.contains("zwei"))));
+            true
+        });
+        let copies = |h: &mut H, from: usize, to: usize| {
+            run(h, "select.range", json!({"anchor": {"block": 0, "off": from}, "focus": {"block": 0, "off": to}}));
+            h.input_mut().events.push(egui::Event::Copy);
+            steps(h, 3);
+            // As the menu runs it: a refusal is said, not returned.
+            crate::shell::run(&mut h.state_mut().app, "edit.copy", json!({}));
+            steps(h, 3);
+            (std::mem::take(&mut *got.borrow_mut()), current(&h.ctx).map(|m| m.text))
+        };
+        // "One zweitwo three": who may edit copies both words.
+        assert_eq!(copies(&mut h, 0, 17), (vec![("One zweitwo three".to_string(), true); 2], None));
+        if commenting {
+            run(&mut h, "view.commenting", json!({"value": true}));
+            steps(&mut h, 2);
+        } else {
+            frame(&mut h, read_only);
+        }
+        assert_eq!(copies(&mut h, 0, 17), (vec![("One two three".to_string(), false); 2], None), "commenting {commenting}");
+        let said = Some("Nothing was copied: these words are only a suggestion so far.".to_string());
+        assert_eq!(copies(&mut h, 4, 8), (Vec::new(), said), "commenting {commenting}");
+    }
 }
 
 #[test]
