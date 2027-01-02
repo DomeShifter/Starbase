@@ -406,7 +406,7 @@ fn list_rows(ui: &mut Ui, editor: &mut Editor) -> Option<&'static str> {
         editor.items.remove(i);
         editor.row_ids.remove(i);
     }
-    let id = ui.make_persistent_id("notes_item_new");
+    let id = ui.make_persistent_id(("notes_item_new", editor.opening));
     let mut text = SavedAsTyped(&mut editor.new_item);
     let field = house::field(&mut text, house::BODY).hint_text("List item").desired_width(f32::INFINITY);
     let add = editor.keyboard.field(ui, Field::NewRow, id, field);
@@ -438,7 +438,7 @@ fn label_picker(ui: &mut Ui, editor: &mut Editor, catalog: &[String]) -> Option<
     });
     let field = ui.add(
         house::field(&mut SavedAsTyped(&mut editor.new_label), house::BODY)
-            .id_salt("notes_note_label_new")
+            .id_salt(("notes_note_label_new", editor.opening))
             .hint_text("New label")
             .desired_width(f32::INFINITY),
     );
@@ -526,7 +526,14 @@ impl Notes {
         let waits = self.box_waits.is_some();
         let open = self.note_box().is_some() || waits;
         let e = if waits { self.box_waits.take() } else { self.editor.take_if(|e| e.boxed) };
-        let mut e = e.unwrap_or_else(Editor::boxed);
+        if self.box_next == 0 {
+            self.box_next = house::next_opening();
+        }
+        let mut e = e.unwrap_or_else(|| {
+            let mut closed = Editor::boxed();
+            closed.opening = self.box_next;
+            closed
+        });
         e.keyboard.draws();
         let (mut add, mut focused, mut in_text) = (false, false, false);
         ui.add_space(house::S);
@@ -539,7 +546,7 @@ impl Notes {
                     ui.vertical(|ui| {
                         ui.set_width(inner);
                         if open {
-                            let id = ui.make_persistent_id(("notes_new_title", e.fields.0));
+                            let id = ui.make_persistent_id(("notes_new_title", e.opening, e.fields.0));
                             let mut words = SavedAsTyped(&mut e.title);
                             let field =
                                 house::field(&mut words, house::BODY).frame(egui::Frame::NONE).hint_text("Title").desired_width(f32::INFINITY);
@@ -552,7 +559,11 @@ impl Notes {
                         let text = ui
                             .horizontal(|ui| {
                                 // Own ids: the title appears above only once the box is open, and must not take over the focus of the text.
-                                let id = ui.make_persistent_id(("notes_new_text", e.fields.1));
+                                let id = ui.make_persistent_id(("notes_new_text", e.opening, e.fields.1));
+                                if self.draft_focus {
+                                    // Before it is drawn: it gets the keys of this frame too, typed right after Ctrl+Enter.
+                                    ui.memory_mut(|m| m.request_focus(id));
+                                }
                                 let mut lines = e.lines();
                                 let mut words = SavedAsTyped(&mut lines);
                                 let field = edit_lines(&mut words)
@@ -612,6 +623,10 @@ impl Notes {
         if waits {
             self.box_waits = Some(e);
         } else if self.editor.is_none() && (focused || holds) {
+            if e.opening == self.box_next {
+                // Begun: the note after this one is another.
+                self.box_next = house::next_opening();
+            }
             self.editor = Some(e);
         }
         if (add || away || keyed) && self.commit_draft() && keyed && in_text {
@@ -1442,7 +1457,7 @@ impl Notes {
         house::dialog(ctx, "notes_note", 460.0, "Note", Some(&mut close), |ui| {
             ui.add_enabled_ui(can_edit, |ui| {
                 editor.keyboard.draws();
-                let id = ui.make_persistent_id(("notes_note_title", editor.fields.0));
+                let id = ui.make_persistent_id(("notes_note_title", editor.opening, editor.fields.0));
                 let mut words = SavedAsTyped(&mut editor.title);
                 let field = house::field(&mut words, house::BODY).hint_text("Title").desired_width(f32::INFINITY);
                 let title = editor.keyboard.field(ui, Field::Title, id, field);
@@ -1451,7 +1466,7 @@ impl Notes {
                     if editor.list {
                         why = list_rows(ui, editor);
                     } else {
-                        let id = ui.make_persistent_id(("notes_note_text", editor.fields.1));
+                        let id = ui.make_persistent_id(("notes_note_text", editor.opening, editor.fields.1));
                         let mut words = SavedAsTyped(&mut editor.text);
                         let field = edit_lines(&mut words).hint_text("Note").desired_rows(8).desired_width(f32::INFINITY);
                         let text = editor.keyboard.field(ui, Field::Text, id, field);

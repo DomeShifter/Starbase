@@ -176,6 +176,10 @@ pub struct ChartPanel {
     x_draft: Option<String>,
     /// The vertical axis Min and Max boxes while they are being typed in.
     axis_drafts: [Option<String>; 2],
+    /// Which opening of a chart this is (`house::next_opening`), and that chart: the title, Min and Max undo only what was
+    /// typed in them since.
+    opening: u64,
+    opened: Option<u32>,
 }
 
 fn kind_index(c: &Chart) -> usize {
@@ -299,6 +303,12 @@ impl ChartPanel {
             && !charts(app).iter().any(|c| c.id == id)
         {
             self.close();
+        }
+        if self.chart != self.opened {
+            self.opened = self.chart;
+            self.opening = house::next_opening();
+            // A bound half typed for the other chart: its box is gone, and didn't say so.
+            self.axis_drafts = Default::default();
         }
     }
 
@@ -453,7 +463,7 @@ impl ChartPanel {
             };
             house::label(ui, "Title text", "");
             let mut text = now.clone().unwrap_or_default();
-            let r = house::text_box(ui, "chart:title", &mut SavedAsTyped(&mut text), "Type a title");
+            let r = house::text_box_of(ui, (self.opening, self.title_which), "chart:title", &mut SavedAsTyped(&mut text), "Type a title");
             if r.changed() {
                 // Live, as in Sheets; an emptied title is removed.
                 let v = if text.is_empty() { serde_json::Value::Null } else { json!(text) };
@@ -551,7 +561,7 @@ impl ChartPanel {
             let now = [c.value_axis.min, c.value_axis.max];
             for (k, (key, label)) in [("axisMin", "Min"), ("axisMax", "Max")].into_iter().enumerate() {
                 house::label(ui, label, "");
-                if let Some(v) = axis_bound(ui, if k == 0 { "chart:min" } else { "chart:max" }, &mut self.axis_drafts[k], now[k]) {
+                if let Some(v) = axis_bound(ui, self.opening, if k == 0 { "chart:min" } else { "chart:max" }, &mut self.axis_drafts[k], now[k]) {
                     // A value that doesn't fit yet (a Max below the Min while typing) is left for the next key.
                     let _ = app.run("chart.set", json!({ "chart": id, key: v }));
                 }
@@ -569,9 +579,9 @@ impl ChartPanel {
 
 /// A Min or Max box: the bound as typed (empty = automatic). Returns what to set when the text
 /// changed to a number or to nothing: a number, or null for automatic.
-fn axis_bound(ui: &mut Ui, salt: &str, draft: &mut Option<String>, now: Option<f64>) -> Option<serde_json::Value> {
+fn axis_bound(ui: &mut Ui, opening: u64, salt: &str, draft: &mut Option<String>, now: Option<f64>) -> Option<serde_json::Value> {
     let mut text = draft.clone().unwrap_or_else(|| now.map(crate::typed::number_text).unwrap_or_default());
-    let r = house::text_box(ui, salt, &mut SavedAsTyped(&mut text), "Auto");
+    let r = house::text_box_of(ui, opening, salt, &mut SavedAsTyped(&mut text), "Auto");
     if r.lost_focus() {
         *draft = None;
     }
