@@ -46,6 +46,8 @@ mod state;
 #[cfg(test)]
 mod typing_tests;
 #[cfg(test)]
+mod undo_tests;
+#[cfg(test)]
 mod unsaved_tests;
 #[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
