@@ -274,7 +274,9 @@ impl Keyboard {
             return press(&key, code, typed.is_ascii() && !matches!(letter, "C" | "V" | "X"));
         }
         if let Some(digit) = digit {
-            return press(digit, code, self.on_digit.is_some() && key != digit);
+            // The toolkit has a key for "?" (Russian Shift+7), for what else is typed here it goes by the place. Not "+":
+            // where Shift+1 types it (Swiss), that is the zoom.
+            return press(digit, code, key != digit && (self.on_digit.is_some() || key == "?"));
         }
         press(key, place_of(typed).unwrap_or(code), false)
     }
@@ -455,6 +457,19 @@ mod tests {
     fn only_an_app_that_asks_for_it_gets_the_digit_sent_again() {
         let got = Keyboard::new(None).read("%", "Digit5", CTRL_SHIFT).unwrap();
         assert_eq!((got.key.as_str(), got.code.as_str(), got.again), ("5", "Digit5", false));
+    }
+
+    #[test]
+    fn a_question_mark_on_a_digit_is_sent_again_as_the_digit_in_every_app() {
+        // Russian Ctrl+Shift+7, the numbered list in Docs.
+        for (key, again) in [("?", true), ("&", false), ("+", false), ("7", false)] {
+            let got = Keyboard::new(None).read(key, "Digit7", CTRL_SHIFT).unwrap();
+            assert_eq!((got.key.as_str(), got.code.as_str(), got.shift, got.again), ("7", "Digit7", true, again), "{key}");
+        }
+        // On its own key, and typed without Ctrl, it stays a question mark.
+        assert!(!Keyboard::new(None).read("?", "Slash", CTRL_SHIFT).unwrap().again);
+        let typed = Keyboard::new(None).read("?", "Digit7", Held { shift: true, ..Held::default() }).unwrap();
+        assert_eq!((typed.key.as_str(), typed.again), ("?", false));
     }
 
     #[test]
