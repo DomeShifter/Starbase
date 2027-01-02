@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Card 497 real input: a table change that can't be a suggestion is refused while Suggesting is on, with a message and a button to Editing.
 ada owns a file with a 3x3 table, bob may edit it. Real clicks, drags and keys; what was saved is read from the downloaded file.
-menu    bob, suggesting: Format > Table > Insert column right. A message, the table is the same, Ctrl+Z has nothing to take back.
+menu    bob, suggesting: Format > Table > Insert column right. A message, the table is the same, and Ctrl+Z takes back the word typed before it.
+        (Turning Suggesting on is itself an undo step, so without that word Ctrl+Z would turn it off.)
 merge   two cells chosen with the mouse, right click > Merge cells. A message, the table is the same.
 border  a column's border is dragged: a message, the same widths. A row's border: the row gets higher, as a suggestion.
 rows    a word, a new row and a deleted row are suggestions as before, without a message.
@@ -144,14 +145,19 @@ def menu(s, shot):
     f.open("bob")
     f.suggesting(True)
     was = f.saved()
+    f.into("golf")
+    s.key("End", settle=0.4)
+    subprocess.run(["xdotool", "type", "--delay", "60", "x"], check=True)
+    typed = f.saved()
     f.into("bravo")
     f.table_menu("Insert column right")
     shot("refused")
     res = {"the message and its button": f.bar() == (SAID, "Switch to Editing")}
-    res["the table is the same"] = grid(f.saved()) == grid(was)
+    after = f.saved()
+    res["the table is the same"] = grid(after) == grid(was) and rows(after) == rows(typed) != rows(was)
     s.key("ctrl+z", settle=1.0)
     after = f.saved()
-    res["Ctrl+Z has nothing to take back"] = grid(after) == grid(was) and rows(after) == rows(was)
+    res["Ctrl+Z takes back the word before it"] = grid(after) == grid(was) and rows(after) == rows(was)
     res["still suggesting"] = s.snapshot("shell.mode") == "suggesting"
     return res
 
@@ -165,7 +171,7 @@ def merge(s, shot):
     f.drag(a, b)
     s.right_click_xy(b[0] - 6, b[1])
     shot("right-click")
-    s.click_text("Merge cells")
+    s.click_text("context: Merge Cells")
     time.sleep(1)
     res = {"the message and its button": f.bar() == (SAID, "Switch to Editing")}
     res["the table is the same"] = grid(f.saved()) == grid(was)
@@ -229,7 +235,7 @@ def switch(s, shot):
     f.into("bravo")
     f.table_menu("Insert column right")
     res = {"refused first": f.bar() == (SAID, "Switch to Editing") and len(grid(f.saved())[0]) == 3}
-    s.click_text("Switch to Editing")
+    s.click_text("message-bar:action")
     res["Editing is on"] = bool(s.wait_for(lambda: s.snapshot("shell.mode") == "editing", secs=5))
     res["the message is gone"] = f.bar()[0] != SAID
     f.table_menu("Insert column right")
