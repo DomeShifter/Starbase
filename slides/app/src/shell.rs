@@ -137,6 +137,19 @@ pub trait Drive {
     fn bin_ui(&self, _app: &SlideApp, _ctx: &egui::Context) {}
     /// Says why the file is not in the bin.
     fn say_not_binned(&self, _words: &str) {}
+    /// Whether File › Make a copy can be used (card 639): `make_copy::may`.
+    fn may_copy(&self) -> bool {
+        false
+    }
+    /// File › Make a copy: what was typed is saved first, then the server copies the file.
+    fn make_copy(&self, _app: &mut SlideApp) {}
+    /// Its window over the slides, every frame.
+    fn copy_ui(&self, _app: &SlideApp, _ctx: &egui::Context) {}
+    /// A copy that could not be opened by itself, once: its id, its name, whether it has newer changes than the page.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn take_copied(&self) -> Option<(String, String, bool)> {
+        None
+    }
     /// Opens the Version history dialog.
     fn history(&self) {}
     /// The Version history dialog is open (for the test hook).
@@ -199,6 +212,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd(menus::OPEN.name, "slides.home", NO, menus::OPEN.keys),
             Desktop,
             Sep,
+            Cmd(menus::MAKE_COPY.name, "slides.makeCopy", NO, menus::MAKE_COPY.keys),
             Cmd(menus::SHARE.name, "slides.share", NO, menus::SHARE.keys),
             Sub(
                 menus::DOWNLOAD.name,
@@ -690,6 +704,7 @@ impl Shell {
             d.dialogs(&ctx);
             d.bin_ui(app, &ctx);
             self.new_popup_ui(&ctx, d, pal.dark);
+            self.copy_ui(app, &ctx, d);
             let look = starbase_design::ui::Look::pick(pal.dark);
             let top = ui.available_rect_before_wrap().top();
             let out = starbase_design::ui::message_bar::moving_bar(&ctx, look, d.moving(), top);
@@ -911,6 +926,16 @@ impl Shell {
         if !opened {
             starbase_design::ui::editor_new::say_made(ctx, name);
             self.made_id = Some(id.to_string());
+        }
+    }
+
+    /// Make a copy (card 639): its window while it runs, then a copy that waits to be opened, on the bar.
+    fn copy_ui(&mut self, app: &SlideApp, ctx: &egui::Context, d: &dyn Drive) {
+        d.copy_ui(app, ctx);
+        #[cfg(any(target_arch = "wasm32", test))]
+        if let Some((id, name, newer)) = d.take_copied() {
+            crate::make_copy::offer(ctx, &name, newer);
+            self.made_id = Some(id);
         }
     }
 
@@ -1216,6 +1241,10 @@ impl Shell {
         if drive.is_some_and(|d| d.no_file().is_some()) && !works_without(id) {
             return false;
         }
+        // Before the next question: `view_only` also means "being moved" and "an older version is shown".
+        if id == "slides.makeCopy" {
+            return drive.is_some_and(|d| d.may_copy());
+        }
         if drive.is_some_and(|d| d.view_only())
             && !READ_ONLY_OK.contains(&id)
             && !matches!(id, "slides.share" | "slides.print" | "slides.home")
@@ -1363,6 +1392,10 @@ impl Shell {
                 } else {
                     d.move_to_bin(app);
                 }
+            }
+            "makeCopy" => {
+                let d = drive.filter(|d| d.may_copy());
+                d.ok_or("Make a copy needs the file itself on the page, as it is saved on a Starbase server")?.make_copy(app);
             }
             "openRecent" => {
                 let path = p.get("path").and_then(Value::as_str).ok_or("missing `path`")?;
@@ -1575,6 +1608,17 @@ pub(crate) fn to_bin_window(ctx: &egui::Context, window: starbase_design::to_bin
     let (answer, rects) = starbase_design::to_bin::draw(ctx, starbase_design::ui::Look::pick(ctx.global_style().visuals.dark_mode), window);
     for (rect, which) in rects.into_iter().zip(["cancel", "ok"]) {
         target(ctx, &format!("tobin:{which}"), rect);
+    }
+    answer
+}
+
+/// The window of Make a copy (card 639).
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn copy_window(ctx: &egui::Context, window: crate::make_copy::Window) -> starbase_design::ui::Confirm {
+    let look = starbase_design::ui::Look::pick(ctx.global_style().visuals.dark_mode);
+    let (answer, rects) = crate::make_copy::draw(ctx, look, window);
+    for rect in rects {
+        target(ctx, "copy:cancel", rect);
     }
     answer
 }

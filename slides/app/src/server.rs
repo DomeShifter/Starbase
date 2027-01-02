@@ -24,6 +24,7 @@
 //! title row shows "Saving…" / "Saved to Starbase". A failed save is tried again by itself
 //! ([`saves`]); leaving the page asks first while anything is not yet on the server.
 
+use crate::make_copy::{self, MakeCopy};
 use crate::savequeue::{
     Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, may_save, may_show, next, next_step, saves, typed_too_early,
 };
@@ -192,6 +193,9 @@ struct State {
     /// Move to bin (card 679), and how often what was typed went into a copy beside the file.
     to_bin: to_bin::ToBin,
     copies: u32,
+    /// Make a copy (card 639), and a copy waiting to be offered on the bar: id, name, newer than the page.
+    copy: MakeCopy,
+    copied: Option<(String, String, bool)>,
     /// When the first-slide preview picture is due (ms), and when the last one went.
     thumb: starbase_design::thumb::ThumbPlan,
     /// The picture drawn for the saved version, kept so leaving the page can send it without a
@@ -1106,6 +1110,45 @@ impl Link {
     }
 }
 
+/// Make a copy (card 639): the steps are `make_copy.rs`.
+impl Link {
+    fn start_copy(&self, app: &mut SlideApp) {
+        let viewer = self.state.borrow().view_only;
+        if !viewer && !self.save_typing(app) {
+            return make_copy::say(&self.ctx, make_copy::FAILED);
+        }
+        let id = self.id().unwrap_or_default();
+        let page = self.bin_page(app, &id);
+        self.state.borrow().copy.start(self.ctx.input(|i| i.time), page, viewer);
+        self.ctx.request_repaint();
+    }
+
+    /// Every frame: the window while it runs, and the request once everything typed is saved.
+    fn step_copy(&self, app: &SlideApp, ctx: &egui::Context) {
+        let steps = self.state.borrow().copy.clone();
+        let id = self.id().unwrap_or_default();
+        let Some((id, number)) = steps.frame(ctx, self.bin_page(app, &id), |w| crate::shell::copy_window(ctx, w)) else { return };
+        // The version this page shows: the server says whether the copy has a newer one.
+        let shown = self.state.borrow().version.clone();
+        let link = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let got = fetch("POST", &api(&format!("api/files/{id}/copy")), Some(&shown), None).await;
+            let heard = steps.answered(number, make_copy::answer(got.map(|(code, _, body)| (code, body))));
+            if let Some(copied) = make_copy::show(&link.ctx, heard, open_tab) {
+                link.state.borrow_mut().copied = Some(copied);
+            }
+            link.ctx.request_repaint();
+        });
+    }
+}
+
+/// Opens the file in a tab of its own; false when the browser blocks it.
+fn open_tab(id: &str) -> bool {
+    let Some(w) = web_sys::window() else { return false };
+    let path = w.location().pathname().unwrap_or_default();
+    w.open_with_url_and_target(&format!("{path}?file={id}"), "_blank").is_ok_and(|tab| tab.is_some())
+}
+
 impl crate::shell::Drive for Link {
     fn follow_place(&self, ctx: &egui::Context) {
         self.place_sync(ctx, "slides");
@@ -1120,6 +1163,23 @@ impl crate::shell::Drive for Link {
 
     fn bin_ui(&self, app: &SlideApp, ctx: &egui::Context) {
         self.step_bin(app, ctx);
+    }
+
+    fn may_copy(&self) -> bool {
+        let s = self.state.borrow();
+        s.id.is_some() && make_copy::may(s.page, self.dialogs.borrow().1.previewing(), s.moving, &s.version)
+    }
+
+    fn make_copy(&self, app: &mut SlideApp) {
+        self.start_copy(app);
+    }
+
+    fn copy_ui(&self, app: &SlideApp, ctx: &egui::Context) {
+        self.step_copy(app, ctx);
+    }
+
+    fn take_copied(&self) -> Option<(String, String, bool)> {
+        self.state.borrow_mut().copied.take()
     }
 
     fn say_not_binned(&self, words: &str) {
@@ -1347,10 +1407,7 @@ impl crate::shell::Drive for Link {
     }
 
     fn open_file_tab(&self, id: &str) {
-        if let Some(w) = web_sys::window() {
-            let path = w.location().pathname().unwrap_or_default();
-            let _ = w.open_with_url_and_target(&format!("{path}?file={id}"), "_blank");
-        }
+        open_tab(id);
     }
 
     fn rename(&self, stem: &str) {

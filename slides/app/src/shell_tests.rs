@@ -197,7 +197,7 @@ pub(crate) struct FakeDrive {
     /// Card 303: the drive reason and the not-saved line a demotion brings.
     reason: Option<String>,
     lost: Option<String>,
-    moving: bool,
+    pub(crate) moving: bool,
     /// The Drive picker was asked for.
     asked: std::cell::Cell<bool>,
     /// A picture "chosen" in it, waiting for the shell.
@@ -222,6 +222,43 @@ pub(crate) struct FakeDrive {
     /// The real Version history panel, and what was done in it.
     pub(crate) history: RefCell<Option<starbase_design::ui::version_history::HistoryState>>,
     pub(crate) history_did: RefCell<Vec<starbase_design::ui::version_history::Action>>,
+    /// An older version is on the page.
+    pub(crate) older: std::cell::Cell<bool>,
+    pub(crate) copy: CopySide,
+}
+
+/// The server's side of Make a copy: what `server.rs` keeps for it in the browser.
+#[derive(Default)]
+pub(crate) struct CopySide {
+    pub(crate) steps: crate::make_copy::MakeCopy,
+    pub(crate) saves: std::cell::Cell<starbase_design::to_bin::Saves>,
+    /// How often what was typed went into a copy beside the file.
+    pub(crate) beside: std::cell::Cell<u32>,
+    /// The copies asked for: the file, and the number of the choice.
+    pub(crate) asked: RefCell<Vec<(String, u32)>>,
+    /// A copy to offer on the bar.
+    pub(crate) offered: RefCell<Option<(String, String, bool)>>,
+    pub(crate) tabs: RefCell<Vec<String>>,
+    /// The browser blocks a tab the page opens by itself.
+    pub(crate) blocked: std::cell::Cell<bool>,
+}
+
+impl FakeDrive {
+    /// The server answers a copy.
+    pub(crate) fn copy_answer(&self, ctx: &egui::Context, number: u32, got: Result<(u16, Vec<u8>), String>) {
+        let heard = self.copy.steps.answered(number, crate::make_copy::answer(got));
+        let open = |id: &str| {
+            if !self.copy.blocked.get() {
+                self.copy.tabs.borrow_mut().push(id.into());
+            }
+            !self.copy.blocked.get()
+        };
+        *self.copy.offered.borrow_mut() = crate::make_copy::show(ctx, heard, open);
+    }
+
+    fn copy_page<'a>(&self, id: &'a str) -> starbase_design::to_bin::Page<'a> {
+        starbase_design::to_bin::Page { id, saves: self.copy.saves.get(), copies: self.copy.beside.get(), refused: 0 }
+    }
 }
 
 impl Drive for FakeDrive {
@@ -235,7 +272,7 @@ impl Drive for FakeDrive {
         self.lost.clone()
     }
     fn view_only(&self) -> bool {
-        self.view_only || self.moving
+        self.view_only || self.moving || self.older.get()
     }
     fn view_reason(&self) -> Option<String> {
         self.reason.clone()
@@ -256,6 +293,29 @@ impl Drive for FakeDrive {
     }
     fn move_to_bin(&self, _app: &mut SlideApp) {
         *self.binned.borrow_mut() = Some(String::new());
+    }
+    fn may_copy(&self) -> bool {
+        let shown = if self.older.get() { crate::savequeue::Page::Older { restored: false } } else { crate::savequeue::Page::Live };
+        crate::make_copy::may(shown, false, self.moving, if self.opening.get() { "" } else { "v1" })
+    }
+    fn make_copy(&self, _app: &mut SlideApp) {
+        let id = self.file.borrow().clone();
+        self.copy.steps.start(0.0, self.copy_page(&id), self.view_only);
+    }
+    fn copy_ui(&self, _app: &SlideApp, ctx: &egui::Context) {
+        let id = self.file.borrow().clone();
+        let asked = self.copy.steps.frame(ctx, self.copy_page(&id), |w| crate::shell::copy_window(ctx, w));
+        self.copy.asked.borrow_mut().extend(asked);
+        // The bar itself, as the page draws it, to press Open on.
+        if starbase_design::ui::message_bar::current(ctx).is_some_and(|m| m.owner == starbase_design::ui::editor_new::MADE_OWNER) {
+            starbase_design::ui::message_bar::show_editor(ctx);
+        }
+    }
+    fn take_copied(&self) -> Option<(String, String, bool)> {
+        self.copy.offered.borrow_mut().take()
+    }
+    fn open_file_tab(&self, id: &str) {
+        self.copy.tabs.borrow_mut().push(id.into());
     }
     fn say_not_binned(&self, words: &str) {
         *self.binned.borrow_mut() = Some(words.into());
@@ -332,6 +392,8 @@ pub(crate) fn harness_on_server(view_only: bool) -> Harness<'static, (State, Fak
                 renamed: Default::default(),
                 history: Default::default(),
                 history_did: Default::default(),
+                older: Default::default(),
+                copy: Default::default(),
             },
         ),
     );
@@ -658,6 +720,8 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                     renamed: Default::default(),
                     history: Default::default(),
                     history_did: Default::default(),
+                    older: Default::default(),
+                    copy: Default::default(),
                 }),
                 egui::Rect::NOTHING,
             ),
