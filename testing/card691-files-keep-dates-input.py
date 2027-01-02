@@ -71,15 +71,20 @@ def upload(c, name):
 
 
 def month(s, p, fid, cell, what, want):
-    """Opens the file anew and types =MONTH(A2) in `cell`."""
+    """Opens the file anew and types =MONTH(A2) in `cell`, clicked with the mouse."""
+    # The server keeps a file open for ten seconds after the last one left; reading it again is what this is about.
+    s.goto("/?test", page=p); time.sleep(16)
     s.goto(f"/?file={fid}&test", page=p)
     p.wait_for_function(f"!!{H}", timeout=180_000)
     need(wait(p, lambda: number(p, "A2"), 60), what + ": the file opens with a date", state(p).get("cell"))
     time.sleep(2)
     day = number(p, "A2")
-    p.mouse.click(900, 600); time.sleep(0.5)
-    number(p, cell)
-    p.keyboard.type("=MONTH(A2)", delay=60); p.keyboard.press("Enter"); time.sleep(1.5)
+    p.bring_to_front()
+    p.mouse.click({"B": 154, "C": 218, "D": 282, "E": 347}[cell[0]], 198); time.sleep(1)
+    p.keyboard.type("=MONTH(A2)", delay=80); time.sleep(0.8)
+    snap(s, p, what + "-typed")
+    p.keyboard.press("Enter"); time.sleep(1.5)
+    snap(s, p, what + "-entered")
     got = number(p, cell)
     check((day, got) == ({4: APRIL, 3: MARCH}[want], want), f"{what}: 03/04/2026 is in month {want}", (day, got))
     snap(s, p, what)
@@ -137,7 +142,7 @@ with session(browser=b, verify_theme=False) as s:
 
     p.route("**/api/me/settings*", answer)
     pick_locale(p, "English (United Kingdom)")
-    said = wait(p, lambda: (state(p).get("message_bar") or {}).get("text"), 20)
+    said = wait(p, lambda: state(p).get("message_bar"), 20)
     check(said == REFUSED, "a refused choice is told", (said, stop[0]))
     snap(s, p, "refused")
     check(locale(c) == 1, "the refused choice is not on the account", locale(c))

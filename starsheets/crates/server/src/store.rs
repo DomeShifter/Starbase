@@ -6064,6 +6064,7 @@ impl Store {
     }
 
     /// The ids of what was binned come back with it: versions and sharing are kept.
+    /// The owner is the same one ([`Self::back_target`]), so the dates in a text file need no note here (card 691).
     fn put_ids_back(&self, info: &Value, target: &str, index: &mut Index) -> io::Result<()> {
         let at = |sub: &str| if sub.is_empty() { target.to_string() } else { format!("{target}/{sub}") };
         if let Some(ids) = info.get("files").and_then(Value::as_object) {
@@ -6073,8 +6074,6 @@ impl Store {
                     index.insert(id.to_string(), at(sub));
                 }
             }
-            // Card 691: these ids are in no list now, so the save can't see whose they were.
-            crate::text_region::before_move(self, &crate::text_region::places(info), index)?;
             self.save_index(index)?;
         }
         if let Some(ids) = info.get("folders").and_then(Value::as_object) {

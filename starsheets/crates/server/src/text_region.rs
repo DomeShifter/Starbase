@@ -157,7 +157,7 @@ pub(crate) fn keep_inside(store: &Store, index: &Index, top: &str) -> io::Result
 }
 
 /// Where the files of a Bin record were, by id.
-pub(crate) fn places(binned: &Value) -> Index {
+fn places(binned: &Value) -> Index {
     let top = binned["original"].as_str().unwrap_or("");
     let files = binned["files"].as_object().into_iter().flatten();
     files.filter_map(|(sub, id)| Some((id.as_str()?.to_string(), under(top, sub)))).collect()
