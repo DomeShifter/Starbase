@@ -18,10 +18,14 @@ pub(crate) fn sheet() -> Sheet {
             // As web.rs draws it, with the keys sorted before and after the grid.
             let ctx = ui.ctx().clone();
             egui_extras::install_image_loaders(&ctx);
+            let mut raw = egui::RawInput { events: ctx.input_mut(|i| std::mem::take(&mut i.events)), ..Default::default() };
+            keys.raw_input(&mut raw);
+            ctx.input_mut(|i| i.events = raw.events);
             let focus = ctx.memory(|m| m.focused());
             app.logic(&ctx);
             shell.ui(app, ui);
             keys.before_grid(&ctx, focus);
+            keys.cell_again(&ctx, app);
             app.ui(ui);
             keys.after_grid(&ctx);
             shell::own_about(app, &ctx);

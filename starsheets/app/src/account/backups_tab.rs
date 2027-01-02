@@ -20,8 +20,11 @@ const BACKUPS_OFF_RESTORE: &str = "Existing backups can still be restored.";
 
 /// Beside "Back up now" while a change on the tab isn't saved yet.
 const SAVE_FIRST: &str = "You changed something here. Press Save first, then back up.";
+/// Above the folder, when Drive has nothing to tell yet.
+const CUT_OFF: &str = "The last backup was cut off: the server stopped during it.";
 /// Above the folder, before the first set-up.
 const NOT_SET_UP: &str = "Backups are not set up yet. Check the folder below, then press Set up backups.";
+const BACKING_UP: &str = "Backing up now\u{2026}";
 /// While the server hasn't answered a save.
 const SAVING: &str = "Saving\u{2026}";
 
@@ -109,7 +112,7 @@ impl Backups {
         let waiting = self.waiting();
         let error = view.error.or(self.settings_error.as_deref()).or(self.list_error.as_deref()).map(str::to_string);
         // One scroll area for the whole tab (card 205); the error or done line stays below it.
-        let said = [(error.as_deref(), house::ERROR), (if self.sent.is_some() { Some(SAVING) } else { view.done }, house::GREEN)];
+        let said = [(error.as_deref(), house::ERROR), (if self.sent.is_some() { Some(SAVING) } else { view.done }, house::green_ink())];
         let room = room - said_height(ui, &said);
         let area = egui::ScrollArea::vertical().id_salt("settings-backups").max_height(room).auto_shrink([false, true]);
         settings_scroll(ui, area, |ui| {
@@ -144,20 +147,33 @@ impl Backups {
             let button = (enabled || !set_up).then(|| house::secondary(name));
             let width = ui.available_width() - button.as_ref().map_or(0.0, |b| b.width(ui) + house::L);
             let last = &v["last"];
+            let warning = warning(&v);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(width);
-                    if !set_up {
+                    if let Some(words) = &warning {
+                        starbase_design::ui::notice_strip(ui, theme::look(), crate::icons::icon("warning"), words);
+                        // Drive's words have the day in them.
+                        let good = v["last_ok"].as_str().filter(|_| v["notice"].is_null());
+                        if let Some(day) = good.and_then(crate::home::backup_notice::day_of) {
+                            ui.add_space(house::S);
+                            house::note(ui, &format!("Last good backup: {day}"));
+                        }
+                        if running {
+                            ui.add_space(house::S);
+                            house::text(ui, BACKING_UP);
+                        }
+                    } else if !set_up {
                         house::text(ui, NOT_SET_UP);
                     } else if running {
-                        house::text(ui, "Backing up now…");
+                        house::text(ui, BACKING_UP);
                     } else if let Some(w) = last["when"].as_str() {
                         let ok = last["ok"].as_bool().unwrap_or(false);
                         let msg = last["message"].as_str().unwrap_or("");
                         let line =
                             if ok { format!("Last backup: {} · {msg}", when(w)) } else { format!("The last backup failed ({}): {msg}", when(w)) };
                         ui.add(starbase_design::ui::copyable(RichText::new(line).size(house::BODY).color(if ok {
-                            house::GREEN
+                            house::green_ink()
                         } else {
                             house::ERROR
                         })));
@@ -453,6 +469,12 @@ fn said_height(ui: &Ui, said: &[(Option<&str>, Color32)]) -> f32 {
     let font = egui::FontId::proportional(house::NOTE);
     let tall = |l: &str| ui.painter().layout(l.to_string(), font.clone(), Color32::WHITE, ui.available_width()).size().y;
     said.iter().filter_map(|(l, _)| *l).map(|l| tall(l) + ui.spacing().item_spacing.y).sum()
+}
+
+/// What Drive says when backups have stopped, or that the last one was cut off, until the next one runs.
+fn warning(settings: &Json) -> Option<String> {
+    let cut = settings["cut_off"] == true && settings["running"] != true;
+    crate::home::backup_notice::sentence(settings).or_else(|| cut.then(|| CUT_OFF.to_string()))
 }
 
 /// "Try again", where something couldn't be read.

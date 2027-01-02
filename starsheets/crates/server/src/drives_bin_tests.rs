@@ -473,3 +473,118 @@ async fn card446_an_old_page_deletes_nothing_for_good_in_a_shared_drive() {
     assert!(bin_rows(&app, &ip, &ann, None).await.is_empty(), "control: mine is emptied");
     assert_eq!(bin_rows(&app, &ip, &ann, Some(&id)).await, team);
 }
+
+/// Uploads the picture `name` with an .xmp beside it and puts it in the Bin; its name there.
+async fn bin_picture(app: &Shared, ip: &str, who: &str, folder: &str, name: &str) -> String {
+    let fid = upload(app, ip, who, folder, name, name.as_bytes()).await;
+    upload(app, ip, who, folder, &format!("{name}.xmp"), format!("edits of {name}").as_bytes()).await;
+    let binned = bin_file(app, ip, who, &fid).await["bin"].as_str().unwrap().to_string();
+    assert!(!app.store.full(&format!("{folder}/{name}.xmp")).exists(), "the .xmp went along");
+    assert!(app.store.full(&format!("{folder}/.bin/.sidecars/{binned}.xmp")).exists(), "into the Bin");
+    binned
+}
+
+// What is deleted for good takes its .xmp with it; the .xmp of a picture still in the Bin stays,
+// counts and comes back with it. In a shared drive and in a person's own Bin.
+#[tokio::test]
+async fn a_picture_deleted_for_good_takes_its_xmp_along() {
+    let (app, ip, _boss, ann, bob, _cy, _dan, id) = team().await;
+    for (folder, drive) in [("ann".to_string(), None), (format!("+{id}"), Some(id.as_str()))] {
+        let gone = bin_picture(&app, &ip, &ann, &folder, "gone.jpg").await;
+        let kept = bin_picture(&app, &ip, &ann, &folder, "kept.jpg").await;
+        let side = app.store.full(&format!("{folder}/.bin/.sidecars"));
+        let of = drive.map(|d| format!("drive={d}&")).unwrap_or_default();
+        // Delete forever: that one only.
+        let rows = bin_rows(&app, &ip, &ann, drive).await;
+        let (name, from, at) = rows.iter().find(|r| r.0 == gone).unwrap();
+        let r = forget(&app, &ip, &ann, &format!("{of}name={}&expect={}&deleted={at}", enc(name), enc(from))).await;
+        assert_eq!(r.status, 200, "{folder}: {}", r.json);
+        assert!(!side.join(format!("{gone}.xmp")).exists(), "{folder}: its .xmp goes with it");
+        assert!(side.join(format!("{kept}.xmp")).exists(), "{folder}: the other's stays");
+        if drive.is_some() {
+            assert_eq!(delete(&app, &ip, &ann, &id).await.status, 409, "a picture is still in the Bin");
+        }
+        // Put back: with its .xmp.
+        let back = format!("/api/bin/restore?{of}name={}&expect={}&exact=1", enc(&kept), enc(&format!("{folder}/kept.jpg")));
+        let r = send(&app, &ip, "POST", &back, &ann, &[], vec![]).await;
+        assert_eq!(r.status, 200, "{folder}: {}", r.json);
+        let xmp = std::fs::read(app.store.full(&format!("{folder}/kept.jpg.xmp"))).unwrap();
+        assert_eq!(xmp, b"edits of kept.jpg", "{folder}");
+        // Empty Bin: nothing of either picture is left.
+        bin_picture(&app, &ip, &ann, &folder, "one.jpg").await;
+        bin_picture(&app, &ip, &ann, &folder, "two.jpg").await;
+        let shown = bin_rows(&app, &ip, &ann, drive).await;
+        assert_eq!(shown.len(), 2, "{folder}: {shown:?}");
+        assert_eq!(forget(&app, &ip, &ann, &empty(&shown, drive)).await.status, 200, "{folder}");
+        assert!(!side.exists(), "{folder}: no .xmp and no folder for them");
+        assert!(app.store.full(&format!("{folder}/kept.jpg.xmp")).exists(), "{folder}: outside the Bin nothing went");
+    }
+    // The drive's last picture, .xmp and all: now it can be left and deleted.
+    std::fs::remove_file(app.store.full(&format!("+{id}/kept.jpg"))).unwrap();
+    std::fs::remove_file(app.store.full(&format!("+{id}/kept.jpg.xmp"))).unwrap();
+    assert_eq!(leave(&app, &ip, &bob, &id, false).await.status, 200);
+    let r = delete(&app, &ip, &ann, &id).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+}
+
+// A drive from before: an empty `.sidecars`, or an .xmp left there without its picture, keeps
+// nobody in the drive. What may still be somebody's does.
+#[tokio::test]
+async fn an_empty_xmp_folder_in_the_bin_is_nothing() {
+    let (app, ip, _boss, ann, _bob, _cy, _dan, id) = team().await;
+    let bin = app.store.full(&format!("+{id}/.bin"));
+    let side = bin.join(".sidecars");
+    std::fs::create_dir_all(&side).unwrap();
+    assert_eq!(drives::emptiness(&app.store, &id), drives::Emptiness::Empty, "an empty folder");
+    std::fs::write(side.join("a.jpg.xmp"), b"x").unwrap();
+    assert_eq!(drives::emptiness(&app.store, &id), drives::Emptiness::Empty, "its picture is gone for good");
+    std::fs::write(bin.join("a.jpg"), b"a").unwrap();
+    assert_eq!(delete(&app, &ip, &ann, &id).await.status, 409, "its picture is in the Bin");
+    std::fs::remove_file(bin.join("a.jpg")).unwrap();
+    std::fs::write(side.join("notes.txt"), b"x").unwrap();
+    assert_eq!(delete(&app, &ip, &ann, &id).await.status, 409, "not an .xmp: somebody's file");
+    std::fs::remove_file(side.join("notes.txt")).unwrap();
+    assert_eq!(delete(&app, &ip, &ann, &id).await.status, 200);
+    let kept = tombstones(&app, &id);
+    assert!(kept[0].join(".bin/.sidecars/a.jpg.xmp").exists(), "kept with the drive for its 30 days");
+}
+
+// A Delete forever cut off (server stopped) after the picture went and before its .xmp did: the
+// hourly job takes the .xmp, and no other.
+#[tokio::test]
+async fn a_cut_off_delete_forever_takes_the_xmp_later() {
+    let (app, ip, _boss, ann, _bob, _cy, _dan, id) = team().await;
+    let folder = format!("+{id}");
+    let gone = bin_picture(&app, &ip, &ann, &folder, "gone.jpg").await;
+    let kept = bin_picture(&app, &ip, &ann, &folder, "kept.jpg").await;
+    let path = app.store.meta().join("bin.json");
+    let mut bins = app.store.load_json(&path);
+    bins[&format!("{folder}/{gone}")]["forgetting"] = json!("old");
+    app.store.save_json(&path, &Value::Object(bins)).unwrap();
+    std::fs::remove_file(app.store.full(&format!("{folder}/.bin/{gone}"))).unwrap();
+    let t0 = store::now() as i64;
+    app.store.purge_bins(t0);
+    app.store.purge_bins(t0 + 3600);
+    let side = app.store.full(&format!("{folder}/.bin/.sidecars"));
+    assert!(!side.join(format!("{gone}.xmp")).exists(), "finished");
+    assert!(side.join(format!("{kept}.xmp")).exists(), "the other picture can still be put back");
+}
+
+// An .xmp a Bin from before kept without its picture: a new picture of the same name, binned
+// without one, comes back without those edits.
+#[tokio::test]
+async fn a_left_over_xmp_never_joins_another_picture() {
+    let (app, ip, _boss, ann, _bob, _cy, _dan, id) = team().await;
+    let folder = format!("+{id}");
+    let side = app.store.full(&format!("{folder}/.bin/.sidecars"));
+    std::fs::create_dir_all(&side).unwrap();
+    std::fs::write(side.join("p.jpg.xmp"), b"edits of another").unwrap();
+    let fid = upload(&app, &ip, &ann, &folder, "p.jpg", b"p").await;
+    let binned = bin_file(&app, &ip, &ann, &fid).await["bin"].as_str().unwrap().to_string();
+    let back = format!("/api/bin/restore?drive={id}&name={}&expect={}&exact=1", enc(&binned), enc(&format!("{folder}/p.jpg")));
+    let r = send(&app, &ip, "POST", &back, &ann, &[], vec![]).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(std::fs::read(app.store.full(&format!("{folder}/p.jpg"))).unwrap(), b"p");
+    assert!(!app.store.full(&format!("{folder}/p.jpg.xmp")).exists(), "not its edits");
+    assert!(side.join("p.jpg.xmp").exists(), "nothing deleted");
+}

@@ -1015,7 +1015,9 @@ impl Shell {
                 egui::Grid::new("starsheets_border_presets").spacing(vec2(4.0, 4.0)).show(ui, |ui| {
                     for (i, (label, id, p)) in BORDERS.iter().enumerate() {
                         let (name, tip) = label.trim_start_matches("icon:").split_once('|').unwrap_or((label, ""));
-                        if icon_or_text(ui, name, tip).clicked() {
+                        let r = icon_or_text(ui, name, tip);
+                        house::target(ui.ctx(), &format!("borders:{tip}"), r.rect);
+                        if r.clicked() {
                             let mut params = params(p);
                             params["style"] = json!(BORDER_STYLES[self.border_style].1);
                             if let Some(rgb) = self.border_colour {
@@ -1071,10 +1073,13 @@ impl Shell {
         // Picking a preset, colour or line style keeps the menus open (to-do 2 row 26): they close
         // only on a click outside. The submenus inherit this from the outer menu.
         let stay = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        let r = match icons::icon("border_all") {
+        // So a letter is for the cell, also while this is still open after a pick.
+        let ctx = ui.ctx().clone();
+        let r = crate::input::not_a_menu(&ctx, || match icons::icon("border_all") {
             Some(img) => egui::containers::menu::MenuButton::new(img).config(stay).ui(ui, body).0,
             None => egui::containers::menu::MenuButton::new("Borders").config(stay).ui(ui, body).0,
-        };
+        });
+        house::target(ui.ctx(), "toolbar:borders", r.rect);
         r.on_hover_text("Borders");
     }
 

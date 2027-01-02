@@ -953,6 +953,7 @@ impl eframe::App for NativeShell {
         crate::dvpanel::delete_key(&mut self.app);
         self.calc.before(&ctx);
         self.input.before_grid(&ctx, focus_at_start);
+        self.input.cell_again(&ctx, &mut self.app);
         self.app.ui(ui);
         crate::shell::own_about(&mut self.app, &ctx);
         self.messages.wake(&self.app, &ctx);

@@ -72,6 +72,18 @@ fn new_ids(root: &std::path::Path, generation: u64, from: usize) -> Option<(usiz
     }
 }
 
+/// For a list kept beside the views (Photos, card 687): the ids added by uploads under count
+/// `generation` from position `from` on, and the position after them. `None`: make the list again.
+pub(crate) fn ids_added(root: &std::path::Path, generation: u64, from: usize) -> Option<(usize, Vec<(String, String)>)> {
+    new_ids(root, generation, from)
+}
+
+/// The position [`ids_added`] goes on from, for a list about to be made under count `generation`: read
+/// BEFORE its view is, which then holds every id up to here.
+pub(crate) fn ids_position(root: &std::path::Path, generation: u64) -> usize {
+    new_ids(root, generation, usize::MAX).map_or(0, |(len, _)| len)
+}
+
 /// Tests (card 303): a number per [`Access::build`], kept by clones, so a test can tell a kept
 /// view from a fresh one.
 #[cfg(test)]
