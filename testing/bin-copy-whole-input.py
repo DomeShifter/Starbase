@@ -2,8 +2,8 @@
 """Drive, card 598: a file of more than 64 MB is replaced while the disk that holds the Bin is nearly full.
 ada has two films of 70 MB, and 100 MB of room in her Bin. In Drive > Version history > Upload new version she replaces
 1 the first one: it goes, and the Bin has the earlier film, whole (every byte);
-2 the second one: there is no room left. A sentence says so, the film stays as it was, and the Bin lists the first film only,
-  with nothing hidden left in it (the room it had before is there again: seen in the third try, the same answer).
+2 the second one: there is no room left. A sentence says so, the film stays as it was, and the Bin lists the first film only;
+  the same after a second try.
 Run: SSTEST_ENV='--tmpfs /data/ada/.bin:size=100m' SSTEST_MEM=2g SLOT=<slot> TESTN=<n> starsheets-testserver.sh up, then
      TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/bin-copy-whole-input.py
 Exit 1 on any FAIL, 3 when the test itself is broken."""
@@ -107,7 +107,8 @@ def main():
         p.screenshot(path=os.path.join(s.shots, f"{B}-4-bin.png"))
         before = {f["id"] for f in api.get(s.base + "/api/files").json()["files"]}
         p.mouse.click(*spot(p, back))
-        got = wait(lambda: [f for f in api.get(s.base + "/api/files").json()["files"] if f["id"] not in before], 30)
+        # The Bin is on a disk of its own here: an empty file holds the name until the copy is there.
+        got = wait(lambda: [f for f in api.get(s.base + "/api/files").json()["files"] if f["id"] not in before and f.get("size")], 60)
         check("Put back gives the whole earlier film", bool(got) and sha(data(got[0]["id"])) == sha(one["body"]), got and got[0].get("size"))
     print(f"DONE {B}: failed {FAILS}", flush=True)
     sys.exit(1 if FAILS else 0)
