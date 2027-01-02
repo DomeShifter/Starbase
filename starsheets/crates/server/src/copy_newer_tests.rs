@@ -1,7 +1,7 @@
 //! Card 639: Make a copy from a page that doesn't show the newest version. The copy is of the file as it is saved now,
 //! and the answer says so.
 use crate::Shared;
-use crate::store::job_test::{pause_next, resume_job, wait_job, wait_job_copying};
+use crate::store::job_test::{pause_next, resume_job};
 use crate::tests::{Got, cookie_of, owned, post, send};
 use serde_json::json;
 
@@ -52,6 +52,17 @@ impl Two {
     async fn copy(&self, who: &str, id: &str, shown: Option<&str>, more: &str) -> Got {
         let head: Vec<(&str, &str)> = shown.map(|v| ("if-match", v)).into_iter().collect();
         self.ask(who, "POST", &format!("/api/files/{id}/copy{more}"), &head, b"").await
+    }
+
+    /// Waits until ann's big copy `job` is `state`; the long limit is only for one that hangs.
+    async fn until(&self, job: &str, state: &str) {
+        for _ in 0..6000 {
+            if self.ask(&self.ann, "GET", &format!("/api/transfers/{job}"), &[], b"").await.json["state"] == state {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the copy is never {state}");
     }
 
     /// Every file `who` sees: its folder and name.
@@ -117,7 +128,7 @@ async fn the_answer_for_a_big_file_says_it_too() {
     let g = t.copy(&t.ann, &id, Some(&shown), "").await;
     assert_eq!((g.status, &g.json["moving"], &g.json["newer"]), (200, &json!(true), &json!(true)), "{}", g.json);
     let job = g.json["job"].as_str().unwrap().to_string();
-    wait_job_copying(&t.app.store, &job);
+    t.until(&job, "copying").await;
     let busy = json!("\u{201c}huge.bin\u{201d} is being copied. Try again when it has finished.");
     let again = t.copy(&t.ann, &id, None, "").await;
     let saved = t.ask(&t.ann, "PUT", &format!("/api/files/{id}"), &[("if-match", "*")], b"new").await;
@@ -125,7 +136,7 @@ async fn the_answer_for_a_big_file_says_it_too() {
         assert_eq!((g.status, &g.json["error"]), (409, &busy), "{}", g.json);
     }
     resume_job(&job);
-    assert_eq!(wait_job(&t.app.store, &job)["state"], "done");
+    t.until(&job, "done").await;
     let now = t.version(&id).await;
     let g = t.copy(&t.ann, &id, Some(&now), "").await;
     assert_eq!((g.status, &g.json["moving"], g.json.get("newer")), (200, &json!(true), None), "{}", g.json);
