@@ -85,7 +85,7 @@ pub(crate) fn click(h: &mut Harness<'static, Win>, label: &str) {
 }
 
 /// Clicks the one control whose name contains `part` (a menu tick, a two-line item).
-fn click_containing(h: &mut Harness<'static, Win>, part: &str) {
+pub(crate) fn click_containing(h: &mut Harness<'static, Win>, part: &str) {
     h.get(By::new().label_contains(part)).click();
     steps(h, 3);
 }
@@ -830,10 +830,10 @@ fn viewing_mode_refuses_edits_for_this_session_only() {
     type_text(&mut h, "Draft");
     h.get(By::new().label_contains("Editing")).click();
     steps(&mut h, 3);
-    click_containing(&mut h, "Read or print the final document");
+    click_containing(&mut h, "Read the text with all suggestions accepted");
     assert_eq!(h.state_mut().state()["mode"], "viewing");
     assert_eq!(h.state_mut().view("viewing"), true);
-    assert_eq!(h.state_mut().view("showMarkup"), false, "Viewing shows the final document");
+    assert_eq!(h.state_mut().view("showMarkup"), false, "Viewing shows the text with the suggestions accepted");
     type_text(&mut h, " more");
     assert_eq!(body_text(&mut h).trim_end(), "Draft", "typing is refused while viewing");
     assert!(h.state().app.session.doc.settings.protection.is_none(), "nothing is written into the document");
@@ -844,7 +844,7 @@ fn viewing_mode_refuses_edits_for_this_session_only() {
     assert_eq!(h.state_mut().view("showMarkup"), true);
     type_text(&mut h, "!");
     assert_eq!(body_text(&mut h).trim_end(), "Draft!");
-    menu(&mut h, &["View", "Mode", "Viewing: read or print the final document"]);
+    menu(&mut h, &["View", "Mode", "Viewing: read the text with all suggestions accepted"]);
     assert_eq!(h.state_mut().state()["mode"], "viewing");
 }
 

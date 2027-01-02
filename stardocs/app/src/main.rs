@@ -260,6 +260,10 @@ mod suggesting_table_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod mode_undo_tests;
 
+// Card 497: who may only read sees open suggestions as marks.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod reader_marks_tests;
+
 #[cfg(target_arch = "wasm32")]
 fn main() {
     web::start();

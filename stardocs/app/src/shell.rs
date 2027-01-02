@@ -1217,6 +1217,20 @@ pub fn set_mode(app: &mut WordApp, mode: Mode) {
     }
 }
 
+/// One frame of a document this person may only read: Viewing.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's, browser and tests only"))]
+pub(crate) fn read_only(app: &mut WordApp) {
+    if !app.session.view.viewing {
+        set_mode(app, Mode::Viewing);
+    }
+}
+
+/// Read-only while the document's folder is being moved.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's, browser and tests only"))]
+pub(crate) fn hold(app: &mut WordApp) {
+    set_mode(app, Mode::Viewing);
+}
+
 /// The version history shows the document read-only: the mode to go back to when it closes (from
 /// the one `kept` so far), and the mode to switch to now. While the page is held (`held`: the file is
 /// still being read, or its folder is being moved) its Viewing is not the reader's own, so it is not kept.

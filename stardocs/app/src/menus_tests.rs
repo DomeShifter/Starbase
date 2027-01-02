@@ -149,7 +149,7 @@ const BEFORE: &[(&str, &str, &str, &str)] = &[
     ("Edit › Find and replace", "ui.dialog:replace", "{}", "Ctrl+H"),
     ("View › Mode › Editing: edit the document directly", "stardocs.editing", "{}", ""),
     ("View › Mode › Suggesting: edits become suggestions", "stardocs.suggesting", "{}", ""),
-    ("View › Mode › Viewing: read or print the final document", "stardocs.viewing", "{}", ""),
+    ("View › Mode › Viewing: read the text with all suggestions accepted", "stardocs.viewing", "{}", ""),
     ("View › Print layout", "view.printLayout", "{}", ""),
     ("View › Show ruler", "view.ruler", "{}", ""),
     ("View › Show outline", "view.navigationPane", "{}", "Ctrl+Alt+H"),
