@@ -494,6 +494,25 @@ fn image_options_open_from_the_right_click_and_the_toolbar() {
     assert!(shown(&mut h).is_object() && h.state().app.dialog.is_none());
 }
 
+/// A click on the toolbar gives the page the keyboard, and the window opens in that same frame: the width has the
+/// keyboard all the same, and Tab goes on from there.
+#[test]
+fn image_options_from_the_toolbar_have_the_keyboard() {
+    for round in 0..2 {
+        let mut h = one();
+        crate::shell_tests::click_target(&mut h, "toolbar:picture.size");
+        // The button's own hint comes meanwhile.
+        steps(&mut h, 20 * round);
+        assert!(shown(&mut h).is_object());
+        type_text(&mut h, "5");
+        assert_eq!(shown(&mut h)["width"], "5", "round {round}");
+        keys(&mut h, Modifiers::NONE, Key::Tab);
+        keys(&mut h, Modifiers::COMMAND, Key::A);
+        type_text(&mut h, "3");
+        assert_eq!(shown(&mut h)["height"], "3", "round {round}");
+    }
+}
+
 /// Title and buttons stay in a low window, and nothing moves while it opens.
 #[test]
 fn image_window_fits_a_low_screen_and_stands_still() {
