@@ -72,7 +72,7 @@ pub(crate) fn backups_damaged_line(n: usize) -> Option<String> {
         n => format!("{n} backups can't"),
     };
     Some(format!(
-        "Some files in the backup folder are missing or damaged. {what} be fully restored (marked below). The next backup stores again what is still in Drive. To be safe, choose a new, empty folder for backups, and keep the old one."
+        "Some files in the backup folder are missing or damaged. {what} be fully restored (marked below). Your files in Drive are not touched by this. To be safe, choose a new, empty folder for backups, and keep the old one."
     ))
 }
 

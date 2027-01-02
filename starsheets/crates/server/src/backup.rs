@@ -584,8 +584,9 @@ fn day(time: &str) -> &str {
 /// How the lists of folders are written (0 to 3), in the settings. rustic stores a list only if the
 /// index doesn't have it, and the index still has one that can't be read. Its name is made from what
 /// is in it, so with a detail nobody needs written another way every list gets a new name, and is
-/// stored anew from the disk. What is in the files is not read again. There are four ways, so this
-/// helps three times for the same unchanged folder; after that the new backup is said to be damaged.
+/// stored anew from the disk. What is in the files is not read again. There are four ways for
+/// the whole backup folder, so this helps three times in all, whichever folders are hit; after that a
+/// new backup can lack an unchanged folder again, and says so.
 const LISTS: &str = "lists";
 
 fn lists_written(opts: &mut BackupOptions, way: i64) {
@@ -1480,7 +1481,8 @@ pub fn restore_skipping(
 }
 
 /// Is a backup due? Once a day at the hour chosen (server time), and straight away if the last
-/// good one is more than a day and a bit old (the server was off at that hour). A time still to come
+/// good one is more than a day and a bit old (the server was off at that hour). One that was made but
+/// is damaged counts here as good: a try each hour would only add more of them. A time still to come
 /// counts as none. `up`: how long the server has been running.
 pub fn due(s: &Map<String, Value>, now: &jiff::Zoned, up: Duration) -> bool {
     if !enabled(s) || !s.get("on").and_then(Value::as_bool).unwrap_or(false) || s.get("to").and_then(Value::as_str).unwrap_or("").is_empty() {
@@ -1493,7 +1495,8 @@ pub fn due(s: &Map<String, Value>, now: &jiff::Zoned, up: Duration) -> bool {
     }
     let hour = num(s, "hour", 3);
     let known = |v| moment(v, now.timestamp());
-    let last = known(s.get("last_ok"));
+    let damaged = s.get("last").filter(|l| l["message"] == NEW_DAMAGED).and_then(|l| l.get("when"));
+    let last = known(s.get("last_ok")).max(known(damaged));
     // A failed run is tried again an hour later, not every minute; one cut off (`started` is still
     // there) an hour after it began.
     let tries = [known(s.get("last").and_then(|l| l.get("when"))), known(s.get("started"))];

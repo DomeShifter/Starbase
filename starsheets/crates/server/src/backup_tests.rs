@@ -321,6 +321,20 @@ fn due_once_a_day_at_the_hour() {
     assert!(!due(&s, &at("2026-11-26T09:00:00+00:00[UTC]"), UP), "failed 30 min ago: wait an hour");
 }
 
+/// Card 718: a new backup that is damaged stays in the list. A try each hour added one each time.
+#[test]
+fn after_a_damaged_new_backup_the_next_is_at_its_hour() {
+    let at = |s: &str| s.parse::<jiff::Zoned>().unwrap();
+    let mut s = json!({ "on": true, "to": "/backups", "hour": 3, "last_ok": "2026-11-24T03:01:00Z" }).as_object().unwrap().clone();
+    s.insert("last".into(), json!({ "when": "2026-11-26T03:02:00Z", "ok": false, "message": "The disk said no." }));
+    assert!(due(&s, &at("2026-11-26T09:00:00+00:00[UTC]"), UP), "control: one that failed is tried again");
+    s["last"]["message"] = json!(NEW_DAMAGED);
+    assert!(!due(&s, &at("2026-11-26T09:00:00+00:00[UTC]"), UP));
+    assert!(due(&s, &at("2026-11-27T03:00:00+00:00[UTC]"), UP), "the next night");
+    s.remove("last_ok");
+    assert!(!due(&s, &at("2026-11-26T09:00:00+00:00[UTC]"), UP), "never a good one");
+}
+
 /// Card 704: a run that took the server down with it leaves only its start. A minute after each
 /// restart the next one began, and took it down again.
 #[test]
