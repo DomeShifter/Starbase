@@ -5,6 +5,7 @@ use egui::Ui;
 
 use super::{
     book::{self, Notebook, State, View},
+    keep_copy::{Ask, Call},
     state::*,
 };
 use crate::{
@@ -133,7 +134,7 @@ impl Notes {
             if opening.strong_count() == 0 {
                 return; // left meanwhile
             }
-            inbox.borrow_mut().push_back((from, response.unwrap_or_else(Response::Failed)));
+            inbox.borrow_mut().push_back((from, response.unwrap_or_else(|error| Response::Failed(error.into()))));
             ctx.request_repaint();
         });
     }
@@ -266,6 +267,46 @@ impl Notes {
         }
     }
 
+    /// A call for "Save my text as a copy" (card 680). Not [`Self::request`]: this is about another notebook than the open one.
+    fn ask_for_copy(&self, ctx: &egui::Context, ask: Ask) {
+        let (inbox, ctx, from) = (self.inbox.clone(), ctx.clone(), self.id.clone());
+        let opening = std::rc::Rc::downgrade(&self.opening);
+        let book = |id: &str| format!("api/notes/{}", enc(id));
+        // The page is closed to typing until the answer, so each call must end.
+        let (method, url, body, version, limit) = match ask.call.clone() {
+            Call::List => (Method::Get, "api/notes".into(), None, None, LIST_MS),
+            Call::Create { name, request } => (
+                Method::Post,
+                "api/notes".into(),
+                Some(serde_json::json!({ "name": name, "request": request }).to_string().into_bytes()),
+                None,
+                LIST_MS,
+            ),
+            Call::Read(id) => (Method::Get, book(&id), None, None, LIST_MS),
+            Call::Save { id, version, bytes } => {
+                let limit = time_for(bytes.len(), 0);
+                (Method::Put, book(&id), Some(bytes), Some(version), limit)
+            }
+        };
+        wasm_bindgen_futures::spawn_local(async move {
+            let answer = match fetch_with_timeout(method, &url, body, version, Some(limit)).await {
+                Ok((status, headers, bytes)) => {
+                    if status == 401 {
+                        crate::account::ask_sign_in();
+                    }
+                    let version = headers.get("ETag").ok().flatten().unwrap_or_default();
+                    ask.answer(status, version.trim_matches('"').into(), bytes)
+                }
+                Err(_) => ask.answer(0, String::new(), vec![]),
+            };
+            if opening.strong_count() == 0 {
+                return; // left meanwhile
+            }
+            inbox.borrow_mut().push_back((from, answer));
+            ctx.request_repaint();
+        });
+    }
+
     fn get_string(value: &serde_json::Value, key: &str) -> Result<String, String> {
         value[key].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| format!("Missing notebook {key}."))
     }
@@ -395,6 +436,13 @@ impl Notes {
         }
         let (op, save) = self.sends_now(now);
         self.send(&ctx, op, save, now);
+        if self.copying.runs() {
+            if let Some(ask) = self.copy_goes() {
+                self.ask_for_copy(&ctx, ask);
+            }
+            // For what it waits for, or to show that it has ended.
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         if !self.todo.is_empty() {
             ctx.request_repaint();
         }
@@ -451,7 +499,7 @@ impl Notes {
         let dialog = self.editor.as_ref().filter(|e| !e.boxed);
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding, "notHere": self.not_here.as_ref().map(|n| format!("{:?}", n.1)),
-            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "waiting": self.waiting, "waitsForSignIn": self.waits_for_sign_in,
+            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error.as_deref(), "waiting": self.waiting.as_deref(), "bar": self.bar_words(), "copying": self.copy_state(), "canKeep": self.can_keep(), "waitsForSignIn": self.waits_for_sign_in,
             "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
             "noteDialog": dialog.map(|e| e.id.clone()), "newNotebookDialog": self.new_book.is_some(),
             "draftOpen": self.note_box().is_some(), "draftList": self.note_box().is_some_and(|e| e.list), "draftNote": self.note_box().map(|e| e.id.clone()),
@@ -548,12 +596,13 @@ impl Home {
         let books = notes.shelf.mine().into_iter().filter(|b| notes.shelf.row(&b.0).is_some_and(ShelfRow::reachable)).collect::<Vec<_>>();
         let can_create = notes.shelf.reach == Reach::Ready;
         let leave = notes.ui(ui, photos, can_create, &books);
-        // The list said which notebook to open: open it, keeping the list and the Bin.
-        if let Some(row) = notes.take_open() {
+        // The list said which notebook to open, or a copy is made: open it, keeping the list and the Bin. Asked each frame of a
+        // run, also of one that ends here: the frame after it shows why (`Notes::ui`).
+        if let Some(row) = notes.next_open(leave.is_some()) {
             let app = Notes::open(&ctx, &row, notes);
             set_notes_url(Some(&row.id), true);
             self.notes = Some(app);
-        } else if notes.pending_open.is_some() && !notes.pending && !notes.op_out {
+        } else if notes.pending_open.is_some() && !notes.pending && !notes.op_out && !notes.copying.runs() {
             // What was typed went into the notebook just now: the next frame sends it.
             ctx.request_repaint();
         }
