@@ -27,6 +27,7 @@ BODY = ('<w:p><w:r><w:t xml:space="preserve">Water the </w:t></w:r>'
 BEFORE, ACCEPTED = ([f'<w:p><w:r><w:t>Water the {plant} on Monday</w:t></w:r></w:p>'] for plant in ("ferns", "mosses"))
 ONLY_SUGGESTED = "Nothing was copied: these words are only a suggestion so far."
 PRINT = (200, 150)  # Docs' Print page is the engine's canvas and has no named targets
+COLUMN_X = (1246, 98)  # closes the Comments column of the public page, which has no named targets
 # Every PDF the page makes, whether it is saved or printed.
 PDFS = """(() => { window.showSaveFilePicker = undefined; window.__pdfs = [];
   const make = URL.createObjectURL.bind(URL);
@@ -330,6 +331,7 @@ def link(s, shot):
         res[f"{name}: the copy"] = words == ("untouched" if name == "view only" else "Water the ferns on Monday")
         if name == "download":
             s.click_xy(*word)
+            s.click_xy(*COLUMN_X)  # the Comments column: without it the Print page is as wide as that of the plain documents
             res["the print is from before the suggestions"] = printed("download") == papers["before"]
     s.sign_in("ada")
     res["the files are unchanged"] = all(d.file() == was[k] for k, d in docs.items())
