@@ -673,7 +673,10 @@ pub fn text_area(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn Kept, 
 /// [`text_area`], at least `rows` lines high from the start.
 pub fn text_area_rows(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn Kept, hint: &str, rows: usize) -> Response {
     let id = ui.scope_id().with(("starbase_area", id_salt));
-    let edit = egui::TextEdit::multiline(value.buffer()).desired_rows(rows);
+    framed_area(ui, look, egui::TextEdit::multiline(value.buffer()).desired_rows(rows), id, hint)
+}
+
+fn framed_area(ui: &mut Ui, look: &Look, edit: egui::TextEdit<'_>, id: egui::Id, hint: &str) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
     let shown = field_frame(look, focused, radius::PANEL).show(ui, |ui| {
         ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);

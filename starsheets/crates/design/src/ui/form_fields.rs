@@ -4,7 +4,7 @@
 
 use super::size_box::{NumberField, number_field};
 use super::step_box::sign_button;
-use super::{Dropdown, Look, MenuChoice, list_below, menu_choices, shared_style, switch, text_field};
+use super::{Dropdown, Look, MenuChoice, framed_area, list_below, menu_choices, shared_style, switch, text_field, text_field_id};
 use crate::current::{radius, size, space, text};
 use crate::half_written::WindowField;
 use egui::{CornerRadius, Id, Rect, Response, RichText, Stroke, StrokeKind, Ui};
@@ -42,9 +42,34 @@ pub struct LengthOut {
 /// A field for a length: `words` is what is typed, else the present value with its unit; empty says "Mixed".
 /// Going into it selects all, so a new number goes over the old one. `wrong` frames it in red.
 pub fn length_field(ui: &mut Ui, look: &Look, id: &str, name: &str, words: &str, wrong: bool) -> LengthOut {
+    typed_field(ui, look, &TypedField { id, name, words, hint: MIXED, wrong, focus: false })
+}
+
+/// What a [`typed_field`] or a [`words_field`] shows.
+pub struct TypedField<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub words: &'a str,
+    /// What an empty one says.
+    pub hint: &'a str,
+    /// Frames it in red.
+    pub wrong: bool,
+    /// It takes the keyboard in this frame.
+    pub focus: bool,
+}
+
+/// [`length_field`] for any value that is typed.
+pub fn typed_field(ui: &mut Ui, look: &Look, f: &TypedField<'_>) -> LengthOut {
+    let TypedField { id, name, words, hint, wrong, focus } = *f;
     let mut words = words.to_string();
     let on = ui.is_enabled();
-    let shown = ui.scope(|ui| text_field(ui, look, id, &mut WindowField(&mut words), MIXED));
+    let shown = ui.scope(|ui| {
+        if focus {
+            let id = text_field_id(ui, id);
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        text_field(ui, look, id, &mut WindowField(&mut words), hint)
+    });
     let r = shown.inner;
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, on, name));
     if r.gained_focus() {
@@ -56,6 +81,31 @@ pub fn length_field(ui: &mut Ui, look: &Look, id: &str, name: &str, words: &str,
         red_frame(ui, look, shown.response.rect);
     }
     LengthOut { typed: r.changed().then_some(words), left: r.lost_focus(), rect: r.rect }
+}
+
+/// A box of `rows` lines for one line of words, such as a description: it wraps, Enter leaves it as it leaves any
+/// other field, so the form can be saved from it, and pasted line breaks become spaces.
+pub fn words_field(ui: &mut Ui, look: &Look, f: &TypedField<'_>, rows: usize) -> LengthOut {
+    let mut words = f.words.to_string();
+    let on = ui.is_enabled();
+    let shown = ui.scope(|ui| {
+        let id = ui.scope_id().with(("starbase_words", f.id));
+        if f.focus {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        let edit = egui::TextEdit::multiline(&mut words).desired_rows(rows).return_key(None::<egui::KeyboardShortcut>);
+        framed_area(ui, look, edit, id, f.hint)
+    });
+    let r = shown.inner;
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, on, f.name));
+    if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        r.surrender_focus();
+    }
+    if f.wrong {
+        red_frame(ui, look, shown.response.rect);
+    }
+    let typed = r.changed().then(|| words.replace("\r\n", " ").replace(['\n', '\r'], " "));
+    LengthOut { typed, left: r.lost_focus(), rect: r.rect }
 }
 
 fn red_frame(ui: &Ui, look: &Look, rect: Rect) {
@@ -207,6 +257,34 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run();
         assert_eq!((h.state().typed.len(), h.state().stepped.len()), (1, 0));
+    }
+
+    /// Going into a field selects all, also when the form does it; Enter in the box is no line break.
+    #[test]
+    fn typed_field_and_words_field_keep_to_one_line() {
+        let mut h = Harness::new_ui_state(
+            |ui, s: &mut (bool, String, String)| {
+                let f = TypedField { id: "a", name: "Width", words: &s.1, hint: "", wrong: false, focus: std::mem::take(&mut s.0) };
+                let width = typed_field(ui, &Look::LIGHT, &f).typed;
+                let f = TypedField { id: "b", name: "Alt text", words: &s.2, hint: "Describe", wrong: false, focus: false };
+                let alt = words_field(ui, &Look::LIGHT, &f, 2).typed;
+                s.1 = width.unwrap_or_else(|| s.1.clone());
+                s.2 = alt.unwrap_or_else(|| s.2.clone());
+            },
+            (true, "12 cm".to_string(), String::new()),
+        );
+        h.run();
+        h.event(egui::Event::Text("3".into()));
+        h.run();
+        assert_eq!(h.state().1, "3", "over the old number");
+        h.get_by_label("Alt text").focus();
+        h.run();
+        h.event(egui::Event::Paste("A cup\r\nof\ntea".into()));
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().2, "A cup of tea");
+        assert!(h.ctx.memory(|m| m.focused()).is_none(), "Enter leaves the box");
     }
 
     #[test]
