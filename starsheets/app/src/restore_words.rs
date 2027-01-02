@@ -29,9 +29,34 @@ pub fn restored_words(v: &Json) -> String {
             if left == 1 { "item" } else { "items" },
             names.join(", ")
         ));
+        if !more.is_empty() {
+            said.push_str(&match v["skipped_list"].as_str() {
+                Some(list) => format!(". All their names are in the file \"{list}\" in that folder."),
+                None => ". The file with all their names couldn't be written. They are in the server's log.".to_string(),
+            });
+        }
     }
     said
 }
+
+/// While a restore runs (card 704), from `GET /api/backup/restoring`; None when that knows of none.
+pub fn restoring_words(v: &Json) -> Option<String> {
+    let all = v.as_object()?.get("all_files")?.as_u64()?;
+    let n = starbase_design::vscroll::thousands;
+    let now = if all == 0 {
+        "Starbase is looking up which files are in that backup.".to_string()
+    } else {
+        let (done, size, all_size) = (v["files"].as_u64()?, v["size"].as_str()?, v["all_size"].as_str()?);
+        let files = if all == 1 { "file" } else { "files" };
+        format!("{} of {} {files} copied so far ({size} of {all_size}).", n(done), n(all))
+    };
+    Some(format!(
+        "Restoring\u{2026} {now} A large backup can take hours, and goes on when you close this page. The new folder appears when everything is in it, in your files or in the files of the person they are for. If the server restarts before that, nothing is restored: start it again then."
+    ))
+}
+
+/// A restore that ended after its page lost the connection (a proxy waits 10 minutes, say).
+pub const ENDED_UNHEARD: &str = "The restore has ended, but its result didn't reach this page. Look for a new folder \"Restored from backup\" with that date: in your files, or in the files of the person or shared drive they were for (ask them if you can't look there). If it is there, the restore worked, and a file \"Not restored.txt\" in it names what couldn't be restored. If it isn't, nothing was restored.";
 
 /// Under the backup folder (card 407): one that lies among the files, chosen before that was refused
 /// or linked in there since.

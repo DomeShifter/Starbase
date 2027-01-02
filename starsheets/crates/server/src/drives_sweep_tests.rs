@@ -358,12 +358,16 @@ fn every_body_id_read_is_counted() {
         ("accounts/people.rs", 1),
         // 4: names of lost files in the server's own notes about damaged backups (the settings file), never a
         // request body and never an id. Card 703 added one: what a mark keeps when its backup is whole again.
-        ("backup.rs", 4),
+        // 3: one of them moved to backup_restore.rs with the restore (card 704).
+        ("backup.rs", 3),
         // 2: card 379 B4 moved the backup API out of main.rs unchanged (main.rs 10 -> 8). Both read the
         // `["id"]` of a backup in the server's OWN list (backup::list): a backup's id, never a file's and
         // never from a body. One finds the backup to restore; the other (card 407 part 3b) is GET
         // backup/list for a drive's Manager, after the check that they manage a drive (sharing::Access).
         ("backup_api.rs", 2),
+        // 1: moved from backup.rs as it was: the names the server's OWN marks of a damaged backup list, never a
+        // request body. They only leave files out of a restore.
+        ("backup_restore.rs", 1),
         ("devices.rs", 1),
         ("drives.rs", 2),
         // 3: card 379 B7 moved `gate` out of main.rs unchanged (main.rs 8 -> 5). One is the batch job's

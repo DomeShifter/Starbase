@@ -57,6 +57,12 @@ pub(crate) struct Backups {
     pub(crate) list_error: Option<String>,
     /// How tall the open question was last drawn: it scrolls into view when it opens or grows.
     pub(crate) ask_height: f32,
+    /// Card 704: the restore this page waits for (they are numbered), and when it last asked how far it is.
+    pub(crate) restoring: Option<u64>,
+    pub(crate) restores: u64,
+    pub(crate) restore_polled: f64,
+    /// Its request failed with this, and whether it turned out to go on all the same.
+    pub(crate) restore_cut: Option<(String, bool)>,
 }
 
 impl Backups {
@@ -121,6 +127,50 @@ impl Backups {
         }
         self.sent = Some(form);
         Some(body)
+    }
+
+    /// A restore starts at `now`: its number. How far it is is asked a while later.
+    pub(crate) fn restore_starts(&mut self, now: f64) -> u64 {
+        self.restores += 1;
+        self.restoring = Some(self.restores);
+        self.restore_cut = None;
+        self.restore_polled = now;
+        self.restores
+    }
+
+    /// Time to ask how far the restore is: which one.
+    pub(crate) fn restore_to_ask(&mut self, now: f64) -> Option<u64> {
+        let n = self.restoring.filter(|_| now - self.restore_polled > 2.0)?;
+        self.restore_polled = now;
+        Some(n)
+    }
+
+    /// The restore's request failed with `e`: the server's own word, or a proxy's while the restore goes
+    /// on. The next answer about it says which; those to earlier questions don't count (a new number).
+    pub(crate) fn restore_failed(&mut self, e: String) {
+        self.restores += 1;
+        self.restoring = Some(self.restores);
+        self.restore_polled = f64::NEG_INFINITY;
+        self.restore_cut = Some((e, false));
+    }
+
+    /// After [`Self::restore_failed`]: how restore `n` ended by this answer, if it did: Ok = nobody
+    /// knows how, Err = with the error its request got.
+    pub(crate) fn restore_over(&mut self, n: u64, v: &Json) -> Option<Result<(), String>> {
+        let (e, goes_on) = self.restore_cut.as_mut().filter(|_| self.restoring == Some(n))?;
+        if !v.is_null() {
+            *goes_on |= crate::restore_words::restoring_words(v).is_some();
+            return None;
+        }
+        let over = if *goes_on { Ok(()) } else { Err(std::mem::take(e)) };
+        self.restoring = None;
+        self.restore_cut = None;
+        Some(over)
+    }
+
+    /// What to show for an answer about restore `n`: nothing once it has ended, however late the answer.
+    pub(crate) fn restore_said(&self, n: u64, v: &Json) -> Option<String> {
+        crate::restore_words::restoring_words(v).filter(|_| self.restoring == Some(n))
     }
 
     /// The save on its way was kept. What was typed since still waits.
@@ -302,6 +352,10 @@ pub(crate) enum Reply {
     Frees(String, String),
     /// A backup started, deleted or a restore done: say so and look again.
     Done(String),
+    /// How far restore number N is (GET /api/backup/restoring); how it ended, or why it stopped.
+    Restoring(u64, Json),
+    Restored(String),
+    RestoreFailed(String),
 }
 
 impl Reply {
@@ -318,7 +372,9 @@ impl Reply {
             Reply::People(..) => A::BackupPeople,
             Reply::Key(..) => A::BackupKey,
             Reply::Frees(..) => A::BackupFrees,
-            Reply::Done(..) => A::BackupDone,
+            Reply::Done(..) | Reply::Restored(..) => A::BackupDone,
+            Reply::Restoring(..) => A::Backup,
+            Reply::RestoreFailed(..) => A::Error,
         }
     }
 }

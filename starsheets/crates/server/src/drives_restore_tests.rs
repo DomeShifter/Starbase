@@ -325,3 +325,186 @@ async fn a_drives_manager_is_not_told_where_the_backups_are() {
 // Into whose files one person's go.
 #[path = "restored_to_tests.rs"]
 mod restored_to;
+
+/// Card 704: what the page gets when one piece of a backup is damaged: every other file, and the
+/// name of the one that is left out.
+#[tokio::test]
+async fn a_damaged_file_is_named_and_the_others_come_back() {
+    let w = world().await;
+    for i in 0..5 {
+        std::fs::write(w.app.store.full(&format!("ann/Box/Shore{i}.csv")), crate::store::random_hex(300)).unwrap();
+    }
+    let id = backed_up(&w, vec![]).await;
+    crate::backup::tests::damage(&w.app.base, &id, "ann/Box/Shore3.csv", false);
+    let r = restore(&w, &w.boss, json!({"id": id, "whose": "ann", "give": "ann"})).await;
+    let at = restored(&r).to_string();
+    assert_eq!((&r.json["skipped"], &r.json["skipped_count"]), (&json!(["ann/Box/Shore3.csv"]), &json!(1)), "{}", r.json);
+    for i in [0, 1, 2, 4] {
+        let read = |p: String| std::fs::read(w.app.store.full(&p)).unwrap_or_default();
+        assert!(read(format!("{at}/Box/Shore{i}.csv")) == read(format!("ann/Box/Shore{i}.csv")), "Shore{i} came back whole");
+    }
+    assert!(!w.app.store.full(&format!("{at}/Box/Shore3.csv")).exists());
+    assert_eq!((&r.json["skipped_list"], hidden(&w, "ann")), (&json!("Not restored.txt"), 0), "{}", r.json);
+}
+
+/// The hidden folders restores are filling in `space`.
+fn hidden(w: &World, space: &str) -> usize {
+    let all = std::fs::read_dir(w.app.store.full(space)).unwrap();
+    all.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".starbase-restoring-")).count()
+}
+
+/// Card 704: the page names ten; the file in the restored folder names every one.
+#[tokio::test]
+async fn more_damaged_files_than_the_page_names_are_all_in_a_file() {
+    let w = world().await;
+    let names: Vec<String> = (0..12).map(|i| format!("ann/Box/Shore{i:02}.csv")).collect();
+    for name in &names {
+        std::fs::write(w.app.store.full(name), crate::store::random_hex(300)).unwrap();
+    }
+    let id = backed_up(&w, vec![]).await;
+    for name in &names {
+        crate::backup::tests::damage(&w.app.base, &id, name, false);
+    }
+    let r = restore(&w, &w.boss, json!({"id": id, "whose": "ann", "give": "ann"})).await;
+    let at = restored(&r).to_string();
+    assert_eq!((&r.json["skipped"], &r.json["skipped_count"]), (&json!(names[..10]), &json!(12)), "{}", r.json);
+    let list = std::fs::read_to_string(w.app.store.full(&format!("{at}/{}", r.json["skipped_list"].as_str().unwrap()))).unwrap();
+    assert_eq!(list.lines().collect::<Vec<_>>(), names);
+}
+
+/// Card 704: until everything is in it, nobody can come at the restored folder, so nobody's work in
+/// it is written over; work in it afterwards stays.
+#[tokio::test]
+async fn a_restored_folder_is_nowhere_until_everything_is_in_it() {
+    let w = world().await;
+    std::fs::write(w.app.store.full("ann/Box/Shore.csv"), "the backup's words").unwrap();
+    let id = backed_up(&w, vec![]).await;
+    let target = "ann/Restored";
+    let before = below(&w, "ann");
+    let landing = w.app.store.landing(target, "ann").unwrap();
+    let (asked, most) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    let look = |_: &str| {
+        asked.set(asked.get() + 1);
+        let there = landing.dir.join("Box/Shore.csv").exists();
+        most.set(most.get() + usize::from(there));
+        assert!(!w.app.store.full(target).exists() && below(&w, "ann") == before, "seen too early");
+        None
+    };
+    crate::backup::restore_telling(&w.app.base, &id, "ann", &landing.dir, &look, &Default::default()).unwrap();
+    assert!(asked.get() > 0 && most.get() > 0, "control: looked while the file was there: {} {}", asked.get(), most.get());
+    let stage = format!("ann/{}", landing.dir.file_name().unwrap().to_string_lossy());
+    let path = |p: &str| form_urlencoded::byte_serialize(p.as_bytes()).collect::<String>();
+    for at in [stage.clone(), format!("{stage}/Box")] {
+        let r = w.ask("GET", &format!("/api/files?folder={}", path(&at)), &w.ann, vec![]).await;
+        assert!(!r.json.to_string().contains("Shore"), "{at}: {}", r.json);
+    }
+    // Meanwhile somebody takes the name: the next free one.
+    std::fs::create_dir(w.app.store.full(target)).unwrap();
+    assert!(w.app.store.transfers_touch("ann"), "ann isn't removed meanwhile");
+    let at = landing.land().unwrap();
+    assert!(at != target && at.starts_with(target), "{at}");
+    assert!(!w.app.store.transfers_touch("ann") && hidden(&w, "ann") == 0);
+    let file = w.app.store.full(&format!("{at}/Box/Shore.csv"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "the backup's words");
+    std::fs::write(&file, "typed in the restored file").unwrap();
+    w.app.store.recover_transfers();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "typed in the restored file");
+}
+
+/// Card 704: a restore that fails, or whose server stops, leaves nothing.
+#[tokio::test]
+async fn a_restore_that_ends_half_way_leaves_nothing() {
+    let w = world().await;
+    let begun = || {
+        let landing = w.app.store.landing("ann/Restored", "ann").unwrap();
+        std::fs::create_dir(&landing.dir).unwrap();
+        std::fs::write(landing.dir.join("Half.csv"), b"a").unwrap();
+        assert!(hidden(&w, "ann") == 1 && w.app.store.transfers_touch("ann"), "control");
+        landing
+    };
+    let gone = || hidden(&w, "ann") == 0 && !w.app.store.full("ann/Restored").exists() && !w.app.store.transfers_touch("ann");
+    drop(begun());
+    assert!(gone(), "it failed");
+    // Stopped: nothing of the restore runs any more.
+    std::mem::forget(begun());
+    w.app.store.recover_transfers();
+    assert!(gone(), "the server started again");
+}
+
+/// Card 704: the server starts while the disk with somebody's files is away: what is left of the
+/// restore goes at a later start, and nobody waits for it.
+#[tokio::test]
+async fn remains_on_a_disk_that_is_away_go_at_a_later_start() {
+    let w = world().await;
+    let store = &w.app.store;
+    let (place, away) = (store.full("ann"), store.full("ann-away"));
+    for empty_folder in [false, true] {
+        let landing = store.landing("ann/Restored", "ann").unwrap();
+        std::fs::create_dir(&landing.dir).unwrap();
+        std::fs::write(landing.dir.join("Half.csv"), b"a").unwrap();
+        std::mem::forget(landing);
+        std::fs::rename(&place, &away).unwrap();
+        if empty_folder {
+            std::fs::create_dir(&place).unwrap();
+        }
+        for _ in 0..2 {
+            store.recover_transfers();
+            let left = store.load_transfers().values().filter(|r| r["left"] == true).count();
+            assert!(left == 1 && !store.transfers_touch("ann"), "{empty_folder}: {left}");
+        }
+        if empty_folder {
+            std::fs::remove_dir(&place).unwrap();
+        }
+        std::fs::rename(&away, &place).unwrap();
+        assert_eq!(hidden(&w, "ann"), 1, "control");
+        store.recover_transfers();
+        assert!(hidden(&w, "ann") == 0 && !store.load_transfers().values().any(|r| r["left"] == true), "{empty_folder}");
+    }
+}
+
+/// Card 704: a damaged list of a folder: the folder is named, here and in the file, and the rest
+/// comes back.
+#[tokio::test]
+async fn a_folder_whose_list_is_damaged_is_named_and_the_rest_comes_back() {
+    let w = world().await;
+    std::fs::create_dir_all(w.app.store.full("ann/Box/Deep")).unwrap();
+    for name in ["ann/Box/Shore.csv", "ann/Box/Deep/Sea.csv"] {
+        std::fs::write(w.app.store.full(name), crate::store::random_hex(300)).unwrap();
+    }
+    let id = backed_up(&w, vec![]).await;
+    crate::backup::tests::damage(&w.app.base, &id, "ann/Box/Deep", false);
+    let r = restore(&w, &w.boss, json!({"id": id, "whose": "ann", "give": "ann"})).await;
+    let at = restored(&r).to_string();
+    let read = |p: String| std::fs::read_to_string(w.app.store.full(&p)).unwrap_or_default();
+    assert_eq!(read(format!("{at}/Box/Shore.csv")), read("ann/Box/Shore.csv".into()));
+    let named = r.json["skipped"][0].as_str().unwrap_or("");
+    assert!(named.starts_with("ann/Box/Deep") && r.json["skipped_count"] == 1, "{}", r.json);
+    assert_eq!(read(format!("{at}/Not restored.txt")), format!("{named}\n"));
+}
+
+/// Card 704: while a restore runs, who asked for it sees how far it is. Nobody else sees that there
+/// is one.
+#[tokio::test]
+async fn how_far_a_restore_is_is_told_to_who_asked_for_it() {
+    let w = world().await;
+    let id = backed_up(&w, vec![]).await;
+    let asks = async |who: &str| {
+        let r = w.ask("GET", "/api/backup/restoring", who, vec![]).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        r.json
+    };
+    assert_eq!(asks(&w.ann).await, Value::Null, "no restore");
+    {
+        let told = crate::backup::tell(&w.app.base, "ann");
+        let dest = w.app.base.join("far");
+        let (n, _, _) = crate::backup::restore_telling(&w.app.base, &id, "ann", &dest, &|_| None, &told.progress).unwrap();
+        let far = asks(&w.ann).await;
+        assert!(n > 0 && far["files"] == json!(n) && far["all_files"] == json!(n), "{far}");
+        assert!(far["size"].is_string() && far["size"] == far["all_size"], "{far}");
+        for other in [&w.bob, &w.boss] {
+            assert_eq!(asks(other).await, Value::Null, "somebody else's");
+        }
+    }
+    assert_eq!(asks(&w.ann).await, Value::Null, "it has ended");
+    assert!(w.ask("GET", "/api/backup/restoring", "", vec![]).await.status >= 400, "not signed in");
+}
