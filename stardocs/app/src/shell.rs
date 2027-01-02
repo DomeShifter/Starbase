@@ -44,7 +44,7 @@ const WHOLE: &str = r#"{"group": true}"#;
 /// ([`picture_menu`]).
 pub const IMAGE: &[Item] = &[
     Cmd("Crop image", "ui.crop", NO, ""),
-    Cmd("Size and rotation", "picture.size", NO, ""),
+    Cmd("Image options", "picture.size", NO, ""),
     Sub(
         "Rotate",
         &[
@@ -140,7 +140,12 @@ fn context_items(app: &mut WordApp, ui: &mut Ui, items: &[Item]) {
                 let r = ui.add_enabled(!greyed(app, id), context_row(label, keys));
                 target(ui.ctx(), label, r.rect);
                 if r.clicked() {
-                    run_menu(app, ui.ctx(), &mut Flags::default(), None, id, params(p));
+                    // A window of Docs' own opens in the place of WordCraft's, which the command asks for.
+                    if own_windows::of(id).is_some() {
+                        run(app, id, params(p));
+                    } else {
+                        run_menu(app, ui.ctx(), &mut Flags::default(), None, id, params(p));
+                    }
                     ui.close();
                 }
             }
@@ -707,6 +712,7 @@ pub struct Shell {
     pub(crate) page_setup: crate::page_setup::PageSetup,
     pub(crate) columns: crate::columns_window::ColumnsWindow,
     pub(crate) paragraph: crate::paragraph_window::ParagraphWindow,
+    pub(crate) image: crate::image_window::ImageWindow,
     pub(crate) link_window: crate::link_window::LinkWindow,
     pub(crate) details: crate::details::Details,
     pub(crate) without_names: crate::without_names_window::WithoutNames,
@@ -1149,7 +1155,7 @@ pub(crate) const ABOUT_WINDOW: OwnWindow = OwnWindow {
     file: |_, _| false,
     is_open: |_, ctx| starbase_design::about::is_open(ctx),
     covers: true,
-    takes: Some(|d| matches!(d, wordcraft_ui_egui::dialogs::Dialog::About { .. }).then(|| json!({ "over": true }))),
+    takes: Some(|_, d| matches!(d, wordcraft_ui_egui::dialogs::Dialog::About { .. }).then(|| json!({ "over": true }))),
     open: |_, _, ctx, _, p| {
         if p.get("over").is_some() { starbase_design::about::take_over(ctx) } else { starbase_design::about::open(ctx) }
     },
@@ -1799,6 +1805,7 @@ impl Shell {
         state["dialogs"]["wordCount"] = json!(self.word_count.is_open());
         state["dialogs"]["columns"] = self.columns.state();
         state["dialogs"]["paragraph"] = self.paragraph.state(app);
+        state["dialogs"]["image"] = self.image.state(app);
         state["filePage"] = json!(app.ui.backstage.then(|| app.ui.backstage_page.clone()));
         state["find"] = find;
         // Card 418: "live" (the file), "older", "returning" or "not opened".
@@ -1948,6 +1955,7 @@ impl Shell {
         crate::own_word_menu::before(app, ui.ctx());
         crate::words::from_text(ui.ctx());
         crate::borders::install(&mut app.session);
+        crate::image_options::install(&mut app.session);
         self.take_dialogs(app, ui.ctx(), link);
         // Special characters goes when a dialog or the version history opens.
         let busy = self.window_over(ui.ctx());
@@ -2062,6 +2070,7 @@ impl Shell {
         self.page_setup.ui(app, ui.ctx());
         self.columns.ui(app, ui.ctx(), self.history.open);
         self.paragraph.ui(app, ui.ctx(), self.history.open);
+        self.image.ui(app, ui.ctx(), self.history.open);
         self.link_window.wait(ui.ctx());
         self.link_window.ui(app, ui.ctx(), self.history.open);
         self.details.ui(app, ui.ctx(), crate::details::may_change(link));
@@ -2088,6 +2097,7 @@ impl Shell {
         let over = self.window_over(ui.ctx());
         let closed = self.columns.just_closed()
             || self.paragraph.just_closed()
+            || self.image.just_closed()
             || self.link_window.just_closed()
             || self.details.just_closed()
             || self.without_names.just_closed();
@@ -2823,7 +2833,7 @@ const GROUPS: [Group; 9] =
 /// The toolbar while a picture is selected, as Docs': the text tools give way to the picture's.
 const PICTURE_GROUPS: [Group; 5] = [Group::History, Group::Zoom, Group::Insert, Group::Picture, Group::Wrap];
 /// The picture tools' wrapping buttons: Format › Image › Text wrapping's ways, with their icons.
-const WRAPS: [(&str, &str, &str); 5] = [
+pub(crate) const WRAPS: [(&str, &str, &str); 5] = [
     ("art_track", "In line with text", "inline"),
     ("format_image_left", "Wrap text", "square"),
     ("horizontal_split", "Break text", "topAndBottom"),
@@ -3011,7 +3021,7 @@ impl Tools<'_> {
             }
             Group::Picture => {
                 tool(app, ui, "crop", "Crop image", "ui.crop", json!({}), false);
-                tool(app, ui, "tune", "Image options", "picture.size", json!({}), false);
+                ui.add_enabled_ui(!greyed(app, "picture.size"), |ui| tool(app, ui, "tune", "Image options", "picture.size", json!({}), false));
                 tool(app, ui, "swap_horiz", "Replace image", "ui.changePicture", json!({}), false);
                 tool(app, ui, "restart_alt", "Reset image", "picture.reset", json!({}), false);
             }

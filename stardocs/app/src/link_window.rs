@@ -225,7 +225,7 @@ pub(crate) const WINDOW: OwnWindow = OwnWindow {
     file: |_, _| false,
     is_open: |shell, _| shell.link_window.is_open(),
     covers: true,
-    takes: Some(|d| matches!(d, Dialog::Link { .. }).then(|| json!({}))),
+    takes: Some(|_, d| matches!(d, Dialog::Link { .. }).then(|| json!({}))),
     open: |shell, app, _, _, _| shell.link_window.open(app),
 };
 

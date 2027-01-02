@@ -44,6 +44,8 @@ mod details;
 mod download;
 mod find_row;
 mod icons;
+mod image_options;
+mod image_window;
 #[cfg(any(target_arch = "wasm32", test))]
 mod joining;
 // Card 631: the engine's keys that have no place in Docs; paper and unit from the account.

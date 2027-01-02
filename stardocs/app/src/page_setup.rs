@@ -149,7 +149,7 @@ pub(crate) const WINDOW: OwnWindow = OwnWindow {
     file: |_, _| false,
     is_open: |shell, _| shell.page_setup.is_open(),
     covers: true,
-    takes: Some(|d| matches!(d, Dialog::PageSetup { .. }).then(|| json!({}))),
+    takes: Some(|_, d| matches!(d, Dialog::PageSetup { .. }).then(|| json!({}))),
     open: |shell, app, _, _, _| {
         if allowed(app) {
             shell.page_setup.open(app);

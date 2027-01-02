@@ -514,7 +514,7 @@ pub(crate) const WINDOW: OwnWindow = OwnWindow {
     file: |_, _| false,
     is_open: |shell, _| shell.word_count.is_open(),
     covers: false,
-    takes: Some(|d| matches!(d, Dialog::WordCount { .. }).then(|| serde_json::json!({}))),
+    takes: Some(|_, d| matches!(d, Dialog::WordCount { .. }).then(|| serde_json::json!({}))),
     open: |shell, app, _, _, _| shell.word_count.window = Some(figures(app)),
 };
 
