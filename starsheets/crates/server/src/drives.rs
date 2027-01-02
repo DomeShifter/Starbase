@@ -702,6 +702,17 @@ pub(crate) fn emptiness(store: &Store, id: &str) -> Emptiness {
             let Ok(items) = fs::read_dir(&bin) else { return Emptiness::Unreachable };
             for item in items {
                 let Ok(item) = item else { return Emptiness::Unreachable };
+                // The folder for the .xmp files of binned pictures: only what is in it can count.
+                if item.file_name() == ".sidecars" {
+                    match crate::store::sidecars_count(&bin) {
+                        Ok(true) => {
+                            files = true;
+                            break;
+                        }
+                        Ok(false) => continue,
+                        Err(_) => return Emptiness::Unreachable,
+                    }
+                }
                 // "Empty Bin" has answered, its deleting goes on for a moment (longer for a big folder).
                 // The first entry that counts settles it: only a Bin of set-aside items is read to its end.
                 if !purge::is_tombstone(&item.file_name()) {

@@ -822,6 +822,38 @@ fn binned_sidecar(bin: &Path, name: &str) -> PathBuf {
     bin.join(".sidecars").join(format!("{name}.xmp"))
 }
 
+/// The sidecar of an item that was just deleted for good goes too, and the hidden folder with the
+/// last one (`remove_dir` never takes a folder that still holds something).
+fn forget_sidecar(bin: &Path, name: &str) {
+    match fs::remove_file(binned_sidecar(bin, name)) {
+        Ok(()) => {
+            let _ = fs::remove_dir(bin.join(".sidecars"));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("bin: could not delete the .xmp of {name:?} in {} ({e})", bin.display()),
+    }
+}
+
+/// Whether `.sidecars` in `bin` holds anything that still belongs to something: an .xmp whose
+/// picture is in the Bin (it can be put back with it), or a file that is no .xmp. An empty folder
+/// or an .xmp left without its picture is nothing. `Err` = it couldn't be read: never "nothing".
+pub(crate) fn sidecars_count(bin: &Path) -> io::Result<bool> {
+    let dir = bin.join(".sidecars");
+    if !fs::symlink_metadata(&dir)?.is_dir() {
+        return Ok(true);
+    }
+    for e in fs::read_dir(&dir)? {
+        let name = e?.file_name();
+        let Some(picture) = name.to_str().and_then(|n| n.strip_suffix(".xmp")).filter(|n| !n.is_empty()) else { return Ok(true) };
+        match fs::symlink_metadata(bin.join(picture)) {
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
+}
+
 /// The store lock every caller holds around a store call (main.rs `App::lock`). Process-wide, so
 /// a Bin copy that has to cross disks can run on its own thread without it and take it only to
 /// finish ([`Store::finish_restore_copy`]).
@@ -1941,9 +1973,12 @@ impl Store {
         out
     }
     /// `name` can't be used in `bin`: something is there, or a record of `space` has it (names are
-    /// unique across a space's bins; decided without listing its other bins).
+    /// unique across a space's bins; decided without listing its other bins). An .xmp left there
+    /// by a picture long gone counts: a new picture of that name would come back with its edits.
     fn name_taken(&self, space: &str, bin: &Path, name: &str, bins: &Map<String, Value>) -> bool {
-        bins.contains_key(&self.bin_key(space, name)) || fs::symlink_metadata(bin.join(name)).is_ok()
+        bins.contains_key(&self.bin_key(space, name))
+            || fs::symlink_metadata(bin.join(name)).is_ok()
+            || fs::symlink_metadata(binned_sidecar(bin, name)).is_ok()
     }
     /// The bin folder a record's item is in (records from before they said: the space's own).
     fn record_bin(&self, space: &str, info: &Value) -> PathBuf {
@@ -5500,6 +5535,10 @@ impl Store {
         let mut changed = false;
         for k in gone {
             if self.sweep_versions(&bins[&k], &keep) {
+                // The stop may have come before its .xmp went.
+                if let Some(n) = name_of(&k) {
+                    forget_sidecar(&self.record_bin(space, &bins[&k]), &n);
+                }
                 bins.remove(&k);
                 changed = true;
             }
@@ -6132,7 +6171,7 @@ impl Store {
         purge::mark(&aside);
         #[cfg(test)]
         crash_point();
-        let _ = fs::remove_file(binned_sidecar(bin, name));
+        forget_sidecar(bin, name);
         let mut versions = Vec::new();
         if let Some(info) = bins.remove(&self.bin_key(space, name))
             && let Some(ids) = info.get("files").and_then(Value::as_object)

@@ -3651,13 +3651,15 @@ mod search_speed_tests {
     }
 
     /// The processor time this thread has had: waiting for a busy machine is not in it. The real
-    /// clock where the system doesn't say.
+    /// clock where the system doesn't say (no such file, or a kernel that keeps it at 0: a thread
+    /// that can ask has worked).
     fn worked() -> std::time::Duration {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         let start = START.get_or_init(std::time::Instant::now);
         std::fs::read_to_string("/proc/thread-self/schedstat")
             .ok()
             .and_then(|s| s.split(' ').next()?.parse().ok())
+            .filter(|&ns: &u64| ns > 0)
             .map_or_else(|| start.elapsed(), std::time::Duration::from_nanos)
     }
 
