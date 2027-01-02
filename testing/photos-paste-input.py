@@ -10,7 +10,8 @@ Photos folder, by Ctrl+V and by the folder menu's Paste, in Chromium and Firefox
   4. Ctrl+V while the card waits: the card closes and the picture is uploaded (count + 1).
   5. The page keeps the keyboard afterwards: Ctrl+A still selects (home.photos.albums.selected non-empty).
 
-Run: python3 testing/photos-paste-input.py --testn N --browser chromium|firefox
+Run: python3 testing/photos-paste-input.py --testn N --browser chromium|firefox [--layout ru]
+  --layout: a keyboard layout without Latin letters (xkb name). The keys are pressed by their place, so V types a Russian letter.
 """
 import os, struct, subprocess, sys, tempfile, time, zlib
 
@@ -36,6 +37,9 @@ def remote(argv):
     png = f"/tmp/ppi-{seed}.png"
     open(png, "wb").write(png_bytes(seed))
     fails = []
+    layout = argv[argv.index("--layout") + 1] if "--layout" in argv else ""
+    # The keys with V and A by their number: a name would let xdotool look for a layout that has the letter.
+    key_v, key_a = ("ctrl+55", "ctrl+38") if layout else ("ctrl+v", "ctrl+a")
 
     def check(what, ok, detail=""):
         print(br, "PASS" if ok else "FAIL", what, detail, flush=True)
@@ -93,8 +97,13 @@ def remote(argv):
 
     with Session(br, testn=testn, outdir="shots") as s:
         s.sign_in()
+        if layout:
+            # Only now that the browser is open: the X server forgets the layout when its last program closes.
+            subprocess.run(["setxkbmap", "-layout", layout], check=True, timeout=10)
+            time.sleep(1)
+            s.key("Escape")
         mode = argv[argv.index("--mode") + 1] if "--mode" in argv else "card"
-        print(br, "MODE", mode, flush=True)
+        print(br, "MODE", mode, "LAYOUT", layout or "as it is", flush=True)
         if mode == "card":
             # The plain-http case: the page is not a secure context, so the menu cannot read the clipboard.
             s.pg.context.add_init_script("Object.defineProperty(window, 'isSecureContext', {value: false})")
@@ -133,9 +142,14 @@ def remote(argv):
         # 2. Ctrl+V with a picture on the computer's clipboard.
         n0 = pasted()
         os_clip(png_bytes(seed + 1))
-        s.key("ctrl+v")
+        s.pg.evaluate("window.addEventListener('keydown', e => { window.__lastKey = e.key; }, true)")
+        s.key(key_v)
         got = s.wait_for(lambda: pasted() == n0 + 1, secs=45)
-        nm = names_here(s)
+        typed = s.pg.evaluate("window.__lastKey")
+        print(br, "THE V KEY TYPES", ascii(typed), flush=True)
+        if layout and (not typed or typed.isascii()):
+            print("INVALID: the keyboard layout", layout, "is not on, nothing was tested", flush=True)
+            sys.exit(3)
         check("2 Ctrl+V uploads exactly one picture", bool(got) and pasted() == n0 + 1,
               f"pasted {n0} -> {pasted()} photoPaste={s.snapshot('home.photoPaste')}")
         s.shot(f"{br}-2-ctrl-v")
@@ -172,7 +186,7 @@ def remote(argv):
             check("3b menu Paste shows 'Press Ctrl+V now'", "paste prompt" in targets(s), f"photoPaste={via}")
             s.shot(f"{br}-3-prompt")
             # 4. Ctrl+V while the card waits.
-            s.key("ctrl+v")
+            s.key(key_v)
             got = s.wait_for(lambda: pasted() == pm0 + 1, secs=20)
             check("4 Ctrl+V after the card pastes and closes it", bool(got) and not s.snapshot("home.pastePromptShown"),
                   f"pasted {pm0} -> {pasted()} shown={s.snapshot('home.pastePromptShown')} photoPaste={s.snapshot('home.photoPaste')}")
@@ -182,7 +196,7 @@ def remote(argv):
             check("3b/4 menu Paste read the clipboard directly and uploaded exactly one picture", bool(got), f"pasted {pm0} -> {pasted()} photoPaste={via}")
         s.shot(f"{br}-4-pasted")
         # 5. Keyboard still with the page.
-        s.key("ctrl+a")
+        s.key(key_a)
         check("5 keys still reach the grid", bool(s.wait_for(lambda: len(s.snapshot("home.photos.albums.selected") or []) > 0, secs=5)),
               f"selected={s.snapshot('home.photos.albums.selected')}")
         # 6. Smoke: wheel-scroll the grid, click into it, type into search; and measured edges.

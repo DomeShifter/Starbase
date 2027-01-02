@@ -113,7 +113,8 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, token: String) {
 fn keys(view_only: Rc<Cell<bool>>) {
     let Some(window) = web_sys::window() else { return };
     let key = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
-        if crate::public::refuses(!view_only.get(), e.ctrl_key() || e.meta_key(), &e.key()) {
+        let Some(press) = starbase_design::browser::read_press(&e) else { return };
+        if crate::public::refuses(!view_only.get(), e.ctrl_key() || e.meta_key(), &press.key) {
             e.prevent_default();
             e.stop_immediate_propagation();
         }

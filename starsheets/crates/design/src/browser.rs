@@ -107,7 +107,9 @@ mod web {
             if !crate::rich_note::edit::wants_format_keys() {
                 return;
             }
-            if let Some(list) = super::format_chord(&e.key(), &e.code(), e.ctrl_key() || e.meta_key(), e.shift_key(), e.alt_key()) {
+            let Some(press) = crate::browser_keys::Keyboard::default().read(&e.key(), &e.code(), held(&e)) else { return };
+            // The lists go by the key's place, also where Shift+7 types "/".
+            if let Some(list) = super::format_chord(&press.key, &e.code(), e.ctrl_key() || e.meta_key(), e.shift_key(), e.alt_key()) {
                 e.prevent_default();
                 if let Some(n) = list
                     && !e.repeat()
@@ -117,6 +119,75 @@ mod web {
             }
         });
         let _ = win.add_event_listener_with_callback_and_bool("keydown", on_key.as_ref().unchecked_ref(), true);
+        on_key.forget();
+    }
+
+    /// The modifier keys of a press.
+    pub fn held(e: &web_sys::KeyboardEvent) -> crate::browser_keys::Held {
+        let alt_graph = e.get_modifier_state("AltGraph");
+        crate::browser_keys::Held::of(e.ctrl_key(), e.meta_key(), e.alt_key(), e.shift_key(), alt_graph)
+    }
+
+    /// See [`super::install_shortcuts`]. In the capture phase on the window: eframe stops a key at its own text input.
+    pub fn install_shortcuts(on_digit: Option<crate::browser_keys::OnDigit>, ours: super::Ours) {
+        let Some(win) = web_sys::window() else { return };
+        let mut keyboard = crate::browser_keys::Keyboard::new(on_digit);
+        let on_key = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+            // A press sent again below comes by here too.
+            if !e.is_trusted() {
+                return;
+            }
+            // Sheets' sign-in is a page of its own, over the app.
+            let at = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+            if at.as_ref().is_some_and(|el| el.closest("#ss_signin").ok().flatten().is_some()) {
+                return;
+            }
+            let held = held(&e);
+            // The notes editor's numbered list is on this key's place, also where Shift types "/" there.
+            #[cfg(all(feature = "egui", feature = "note"))]
+            let list = e.code() == "Digit7" && held.command && held.shift && crate::rich_note::edit::wants_format_keys();
+            #[cfg(not(all(feature = "egui", feature = "note")))]
+            let list = false;
+            let key = if list { "&".to_string() } else { e.key() };
+            let Some(press) = keyboard.read(&key, &e.code(), held) else { return };
+            let kept = ours(&press.key, &press.code, held.command, held.alt, press.shift);
+            if kept || press.again {
+                e.prevent_default();
+            }
+            if !press.again {
+                return;
+            }
+            e.stop_immediate_propagation();
+            // A held key opens the shortcut list once. The toolkit works out repeats from the keys that are down, and this
+            // one is let go below.
+            if e.repeat() && press.key == "/" {
+                return;
+            }
+            let init = web_sys::KeyboardEventInit::new();
+            init.set_key(&press.key);
+            init.set_code(&press.code);
+            // Without these the toolkit's text box, which has the focus while text is edited, drops the press.
+            init.set_key_code(press.key_code(e.key_code()));
+            init.set_is_composing(e.is_composing());
+            init.set_repeat(e.repeat());
+            init.set_shift_key(press.shift);
+            init.set_ctrl_key(e.ctrl_key());
+            init.set_meta_key(e.meta_key());
+            init.set_alt_key(e.alt_key());
+            init.set_bubbles(true);
+            init.set_cancelable(true);
+            let Some(to) = document().and_then(|d| d.active_element()).or(at) else { return };
+            for kind in ["keydown", "keyup"] {
+                if let Ok(again) = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict(kind, &init) {
+                    let _ = to.dispatch_event(&again);
+                }
+            }
+        });
+        let added = win.add_event_listener_with_callback_and_bool("keydown", on_key.as_ref().unchecked_ref(), true);
+        if let Err(e) = added {
+            log::error!("the browser keeps its own keys: {e:?}");
+        }
+        // The listener lives as long as the page.
         on_key.forget();
     }
 
@@ -241,6 +312,26 @@ pub fn format_chord(key: &str, code: &str, cmd: bool, shift: bool, alt: bool) ->
         (false, _) if matches!(key, "b" | "B" | "i" | "I" | "k" | "K") => Some(None),
         _ => None,
     }
+}
+
+/// Whether an app has a key for itself: key, code, Ctrl or Cmd, Alt, Shift, as on a US keyboard.
+pub type Ours = fn(&str, &str, bool, bool, bool) -> bool;
+
+/// Makes an app's shortcuts work on every keyboard (card 697), called once as the page starts: the browser leaves the
+/// keys that are `ours` alone, and a press the app's toolkit would misread is sent to it as a US keyboard's.
+/// `on_digit`: the app hears Ctrl+Shift+5 as "5", and a digit it has a command on wins from a "/" typed there. Nothing
+/// off the browser.
+pub fn install_shortcuts(on_digit: Option<crate::browser_keys::OnDigit>, ours: Ours) {
+    #[cfg(target_arch = "wasm32")]
+    web::install_shortcuts(on_digit, ours);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (on_digit, ours);
+}
+
+/// A press as a US keyboard would have sent it, for a page with its own listener; `None` while AltGr types text.
+#[cfg(target_arch = "wasm32")]
+pub fn read_press(e: &web_sys::KeyboardEvent) -> Option<crate::browser_keys::Press> {
+    crate::browser_keys::Keyboard::default().read(&e.key(), &e.code(), web::held(e))
 }
 
 /// Stops the browser's own Ctrl+B / I / K and hands Ctrl+Shift+7 / 8 / 9 to the notes editor while it

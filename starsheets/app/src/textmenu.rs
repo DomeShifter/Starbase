@@ -264,7 +264,8 @@ pub fn install(ctx: &egui::Context) {
         if !STATE.with(|s| s.borrow().active) {
             return;
         }
-        let k = e.key();
+        // Ctrl+C on a Russian keyboard is "c" too (card 697).
+        let k = starbase_design::browser::read_press(&e).map_or_else(|| e.key(), |p| p.key);
         let command = e.ctrl_key() || e.meta_key();
         if command && matches!(k.to_lowercase().as_str(), "c" | "x" | "v" | "a" | "z" | "y") {
             return;

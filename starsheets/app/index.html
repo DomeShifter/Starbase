@@ -595,7 +595,8 @@
             now = null;
           }
         }
-        // A key the page made (Alt+Shift+5, below) has no key code; eframe takes those on its canvas only.
+        // A release the page made (Delete, L: browser.rs, install_lost_key_up) has no key code; eframe takes those on its
+        // canvas only. A shortcut sent again (install_shortcuts) has one and goes on to the input.
         if (!e.isTrusted && !e.keyCode && window.__ssText === 1) {
           e.stopImmediatePropagation();
           el.previousElementSibling.dispatchEvent(new KeyboardEvent(e.type, e));
@@ -608,43 +609,14 @@
         if (e.target === box() && !e.target.hasAttribute('aria-label')) e.target.setAttribute('aria-label', 'Type here');
       }, true);
     })();
-    // Sheets shortcuts that Firefox/Chrome also use (Ctrl+D bookmark, Ctrl+B sidebar, Ctrl+U
-    // source…): stop the browser's action; StarSheets still gets the key.
-    // Ctrl+Shift+R is left to the browser (hard reload; owner's choice over Sheets' align right).
-    // Copy/cut/paste and tab/window keys (C X V W T N Tab) are left alone; Ctrl+Shift+V too: the
-    // browser's paste event for it is how Sheets' "paste values only" gets the clipboard.
-    (function () {
-      var plain = "bdfghikoprsuyz", shifted = "acdeflz1234567";
-      window.addEventListener("keydown", function (e) {
-        // F3 steps through what the Find bar found; the browser's own find box would take the keyboard.
-        if (e.key === "F3" && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); return; }
-        if (!(e.ctrlKey || e.metaKey)) return;
-        if (e.target && e.target.closest && e.target.closest('#ss_signin')) return;
-        var k = (e.key || "").toLowerCase();
-        // Ctrl+Alt is AltGr on many keyboards, where it types letters: only Version history's key is ours.
-        if (e.altKey) { if (e.shiftKey && k === "h") e.preventDefault(); return; }
-        if (e.shiftKey && e.code && /^Digit[1-7]$/.test(e.code)) k = e.code.slice(5);
-        if (k.length === 1 && (e.shiftKey ? shifted : plain).indexOf(k) >= 0) e.preventDefault();
-      }, true);
-    })();
+    // F3 steps through what the Find bar found; the browser's own find box would take the keyboard.
+    // The other keys a browser also uses are kept in Rust, for every keyboard (kept_keys.rs).
+    window.addEventListener('keydown', function (e) {
+      if (e.key === 'F3' && !e.ctrlKey && !e.metaKey && !e.altKey) e.preventDefault();
+    }, true);
     // F1 opens the help of the function being typed (formulabox.rs), not the browser's own help.
     window.addEventListener('keydown', function (e) {
       if (window.__ssFormulaHelp && e.key === 'F1' && !(e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)) e.preventDefault();
-    }, true);
-    // Ctrl/Alt+Shift+digit shortcuts (Alt+Shift+5 strikethrough, Ctrl+Shift+5 percent, the
-    // border keys): the browser names the key after the symbol Shift makes ("%", "£", "&"), which
-    // the app's toolkit doesn't know, so the press was dropped and only the symbol was typed
-    // (to-do row 67). Hand the app the plain digit with the same modifiers instead.
-    window.addEventListener('keydown', function (e) {
-      if (!e.isTrusted || !e.shiftKey || !(e.ctrlKey || e.metaKey || e.altKey)) return;
-      var m = /^Digit([0-9])$/.exec(e.code || '');
-      if (!m || e.key === m[1]) return;
-      if (e.target && e.target.closest && e.target.closest('#ss_signin')) return;
-      e.preventDefault(); e.stopImmediatePropagation();
-      var o = { key: m[1], code: e.code, shiftKey: true, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, bubbles: true, cancelable: true };
-      var t = document.activeElement || document;
-      t.dispatchEvent(new KeyboardEvent('keydown', o));
-      t.dispatchEvent(new KeyboardEvent('keyup', o));
     }, true);
     // Home screen (home.rs): the mouse's back and forward buttons go back and forward through the
     // folders you visited (like a browser, but inside StarSheets) instead of leaving the page.
