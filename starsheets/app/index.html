@@ -418,9 +418,7 @@
       canvas.__sbCatch = true;
       canvas.addEventListener('keydown', (e) => {
         if (!window.__sbPasteCatchOn || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
-        // On a keyboard with other letters (Russian) by its place, as the browser itself pastes there.
-        const key = (e.key || '').toLowerCase();
-        if ((key !== 'v' && (e.code !== 'KeyV' || /^[a-z]$/.test(key))) || document.activeElement !== canvas) return;
+        if ((e.key || '').toLowerCase() !== 'v' || document.activeElement !== canvas) return;
         if (!sbCatcher) {
           sbCatcher = document.createElement('div');
           sbCatcher.id = 'starbase_paste_catcher';
