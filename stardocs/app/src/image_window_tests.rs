@@ -511,7 +511,7 @@ fn image_window_fits_a_low_screen_and_stands_still() {
         }
     }
     // The first frame only measures the window, unseen.
-    assert!(at.len() > 6 && at[1..].iter().all(|y| *y == at[1]), "{:#?}", &at[..3]);
+    assert!(at.len() > 6 && at[1..].iter().all(|y| *y == at[1]), "{:?}", &at[..3]);
     h.set_size(egui::vec2(1200.0, 800.0));
     steps(&mut h, 4);
     click_target(&mut h, "image:more");

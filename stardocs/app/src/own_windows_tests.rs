@@ -21,6 +21,7 @@ const STILL_WORDCRAFT: &[&str] = &[
     "pasteSpecial",
     "pictureSize",
     "replace",
+    "sourceManager",
     "splitCells",
     "tableCellMargins",
     "tableProperties",
@@ -70,6 +71,7 @@ const NAMES: &[&str] = &[
     "pageNumbers",
     "caption",
     "createSource",
+    "sourceManager",
     "splitCells",
     "lineNumbers",
     "hyphenation",
@@ -153,7 +155,7 @@ fn the_menus_lead_to_no_other_window_of_wordcrafts() {
             }
         }
     }
-    assert!(others.is_empty(), "{others:#?}");
+    assert!(others.is_empty(), "{others:?}");
     assert!(met.contains("tableProperties") && met.contains("insertTable"), "the rows do open windows: {met:?}");
 }
 
