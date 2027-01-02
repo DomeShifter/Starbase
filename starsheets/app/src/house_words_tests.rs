@@ -404,6 +404,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/style_match.rs", include_str!("../../../stardocs/app/src/style_match.rs")),
     ("stardocs/app/src/styles_panel.rs", include_str!("../../../stardocs/app/src/styles_panel.rs")),
     ("stardocs/app/src/synonyms.rs", include_str!("../../../stardocs/app/src/synonyms.rs")),
+    ("stardocs/app/src/table_refusal.rs", include_str!("../../../stardocs/app/src/table_refusal.rs")),
     ("stardocs/app/src/template.rs", include_str!("../../../stardocs/app/src/template.rs")),
     ("stardocs/app/src/testhook.rs", include_str!("../../../stardocs/app/src/testhook.rs")),
     ("stardocs/app/src/theme.rs", include_str!("../../../stardocs/app/src/theme.rs")),

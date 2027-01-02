@@ -76,6 +76,7 @@ mod spelling_panel;
 mod style_match;
 mod styles_panel;
 mod synonyms;
+mod table_refusal;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the waiting is the browser's; tests call it"))]
 mod template;
 mod theme;
@@ -257,6 +258,9 @@ mod suggestion_settle_all_tests;
 // Card 497: the panel counts every open change, a folder move keeps the mode, Suggesting has a colour.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod suggesting_count_tests;
+// Card 497: table changes that can't be suggestions are refused, and the message about it.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod suggesting_table_tests;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
