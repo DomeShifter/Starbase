@@ -461,6 +461,9 @@ fn every_body_id_read_is_counted() {
         // request runs as a new one, with all its checks. Nothing is opened or given out by the id.
         ("store/once.rs", 1),
         ("store/transfer.rs", 2),
+        // 1: card 691, `["files"]` of the server's own Bin records, never a request body: which text files get a
+        // note of how their dates are read. Nothing is opened or given out by the id.
+        ("text_region.rs", 1),
     ];
     let pinned: Vec<(String, usize)> = pinned.iter().map(|(f, n)| (f.to_string(), *n)).collect();
     assert_eq!(body_id_reads(), pinned, "a body-id read was added or removed: check its route judges ids through sharing::Access, then pin it");
