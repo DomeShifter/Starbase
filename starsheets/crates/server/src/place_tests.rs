@@ -487,10 +487,7 @@ fn card318_every_busy_refusal_goes_through_place() {
             for l in &lines {
                 // "is being copied or moved" is removal.rs' own sentence, and names nobody and nothing.
                 let copied = l.contains("is being copied") && !l.contains("is being copied or moved");
-                assert!(
-                    !(l.contains('"') && (l.contains("is being moved") || copied)),
-                    "card 318: {rel} words a busy text itself: {l}"
-                );
+                assert!(!(l.contains('"') && (l.contains("is being moved") || copied)), "card 318: {rel} words a busy text itself: {l}");
                 assert!(!l.contains("moving: Some("), "card 318: {rel} fills Bad::moving itself: {l}");
             }
         }
