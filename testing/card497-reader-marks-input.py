@@ -27,8 +27,6 @@ BODY = ('<w:p><w:r><w:t xml:space="preserve">Water the </w:t></w:r>'
 BEFORE, ACCEPTED = ([f'<w:p><w:r><w:t>Water the {plant} on Monday</w:t></w:r></w:p>'] for plant in ("ferns", "mosses"))
 ONLY_SUGGESTED = "Nothing was copied: these words are only a suggestion so far."
 PRINT = (200, 150)  # Docs' Print page is the engine's canvas and has no named targets
-PRINT_LINK = (200, 256)  # the same button on the public page, which has the three boxes above it
-LINK_WORD = (445, 188)  # the added word on the public page
 # Every PDF the page makes, whether it is saved or printed.
 PDFS = """(() => { window.showSaveFilePicker = undefined; window.__pdfs = [];
   const make = URL.createObjectURL.bind(URL);
@@ -266,22 +264,28 @@ def commenter(s, shot):
     return person(s, shot, "comment", "commenting")
 
 
-def coloured(s):
-    """How much of the sheet is in colour: the marks of suggestions, as the page itself is black on white."""
+def picture(s, left, top, right, bottom):
+    """A part of the page as it is drawn, in shares of its width and height."""
     im = Image.open(io.BytesIO(s.pg.screenshot())).convert("RGB")
     w, h = im.size
-    part = im.crop((int(w * 0.15), int(h * 0.15), int(w * 0.65), int(h * 0.6)))
-    return sum(max(p) - min(p) > 60 for p in zip(*[iter(part.tobytes())] * 3))
+    return im.crop((int(w * left), int(h * top), int(w * right), int(h * bottom)))
+
+
+def coloured(s):
+    """Where the sheet is in colour: the marks of suggestions, as the page itself is black on white."""
+    part = picture(s, 0.15, 0.15, 0.65, 0.6)
+    w, _ = part.size
+    x, y = (int(s.pg.evaluate(f"inner{side}") * 0.15) for side in ("Width", "Height"))
+    return sorted((x + i % w, y + i // w) for i, p in enumerate(zip(*[iter(part.tobytes())] * 3)) if max(p) - min(p) > 60)
 
 
 def link(s, shot):
-    """The public page has no test hook: real mouse and keys, the clipboard, the PDF and the picture."""
+    """The public page has no test hook: real mouse and keys, the clipboard and the picture."""
     made = {name: Doc(s, f"c497-link-{name}", "view", body[0]) for name, body in (("before", BEFORE), ("accepted", ACCEPTED))}
     docs = {"download": Doc(s, "c497-link", "view"), "view only": Doc(s, "c497-link-only", "view")}
     was = {k: d.file() for k, d in docs.items()}
     links = {k: d.link(k == "view only") for k, d in docs.items()}
     plain = {name: d.link(False) for name, d in made.items()}
-    s.ctx.add_init_script(PDFS)
     s.ctx.clear_cookies()
 
     def visit(url, name):
@@ -290,41 +294,42 @@ def link(s, shot):
         shot(f"link-{name}")
 
     def printed(name):
-        s.key("ctrl+p", settle=2.0)
+        """The paper as the Print page shows it: a public page has no way to save a PDF from there."""
+        s.key("ctrl+p", settle=4.0)
         shot(f"link-{name}-print")
-        n = s.pg.evaluate("window.__pdfs.length")
-        s.click_xy(*PRINT_LINK, name="Print")
-        assert s.wait_for(lambda: s.pg.evaluate("window.__pdfs.length") > n, secs=40), f"no PDF from the print page of {name}"
-        return drawn(base64.b64decode(s.pg.evaluate("window.__pdfs[window.__pdfs.length - 1]")))
+        return picture(s, 0.5, 0.25, 0.83, 0.93).tobytes()
 
     res, papers = {}, {}
     for name, url in plain.items():
         visit(url, name)
         if name == "before":
-            bare = coloured(s)
+            bare = len(coloured(s))
         papers[name] = printed(name)
     assert papers["before"] != papers["accepted"], "the two papers can't be told apart"
     for name, url in links.items():
         visit(url, name.replace(" ", "-"))
-        marks = coloured(s)
-        print(f"  link, {name}: coloured {marks}, without suggestions {bare}", flush=True)
+        where = coloured(s)
+        marks, word = len(where), where[len(where) * 9 // 10] if where else (445, 188)  # in the added word, which is the last
+        print(f"  link, {name}: coloured {marks}, the word at {word}, without suggestions {bare}", flush=True)
         res[f"{name}: marks"] = marks > bare + 40
-        s.click_xy(*LINK_WORD)
-        s.right_click_xy(*LINK_WORD)
+        s.click_xy(*word)
+        s.right_click_xy(*word)
         time.sleep(1)
         shot(f"link-{name.replace(' ', '-')}-right-click")
         s.key("Escape")
         for k in ("ctrl+a", "Delete", "ctrl+x", "ctrl+z", "Return"):
             s.key(k, settle=0.4)
-        res[f"{name}: the marks are still there"] = coloured(s) > bare + 40
+        s.click_xy(*word)  # a selection has a colour of its own
+        res[f"{name}: the marks are still there"] = len(coloured(s)) > bare + 40
         subprocess.run(["xclip", "-selection", "clipboard", "-i"], input=b"untouched", check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        s.click_xy(*LINK_WORD)
+        s.click_xy(*word)
         s.key("ctrl+a")
         s.key("ctrl+c", settle=1.5)
         words = clipboard().strip()
         print(f"  link, {name}: copied {words!r}", flush=True)
         res[f"{name}: the copy"] = words == ("untouched" if name == "view only" else "Water the ferns on Monday")
         if name == "download":
+            s.click_xy(*word)
             res["the print is from before the suggestions"] = printed("download") == papers["before"]
     s.sign_in("ada")
     res["the files are unchanged"] = all(d.file() == was[k] for k, d in docs.items())
