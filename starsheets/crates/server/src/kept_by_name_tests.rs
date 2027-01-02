@@ -81,6 +81,7 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("store/uploads.rs", "\"uploads\"", K("uploads")),
     ("store/whole_change.rs", "\"transfers.json\"", K("moves")),
     ("store/whole_change.rs", "name", Not("whichever of these the caller says")),
+    ("text_region.rs", "\"regions.json\"", Not("by file")),
     ("thumbs.rs", "\"thumbs\"", Not("a cache of pictures")),
     ("updatecheck.rs", "\"updates.json\"", Not("about new versions of Starbase: no names")),
     ("way_in.rs", "\"users.json\"", Not("the accounts: a removed one is not in it")),

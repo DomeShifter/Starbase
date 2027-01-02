@@ -779,6 +779,21 @@ pub(crate) fn move_killed_at(store: &Store, url: &str, (steps, mid, _): (usize, 
     let (_, id) = begin(store, url);
     wait_gone(&id);
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // What the job does between its copy and the first step (card 691).
+    let rec = store.load_transfers()[&id].clone();
+    let (src, stage) = (s(&rec, "src"), store.full(s(&rec, "stage")));
+    let job = Transfer {
+        id: id.clone(),
+        copy: s(&rec, "kind") == "copy",
+        name: base_of(src),
+        src: store.full(src),
+        dest_dir: store.full(&parent_of(s(&rec, "target"))),
+        locks: None,
+        sizes: (0, 0),
+        texts: crate::text_region::texts_in(&stage, &base_of(src)).unwrap(),
+        stage,
+    };
+    job.keep_dates(store).unwrap();
     for _ in 0..steps {
         assert!(matches!(store.transfer_step(&id), Ok(Step::More)), "{}", store.load_transfers()[&id]);
     }

@@ -88,6 +88,10 @@ pub(crate) fn remove(store: &Store, username: &str, ask: &Ask) -> Result<Away, R
     };
     // Whoever gets the files has a folder to put them in.
     ensure_space(store, ask.by).map_err(|e| no(e.to_string()))?;
+    // Card 691: the dates in their text files stay what they are with another owner.
+    if store.spaces {
+        store.synced_index().and_then(|index| crate::text_region::keep_all_of(store, &index, username)).map_err(|e| (503, e.to_string()))?;
+    }
     // Shared drives first (card 303 D13): the name is retired before anything else, so a
     // retired.json that can't be written stops the removal with the account still there.
     let drives_left = crate::drives::retire_name(store, username, first).map_err(|e| no(e.to_string()))?;
@@ -212,6 +216,7 @@ fn folder_away(store: &Store, from: &str, owner: &str, anyway: bool) -> io::Resu
     // Ids first, so the files and folders keep theirs (versions, and shares they gave, stay).
     let mut index = store.synced_index()?;
     store.synced_folders()?;
+    crate::text_region::keep_all_of(store, &index, from)?;
     let to = join(owner, &free_name(store, owner, &format!("Removed – {from}"), true)?);
     // The Bin first, then the folder.
     let (stay, bins) = store.hand_over_bin(from, owner, &to)?;
@@ -750,8 +755,25 @@ pub fn settings(store: &Store, user: &User) -> Result<Map<String, Value>, Settin
     Ok(with_legacy(&p, shown))
 }
 
+/// Whether `changes` would have this person's text files read another way.
+fn picks_another_region(mut area: Map<String, Value>, changes: &Value, now: u64) -> bool {
+    let was = crate::text_region::chosen(&area);
+    starbase_design::settings::merge(&mut area, changes, now).is_ok() && crate::text_region::chosen(&area) != was
+}
+
+/// Card 691, before [`change_settings`] and without the store lock: another region notes the one the person's text files
+/// are read with now, and files put in by hand get their ids for that here.
+pub fn before_another_region(store: &Store, user: &User, changes: &Value, now: u64) -> Result<(), SettingsError> {
+    if !settings(store, user).is_ok_and(|area| picks_another_region(area, changes, now)) {
+        return Ok(());
+    }
+    let walked = store.rewalk_unlocked(&crate::store::LOCK);
+    walked.map(|_| ()).map_err(|e| SettingsError::Unreadable(format!("Couldn't save your settings just now ({e}). Try again.")))
+}
+
 /// Saves `changes` (`{name: {"v": value, "t": millis?}}`) to the person's own settings at server
 /// time `now` and returns them all, merged. All or nothing: one refused change saves none.
+/// The caller holds the store lock, so that no copy or move comes between another region and the notes of the old one.
 pub fn change_settings(store: &Store, user: &User, changes: &Value, now: u64) -> Result<Map<String, Value>, SettingsError> {
     let mut why = None;
     let out = try_update_prefs(store, &user.username, |p| {
@@ -762,8 +784,13 @@ pub fn change_settings(store: &Store, user: &User, changes: &Value, now: u64) ->
         };
         let mut area = settings_area(p).map_err(|e| fail(e, &mut why))?;
         // A damaged entry anywhere stops the save: nothing is written over or beside it.
-        starbase_design::settings::shown(&area).map_err(|e| fail(SettingsError::Unreadable(e), &mut why))?;
+        let shown = starbase_design::settings::shown(&area).map_err(|e| fail(SettingsError::Unreadable(e), &mut why))?;
+        let was = crate::text_region::chosen(&shown);
         starbase_design::settings::merge(&mut area, changes, now).map_err(|e| fail(SettingsError::Refused(e), &mut why))?;
+        if crate::text_region::chosen(&area) != was {
+            let kept = crate::text_region::keep_for(store, &user.username, &was);
+            kept.map_err(|_| fail(SettingsError::Unreadable(crate::text_region::CHOICE_WAITS.into()), &mut why))?;
+        }
         // An empty area is left out, so a save that changes nothing writes nothing.
         if !area.is_empty() || p.contains_key("settings") {
             p.insert("settings".into(), Value::Object(area.clone()));

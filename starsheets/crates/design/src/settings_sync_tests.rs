@@ -429,3 +429,31 @@ fn s518_what_waits_says_when_it_can_be_saved() {
     let at = l.save_at().unwrap();
     assert!(l.clone().save_due(at - 1, false).is_none() && l.save_due(at, false).is_some(), "tried again");
 }
+
+/// Card 691: a new choice of region that the server can't take yet waits, and the person is told why, once.
+#[test]
+fn a_region_the_server_cant_take_yet_is_told_once_and_stays_chosen() {
+    let mut l = Local::new("ann");
+    let why = json!({"error": "The dates in your files can't be noted."});
+    l.set("sheets.formats", json!({"locale": 1}), 1000).unwrap();
+    for (at, told) in [(2000, true), (40_000, false)] {
+        assert!(l.save_due(at, false).is_some());
+        l.sent(503, Some(&why), at);
+        assert_eq!(l.take_refusal().as_deref(), told.then_some("The dates in your files can't be noted."), "{at}");
+        assert_eq!((l.take_refusal(), l.pending()), (None, vec!["sheets.formats"]));
+    }
+    // Taken now; a later refusal is news again.
+    assert!(l.save_due(80_000, false).is_some());
+    l.sent(200, Some(&answer(json!({"sheets.formats": {"v": {"locale": 1}, "t": 1000}}))), 80_000);
+    assert_eq!((l.take_refusal(), l.pending().len()), (None, 0));
+    l.set("sheets.formats", json!({"locale": 11}), 90_000).unwrap();
+    assert!(l.save_due(95_000, false).is_some());
+    l.sent(503, Some(&why), 95_000);
+    assert!(l.take_refusal().is_some());
+    // Other settings wait without a word, as before.
+    let mut other = Local::new("ann");
+    other.set("compact", json!(true), 1000).unwrap();
+    assert!(other.save_due(2000, false).is_some());
+    other.sent(503, Some(&why), 2000);
+    assert_eq!(other.take_refusal(), None);
+}

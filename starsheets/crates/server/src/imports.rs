@@ -253,7 +253,7 @@ fn workbook(app: &Shared, id: &str) -> Result<Arc<Workbook>, Fail> {
         let bytes = std::fs::read(&full).map_err(|_| Fail::NotFound)?;
         (path, bytes)
     };
-    let region = crate::text_region::of_file(&app.store, &path);
+    let region = crate::text_region::of_file(&app.store, id, &path).map_err(|_| Fail::NotFound)?;
     let mut s = crate::text_region::open(&crate::store::base_of(&path), &bytes, &region).map_err(|_| Fail::NotFound)?;
     // The imports the file last showed are part of its values: another file importing these
     // cells (a chain of imports, card #73) reads them as the file shows them.

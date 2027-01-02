@@ -200,6 +200,9 @@ pub(super) fn move_in(store: &Store) -> io::Result<usize> {
     }
     let mut index = store.synced_index()?;
     store.synced_folders()?;
+    // Card 691: until now every file was the owner's, but for those that have their place already.
+    let theirs = |path: &str| placing(store) && names.iter().any(|n| n == crate::store::space_of(path));
+    crate::text_region::keep_before_sign_in(store, &index, &owner, |path| !theirs(path))?;
     let before = store.before(&index, &["bin.json", "sharing.json"])?;
     let mut steps = Steps::default();
     match move_all(store, &owner, &names, &tops, &index, &mut steps) {
