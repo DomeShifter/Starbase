@@ -596,22 +596,15 @@ impl Home {
         let books = notes.shelf.mine().into_iter().filter(|b| notes.shelf.row(&b.0).is_some_and(ShelfRow::reachable)).collect::<Vec<_>>();
         let can_create = notes.shelf.reach == Reach::Ready;
         let leave = notes.ui(ui, photos, can_create, &books);
-        // The list said which notebook to open: open it, keeping the list and the Bin.
-        if let Some(row) = notes.take_open() {
+        // The list said which notebook to open, or a copy is made: open it, keeping the list and the Bin. Asked each frame of a
+        // run, also of one that ends here: the frame after it shows why (`Notes::ui`).
+        if let Some(row) = notes.next_open(leave.is_some()) {
             let app = Notes::open(&ctx, &row, notes);
             set_notes_url(Some(&row.id), true);
             self.notes = Some(app);
-        } else if notes.pending_open.is_some() && !notes.pending && !notes.op_out {
+        } else if notes.pending_open.is_some() && !notes.pending && !notes.op_out && !notes.copying.runs() {
             // What was typed went into the notebook just now: the next frame sends it.
             ctx.request_repaint();
-        } else if leave.is_none()
-            // Asked each frame of a run, also of one that ends here: the frame after it shows why (`Notes::ui`).
-            && let Some(row) = notes.take_copy()
-        {
-            // Built here, not looked up: the list this page holds doesn't have it yet.
-            let app = Notes::open(&ctx, &row, notes);
-            set_notes_url(Some(&row.id), true);
-            self.notes = Some(app);
         }
         match leave {
             Some(Leave::App(next)) => {

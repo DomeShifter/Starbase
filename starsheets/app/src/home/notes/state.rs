@@ -1822,6 +1822,14 @@ impl Notes {
         self.pending_open.take()
     }
 
+    /// The notebook that takes this one's place now, if any (`leaves`: the page is being left this frame).
+    pub(super) fn next_open(&mut self, leaves: bool) -> Option<ShelfRow> {
+        if self.copying.runs() && self.pending_open.is_none() {
+            return if leaves { None } else { self.take_copy() };
+        }
+        self.take_open()
+    }
+
     /// The save-problem bar's words. While something waits for the person it never goes, whatever took the error
     /// away since (card 576).
     pub(super) fn problem(&self) -> Option<&str> {

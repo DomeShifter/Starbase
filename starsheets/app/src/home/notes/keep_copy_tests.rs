@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::book::{BIN_FIELDS, Notebook, State};
 use super::clicks_tests::{draw, drawn, press};
 use super::keep_copy::{Ask, Call, KEEP, KEEPING, may_keep};
-use super::state::{Closing, Editor, Leave, Notes, Response, ShelfRow};
+use super::state::{Closing, Editor, Leave, Notes, Response, ShelfRow, Todo};
 use super::unsaved_tests::{NOT_YOURS, Server, answer, delete, page, type_in, undo};
 
 /// What becomes of a call about the copy.
@@ -33,6 +33,8 @@ struct Host {
     rows: Vec<Value>,
     /// For the next calls about the copy; then all go well.
     ways: VecDeque<Way>,
+    /// What else is answered after each of these calls: "New notebook", a Restore in the Notebook Bin, the list.
+    meanwhile: VecDeque<&'static str>,
     /// The calls that were sent.
     calls: Vec<&'static str>,
     count: usize,
@@ -63,6 +65,7 @@ fn start(role: &str, refuses: u16) -> (Notes, Host) {
         asked: BTreeMap::new(),
         rows: vec![row("f1", role, "ok")],
         ways: VecDeque::new(),
+        meanwhile: VecDeque::new(),
         calls: vec![],
         count: 0,
     };
@@ -149,6 +152,26 @@ fn settle(n: &mut Notes, h: &mut Host) -> Vec<&'static str> {
     (1000..1060).map(|now| frame(n, h, now.into())).filter(|w| !w.is_empty()).collect()
 }
 
+/// An answer about another notebook, "r1", and what `app.rs` does with what it asks for.
+fn other_answer(n: &mut Notes, h: &mut Host, what: &'static str) {
+    let v = match what {
+        "list" => json!({ "state": "ok", "rows": h.rows }),
+        "" => return,
+        _ => {
+            if !h.rows.iter().any(|r| r["id"] == "r1") {
+                h.rows.push(row("r1", "owner", "ok"));
+            }
+            json!({ "id": "r1" })
+        }
+    };
+    answer(n, Response::Reply(what, 200, v));
+    for todo in std::mem::take(&mut n.todo) {
+        if let Todo::Open(id) = todo {
+            n.pending_open = n.shelf.row(&id).cloned();
+        }
+    }
+}
+
 /// The button, until the run ends: the copy's row if the page opens it.
 fn run(n: &mut Notes, h: &mut Host) -> Option<ShelfRow> {
     assert!(n.can_keep(), "the button is there: {:?}", n.problem());
@@ -159,8 +182,25 @@ fn run(n: &mut Notes, h: &mut Host) -> Option<ShelfRow> {
         assert_eq!((n.sends_now(5000.0), n.looks_now(5000.0)), ((None, None), false), "the old notebook is silent");
         let a = answer_to(h, &ask);
         answer(n, a);
+        let what = h.meanwhile.pop_front().unwrap_or_default();
+        other_answer(n, h, what);
     }
-    n.take_copy()
+    let row = n.next_open(false);
+    assert!(row.as_ref().is_none_or(|r| h.made.contains_key(&r.id)), "the copy, and no other: {row:?}");
+    row
+}
+
+/// After a run that made no copy: the page is free again, whatever else was asked for.
+fn comes_free(n: &mut Notes, h: &mut Host, now: &mut f64) {
+    for _ in 0..12 {
+        if n.finding {
+            other_answer(n, h, "list");
+        }
+        frame(n, h, *now);
+        *now += 1.0;
+        assert_eq!(n.next_open(false), None, "the words aren't saved yet");
+    }
+    assert!(!n.opens_another() && n.unsaved_work() && n.problem().is_some());
 }
 
 /// A run that ends without a copy: said, all stays, and nothing goes by itself.
@@ -169,13 +209,14 @@ fn fails(n: &mut Notes, h: &mut Host, why: &str) {
     assert!(n.problem().is_some_and(|p| p.contains(why)), "{why}: {:?}", n.problem());
     assert!(n.can_keep() && n.unsaved_work() && !n.opens_another(), "both buttons, and leaving asks");
     let sent = h.calls.len();
-    assert!(n.copy_goes().is_none() && n.take_copy().is_none());
+    assert!(n.copy_goes().is_none() && n.next_open(false).is_none());
     assert_eq!(h.calls.len(), sent);
 }
 
 /// The page goes to the copy, as `app.rs` does it.
 fn opens(n: &mut Notes, h: &Host, row: &ShelfRow) -> Notes {
     let mut next = n.next_book(row);
+    assert!(!next.todo.iter().any(|t| matches!(t, Todo::Open(_))) && next.next_open(false).is_none(), "it stays open");
     let s = &h.made[&row.id];
     next.take_answers(vec![(row.id.clone(), Response::Opened(Notebook::parse(s.book.as_bytes()).unwrap(), s.book.clone()))]);
     next
@@ -366,6 +407,92 @@ fn notes_save_copy_the_button_is_on_the_page_only_where_it_is_offered() {
     }
 }
 
+const ONLY_HERE: &str = "What you typed isn't saved: it is only on this page. Copy it before you leave.";
+
+/// A save or a step that is refused because access is gone: the bar says what that means for the words.
+#[test]
+fn notes_save_copy_after_access_is_gone_the_bar_says_that_the_words_are_only_here() {
+    let cases = [
+        ("edit", 404, NOT_YOURS, true, format!("{NOT_YOURS}. {ONLY_HERE}")),
+        ("edit", 403, "You can only view this notebook.", true, format!("You can only view this notebook now. {ONLY_HERE}")),
+        // Nothing typed is at stake, or a copy can be made, or it passes.
+        ("edit", 404, NOT_YOURS, false, NOT_YOURS.into()),
+        ("edit", 413, "Too big.", true, "Too big.".into()),
+        ("owner", 404, NOT_YOURS, true, NOT_YOURS.into()),
+        ("edit", 500, "The disk is full.", true, "The disk is full.".into()),
+    ];
+    for (role, status, says, typed, bar) in cases {
+        let (mut n, mut h) = start(role, status);
+        if typed {
+            type_in(&mut n, "a", "one");
+            assert!(n.sends_now(1.0).1.is_some());
+            answer(&mut n, Response::refused(status, says.into(), true));
+        } else {
+            delete(&mut n, "b");
+            h.old.hidden = true;
+            assert_eq!(frame(&mut n, &mut h, 1.0), "bin");
+        }
+        let page = draw(n);
+        assert!(page.query_by_label(&bar).is_some(), "{role} {status}, typed: {typed}: {bar}");
+    }
+}
+
+/// "New notebook", or a Restore in the Notebook Bin, answered during the run: the copy has the words, so it opens; the other
+/// one is in the list.
+#[test]
+fn notes_save_copy_opens_also_when_another_notebook_was_asked_for() {
+    for what in ["create", "restore"] {
+        for before in 0..4 {
+            for listed in [true, false] {
+                let all = || std::iter::repeat_n("", before).chain([what]).chain(listed.then_some("list")).collect::<VecDeque<_>>();
+                let (mut n, mut h) = start("owner", 413);
+                type_in(&mut n, "a", "one");
+                settle(&mut n, &mut h);
+                h.meanwhile = all();
+                let row = run(&mut n, &mut h);
+                assert!(row.is_some(), "{what} after call {before}, listed: {listed}");
+                let n = opens(&mut n, &h, &row.unwrap());
+                assert!(n.said.as_deref().is_some_and(|s| s.starts_with("What you typed is saved as")) && h.texts() == ["one"]);
+
+                let (mut n, mut h) = start("owner", 413);
+                type_in(&mut n, "a", "one");
+                settle(&mut n, &mut h);
+                h.meanwhile = all();
+                h.ways = [Way::Fine, Way::Fine, Way::Fine, Way::Away].into();
+                assert_eq!(run(&mut n, &mut h), None);
+                comes_free(&mut n, &mut h, &mut 5000.0);
+                assert!(run(&mut n, &mut h).is_some(), "the next press");
+            }
+        }
+    }
+}
+
+/// Said, because the page that opens doesn't show it.
+#[test]
+fn notes_save_copy_says_what_the_archive_has_to_do_with_it() {
+    let (mut n, mut h) = start("owner", 413);
+    type_in(&mut n, "a", "one");
+    assert!(n.book.as_mut().unwrap().archive("b", "t2"));
+    settle(&mut n, &mut h);
+    assert!(run(&mut n, &mut h).is_some());
+    let said = "What you typed is saved as “Work (conflicted copy)”, open now. Notes you only moved to or from the Archive aren't copied.";
+    assert_eq!((n.said.as_deref(), h.texts()), (Some(said), vec!["one".to_string()]));
+
+    for (binned, place) in [(false, "the Archive"), (true, "the Archive and the Bin")] {
+        let (mut n, mut h) = start("owner", 413);
+        type_in(&mut n, "a", "one");
+        assert!(n.book.as_mut().unwrap().archive("a", "t2"));
+        if binned {
+            type_in(&mut n, "b", "two");
+            delete(&mut n, "b");
+        }
+        settle(&mut n, &mut h);
+        assert!(run(&mut n, &mut h).is_some());
+        let said = format!("What you typed is in {place} of “Work (conflicted copy)”, open now.");
+        assert!(n.said.as_deref().is_some_and(|s| s.starts_with(&said)), "{:?}", n.said);
+    }
+}
+
 #[test]
 fn notes_save_copy_a_shared_notebook_is_asked_for_first() {
     let gone: [(&str, Vec<Value>); 3] =
@@ -377,8 +504,11 @@ fn notes_save_copy_a_shared_notebook_is_asked_for_first() {
         h.rows = rows;
         assert_eq!(run(&mut n, &mut h), None);
         assert_eq!((&h.calls[..], h.made.len()), (&["list"][..], 0), "{what}: no notebook is made");
-        assert_eq!(n.problem(), Some("This notebook isn't available to you any more."));
+        let first = if what == "withdrawn" { "This notebook isn't available to you any more." } else { "You can only view this notebook now." };
+        assert_eq!(n.problem(), Some(first), "{what}");
         assert!(!n.can_keep() && n.unsaved_work() && !n.opens_another(), "{what}");
+        let page = draw(n);
+        assert!(page.query_by_label(&format!("{first} {ONLY_HERE}")).is_some() && !drawn(&page, "notes:keep"), "{what}");
     }
     // Not known: nothing is decided.
     for (way, rows) in [(Way::Away, vec![]), (Way::Says(500), vec![]), (Way::Fine, vec![row("f1", "edit", "unavailable")])] {
@@ -576,7 +706,8 @@ fn notes_save_copy_all_notes_if_what_the_page_started_from_is_not_known() {
     assert_eq!(h.texts(), ["one", "six"]);
 }
 
-/// Typing, deletes, Undo, lost answers, another tab in the copy, and the button, in any order: every word is in the old
+/// Typing, deletes, Undo, lost answers, another tab in the copy, another notebook made or restored, and the button, in any
+/// order: every word is in the old
 /// notebook, in the copy, or on the page, which then says that it isn't saved.
 #[test]
 fn notes_save_copy_no_word_is_lost_in_any_order() {
@@ -636,6 +767,7 @@ fn notes_save_copy_no_word_is_lost_in_any_order() {
                 },
                 6 | 7 if n.can_keep() => {
                     h.ways = (0..5).map(|_| [Way::Fine, Way::Fine, Way::Fine, Way::Lost, Way::Away, Way::Says(500)][dice(6) as usize]).collect();
+                    h.meanwhile = (0..5).map(|_| ["", "", "", "create", "restore", "list"][dice(6) as usize]).collect();
                     let row = run(&mut n, &mut h);
                     made = made.max(h.made.len());
                     if let Some(row) = row {
@@ -643,6 +775,7 @@ fn notes_save_copy_no_word_is_lost_in_any_order() {
                         n = opens(&mut n, &h, &row);
                         break;
                     }
+                    comes_free(&mut n, &mut h, &mut now);
                 }
                 _ => drop(frame(&mut n, &mut h, now)),
             }
