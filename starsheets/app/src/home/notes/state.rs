@@ -2202,6 +2202,14 @@ impl Notes {
             self.try_again_later(UNREACHABLE.into());
             return;
         }
+        // Card 680: only this says that the note is gone for good. Any other 404 is about its notebook (in the Notebook Bin, not
+        // shared any more) and says nothing about the note: the op stays first and goes again after a pause, as when offline.
+        let gone = status == 404 && v["gone"] == "note";
+        if status == 404 && !gone && !self.ops.is_empty() {
+            self.op_held = true;
+            self.try_again_later(v["error"].as_str().unwrap_or("That didn't work. Nothing has been changed.").to_string());
+            return;
+        }
         self.answered();
         if self.ops.is_empty() {
             return;
@@ -2215,14 +2223,16 @@ impl Notes {
         if undone && !unsure && self.drop_forget(&op.note) {
             self.said = Some(v["error"].as_str().unwrap_or("That isn't in the Bin any more.").to_string());
         }
-        if status == 200 || undone || (status == 404 && op.what == "forget") {
+        if status == 200 || undone || (gone && op.what == "forget") {
             self.settled.push(Settled { note: op.note.clone(), what: op.what, now: v["note"].clone() });
         }
-        let kept = status == 404 && op.what != "forget" && self.keep_undone(&op);
+        let kept = gone && op.what != "forget" && self.keep_undone(&op);
         // Deleted again here, and that delete still waits for a save: the note stays as it is here until then.
         let deleted_again = self.ops.iter().any(|o| o.note == op.note && o.words != Words::Saved);
+        // Something the person did later with this note still waits: the page shows that, not the state this answer is about.
+        let more = self.ops.iter().any(|o| o.note == op.note);
         // A second Undo still queued needs what it restored.
-        if op.what == "restore" && (undone || matches!(status, 200 | 404)) && !self.ops.iter().any(|o| o.what == "restore" && o.note == op.note) {
+        if op.what == "restore" && (undone || gone || status == 200) && !self.ops.iter().any(|o| o.what == "restore" && o.note == op.note) {
             self.restored_as.retain(|(n, _)| *n != op.note);
         }
         // Somebody else typed in the note this page just deleted: those words were never shown here.
@@ -2237,7 +2247,7 @@ impl Notes {
                 {
                     self.version = e.to_string();
                 }
-                if !deleted_again {
+                if !more {
                     self.take_note(&op.note, v);
                 }
                 if op.what == "bin" {
@@ -2263,7 +2273,7 @@ impl Notes {
                     next.binned = Some(t.to_string());
                 }
             }
-            _ if (undone || status == 404) && deleted_again => {}
+            _ if (undone && more) || (gone && deleted_again) => {}
             _ if undone => {
                 if let Some(book) = &mut self.book {
                     // The delete's answer may have shown it in the Bin again.
@@ -2271,11 +2281,11 @@ impl Notes {
                     book.clear_bin_fields(&op.note);
                 }
             }
-            404 if op.what == "forget" => {}
+            _ if gone && op.what == "forget" => {}
             // A delete that had been undone: nothing to say.
-            404 if kept && op.what == "bin" => {}
-            404 if kept => self.said = Some(KEPT_HERE.into()),
-            404 => {
+            _ if kept && op.what == "bin" => {}
+            _ if kept => self.said = Some(KEPT_HERE.into()),
+            _ if gone => {
                 // Forgotten on the server (another tab, or 30 days passed): it can't come back from here.
                 if let Some(book) = &mut self.book {
                     book.notes.retain(|n| n.id != op.note);
