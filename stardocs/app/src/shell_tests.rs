@@ -896,6 +896,7 @@ fn a_pictures_right_click_menu_offers_format_image() {
         run(&mut h, "select.all", json!({}));
     }
     assert!(selected_picture(&h).is_some());
+    remember_toolbar(&mut h);
     // Shift+F10 opens the page's right-click menu, as a right-click on the picture does.
     h.state_mut().app.canvas.context_menu_from_keys = true;
     steps(&mut h, 3);

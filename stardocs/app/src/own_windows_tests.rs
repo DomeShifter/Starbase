@@ -14,6 +14,7 @@ use crate::shell_tests::{PNG, Win, run, steps, type_text, window};
 const STILL_WORDCRAFT: &[&str] = &[
     "bookmark",
     "caption",
+    "createSource",
     "font",
     "insertTable",
     "pageNumbers",
@@ -68,6 +69,7 @@ const NAMES: &[&str] = &[
     "dropCap",
     "pageNumbers",
     "caption",
+    "createSource",
     "splitCells",
     "lineNumbers",
     "hyphenation",

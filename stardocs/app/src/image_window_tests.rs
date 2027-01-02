@@ -506,12 +506,12 @@ fn image_window_fits_a_low_screen_and_stands_still() {
     for _ in 0..12 {
         steps(&mut h, 1);
         let all = crate::shell::targets(&h.ctx);
-        if let Some(y) = all.get("image:save").and_then(|r| r[1].as_f64()) {
-            at.push(y);
+        if all.get("image:save").is_some() {
+            at.push(["save", "window", "width", "height", "keep", "original", "wrap", "alt", "more"].map(|n| (n, all[format!("image:{n}")].clone())));
         }
     }
     // The first frame only measures the window, unseen.
-    assert!(at.len() > 6 && at[1..].iter().all(|y| *y == at[1]), "{at:?}");
+    assert!(at.len() > 6 && at[1..].iter().all(|y| *y == at[1]), "{:#?}", &at[..3]);
     h.set_size(egui::vec2(1200.0, 800.0));
     steps(&mut h, 4);
     click_target(&mut h, "image:more");
