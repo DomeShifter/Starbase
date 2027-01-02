@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::failed_read_moves_tests::{W, enc, ok, world};
 use crate::live::tests::{edit, join_as};
-use crate::store::job_test::{move_as_job, wait_job};
+use crate::store::job_test::{MOVE_KILL_POINTS, move_as_job, move_killed_at, wait_job};
 use crate::tests::{Got, post, send};
 
 const DATES: &[u8] = b"Due,Month\r\n03/04/2026,\r\n";
@@ -28,14 +28,14 @@ fn cookie(w: &W, who: &str) -> String {
 /// What A2 of the file is, for `who`, who opens it anew.
 fn read(w: &W, id: &str, who: &str) -> Value {
     match imports::fetch(&w.app, "elsewhere", Some(&user(w, who)), id, "A2") {
-        Ok(v) => v[0][0].clone(),
+        Ok(v) => v[0][0].as_f64().map_or_else(|| v[0][0].clone(), |day| json!(day as u64)),
         Err(_) => json!("can't be read"),
     }
 }
 
 async fn upload(w: &W, who: &str, folder: &str, name: &str) -> String {
-    let r =
-        send(&w.app, &w.ip, "POST", &format!("/api/files?name={name}&as_is=1&folder={}", enc(folder)), &cookie(w, who), &[], DATES.to_vec()).await;
+    let bytes = if name.ends_with(".tsv") { String::from_utf8_lossy(DATES).replace(',', "\t").into_bytes() } else { DATES.to_vec() };
+    let r = send(&w.app, &w.ip, "POST", &format!("/api/files?name={name}&as_is=1&folder={}", enc(folder)), &cookie(w, who), &[], bytes).await;
     ok(&r, "upload");
     r.json["id"].as_str().unwrap().to_string()
 }
@@ -227,6 +227,27 @@ async fn a_long_copy_or_move_has_the_dates_of_its_source() {
     assert!(w.record("index.json")[&t].as_str().unwrap().starts_with("bea/"), "moved with its id");
 }
 
+/// The server stops at any point of such a job: after the restart it is done or undone, with the same dates.
+#[tokio::test]
+async fn a_job_cut_off_at_any_point_changes_no_date() {
+    let copies = [(0, None, false), (1, None, false), (1, Some(0), true), (2, None, true)];
+    for (what, point) in MOVE_KILL_POINTS.map(|p| ("move", p)).into_iter().chain(copies.map(|p| ("copy", p))) {
+        let (w, [d, t, _]) = dated().await;
+        ok(&choose(&w, "bea", US).await, "bea's region");
+        move_killed_at(&w.app.store, &format!("folders/{what}?path=ann/Trip&to=bea"), point);
+        let there = w.app.store.full("bea/Trip").is_dir();
+        assert_eq!(there, point.2, "{what} {point:?}");
+        if there {
+            for name in ["d.csv", "In/d.tsv"] {
+                assert_eq!(read(&w, &id_at(&w, &format!("bea/Trip/{name}")), "bea"), APRIL, "{what} {point:?}: {name}");
+            }
+        }
+        if !(there && what == "move") {
+            assert_eq!((read(&w, &d, "ann"), read(&w, &t, "ann")), (json!(APRIL), json!(APRIL)), "{what} {point:?}: ann's");
+        }
+    }
+}
+
 /// Into a shared drive, which has no region of its own, and out of it again.
 #[tokio::test]
 async fn another_owner_changes_no_date() {
@@ -283,10 +304,13 @@ async fn new_contents_and_an_earlier_version_are_read_as_the_file_is() {
     let (w, [d, ..]) = dated().await;
     let ann = cookie(&w, "ann");
     ok(&choose(&w, "ann", US).await, "the choice");
-    ok(&send(&w.app, &w.ip, "PUT", &format!("/api/files/{d}"), &ann, &[], b"Due,Month\r\n04/04/2026,\r\n".to_vec()).await, "new contents");
+    ok(
+        &send(&w.app, &w.ip, "PUT", &format!("/api/files/{d}"), &ann, &[("If-Match", "*")], b"Due,Month\r\n04/04/2026,\r\n".to_vec()).await,
+        "new contents",
+    );
     assert_eq!(read(&w, &d, "ann"), APRIL + 1);
     let all = w.call("GET", &format!("/api/files/{d}/versions"), &ann).await;
-    let first = all.json.as_array().unwrap().last().unwrap()["id"].clone();
+    let first = all.json.as_array().unwrap().last().unwrap()["v"].clone();
     let first = first.as_str().map_or_else(|| first.to_string(), str::to_string);
     ok(&w.call("POST", &format!("/api/files/{d}/versions/{first}/restore"), &ann).await, "the earlier version");
     assert_eq!(read(&w, &d, "ann"), APRIL);
