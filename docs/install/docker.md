@@ -219,7 +219,7 @@ Starbase in its container or as an ordinary service. Backups that are set up alr
 from backup <date>", so nothing is overwritten. The folder appears when everything is in it; if the
 server stops before that, nothing is restored. A file whose data in the backup is missing or damaged
 is left out, and all the others come back; the file "Not restored.txt" in the folder names every one
-that was left out. Under **Whose files** the owner picks their own,
+that was left out (if it can't be written, the page says so and the names are in the server's log). Under **Whose files** the owner picks their own,
 one other person's, or everyone's.
 
 **Shared drives.** A restore leaves out every shared drive you are not in, also for the server's

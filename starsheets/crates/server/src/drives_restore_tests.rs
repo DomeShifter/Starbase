@@ -431,6 +431,57 @@ async fn a_restore_that_ends_half_way_leaves_nothing() {
     assert!(gone(), "the server started again");
 }
 
+/// Card 704: the server starts while the disk with somebody's files is away: what is left of the
+/// restore goes at a later start, and nobody waits for it.
+#[tokio::test]
+async fn remains_on_a_disk_that_is_away_go_at_a_later_start() {
+    let w = world().await;
+    let store = &w.app.store;
+    let (place, away) = (store.full("ann"), store.full("ann-away"));
+    for empty_folder in [false, true] {
+        let landing = store.landing("ann/Restored", "ann").unwrap();
+        std::fs::create_dir(&landing.dir).unwrap();
+        std::fs::write(landing.dir.join("Half.csv"), b"a").unwrap();
+        std::mem::forget(landing);
+        std::fs::rename(&place, &away).unwrap();
+        if empty_folder {
+            std::fs::create_dir(&place).unwrap();
+        }
+        for _ in 0..2 {
+            store.recover_transfers();
+            let left = store.load_transfers().values().filter(|r| r["left"] == true).count();
+            assert!(left == 1 && !store.transfers_touch("ann"), "{empty_folder}: {left}");
+        }
+        if empty_folder {
+            std::fs::remove_dir(&place).unwrap();
+        }
+        std::fs::rename(&away, &place).unwrap();
+        assert_eq!(hidden(&w, "ann"), 1, "control");
+        store.recover_transfers();
+        assert!(hidden(&w, "ann") == 0 && !store.load_transfers().values().any(|r| r["left"] == true), "{empty_folder}");
+    }
+}
+
+/// Card 704: a damaged list of a folder: the folder is named, here and in the file, and the rest
+/// comes back.
+#[tokio::test]
+async fn a_folder_whose_list_is_damaged_is_named_and_the_rest_comes_back() {
+    let w = world().await;
+    std::fs::create_dir_all(w.app.store.full("ann/Box/Deep")).unwrap();
+    for name in ["ann/Box/Shore.csv", "ann/Box/Deep/Sea.csv"] {
+        std::fs::write(w.app.store.full(name), crate::store::random_hex(300)).unwrap();
+    }
+    let id = backed_up(&w, vec![]).await;
+    crate::backup::tests::damage(&w.app.base, &id, "ann/Box/Deep", false);
+    let r = restore(&w, &w.boss, json!({"id": id, "whose": "ann", "give": "ann"})).await;
+    let at = restored(&r).to_string();
+    let read = |p: String| std::fs::read_to_string(w.app.store.full(&p)).unwrap_or_default();
+    assert_eq!(read(format!("{at}/Box/Shore.csv")), read("ann/Box/Shore.csv".into()));
+    let named = r.json["skipped"][0].as_str().unwrap_or("");
+    assert!(named.starts_with("ann/Box/Deep") && r.json["skipped_count"] == 1, "{}", r.json);
+    assert_eq!(read(format!("{at}/Not restored.txt")), format!("{named}\n"));
+}
+
 /// Card 704: while a restore runs, who asked for it sees how far it is. Nobody else sees that there
 /// is one.
 #[tokio::test]

@@ -1,10 +1,12 @@
 //! Card 704: a folder that is filled under a hidden name beside the place it is for, and gets its
 //! own name when everything is in it. Until then it is in no list, search, sync or backup. It has a
 //! record like a Move (transfer.rs), so an account or drive it goes into isn't removed meanwhile,
-//! and what a stopped server leaves goes at the next start ([`Store::recover_transfers`]).
+//! and what a stopped server leaves goes at the next start ([`Store::recover_transfers`]), or at a
+//! later one when its disk isn't there then.
 
 use super::transfer::Step;
 use super::*;
+use std::os::unix::fs::MetadataExt;
 
 /// Dropped before [`Landing::land`], it goes with everything in it.
 pub(crate) struct Landing<'a> {
@@ -19,11 +21,13 @@ impl Store {
     /// A landing for `target` (a free name now). Under the store lock.
     pub(crate) fn landing(&self, target: &str, who: &str) -> io::Result<Landing<'_>> {
         let id = random_hex(6);
-        let stage = join(&parent_of(target), &format!(".starbase-restoring-{id}"));
+        let folder = parent_of(target);
+        let stage = join(&folder, &format!(".starbase-restoring-{id}"));
+        let within = fs::metadata(self.full(&folder)).map(|m| m.ino()).ok();
         self.save_transfer(
             &id,
             &json!({
-                "kind": "backup", "src": "", "target": target, "stage": stage, "claimed": "",
+                "kind": "backup", "src": "", "target": target, "stage": stage, "claimed": "", "within": within,
                 "who": who, "started": now() as i64, "state": "copying", "dir": true,
             }),
         )?;

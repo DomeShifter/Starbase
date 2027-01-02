@@ -72,14 +72,20 @@ pub(crate) fn backups_damaged_line(n: usize) -> Option<String> {
         n => format!("{n} backups can't"),
     };
     Some(format!(
-        "Some files in the backup folder are missing or damaged. {what} be fully restored (marked below). Your files in Drive are not touched by this. To be safe, choose a new, empty folder for backups, and keep the old one."
+        "Some files in the backup folder are missing or damaged. {what} be fully restored (marked below). Your files in Drive are not touched by this. To be safe, choose a new, empty folder for backups, click Back up now, and keep the old one."
     ))
 }
 
 /// Under a damaged backup: what isn't in it, as far as the server names it to this person.
 pub(crate) fn backup_lacks_line(damaged: &Json) -> Option<String> {
-    let names: Vec<String> = damaged["files"].as_array()?.iter().filter_map(Json::as_str).take(3).map(|n| format!("\u{201c}{n}\u{201d}")).collect();
-    let more = (damaged["count"].as_u64().unwrap_or(0) as usize).saturating_sub(names.len());
+    let shown: Vec<&str> = damaged["files"].as_array()?.iter().filter_map(Json::as_str).take(3).collect();
+    let more = (damaged["count"].as_u64().unwrap_or(0) as usize).saturating_sub(shown.len());
+    // Starbase's own folder has names that say nothing to anyone.
+    let own = |n: &&str| n.split('/').next() == Some(".starsheets");
+    let mut names: Vec<String> = shown.iter().filter(|n| !own(n)).map(|n| format!("\u{201c}{n}\u{201d}")).collect();
+    if shown.iter().any(own) {
+        names.push("part of what Starbase keeps for itself (accounts, older versions of files, settings)".into());
+    }
     match (names.is_empty(), more) {
         (true, _) => None,
         (_, 0) => Some(format!("Not in it: {}", names.join(", "))),

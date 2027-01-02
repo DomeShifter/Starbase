@@ -21,7 +21,7 @@ const NOT_ALL: &str = "Starbase couldn't finish the restored folder. The server'
 /// Every file was copied, and then the folder didn't get its name.
 pub const NOT_LANDED: &str = "Starbase couldn't finish the restored folder. The server's log has the reason. Nothing was restored.";
 /// The list of everything that was left out, in the restored folder.
-const LEFT_OUT: &str = "Not restored.txt";
+const LEFT_OUT: &str = "Not restored";
 /// Files copied at the same time.
 const COPIERS: usize = 8;
 
@@ -258,17 +258,31 @@ fn write(file: &mut File, data: &[u8], _at: &Path) -> std::io::Result<()> {
     file.write_all(data)
 }
 
-/// Writes the names of everything that was left out into the restored folder `dir`; the file's name,
-/// or none when it couldn't be written or the backup has a file of that name.
-pub fn write_left_out(dir: &Path, names: &[String]) -> Option<&'static str> {
-    let at = dir.join(LEFT_OUT);
-    let mut file = File::create_new(&at).map_err(|e| eprintln!("backup: restore: {}: {e}", at.display())).ok()?;
-    if let Err(e) = file.write_all((names.join("\n") + "\n").as_bytes()).and_then(|()| file.sync_all()) {
-        eprintln!("backup: restore: {}: {e}", at.display());
-        std::fs::remove_file(&at).ok();
-        return None;
+/// Writes the names of everything that was left out into the restored folder `dir`, in a file with a
+/// name the backup doesn't have there; that name. When it can't be written they go to the log.
+pub fn write_left_out(dir: &Path, names: &[String]) -> Option<String> {
+    let mut made = Err(ErrorKind::AlreadyExists.into());
+    let mut name = String::new();
+    for n in 1..100 {
+        name = if n == 1 { format!("{LEFT_OUT}.txt") } else { format!("{LEFT_OUT} ({n}).txt") };
+        made = File::create_new(dir.join(&name));
+        if !matches!(&made, Err(e) if e.kind() == ErrorKind::AlreadyExists) {
+            break;
+        }
     }
-    Some(LEFT_OUT)
+    let at = dir.join(&name);
+    let failed = match made {
+        Ok(mut file) => match write(&mut file, (names.join("\n") + "\n").as_bytes(), &at).and_then(|()| file.sync_all()) {
+            Ok(()) => return Some(name),
+            Err(e) => {
+                std::fs::remove_file(&at).ok();
+                e
+            }
+        },
+        Err(e) => e,
+    };
+    eprintln!("backup: restore: {}: {failed}. Not restored: {}", at.display(), names.join(", "));
+    None
 }
 
 /// [`restore_telling`] when nobody looks how far it is.
@@ -320,7 +334,7 @@ pub fn restore_telling(
     let repo = open(to, key).and_then(|r| r.to_indexed().map_err(|e| unreadable("index", e))).map_err(or_away)?;
     let time = repo.get_all_snapshots().ok().and_then(|v| v.into_iter().find(|sn| sn.id.to_string() == id)).map(|sn| sn.time.timestamp().to_string());
     let mark = time.map_or(Value::Null, |t| s.get("damaged").map_or(Value::Null, |d| d[&t].clone()));
-    let no_list = || "That backup can't be restored: its list of files was deleted outside Starbase.".to_string();
+    let no_list = || "That backup can't be restored: its list of files is missing or damaged.".to_string();
     let no_list_of = |who: &str| format!("That backup can't be restored for {who}: the list of those files is gone.");
     // What else is lost is looked up below: the pieces may be back since the mark was made.
     let stays = lasting(&mark, |old| old == id);

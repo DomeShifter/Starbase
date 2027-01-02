@@ -777,7 +777,7 @@ impl Store {
     pub(crate) fn forget_transfers(&self, who: &str) -> io::Result<()> {
         let mut all = self.try_load_json(&self.transfers_path())?;
         let before = all.len();
-        all.retain(|_, r| s(r, "who") != who || s(r, "state") != "closed");
+        all.retain(|_, r| s(r, "who") != who || s(r, "state") != "closed" || r["left"] == true);
         if all.len() == before { Ok(()) } else { self.save_json(&self.transfers_path(), &Value::Object(all)) }
     }
     fn open_transfers(&self) -> impl Iterator<Item = Value> {
@@ -1042,11 +1042,27 @@ impl Store {
         Ok(Step::Done(None))
     }
 
+    /// Card 704, a restore from a backup: whether its hidden folder is still there after it was to go,
+    /// or can't be seen because its disk or share is away ("within" is the folder it lies in). The
+    /// record then says `left` until a later start finds it gone. It is in nobody's way meanwhile.
+    fn note_left(&self, rec: &mut Value, was_there: bool) {
+        use std::os::unix::fs::MetadataExt;
+        if s(rec, "kind") != "backup" {
+            return;
+        }
+        let stage = s(rec, "stage");
+        let gone = self.full(stage).symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+        let place = fs::metadata(self.full(&parent_of(stage))).map(|m| m.ino()).ok();
+        let left = !gone || (!was_there && (place.is_none() || rec["within"].as_u64().is_some_and(|i| Some(i) != place)));
+        rec["left"] = json!(left);
+    }
+
     /// Finishes or rolls back one interrupted (or failed) Move/Copy by its recorded state.
     pub(crate) fn recover_transfer(&self, id: &str, why: &str, cancelled: bool) {
         use std::os::unix::fs::MetadataExt;
-        let Some(rec) = self.load_transfers().remove(id) else { return };
+        let Some(mut rec) = self.load_transfers().remove(id) else { return };
         let stage = self.full(s(&rec, "stage"));
+        let was_there = stage.symlink_metadata().is_ok();
         let roll_back = match s(&rec, "state") {
             "copying" => true,
             "finishing" => stage.symlink_metadata().is_ok() || self.full(s(&rec, "target")).symlink_metadata().is_err(),
@@ -1061,6 +1077,7 @@ impl Store {
             {
                 let _ = fs::remove_file(&claimed);
             }
+            self.note_left(&mut rec, was_there);
             let _ = self.close(id, rec, if cancelled { "cancelled" } else { "failed" }, why);
             return;
         }
@@ -1121,6 +1138,15 @@ impl Store {
                 }
             } else if s(rec, "state") == "closed" {
                 // A deletion cut off after the record closed.
+                if rec["left"] == true {
+                    let was_there = stage.symlink_metadata().is_ok();
+                    remove_any(&stage);
+                    let mut rec = rec.clone();
+                    self.note_left(&mut rec, was_there);
+                    if rec["left"] == false {
+                        let _ = self.save_transfer(id, &rec);
+                    }
+                }
                 let aside = s(rec, "aside");
                 if !aside.is_empty() && s(rec, "result") == "done" {
                     remove_any(&self.full(aside));
@@ -1150,7 +1176,7 @@ impl Store {
         let cutoff = now() as i64 - KEEP_CLOSED;
         let mut all = self.load_transfers();
         let before = all.len();
-        all.retain(|_, r| s(r, "state") != "closed" || r["ended"].as_i64().unwrap_or(0) > cutoff);
+        all.retain(|_, r| s(r, "state") != "closed" || r["left"] == true || r["ended"].as_i64().unwrap_or(0) > cutoff);
         if all.len() != before {
             let _ = self.save_json(&self.transfers_path(), &Value::Object(all));
         }

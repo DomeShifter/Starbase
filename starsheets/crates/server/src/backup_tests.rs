@@ -1671,8 +1671,14 @@ pub(crate) fn damage(base: &Path, id: &str, name: &str, last: bool) -> PathBuf {
     let (to, key) = (s["to"].as_str().unwrap(), s["key"].as_str().unwrap());
     let repo = open(to, key).unwrap().to_indexed().unwrap();
     let node = repo.node_from_snapshot_path(&format!("{id}:{AS_PATH}/{name}"), |_| true).unwrap();
-    let pieces = node.content.unwrap();
-    let entry = repo.get_index_entry(if last { pieces.last().unwrap() } else { &pieces[0] }).unwrap();
+    // A folder has its list instead.
+    let entry = match node.subtree {
+        Some(list) => repo.get_index_entry(&list).unwrap(),
+        None => {
+            let pieces = node.content.unwrap();
+            repo.get_index_entry(if last { pieces.last().unwrap() } else { &pieces[0] }).unwrap()
+        }
+    };
     let pack = entry.pack.to_hex().to_string();
     let pack = Path::new(to).join("data").join(&pack[..2]).join(&pack);
     let mut bytes = std::fs::read(&pack).unwrap();
@@ -1804,6 +1810,20 @@ fn no_room_for_the_restored_files_is_said_as_that() {
     for (name, bytes) in contents(&back) {
         assert!(name != "Box/n11.txt" && want.get(&name) == Some(&bytes), "{name} is there and not whole");
     }
+}
+
+/// Card 704: the file with the names never takes the place of one of the person's own, and a full
+/// disk leaves no half of it.
+#[test]
+fn the_list_of_what_is_left_out_takes_a_free_name_or_none() {
+    let base = tmp("c704-list");
+    let names = ["ann/a".to_string(), "ann/b".to_string()];
+    std::fs::write(base.join("Not restored.txt"), "mine").unwrap();
+    assert_eq!(write_left_out(&base, &names).as_deref(), Some("Not restored (2).txt"));
+    FULL.lock().unwrap().insert(base.join("Not restored (3).txt"));
+    assert_eq!(write_left_out(&base, &names), None);
+    let want = [("Not restored (2).txt", "ann/a\nann/b\n"), ("Not restored.txt", "mine")];
+    assert_eq!(contents(&base), BTreeMap::from(want.map(|(n, c)| (n.to_string(), c.as_bytes().to_vec()))));
 }
 
 /// Card 704: a second name of a file (a hard link) whose piece is damaged is left out with it.
