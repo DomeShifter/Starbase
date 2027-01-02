@@ -973,7 +973,7 @@ mod snap;
 #[cfg(test)]
 mod storage_tests;
 mod storage_use;
-mod transfer;
+pub(crate) mod transfer;
 #[cfg(test)]
 mod upload_cost_tests;
 mod uploads;

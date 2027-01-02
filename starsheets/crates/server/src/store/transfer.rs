@@ -1183,6 +1183,7 @@ impl Store {
                 dest_dir: self.full(&parent_of(target)),
                 locks: (s(&rec, "kind") == "copy").then(|| CopyLocks::new(s(&rec, "src"), s(&rec, "who"))),
                 sizes: (0, 0),
+                texts: Vec::new(),
             };
             start(self, &id, job);
         }
