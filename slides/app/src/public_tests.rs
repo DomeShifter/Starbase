@@ -171,6 +171,12 @@ fn s355e_view_only_refuses_copy_cut_print_and_save_and_a_download_link_allows_th
     }
     assert!(!refuses(false, false, "c"), "a plain letter is never refused");
     assert!(!refuses(false, true, "ArrowRight"), "the arrows still work");
+    // Card 697: the same keys on a Russian keyboard, which types other letters there.
+    let ctrl = starbase_design::browser_keys::Held { command: true, ..Default::default() };
+    for (key, code) in [("с", "KeyC"), ("ч", "KeyX"), ("з", "KeyP"), ("ы", "KeyS")] {
+        let press = starbase_design::browser_keys::Keyboard::new(None).read(key, code, ctrl).unwrap();
+        assert!(refuses(false, true, &press.key), "Ctrl+{key} is refused too");
+    }
     let h = start();
     assert!(h.state().page.view_only_flag().get(), "View only until meta has said otherwise");
     let h = shown(true);

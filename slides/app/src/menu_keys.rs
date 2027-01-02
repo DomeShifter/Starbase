@@ -42,7 +42,7 @@ pub fn translate(events: &mut [Event], editing_words: bool) {
 
 /// Whether the browser must leave a key to the slides: it opened its find bar on Ctrl+G and the page's source on
 /// Ctrl+U, and those took the keyboard away. The clipboard keys stay the browser's (it sends the clipboard with
-/// them), and so do its zoom and the keys no page can keep. Letters go by what is typed, signs by the key's place.
+/// them), and so do its zoom and the keys no page can keep. `key` and `code` are a US keyboard's (`install_shortcuts`).
 #[cfg(any(target_arch = "wasm32", test))]
 pub fn ours(key: &str, code: &str, command: bool, alt: bool, shift: bool) -> bool {
     let key = key.to_ascii_lowercase();
@@ -59,23 +59,4 @@ pub fn ours(key: &str, code: &str, command: bool, alt: bool, shift: bool) -> boo
     (key.len() == 1 && letters.contains(&key))
         || matches!(code, "Slash" | "Space" | "ArrowUp" | "ArrowDown")
         || (shift && matches!(code, "Period" | "Comma" | "Enter"))
-}
-
-/// Asks the browser to leave [`ours`] alone; eframe still hears them. In the capture phase, since eframe stops a
-/// key on its way out.
-#[cfg(target_arch = "wasm32")]
-pub fn keep() {
-    use wasm_bindgen::JsCast;
-    let Some(window) = web_sys::window() else { return };
-    let on_key = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(|e: web_sys::KeyboardEvent| {
-        if ours(&e.key(), &e.code(), e.ctrl_key() || e.meta_key(), e.alt_key(), e.shift_key()) {
-            e.prevent_default();
-        }
-    });
-    let added = window.add_event_listener_with_callback_and_bool("keydown", on_key.as_ref().unchecked_ref(), true);
-    if let Err(e) = added {
-        log::error!("the browser keeps its own keys: {e:?}");
-    }
-    // The listener lives as long as the page.
-    on_key.forget();
 }

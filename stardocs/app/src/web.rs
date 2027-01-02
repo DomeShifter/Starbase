@@ -45,9 +45,7 @@ pub fn start() {
         if let Err(e) = send_preview_on_leave() {
             log::error!("no preview send on leaving: {e}");
         }
-        if let Err(e) = keep_app_shortcuts() {
-            log::error!("browser shortcuts not held back: {e}");
-        }
+        starbase_design::browser::install_shortcuts(None, is_app_shortcut);
         // WebGL2 through glow: no WebGPU path, a smaller download (docs/research/wordcraft-trim.md).
         let options = eframe::WebOptions::default();
         let runner = eframe::WebRunner::new();
@@ -774,31 +772,11 @@ fn send_preview_on_leave() -> Result<(), String> {
     Ok(())
 }
 
-/// The browser's own Ctrl/Cmd+letter shortcuts that are also WordCraft's (Word's): Ctrl+K
-/// (Insert Link) went to Chromium's search box and took the keyboard away from the page. The
-/// listener only stops the browser's action; eframe still receives the key.
-fn keep_app_shortcuts() -> Result<(), String> {
-    let window = web_sys::window().ok_or("no window")?;
-    let on_key = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
-        if is_app_shortcut(&e.key(), &e.code(), e.ctrl_key() || e.meta_key(), e.alt_key(), e.shift_key()) {
-            e.prevent_default();
-        }
-    });
-    // Capture phase on `window`: eframe stops the keydown from bubbling past its text input, so a
-    // `document` bubble listener never ran (measured in Firefox: Ctrl+B opened the bookmarks
-    // sidebar, which took the keyboard, and Ctrl+I/U then never reached the page).
-    window.add_event_listener_with_callback_and_bool("keydown", on_key.as_ref().unchecked_ref(), true).map_err(|e| format!("{e:?}"))?;
-    // The listener lives as long as the page.
-    on_key.forget();
-    Ok(())
-}
-
 /// Whether a key with these modifiers is one of the editor's shortcuts the browser would take
 /// (Ctrl+B bookmarks, Ctrl+I page info, Ctrl+U page source, Ctrl+L address bar, Ctrl+R reload,
 /// Ctrl+K search box, …). Ctrl+C/V/X stay the browser's: the clipboard events need them, and
-/// Ctrl+Shift+J (browser tools) and Ctrl+N/T/W (which a page can't keep) aren't listed. Letters
-/// are matched by the character typed, digits and brackets by the key's place (`code`), since
-/// Shift changes the character (Ctrl+Shift+7 types "&" on a US keyboard). Plain F7 (Spelling and
+/// Ctrl+Shift+J (browser tools) and Ctrl+N/T/W (which a page can't keep) aren't listed. `key` and
+/// `code` are a US keyboard's, whatever keyboard it is (`install_shortcuts`). Plain F7 (Spelling and
 /// grammar) is the browsers' caret browsing: its question box took the next key or click.
 fn is_app_shortcut(key: &str, code: &str, command: bool, alt: bool, shift: bool) -> bool {
     if !command {
