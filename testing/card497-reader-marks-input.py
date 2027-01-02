@@ -27,7 +27,8 @@ BODY = ('<w:p><w:r><w:t xml:space="preserve">Water the </w:t></w:r>'
 BEFORE, ACCEPTED = ([f'<w:p><w:r><w:t>Water the {plant} on Monday</w:t></w:r></w:p>'] for plant in ("ferns", "mosses"))
 ONLY_SUGGESTED = "Nothing was copied: these words are only a suggestion so far."
 PRINT = (200, 150)  # Docs' Print page is the engine's canvas and has no named targets
-PRINT_LINK = [(200, 150), (200, 120), (200, 180), (200, 100)]  # the same button on the public page, whose header is lower or higher
+PRINT_LINK = (200, 256)  # the same button on the public page, which has the three boxes above it
+LINK_WORD = (445, 188)  # the added word on the public page
 # Every PDF the page makes, whether it is saved or printed.
 PDFS = """(() => { window.showSaveFilePicker = undefined; window.__pdfs = [];
   const make = URL.createObjectURL.bind(URL);
@@ -208,11 +209,16 @@ def person(s, shot, role, mode):
     for _ in range(3):
         s.key("Escape")
     x, y = focus_word(s, "mosses")
-    s.right_click_xy(x, y)
-    time.sleep(1)
+    have = []
+    for _ in range(2):  # Firefox sometimes drops the first right-click after a key
+        s.right_click_xy(x, y)
+        time.sleep(1)
+        have = [n for n in labels(s) if n.startswith("context:")]
+        if have:
+            break
     shot(f"{role}-right-click")
-    have = labels(s)
-    res["right-click: nothing to settle"] = "Copy" in have and not [n for n in have if re.match("(accept|reject)", n, re.I)]
+    print(f"  {role} right-click: {have}", flush=True)
+    res["right-click: nothing to settle"] = "context: Copy" in have and not [n for n in have if re.search("accept|reject|refuse", n, re.I)]
     s.key("Escape")
     for k in ("Delete", "BackSpace", "ctrl+x", "ctrl+z", "Return"):
         focus_word(s, "mosses")
@@ -265,7 +271,7 @@ def coloured(s):
     im = Image.open(io.BytesIO(s.pg.screenshot())).convert("RGB")
     w, h = im.size
     part = im.crop((int(w * 0.15), int(h * 0.15), int(w * 0.65), int(h * 0.6)))
-    return sum(max(p) - min(p) > 60 for p in part.getdata())
+    return sum(max(p) - min(p) > 60 for p in zip(*[iter(part.tobytes())] * 3))
 
 
 def link(s, shot):
@@ -277,7 +283,6 @@ def link(s, shot):
     plain = {name: d.link(False) for name, d in made.items()}
     s.ctx.add_init_script(PDFS)
     s.ctx.clear_cookies()
-    w, h = s.pg.evaluate("[innerWidth, innerHeight]")
 
     def visit(url, name):
         s.pg.goto(url, wait_until="commit")
@@ -287,12 +292,10 @@ def link(s, shot):
     def printed(name):
         s.key("ctrl+p", settle=2.0)
         shot(f"link-{name}-print")
-        for at in PRINT_LINK:
-            n = s.pg.evaluate("window.__pdfs.length")
-            s.click_xy(*at, name="Print")
-            if s.wait_for(lambda: s.pg.evaluate("window.__pdfs.length") > n, secs=8):
-                return drawn(base64.b64decode(s.pg.evaluate("window.__pdfs[window.__pdfs.length - 1]")))
-        raise AssertionError(f"no PDF from the print page of {name}")
+        n = s.pg.evaluate("window.__pdfs.length")
+        s.click_xy(*PRINT_LINK, name="Print")
+        assert s.wait_for(lambda: s.pg.evaluate("window.__pdfs.length") > n, secs=40), f"no PDF from the print page of {name}"
+        return drawn(base64.b64decode(s.pg.evaluate("window.__pdfs[window.__pdfs.length - 1]")))
 
     res, papers = {}, {}
     for name, url in plain.items():
@@ -306,15 +309,16 @@ def link(s, shot):
         marks = coloured(s)
         print(f"  link, {name}: coloured {marks}, without suggestions {bare}", flush=True)
         res[f"{name}: marks"] = marks > bare + 40
-        s.click_xy(w * 0.4, h * 0.4)
-        s.right_click_xy(w * 0.4, h * 0.4)
+        s.click_xy(*LINK_WORD)
+        s.right_click_xy(*LINK_WORD)
+        time.sleep(1)
         shot(f"link-{name.replace(' ', '-')}-right-click")
         s.key("Escape")
         for k in ("ctrl+a", "Delete", "ctrl+x", "ctrl+z", "Return"):
             s.key(k, settle=0.4)
         res[f"{name}: the marks are still there"] = coloured(s) > bare + 40
         subprocess.run(["xclip", "-selection", "clipboard", "-i"], input=b"untouched", check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        s.click_xy(w * 0.4, h * 0.4)
+        s.click_xy(*LINK_WORD)
         s.key("ctrl+a")
         s.key("ctrl+c", settle=1.5)
         words = clipboard().strip()
