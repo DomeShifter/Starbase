@@ -329,7 +329,8 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Cmd(menus::INDENT_LESS.name, "format.outdent", NO, ""),
                 ],
             ),
-            Cmd(menus::LINE_SPACING.name, "app.dialog", r#"{"id":"paragraph"}"#, menus::LINE_SPACING.keys),
+            // These two ask the engine for their window: `app.dialog` would open it without the text's values (card 631).
+            Cmd(menus::LINE_SPACING.name, "format.paragraphDialog", NO, menus::LINE_SPACING.keys),
             Sub(
                 menus::LISTS.name,
                 &[
@@ -339,7 +340,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sep,
-            Cmd("Font…", "app.dialog", r#"{"id":"font"}"#, ""),
+            Cmd("Font…", "format.fontDialog", NO, ""),
             Cmd("Size and position", "app.dialog", r#"{"id":"sizePosition"}"#, ""),
             Cmd("Alt text", "app.dialog", r#"{"id":"altText"}"#, ""),
             Sep,

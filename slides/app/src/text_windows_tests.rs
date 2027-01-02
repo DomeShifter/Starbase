@@ -2,7 +2,7 @@
 //! was changed in them. Opened by their rows, used by pointer and keys.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 use egui::{Event, accesskit::Role};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 use crate::help_menu_tests::{Deck, press, slides, steps};
@@ -117,6 +117,19 @@ fn text_windows_cancel_changes_nothing() {
         assert!(window(&h).is_some(), "control: {name} is open");
         button(&mut h, "Cancel");
         assert_eq!((window(&h), slides(&h), undos(&h)), (None, before, n), "{name}");
+    }
+}
+
+#[test]
+fn text_windows_are_grey_without_text_or_a_box() {
+    for name in ["Font…", "Line and paragraph spacing"] {
+        let mut h = title("box");
+        open_menu(&mut h, &["Format"]);
+        assert!(!row(&h, name).accesskit_node().is_disabled(), "control: {name} with the box picked");
+        press(&mut h, "Escape");
+        run(&mut h, "edit.select", json!({"ids": []}));
+        open_menu(&mut h, &["Format"]);
+        assert!(row(&h, name).accesskit_node().is_disabled(), "{name} with nothing picked");
     }
 }
 

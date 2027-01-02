@@ -5,13 +5,13 @@ Judged by the slide itself, so that it also runs against a build without the rep
 Args: --testn N [--browser chromium|firefox]. Shots: shots/c631w-*.png. Exit 1 on a FAIL."""
 import argparse, os, re, sys, time
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
-from starbase_ui import Session
+from starbase_ui import Session, ship_and_run
 
 NEEDS = {}
 LINES = "Line and paragraph spacing"
 # Where things stand in the two windows, from the middle of the page (read from the pictures).
-ITALIC, AT = (0, 0), (0, 0)
-OK, CANCEL = {"font": (0, 0), "line": (0, 0)}, {"font": (0, 0), "line": (0, 0)}
+ITALIC, AT, FAMILY = (-58, -172), (91, -56), (150, -198)
+OK, CANCEL = {"font": (194, 74), "line": (194, 78)}, {"font": (116, 74), "line": (116, 78)}
 failed = []
 
 
@@ -55,7 +55,7 @@ def window(s, name, at):
 
 
 def run(s, b):
-    s.pg.set_viewport_size({"width": 1440, "height": 900})
+    s.pg.set_viewport_size({"width": 1440, "height": 800})
     s.open("slides")
     time.sleep(3)
     for short, row, key, change in (("font", "Font…", "italic", ITALIC), ("line", LINES, "line_spacing", AT)):
@@ -75,6 +75,12 @@ def run(s, b):
             time.sleep(0.5)
         s.shot(f"c631w-{b}-{short}-3-changed")
         window(s, "OK", OK[short])
+        if s.snapshot("status") == "Choose a font":  # an empty window makes the person choose one: as they would, and OK again
+            window(s, "the list of fonts", FAMILY)
+            s.shot(f"c631w-{b}-{short}-3-fonts")
+            window(s, "a font", (FAMILY[0] - 150, FAMILY[1] + 40))
+            s.shot(f"c631w-{b}-{short}-3-font-chosen")
+            window(s, "OK", OK[short])
         s.shot(f"c631w-{b}-{short}-4-after")
         now = looks(s)
         check(f"{b} {short}: OK changed what was changed", now[0] != was[0] and now[0][key] != was[0][key], now[0])
@@ -90,7 +96,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--testn")
     ap.add_argument("--browser")
+    ap.add_argument("--remote", action="store_true")
+    ap.add_argument("--shots", default=os.path.expanduser("~/.cache/starbase-shots/c631w"))
     o = ap.parse_args()
+    if not o.remote:
+        sys.exit(ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c631w", shots_to=o.shots))
     for b in [o.browser] if o.browser else ["chromium", "firefox"]:
         with Session(b, testn=o.testn, outdir="shots", theme="light") as s:
             with s.setup("sign in"):
