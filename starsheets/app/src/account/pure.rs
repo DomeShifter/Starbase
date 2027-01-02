@@ -64,14 +64,27 @@ pub(crate) fn removal_warning(names: &[String], into: &str) -> String {
     format!("Saving will remove {list} from the list, because {verb} inside \u{201c}{into}\u{201d}. {it} files stay where they are.")
 }
 
-/// The line over the list when backups lost pieces to files deleted outside Starbase.
+/// The line over the list when backups miss pieces: deleted, or there and damaged.
 pub(crate) fn backups_damaged_line(n: usize) -> Option<String> {
     let what = match n {
         0 => return None,
         1 => "1 backup can't".to_string(),
         n => format!("{n} backups can't"),
     };
-    Some(format!("Some backup files were deleted outside Starbase. {what} be fully restored (marked below). The next backup puts back what it can."))
+    Some(format!(
+        "Some files in the backup folder are missing or damaged. {what} be fully restored (marked below). Your files in Drive are not touched by this. To be safe, choose a new, empty folder for backups, and keep the old one."
+    ))
+}
+
+/// Under a damaged backup: what isn't in it, as far as the server names it to this person.
+pub(crate) fn backup_lacks_line(damaged: &Json) -> Option<String> {
+    let names: Vec<String> = damaged["files"].as_array()?.iter().filter_map(Json::as_str).take(3).map(|n| format!("\u{201c}{n}\u{201d}")).collect();
+    let more = (damaged["count"].as_u64().unwrap_or(0) as usize).saturating_sub(names.len());
+    match (names.is_empty(), more) {
+        (true, _) => None,
+        (_, 0) => Some(format!("Not in it: {}", names.join(", "))),
+        _ => Some(format!("Not in it: {} and {more} more", names.join(", "))),
+    }
 }
 
 /// What the backups list shows (card 211): `off` (backups off and none to list, or still asking),
