@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "backup_damage_tests.rs"]
+mod damage;
+
 /// A server that has been running for long.
 const UP: Duration = Duration::from_secs(86_400);
 
