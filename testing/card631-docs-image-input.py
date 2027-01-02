@@ -91,7 +91,7 @@ def run(base, testn):
 
                 def choose():
                     """Chooses the image, which stands alone in the second paragraph."""
-                    s.hook("select.range", anchor={"block": 1, "off": 0}, focus={"block": 1, "off": 1}); time.sleep(0.8)
+                    s.hook("select.range", anchor={"block": 1, "off": 0}, focus={"block": 1, "off": 3}); time.sleep(0.8)
 
                 s.sign_in("ada"); s.pg.set_viewport_size({"width": 1200, "height": 800})
                 s.open("docs"); time.sleep(3)
