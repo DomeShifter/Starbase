@@ -107,7 +107,8 @@ impl Room {
             let written = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
             (path, bytes, version, written)
         };
-        let region = crate::text_region::of_file(&self.app.store, &path);
+        let region = crate::text_region::of_file(&self.app.store, &self.file, &path)
+            .map_err(|e| NotRead::Away(format!("Can't read how the dates in this file are written: {e}")))?;
         let mut session = match crate::text_region::open(&crate::store::base_of(&path), &bytes, &region) {
             Ok(session) => session,
             Err(e) => return Err(NotRead::Unreadable { version, why: format!("Can't open the file: {e}") }),

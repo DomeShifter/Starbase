@@ -252,8 +252,11 @@ pub(crate) async fn thumb(app: &Shared, me: Option<auth::User>, file: String, he
             let read = |full: &Path| std::fs::read(full).map_err(|_| "no such file".to_string());
             let (job, v): (DrawJob, String) = match got {
                 Got::Draw(path, full, v) => {
-                    let draw =
-                        move |a: &App| thumbs::from_bytes(&store::base_of(&path), &read(&full)?, &crate::text_region::of_file(&a.store, &path));
+                    let id = file.clone();
+                    let draw = move |a: &App| {
+                        let region = crate::text_region::of_file(&a.store, &id, &path).map_err(|e| e.to_string())?;
+                        thumbs::from_bytes(&store::base_of(&path), &read(&full)?, &region)
+                    };
                     (Box::new(draw), v)
                 }
                 Got::Photo(path, v) => (Box::new(move |a| thumbs::tile(&photos::drive_thumb(&a.store, &path)?)), v),

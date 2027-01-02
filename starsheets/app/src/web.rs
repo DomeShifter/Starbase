@@ -272,6 +272,9 @@ impl eframe::App for WebShell {
         // Settings that follow the account (card 142): send due saves, catch up on focus.
         let wake = ctx.clone();
         starbase_design::settings_sync::tick("", ctx.input(|i| i.focused), move || wake.request_repaint());
+        if let Some(why) = starbase_design::settings_sync::take_refusal() {
+            crate::house::toast(ctx, &why);
+        }
         // Sheets' formats follow the account for new sheets only (card 142 slice 7a).
         crate::settings::follow_account(&mut self.app, self.home.active);
         // Spelling follows the account once it answers (card 142 slice 6b).

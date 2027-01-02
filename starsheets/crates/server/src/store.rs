@@ -2676,6 +2676,14 @@ impl Store {
         self.ids_written();
         let path = self.index_path();
         let index = self.drop_held_clashes(index, 'f')?;
+        if self.spaces {
+            // Card 691: whoever changes, the dates in a text file don't.
+            if read_failed(&path) {
+                self.try_load_json(&path)?;
+            }
+            let saved = self.raw_index();
+            crate::text_region::before_move(self, &saved, &index)?;
+        }
         self.save_json_with(&path, &json!(&*index), pre)?;
         snap::put(&path, index.into_owned());
         Ok(())
@@ -5193,14 +5201,19 @@ impl Store {
                 let new_path = join(&folder, &name);
                 let new_id = random_hex(8);
                 self.at_claimed(index, &new_path, |index, placed| {
+                    // Card 691: before there is a copy, so a copy that is there has its dates right.
+                    if starbase_templates::kinds::holds_one_sheet(&new_path) {
+                        crate::text_region::of_copy(self, index, &path, &[(new_id.clone(), String::new())])?;
+                    }
                     let copied = carry(&fpath, &sidecar_of(&fpath), &self.full(&new_path), true);
                     // Refused, a part of it may still be there.
                     *placed = copied.is_ok() || !matches!(probe(self.lstat(&new_path)), Probe::Absent);
-                    let made = copied?;
+                    let made = copied.inspect_err(|_| crate::text_region::forget(self, [new_id.as_str()]))?;
                     index.insert(new_id.clone(), new_path.clone());
                     if let Err(e) = self.save_index(index) {
                         // Card 547: a copy that failed leaves nothing of its own behind.
                         made::take_back(&made);
+                        crate::text_region::forget(self, [new_id.as_str()]);
                         *placed = !matches!(probe(self.lstat(&new_path)), Probe::Absent);
                         return Err(e.into());
                     }
@@ -5370,13 +5383,14 @@ impl Store {
                 if action == "copy" && !cross && transfer::small(&self.full(&path)) {
                     // A small copy on one disk: done now, as before.
                     let locks = copy_locks::CopyLocks::new(&path, &by.who);
-                    self.at_free_place(index, &new, |_, placed| {
+                    self.at_free_place(index, &new, |index, placed| {
                         self.make_top(&new, placed)?;
                         // Nothing gets locked meanwhile: this holds the store lock.
                         let run = transfer::Run::noting(&self.full(&new));
                         let copied = transfer::copy_into(&self.full(&path), &self.full(&new), &run, Some((self, &locks)));
                         // Nobody could tell of a picture whether it is locked: asked once more.
                         let whole = copied.and_then(|()| if locks.unsure() { locks.take_out(self, &self.full(&new)).map(|_| ()) } else { Ok(()) });
+                        let whole = whole.and_then(|()| self.ids_of_texts(index, &path, &new));
                         // Card 547: a copy that failed leaves nothing of its own behind.
                         if let Err(e) = whole {
                             run.take_back();
@@ -5620,6 +5634,7 @@ impl Store {
     /// never touched. True when every folder is gone (moved now, or not there).
     fn sweep_versions(&self, info: &Value, live: &BTreeSet<String>) -> bool {
         let mut all = true;
+        let mut swept = Vec::new();
         for id in info.get("files").and_then(Value::as_object).into_iter().flat_map(|m| m.values()).filter_map(Value::as_str) {
             if live.contains(id) {
                 continue;
@@ -5640,9 +5655,11 @@ impl Store {
             }
             crate::thumbs::forget(self, id);
             crate::commenting::forget_file(self, id);
+            swept.push(id);
             #[cfg(test)]
             crash_point();
         }
+        crate::text_region::forget(self, swept);
         all
     }
 
@@ -6031,6 +6048,21 @@ impl Store {
         }
     }
 
+    /// The text files in the folder `new`, just copied from `src`, get their ids now and the regions of their sources
+    /// with them (card 691); other files get theirs when they are listed.
+    fn ids_of_texts(&self, index: &mut Index, src: &str, new: &str) -> io::Result<()> {
+        let texts: Vec<_> = crate::text_region::texts_in(&self.full(new), "")?.into_iter().map(|rel| (random_hex(8), rel)).collect();
+        if texts.is_empty() {
+            return Ok(());
+        }
+        crate::text_region::of_copy(self, index, src, &texts)?;
+        index.extend(texts.iter().map(|(id, rel)| (id.clone(), join(new, rel))));
+        self.save_index(index).inspect_err(|_| {
+            index.retain(|id, _| !texts.iter().any(|(new, _)| new == id));
+            crate::text_region::forget(self, texts.iter().map(|(id, _)| id.as_str()));
+        })
+    }
+
     /// The ids of what was binned come back with it: versions and sharing are kept.
     fn put_ids_back(&self, info: &Value, target: &str, index: &mut Index) -> io::Result<()> {
         let at = |sub: &str| if sub.is_empty() { target.to_string() } else { format!("{target}/{sub}") };
@@ -6041,6 +6073,8 @@ impl Store {
                     index.insert(id.to_string(), at(sub));
                 }
             }
+            // Card 691: these ids are in no list now, so the save can't see whose they were.
+            crate::text_region::before_move(self, &crate::text_region::places(info), index)?;
             self.save_index(index)?;
         }
         if let Some(ids) = info.get("folders").and_then(Value::as_object) {

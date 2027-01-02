@@ -627,9 +627,28 @@ pub(crate) struct Transfer {
     locks: Option<CopyLocks>,
     /// (bytes, files) counted, kept in the record when the job ends.
     sizes: (u64, u64),
+    /// The text files in a Copy, by their place in it.
+    texts: Vec<String>,
 }
 
 impl Transfer {
+    /// Card 691, before it lands: every date stays what it is. A Move to another owner notes the region its text files
+    /// have now; those in a Copy get the region of their sources, under the ids they will have.
+    fn keep_dates(&self, store: &Store) -> io::Result<()> {
+        let Some(mut rec) = store.load_transfers().remove(&self.id) else { return Ok(()) };
+        let (src, index) = (s(&rec, "src").to_string(), store.load_index());
+        if !self.copy {
+            let crosses = store.spaces && space_of(&src) != space_of(s(&rec, "target"));
+            return if crosses { crate::text_region::keep_inside(store, &index, &src) } else { Ok(()) };
+        }
+        if self.texts.is_empty() {
+            return Ok(());
+        }
+        let texts: Vec<_> = self.texts.iter().map(|rel| (random_hex(8), rel.clone())).collect();
+        crate::text_region::of_copy(store, &index, &src, &texts)?;
+        rec["texts"] = json!(texts);
+        store.save_transfer(&self.id, &rec).inspect_err(|_| crate::text_region::forget(store, texts.iter().map(|(id, _)| id.as_str())))
+    }
     fn without<'a>(&'a self, store: &'a Store) -> Without<'a> {
         self.locks.as_ref().map(|l| (store, l))
     }
@@ -676,6 +695,9 @@ impl Job for Transfer {
             tests::on_round(run, round);
             if !catch_up(&self.src, &self.stage, run, without).map_err(fail)? {
                 self.sizes = (run.total.load(Relaxed), run.files.load(Relaxed));
+                if self.copy {
+                    self.texts = crate::text_region::texts_in(&self.stage, &self.name).map_err(fail)?;
+                }
                 return Ok(());
             }
             if round > ROUNDS {
@@ -707,6 +729,10 @@ impl Job for Transfer {
             }
         }
         self.keep_sizes(store);
+        if let Err(e) = self.keep_dates(store) {
+            self.abort(store, &e.to_string(), false);
+            return Ok(None);
+        }
         loop {
             match store.transfer_step(&self.id)? {
                 Step::More => {}
@@ -754,6 +780,11 @@ fn crash_point() -> io::Result<()> {
 
 fn s<'a>(rec: &'a Value, k: &str) -> &'a str {
     rec.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The text files of a Copy: (the id each gets, its place in the copy).
+fn texts_of(rec: &Value) -> impl Iterator<Item = (&str, &str)> {
+    rec["texts"].as_array().into_iter().flatten().filter_map(|t| Some((t[0].as_str()?, t[1].as_str()?)))
 }
 
 pub(super) fn inside(p: &str, top: &str) -> bool {
@@ -856,6 +887,7 @@ impl Store {
             dest_dir: self.full(&folder),
             locks: copy.then(|| CopyLocks::new(src, who)),
             sizes: (0, 0),
+            texts: Vec::new(),
         };
         start(self, &id, job);
         ok(json!({"path": target, "moving": true, "job": id}))
@@ -956,7 +988,14 @@ impl Store {
                 if copy {
                     // The copy is a new file: its own new id (folders get theirs when listed).
                     let mut index = self.load_index();
-                    if rec["dir"].as_bool() != Some(true) && !index.iter().any(|(id, p)| *p == target && !self.held('f', id)) {
+                    let texts: Index = texts_of(&rec).map(|(id, rel)| (id.to_string(), crate::text_region::under(&target, rel))).collect();
+                    if !texts.is_empty() {
+                        // Ids a scan gave them since give way: how their dates are read is noted under these.
+                        let places: BTreeSet<&String> = texts.values().collect();
+                        index.retain(|_, p| !places.contains(p));
+                        index.extend(texts);
+                        self.save_index(&index)?;
+                    } else if rec["dir"].as_bool() != Some(true) && !index.iter().any(|(id, p)| *p == target && !self.held('f', id)) {
                         index.insert(random_hex(8), target);
                         self.save_index(&index)?;
                     }
@@ -1033,6 +1072,9 @@ impl Store {
     }
 
     fn close(&self, id: &str, mut rec: Value, result: &str, message: &str) -> io::Result<Step> {
+        if let Some(rec) = rec.as_object_mut() {
+            rec.remove("texts");
+        }
         rec["state"] = json!("closed");
         rec["result"] = json!(result);
         rec["message"] = json!(message);
@@ -1054,6 +1096,7 @@ impl Store {
         if roll_back {
             remove_any(&sidecar_of(&stage));
             remove_any(&stage);
+            crate::text_region::forget(self, texts_of(&rec).map(|(id, _)| id));
             let claimed = self.full(s(&rec, "claimed"));
             if !s(&rec, "claimed").is_empty()
                 && fs::symlink_metadata(&claimed).is_ok_and(|m| m.is_file() && m.len() == 0 && Some(m.ino()) == rec["claim"].as_u64())

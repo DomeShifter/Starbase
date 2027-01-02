@@ -102,6 +102,8 @@ pub struct Local {
     fresh: bool,
     /// The server didn't take the last save.
     failed: bool,
+    /// Why the server didn't take the last choice of Sheets' formats, in its words, and whether that is still to be told.
+    refusal: Option<(String, bool)>,
     /// What was pending the question last went out: anything else was chosen since.
     asked: Option<Map<String, Value>>,
 }
@@ -357,8 +359,22 @@ impl Local {
                     }
                 }
             }
-            _ => (self.failed, self.retry_after) = (true, now + RETRY_MS),
+            _ => {
+                (self.failed, self.retry_after) = (true, now + RETRY_MS);
+                // Each try may end the same way: told once.
+                let why = body.and_then(|b| b["error"].as_str()).filter(|_| sent.contains_key("sheets.formats"));
+                let told = why.is_some_and(|why| self.refusal.as_ref().is_some_and(|(before, tell)| before == why && !tell));
+                self.refusal = why.map(|why| (why.to_string(), !told));
+                return;
+            }
         }
+        self.refusal = None;
+    }
+
+    /// What the person is to be told about the last save (card 691): the server's words, once.
+    pub fn take_refusal(&mut self) -> Option<String> {
+        let (why, tell) = self.refusal.as_mut()?;
+        std::mem::take(tell).then(|| why.clone())
     }
 }
 
@@ -513,6 +529,14 @@ pub fn tick(base: &str, focused: bool, wake: impl Fn() + 'static) {
     web::tick(base, focused, wake);
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (base, focused, wake);
+}
+
+/// [`Local::take_refusal`] for the person signed in here.
+pub fn take_refusal() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return web::with(Local::take_refusal).flatten();
+    #[cfg(not(target_arch = "wasm32"))]
+    stand_in::with(|l, _| l.take_refusal()).flatten()
 }
 
 /// Test hook support (`?test` pages only): `settings:set` `{name, value}` chooses a setting as

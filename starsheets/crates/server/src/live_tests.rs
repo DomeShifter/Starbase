@@ -367,7 +367,7 @@ fn a_tab_with_the_same_version_is_not_sent_the_workbook_again() {
         sync::from_host_recalc(&mut s);
         sync::fingerprint(&s.active().unwrap().wb)
     };
-    assert_eq!(hash, opened_with(&crate::text_region::of_file(&app.store, "t.csv")));
+    assert_eq!(hash, opened_with(&crate::text_region::of_file(&app.store, &file, "t.csv").unwrap()));
     // Read with another region (card 668) it isn't the same workbook: that tab takes the server's.
     let american = sync::region::file_region(Some(&json!({ "locale": 1 })));
     assert_ne!(hash, opened_with(&american));

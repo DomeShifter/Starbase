@@ -86,10 +86,10 @@ fn dates_that_read_both_ways_follow_the_owner() {
         wait_until(|| std::fs::read_to_string(&full).unwrap().contains(&format!(",{want}")));
         assert_eq!(std::fs::read_to_string(&full).unwrap(), format!("Due,Month\r\n03/04/2026,{want}\r\n"), "{ada:?}");
         // The same for a file that imports it, and for the preview.
-        assert_eq!(crate::text_region::of_file(&app.store, "ada/t.csv").day_first, want == "4");
+        assert_eq!(crate::text_region::of_file(&app.store, &file, "ada/t.csv").unwrap().day_first, want == "4");
     }
     let (app, ..) = served("t.csv", b"", Some(1));
-    assert!(crate::text_region::of_file(&app.store, "nobody/t.csv").day_first, "no owner: day first");
+    assert!(crate::text_region::of_file(&app.store, "none", "nobody/t.csv").unwrap().day_first, "no owner: day first");
 }
 
 /// A sheet can't hold all of it: it opens to read only, and nothing is ever written over it.
