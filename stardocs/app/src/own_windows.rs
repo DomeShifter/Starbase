@@ -45,6 +45,36 @@ pub(crate) const WINDOWS: &[OwnWindow] = &[
     crate::without_names_window::WINDOW,
 ];
 
+/// Windows of WordCraft's that no menu row, button or key of Docs leads to: they never show. Only these are
+/// named, so that one nobody thought of still opens.
+#[cfg(test)]
+pub(crate) const NEVER: [&str; 24] = [
+    "commands",
+    "customProperties",
+    "customizeKeyboard",
+    "customizeRibbon",
+    "dateTime",
+    "defineList",
+    "dropCap",
+    "field",
+    "hyphenation",
+    "icons",
+    "insertMergeField",
+    "lineNumbers",
+    "macros",
+    "manageStyles",
+    "newStyle",
+    "newTableStyle",
+    "noteOptions",
+    "organizer",
+    "phonetic",
+    "symbol",
+    "templates",
+    "trackChangesOptions",
+    "watermark",
+    "zoom",
+];
+
 /// The window that the menu command `id` opens.
 pub(crate) fn of(id: &str) -> Option<&'static OwnWindow> {
     WINDOWS.iter().find(|w| w.command == id)

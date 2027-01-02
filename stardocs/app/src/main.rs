@@ -150,6 +150,8 @@ mod corrections_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod help_menu_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod image_window_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod keys_out_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod languages_tests;
@@ -159,6 +161,8 @@ mod menu_face_tests;
 mod menu_rows_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menus_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod own_windows_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod page_dark_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
