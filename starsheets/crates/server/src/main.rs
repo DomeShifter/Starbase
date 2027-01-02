@@ -56,6 +56,8 @@ mod contentsearch;
 mod contentsearch_tests;
 mod cookies;
 #[cfg(test)]
+mod copy_newer_tests;
+#[cfg(test)]
 mod device_others_tests;
 mod devices;
 mod dispatch;

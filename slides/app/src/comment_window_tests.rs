@@ -894,3 +894,17 @@ fn move_to_bin_waits_for_a_half_written_comment() {
     click(&mut h, "comment:cancel");
     assert_eq!(bin(&mut h), "", "nothing is being written");
 }
+
+/// Card 639: nothing is lost by a copy, so nobody is stopped; the comment is still there afterwards.
+#[test]
+fn a_half_written_comment_stays_on_the_page_when_a_copy_is_made() {
+    let mut h = typed("half a thought");
+    let (State { app, shell }, drive) = h.state_mut();
+    shell.run(app, Some(&*drive), "slides.makeCopy", json!({}));
+    steps(&mut h, 4);
+    assert_eq!(*h.state().1.copy.asked.borrow(), [("f1".to_string(), 1)]);
+    let ctx = h.ctx.clone();
+    h.state().1.copy_answer(&ctx, 1, Ok((200, br#"{"id":"c1","name":"Copy.pptx"}"#.to_vec())));
+    steps(&mut h, 3);
+    assert_eq!((h.state().1.copy.tabs.borrow().len(), text(&h)), (1, "half a thought".to_string()));
+}

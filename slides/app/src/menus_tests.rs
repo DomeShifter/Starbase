@@ -13,8 +13,7 @@ use crate::shell_tests::{State, harness_on_server};
 const FIVE: [&str; 5] = ["File", "Edit", "View", "Insert", "Format"];
 
 /// Shared rows Slides hasn't got: menu, row, and why.
-const MISSING: &[(&str, &str, &str)] =
-    &[("File", menus::MAKE_COPY.name, "delivery 5 of card 639"), ("File", menus::SETTINGS.name, "delivery 5 of card 639")];
+const MISSING: &[(&str, &str, &str)] = &[("File", menus::SETTINGS.name, "delivery 5 of card 639")];
 
 /// Every menu and sub-menu, by its path.
 fn all_menus() -> Vec<(String, &'static [Item])> {
@@ -169,7 +168,8 @@ const NEW_KEYS: [(&str, &str); 5] = [
 ];
 
 /// Rows that weren't there before. The capitals had only a key, which is the Find bar's now (card 645).
-const ADDED: [(&str, &str, &str, &str); 4] = [
+const ADDED: [(&str, &str, &str, &str); 5] = [
+    ("File › Make a copy", "slides.makeCopy", "{}", ""),
     ("File › Move to bin", "slides.bin", "{}", ""),
     ("Format › Text › Capitalisation › lowercase", "format.case", r#"{"mode":"lower"}"#, ""),
     ("Format › Text › Capitalisation › UPPERCASE", "format.case", r#"{"mode":"upper"}"#, ""),
@@ -206,7 +206,7 @@ fn each_row_still_runs_its_own_command() {
 }
 
 /// The rows on for somebody who may only look, as they were before, and since card 645 also Find, which
-/// opens without Replace. (Copy waits for something picked.)
+/// opens without Replace, and Make a copy. (Copy waits for something picked.)
 const FOR_A_VIEWER: &[&str] = &[
     "Edit › Copy",
     "Edit › Find and replace",
@@ -215,6 +215,7 @@ const FOR_A_VIEWER: &[&str] = &[
     "File › Download › PDF document (.pdf)",
     "File › Download › Plain text outline (.txt)",
     "File › Export…",
+    "File › Make a copy",
     "File › New presentation",
     "File › Open",
     "File › Print",

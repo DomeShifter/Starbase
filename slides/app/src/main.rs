@@ -44,6 +44,8 @@ mod fullscreen;
 mod history_web;
 #[cfg(target_arch = "wasm32")]
 mod host;
+#[cfg(any(target_arch = "wasm32", test))]
+mod make_copy;
 #[cfg(target_arch = "wasm32")]
 mod presenter;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -99,6 +101,8 @@ mod copy_name_tests;
 mod help_menu_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod make_copy_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menus_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

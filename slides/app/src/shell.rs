@@ -137,6 +137,18 @@ pub trait Drive {
     fn bin_ui(&self, _app: &SlideApp, _ctx: &egui::Context) {}
     /// Says why the file is not in the bin.
     fn say_not_binned(&self, _words: &str) {}
+    /// Whether File › Make a copy can be used (card 639): `make_copy::may`.
+    fn may_copy(&self) -> bool {
+        false
+    }
+    /// File › Make a copy: what was typed is saved first, then the server copies the file.
+    fn make_copy(&self, _app: &mut SlideApp) {}
+    /// Its window over the slides, every frame.
+    fn copy_ui(&self, _app: &SlideApp, _ctx: &egui::Context) {}
+    /// A copy that could not be opened by itself, once: its id, its name, whether it has newer changes than the page.
+    fn take_copied(&self) -> Option<(String, String, bool)> {
+        None
+    }
     /// Opens the Version history dialog.
     fn history(&self) {}
     /// The Version history dialog is open (for the test hook).
@@ -1575,6 +1587,17 @@ pub(crate) fn to_bin_window(ctx: &egui::Context, window: starbase_design::to_bin
     let (answer, rects) = starbase_design::to_bin::draw(ctx, starbase_design::ui::Look::pick(ctx.global_style().visuals.dark_mode), window);
     for (rect, which) in rects.into_iter().zip(["cancel", "ok"]) {
         target(ctx, &format!("tobin:{which}"), rect);
+    }
+    answer
+}
+
+/// The window of Make a copy (card 639).
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn copy_window(ctx: &egui::Context, window: crate::make_copy::Window) -> starbase_design::ui::Confirm {
+    let look = starbase_design::ui::Look::pick(ctx.global_style().visuals.dark_mode);
+    let (answer, rects) = crate::make_copy::draw(ctx, look, window);
+    for rect in rects {
+        target(ctx, "copy:cancel", rect);
     }
     answer
 }
