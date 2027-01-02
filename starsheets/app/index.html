@@ -489,7 +489,7 @@
     // __ssInk: that cell's text and paper colour, null when nothing may be typed there.
     // __ssPlace: another value once the active cell is another one by what somebody else did (its row was deleted).
     // __ssTold: called when one of them changed.
-    // __ssNotEntered: [__ssPlace when it began, text] of what was composed for a cell that is gone; the app says it (web.rs).
+    // __ssNotEntered: [__ssPlace when it began, text] of what was composed for a cell that is gone or under a dialog now; the app says it (web.rs).
     // The rule: this script takes over only what is composed for the cells. A composition begun anywhere else (every
     // other app, dialogs, phones) it never touches: `now` stays null.
     window.__ssText = 0; window.__ssInk = null; window.__ssPlace = ''; window.__ssNotEntered = null;
@@ -539,8 +539,7 @@
       function giveUp(c) { c.over = true; hide(c); put(c, c.emptied ? '' : c.before); }
       function handOn(c, text) {
         if (!text || (!c.key && WAITING.test(text))) return giveUp(c);
-        if (c.place !== window.__ssPlace) { window.__ssNotEntered = [c.place, text]; ssWake(); return giveUp(c); }
-        if (!window.__ssText) return giveUp(c);
+        if (c.place !== window.__ssPlace || !window.__ssText) { window.__ssNotEntered = [c.place, text]; ssWake(); return giveUp(c); }
         c.over = true; hide(c);
         put(c, (c.emptied ? '' : c.before) + text);
         c.box.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: text, bubbles: true }));

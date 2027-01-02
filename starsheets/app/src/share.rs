@@ -201,6 +201,7 @@ impl Share {
             });
         }
         let Some(d) = self.open.dialog.as_mut() else { return };
+        crate::input::note_modal(ctx);
         self.out = d.show(ctx, crate::theme::look(), "starsheets_share");
         let o = &self.out;
         let x = &o.extras;
@@ -241,7 +242,10 @@ impl Share {
             house::target(ctx, &format!("share: general {w}"), *r);
         }
         match o.event.clone() {
-            Some(ShareEvent::Close) => self.open.dialog = None,
+            Some(ShareEvent::Close) => {
+                crate::input::note_closed(ctx);
+                self.open.dialog = None;
+            }
             Some(ShareEvent::Retry) => {
                 self.open.again();
                 self.fetch(ctx);
