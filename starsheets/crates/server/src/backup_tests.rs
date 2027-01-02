@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "backup_damage_tests.rs"]
+mod damage;
+
 /// A server that has been running for long.
 const UP: Duration = Duration::from_secs(86_400);
 
@@ -320,6 +323,20 @@ fn due_once_a_day_at_the_hour() {
     assert!(!due(&s, &at("2026-11-26T09:00:00+00:00[UTC]"), UP), "failed 30 min ago: wait an hour");
 }
 
+/// Card 718: a new backup that is damaged stays in the list. A try each hour added one each time.
+#[test]
+fn after_a_damaged_new_backup_the_next_is_at_its_hour() {
+    let at = |s: &str| s.parse::<jiff::Zoned>().unwrap();
+    let mut s = json!({ "on": true, "to": "/backups", "hour": 3, "last_ok": "2026-11-24T03:01:00Z" }).as_object().unwrap().clone();
+    s.insert("last".into(), json!({ "when": "2026-11-26T03:02:00Z", "ok": false, "message": "The disk said no." }));
+    assert!(due(&s, &at("2026-11-26T09:00:00+00:00[UTC]"), UP), "control: one that failed is tried again");
+    s["last"]["message"] = json!(NEW_DAMAGED);
+    assert!(!due(&s, &at("2026-11-26T09:00:00+00:00[UTC]"), UP));
+    assert!(due(&s, &at("2026-11-27T03:00:00+00:00[UTC]"), UP), "the next night");
+    s.remove("last_ok");
+    assert!(!due(&s, &at("2026-11-26T09:00:00+00:00[UTC]"), UP), "never a good one");
+}
+
 /// Card 704: a run that took the server down with it leaves only its start. A minute after each
 /// restart the next one began, and took it down again.
 #[test]
@@ -491,7 +508,7 @@ fn deleted_pieces_mark_the_damaged_backups_and_restore_brings_back_the_rest() {
     std::fs::remove_file(fx.root.join("james/f1.bin")).unwrap();
     let was = ids(&fx);
     let said = run_one(&fx.base, &fx.root).unwrap();
-    assert!(plain(&said).contains("2 backups were damaged by files deleted outside Starbase"), "{said}");
+    assert!(plain(&said).contains("2 older backups are damaged: files in the backup folder are missing or can't be read"), "{said}");
     let l = list(&fx.base).unwrap();
     assert_eq!(l.len(), 4);
     let marks: Vec<&Value> = l.iter().map(|b| &b["damaged"]).collect();
@@ -539,7 +556,7 @@ fn a_backup_puts_lost_pieces_back_from_the_live_files() {
         fx.to.join("data").join(&pack[..2]).join(&pack)
     };
     std::fs::remove_file(pack("james/f1.bin")).unwrap();
-    assert!(run_one(&fx.base, &fx.root).unwrap().contains("2 backups were damaged"));
+    assert!(run_one(&fx.base, &fx.root).unwrap().contains("2 older backups are damaged"));
     for (n, id) in ids(&fx).iter().enumerate() {
         let to = fx.base.join(format!("r{n}"));
         let (_, skipped, _) = restore_skipping(&fx.base, id, "james", &to, &|_| None).unwrap();
@@ -983,7 +1000,7 @@ fn a_damaged_backup_found_in_the_folder_is_only_marked() {
     let pack = repo.get_index_entry(&node.content.unwrap()[0]).unwrap().pack.to_hex().to_string();
     std::fs::remove_file(fx.to.join("data").join(&pack[..2]).join(&pack)).unwrap();
     std::fs::remove_file(fx.root.join("james/f2.bin")).unwrap();
-    assert!(run_one(&fx.base, &fx.root).unwrap().contains("1 backup was damaged"));
+    assert!(run_one(&fx.base, &fx.root).unwrap().contains("1 older backup is damaged"));
     let again = run_one(&fx.base, &fx.root).unwrap();
     assert!(!again.contains("damaged"), "said every night: {again}");
     let l = list(&fx.base).unwrap();

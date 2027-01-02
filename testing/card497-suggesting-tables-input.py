@@ -2,7 +2,7 @@
 """Card 497 real input: a table change that can't be a suggestion is refused while Suggesting is on, with a message and a button to Editing.
 ada owns a file with a 3x3 table, bob may edit it. Real clicks, drags and keys; what was saved is read from the downloaded file.
 menu    bob, suggesting: Format > Table > Insert column right. A message, the table is the same, and Ctrl+Z takes back the word typed before it.
-        (Turning Suggesting on is itself an undo step, so without that word Ctrl+Z would turn it off.)
+        Three times more Ctrl+Z: nothing left to take back, Suggesting is still on and the next word is a suggestion.
 merge   two cells chosen with the mouse, right click > Merge cells. A message, the table is the same.
 border  a column's border is dragged: a message, the same widths. A row's border: the row gets higher, as a suggestion.
 rows    a word, a new row and a deleted row are suggestions as before, without a message.
@@ -158,7 +158,13 @@ def menu(s, shot):
     s.key("ctrl+z", settle=1.0)
     after = f.saved()
     res["Ctrl+Z takes back the word before it"] = grid(after) == grid(was) and rows(after) == rows(was)
+    for _ in range(3):
+        s.key("ctrl+z", settle=0.6)
     res["still suggesting"] = s.snapshot("shell.mode") == "suggesting"
+    f.into("golf")
+    s.key("End", settle=0.4)
+    subprocess.run(["xdotool", "type", "--delay", "60", "y"], check=True)
+    res["the next word is a suggestion"] = any("".join(t.text or "" for t in i.iter(Q + "t")) == "y" for i in tree(f.saved()).iter(Q + "ins"))
     return res
 
 

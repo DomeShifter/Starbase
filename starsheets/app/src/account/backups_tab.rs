@@ -6,7 +6,7 @@ use serde_json::{Value as Json, json};
 use starbase_design::half_written::WindowField;
 
 use super::Backups;
-use crate::account_pure::{backups_damaged_line, settings_scroll};
+use crate::account_pure::{backup_lacks_line, backups_damaged_line, settings_scroll};
 use crate::{house, theme};
 
 /// What Settings > Backups > Backups kept shows while backups are off and none can be listed.
@@ -363,6 +363,9 @@ impl Backups {
                                     }
                                 });
                             });
+                            if let Some(line) = backup_lacks_line(&b["damaged"]) {
+                                house::note(ui, &line);
+                            }
                             if armed && let Some(w) = asks {
                                 let t = format!("settings:backups:give:{short}");
                                 let mut to = given.unwrap_or(usize::MAX);
