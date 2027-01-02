@@ -387,7 +387,7 @@ fn undo(n: &mut Notes) {
 }
 
 fn gone() -> serde_json::Value {
-    serde_json::json!({ "error": "That note was deleted for good." })
+    serde_json::json!({ "error": "That note was deleted for good.", "gone": "note" })
 }
 
 /// "Try again" was clicked, once: the op that goes out.
@@ -439,6 +439,7 @@ fn notes_kept_a_delete_answered_gone_keeps_the_note_that_was_undone() {
 fn restore_held(archived: bool) -> Notes {
     let mut n = typing();
     n.editor = None;
+    assert!(!archived || n.book.as_mut().unwrap().archive("a", "t1"));
     assert!(n.book.as_mut().unwrap().bin("a", "t2"));
     n.queue_op("a", "bin");
     assert!(n.next_op().is_some());

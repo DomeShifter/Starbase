@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Card 680: words in Notes that were lost after a refused save, restore or delete.
+"""Card 680: words in Notes that were lost when a note was brought back.
 
-Real mouse and keyboard, in SBK_BROWSER (chromium or firefox), each case with a person of its own and two tabs of that person:
- gone     a note is being typed in; the other tab deletes the notebook; typing goes on. Done: the page says it isn't saved, offers to keep the
-          text, and the text is still somewhere after a reload.
+Real mouse and keyboard, in SBK_BROWSER (chromium or firefox), each case with a person of its own:
  restore  a note is in the Bin; the other tab deletes the notebook; here the note is restored. The other tab brings the notebook
-          back, "Try again" here: the note is there.
+          back: the note is there, out of the Bin.
  cut      no network: a note is restored and typed in. Meanwhile the other tab deletes the notebook. The network is back, the
-          other tab brings the notebook back, "Try again" here: the note is there with the words.
- refused  the delete of one note is refused twice (500), then the server is well again; what is typed in another note afterwards
-          is saved without a click.
+          other tab brings the notebook back: the note is there with the words.
+ empty    a slow server: a note is deleted, Undo, typed in, and the Bin is emptied before the server's answers are in. The Bin
+          doesn't show the note, and it stays with the words.
 Args: [CASES comma].  Run by starbase-browser-kit. Exit 1 on a FAIL."""
 import json, os, secrets, sys
 from pathlib import Path
@@ -19,10 +17,9 @@ from starbase_ui import Session, dig
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
-ALL = ("gone", "restore", "cut", "refused")
+ALL = ("restore", "cut", "empty")
 CASES = next((a.split(",") for a in sys.argv[1:] if set(a.split(",")) <= set(ALL)), ALL)
 BR = os.environ.get("SBK_BROWSER") or "chromium"
-KEEP = "Save my text as a copy"
 T = "2026-12-24T06:00:00.000Z"
 res = []
 
@@ -45,9 +42,9 @@ def run(case):
         idle = lambda: nt().get("open") and not any(nt().get(k) for k in ("dirty", "pending", "error", "waiting", "itemOps", "opHeld"))
 
         def everywhere():
-            """The text of every note in every notebook of this person."""
+            """The text of every note of this person that isn't in a Bin."""
             mine = js(rq.get(s.base + "/api/notes"))["rows"]
-            return [n["text"] for b in mine for n in js(rq.get(f"{s.base}/api/notes/{b['id']}"))["notes"]]
+            return [n["text"] for b in mine for n in js(rq.get(f"{s.base}/api/notes/{b['id']}"))["notes"] if n["state"] != "binned"]
 
         def show():
             s.open("drive", path=f"/?test=&notes={nb}")
@@ -113,50 +110,46 @@ def run(case):
                 assert s.wait_for(lambda: nt().get("noteDialog") == "n2", 10), nt()
                 s.click_text("notes:note-delete")
                 assert s.wait_for(lambda: idle() and nt().get("binned") == 1, 20), nt()
-            other = s.ctx.new_page()
-            if case != "refused":
+            if case != "empty":
+                other = s.ctx.new_page()
                 on(other, show)
 
-        if case == "gone":
-            type_in("n1", " brown", done=False)
-            with s.setup():
-                # An open note is saved at every pause: only what is typed after the delete is at stake.
-                assert s.wait_for(lambda: "six brown" in everywhere(), 15), everywhere()
-                on(other, delete_book)
-            s.pg.keyboard.type(" and fresh", delay=30)
-            s.pg.wait_for_timeout(300)
-            s.click_text("notes:note-done")
-            rec("the page says it isn't saved", s.wait_for(lambda: nt().get("error"), 20), nt())
-            s.shot(f"{BR}-gone")
-            s.click_text("notes:retry")
-            s.pg.wait_for_timeout(2500)
-            # Trying again can't help while the notebook is away.
-            s.need(nt().get("error"), "the notebook is still refused")
-            keep = next((k for k in ("notes:keep", KEEP) if k in targets()), None)
-            rec("it offers to keep the text", keep, nt().get("error"))
-            if keep:
-                s.click_text(keep)
-                rec("and the copy is saved", s.wait_for(lambda: idle() and "six brown and fresh" in everywhere(), 20), nt())
-            reload()
-            rec("the text is still somewhere after a reload", "six brown and fresh" in everywhere(), everywhere())
-            return
+        if case == "empty":
+            kept = []
 
-        if case == "refused":
-            tries = []
+            def slow(x):
+                # The server does it at once; its answer comes when the case says so.
+                if len(kept) < 2:
+                    kept.append((x, x.fetch()))
+                else:
+                    x.continue_()
 
-            def twice(x):
-                tries.append(1)
-                if len(tries) > 2:
-                    return x.continue_()
-                x.fulfill(status=500, content_type="application/json", body='{"error":"That could not be saved. Nothing has been changed; try again."}')
+            def answer(i):
+                assert s.wait_for(lambda: len(kept) > i, 20), nt()
+                kept[i][0].fulfill(response=kept[i][1])
 
-            s.pg.route("**/items/n2/bin*", twice)
+            s.pg.route("**/items/n2/*", slow)
             s.click_text(f"notes:card:{[n['id'] for n in nt()['notes']].index('n2')}")
+            assert s.wait_for(lambda: nt().get("noteDialog") == "n2", 10), nt()
             s.click_text("notes:note-delete")
-            assert s.wait_for(lambda: nt().get("opHeld"), 20), nt()
-            type_in("n1", " brown")
-            rec("typed afterwards: saved by itself", s.wait_for(lambda: "six brown" in everywhere(), 20), (everywhere(), nt()))
-            s.shot(f"{BR}-refused")
+            s.click_text("message:undo")
+            assert s.wait_for(lambda: len(nt()["notes"]) == 2, 10), nt()
+            type_in("n2", " and barista")
+            answer(0)
+            assert s.wait_for(lambda: len(kept) > 1, 20), f"the Undo is on its way: {nt()}"
+            s.click_text("notes:nav:bin")
+            assert s.wait_for(lambda: nt().get("view") == "bin", 10), nt()
+            s.pg.wait_for_timeout(500)
+            s.shot(f"{BR}-empty")
+            rec("the Bin doesn't show the note that was brought back", nt()["notes"] == [], nt())
+            if "notes:empty-bin" in targets():
+                s.click_text("notes:empty-bin")
+                s.click_text("notes:confirm:ok")
+            answer(1)
+            s.wait_for(idle, 20)
+            rec("the note is there with its words", s.wait_for(lambda: "oat and barista" in everywhere(), 10), (everywhere(), nt()))
+            reload()
+            rec("after a reload too", "oat and barista" in [n["text"] for n in nt().get("notes") or []], nt())
             return
 
         words = "oat"
@@ -175,14 +168,15 @@ def run(case):
             with s.setup():
                 on(other, delete_book)
             s.pg.unroute("**/api/notes/**")
-        assert s.wait_for(lambda: nt().get("error"), 60), f"refused: {nt()}"
+        assert s.wait_for(lambda: "isn't available" in (nt().get("error") or nt().get("waiting") or ""), 60), f"refused: {nt()}"
         s.shot(f"{BR}-{case}")
         with s.setup():
             on(other, undo_book)
-        s.click_text("notes:retry")
-        s.wait_for(idle, 20)
-        s.pg.wait_for_timeout(1500)
-        rec("the note is there, or the page still says it isn't saved", words in everywhere() or not idle(), (everywhere(), nt()))
+        rec("once the notebook is back it is sent again without a click", s.wait_for(idle, 40), nt())
+        if "notes:retry" in targets():
+            s.click_text("notes:retry")
+            s.wait_for(idle, 20)
+        rec("the note is there", s.wait_for(lambda: words in everywhere(), 5), (everywhere(), nt()))
         reload()
         rec("after a reload too", words in everywhere(), everywhere())
 

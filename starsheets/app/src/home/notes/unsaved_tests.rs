@@ -125,9 +125,14 @@ pub(super) struct Server {
     pub(super) book: String,
     /// Refuses everything with this status (a proxy's 502, "please sign in").
     pub(super) says: Option<u16>,
+    /// The notebook is in the Notebook Bin, or not shared with this person any more.
+    pub(super) hidden: bool,
     /// Counts the deletes: each has its own `binned` time.
     deletes: usize,
 }
+
+/// The server's words while the whole notebook is away: for a save and for a note's own ops.
+pub(super) const NOT_YOURS: &str = "That notebook isn't available to you";
 
 /// What becomes of a call.
 #[derive(Clone, Copy, PartialEq)]
@@ -145,6 +150,9 @@ impl Server {
     }
 
     pub(super) fn put(&mut self, from: &str, bytes: Vec<u8>) -> Response {
+        if self.hidden {
+            return Response::refused(404, NOT_YOURS.into(), true);
+        }
         if from != self.book {
             // The browser then asks for the notebook as it is now.
             return match self.says {
@@ -186,11 +194,14 @@ impl Server {
 
     pub(super) fn op(&mut self, op: &ItemOp) -> Response {
         let say = |status, v| Response::Reply("item", status, v);
+        if self.hidden {
+            return say(404, serde_json::json!({ "error": NOT_YOURS }));
+        }
         let was = self.book.clone();
         let mut book: serde_json::Value = serde_json::from_str(&was).unwrap();
         let list = book["notes"].as_array_mut().unwrap();
         let Some(i) = list.iter().position(|n| n["id"] == op.note.as_str()) else {
-            return say(404, serde_json::json!({ "error": "That note was deleted for good." }));
+            return say(404, serde_json::json!({ "error": "That note was deleted for good.", "gone": "note" }));
         };
         let binned = list[i]["state"] == "binned";
         let mut out = serde_json::Value::Null;
@@ -238,7 +249,7 @@ pub(super) fn page() -> (Notes, Server) {
     let mut book = Notebook::default();
     assert!(book.add("b", "Eggs", "six", "t1") && book.add("a", "Milk", "words", "t1"));
     let mut n = Notes { id: "f1".into(), writable: true, ..Notes::default() };
-    let s = Server { book: String::from_utf8(book.to_bytes().unwrap()).unwrap(), says: None, deletes: 0 };
+    let s = Server { book: String::from_utf8(book.to_bytes().unwrap()).unwrap(), says: None, hidden: false, deletes: 0 };
     answer(&mut n, Response::Opened(book, s.book.clone()));
     (n, s)
 }
