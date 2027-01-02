@@ -19,6 +19,7 @@ const STILL_WORDCRAFT: &[&str] = &[
     "pageNumbers",
     "pasteSpecial",
     "pictureSize",
+    "replace",
     "splitCells",
     "tableCellMargins",
     "tableProperties",
@@ -47,6 +48,7 @@ const NAMES: &[&str] = &[
     "macros",
     "icons",
     "pasteSpecial",
+    "replace",
     "about",
     "insertMergeField",
     "tableProperties",
@@ -120,7 +122,7 @@ fn only_these_windows_are_still_wordcrafts() {
 /// What each menu row opens where it isn't grey: no window that the list above leaves out.
 #[test]
 fn the_menus_lead_to_no_other_window_of_wordcrafts() {
-    let mut met = BTreeSet::new();
+    let (mut met, mut others) = (BTreeSet::new(), BTreeSet::new());
     for (place, mut h) in places() {
         let app = &mut h.state_mut().app;
         let (doc, sel) = (app.session.doc.clone(), app.session.sel.clone());
@@ -142,11 +144,14 @@ fn the_menus_lead_to_no_other_window_of_wordcrafts() {
             app.run(id, p).ok();
             crate::own_windows::take(app);
             if let Some(d) = &app.dialog {
-                assert!(STILL_WORDCRAFT.contains(&d.name()), "{row} opens {} ({place})", d.name());
                 met.insert(d.name());
+                if !STILL_WORDCRAFT.contains(&d.name()) {
+                    others.insert(format!("{row} opens {} ({place})", d.name()));
+                }
             }
         }
     }
+    assert!(others.is_empty(), "{others:#?}");
     assert!(met.contains("tableProperties") && met.contains("insertTable"), "the rows do open windows: {met:?}");
 }
 
@@ -155,6 +160,8 @@ fn the_menus_lead_to_no_other_window_of_wordcrafts() {
 fn windows_docs_never_has_do_not_open() {
     for name in crate::own_windows::NEVER {
         let mut h = window(1400.0);
+        // A drop cap needs a letter.
+        type_text(&mut h, "Text");
         h.state_mut().app.run("ui.dialog", json!({"name": name})).unwrap();
         assert_eq!(h.state().app.dialog.as_ref().map(|d| d.name()), Some(name), "asked for");
         steps(&mut h, 1);

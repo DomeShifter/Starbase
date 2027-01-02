@@ -905,7 +905,8 @@ fn a_pictures_right_click_menu_offers_format_image() {
     for label in ["Crop image", "Image options", "Text wrapping", "Alt text", "Replace image", "Reset image"] {
         assert!(labels.iter().any(|l| l == label), "Format › Image's {label} is in the menu: {labels:?}");
     }
-    click_containing(&mut h, "Image options");
+    entry(&h, "Image options").click();
+    steps(&mut h, 3);
     assert!(h.state_mut().state()["dialogs"]["image"].is_object(), "Image options opens Docs' own window");
 }
 

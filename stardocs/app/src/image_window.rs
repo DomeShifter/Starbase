@@ -25,8 +25,6 @@ const SIZE: &str = "picture.size";
 
 /// The window inside its 24 px margins (480 with them).
 const WIDTH: f32 = 432.0;
-/// The window without its scrolling middle: margins, title, buttons, and a little of the page.
-const REST: f32 = 200.0;
 const LINE_HEIGHT: f32 = 32.0;
 const NOTE_HEIGHT: f32 = 22.0;
 /// The least and the longest side of an image, in points.
@@ -150,7 +148,8 @@ impl ImageWindow {
         // A click made on what was there until this frame: Save waits for another look.
         let seen = if over { Seen::Gone } else { o.look_again(app) };
         if seen == Seen::Gone {
-            if !over {
+            // Another document or Viewing was chosen here; that the image went may be somebody else's doing.
+            if !away && o.key.0 == now.0 && Mode::of(app) != Mode::Viewing && !app.session.view.commenting {
                 ui::message_bar::say(ctx, "image", CHANGED, None);
             }
             // What was typed for the window in this frame is not for the page.
@@ -479,25 +478,22 @@ impl Open {
 
     fn body(&self, ui: &mut Ui, look: &Look, units: &Units, note: Option<&str>, opening: bool, acts: &mut Vec<Act>) {
         ui.spacing_mut().item_spacing = vec2(space::M, 0.0);
-        let room = (ui.ctx().content_rect().height() - REST).max(80.0);
-        ui::dialog_scroll(ui, ui::window_scroll("image", room), |ui| {
-            ui::group_heading(ui, look, "Size", "");
-            let half = (ui.available_width() - space::M) / 2.0;
-            ui.horizontal_top(|ui| {
-                self.field(ui, look, units, (Field::Width, "Width", opening), half, acts);
-                self.field(ui, look, units, (Field::Height, "Height", false), half, acts);
-            });
-            ui.add_space(space::S);
-            switch_line(ui, look, ("keep", "Keep proportions"), self.keep, |on| acts.push(Act::Keep(on)));
-            self.original_line(ui, look, units, acts);
-            ui.add_space(space::L);
-            ui::group_heading(ui, look, "Text", "");
-            self.wrap_field(ui, look, acts);
-            ui.add_space(space::M);
-            self.alt_field(ui, look, acts);
-            note_line(ui, look, note);
-            self.more(ui, look, units, half, acts);
+        ui::group_heading(ui, look, "Size", "");
+        let half = (ui.available_width() - space::M) / 2.0;
+        ui.horizontal_top(|ui| {
+            self.field(ui, look, units, (Field::Width, "Width", opening), half, acts);
+            self.field(ui, look, units, (Field::Height, "Height", false), half, acts);
         });
+        ui.add_space(space::S);
+        switch_line(ui, look, ("keep", "Keep proportions"), self.keep, |on| acts.push(Act::Keep(on)));
+        self.original_line(ui, look, units, acts);
+        ui.add_space(space::L);
+        ui::group_heading(ui, look, "Text", "");
+        self.wrap_field(ui, look, acts);
+        ui.add_space(space::M);
+        self.alt_field(ui, look, acts);
+        note_line(ui, look, note);
+        self.more(ui, look, units, half, acts);
     }
 
     fn field(&self, ui: &mut Ui, look: &Look, units: &Units, (f, name, focus): (Field, &str, bool), width: f32, acts: &mut Vec<Act>) {
