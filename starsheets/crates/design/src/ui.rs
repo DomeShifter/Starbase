@@ -367,6 +367,8 @@ pub fn section_title_icon(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>
 pub fn group_heading(ui: &mut Ui, look: &Look, title: &str, note: &str) -> Response {
     let r = ui
         .horizontal(|ui| {
+            // A window's first frame, which only measures, makes the row as low as its words; then it grew.
+            ui.set_min_height(ui.spacing().interact_size.y);
             ui.label(RichText::new(title).size(text::BODY).color(look.text));
             if !note.is_empty() {
                 ui.label(RichText::new(note).size(text::NOTE).color(look.dim));

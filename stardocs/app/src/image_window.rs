@@ -487,10 +487,11 @@ impl Open {
         ui.add_space(space::S);
         switch_line(ui, look, ("keep", "Keep proportions"), self.keep, |on| acts.push(Act::Keep(on)));
         self.original_line(ui, look, units, acts);
-        ui.add_space(space::L);
+        // On a screen 600 high everything up to More just fits without a scroll bar.
+        ui.add_space(space::S);
         ui::group_heading(ui, look, "Text", "");
         self.wrap_field(ui, look, acts);
-        ui.add_space(space::M);
+        ui.add_space(space::S);
         self.alt_field(ui, look, acts);
         note_line(ui, look, note);
         self.more(ui, look, units, half, acts);
