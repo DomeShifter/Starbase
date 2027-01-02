@@ -27,7 +27,7 @@ mod cursor_tests;
 #[cfg(test)]
 mod delete_book_tests;
 #[cfg(any(target_arch = "wasm32", test))]
-#[allow(dead_code)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod keep_copy;
 #[cfg(test)]
 mod keep_copy_tests;

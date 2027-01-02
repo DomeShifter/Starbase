@@ -4,7 +4,9 @@
 //! Only what a note says counts, and whether it is in the Bin: the server gives times and Bin fields of its own, and a note
 //! whose id is taken gets another one.
 
-use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{Value, json};
 
 /// A note this page sent to the copy.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,8 +29,26 @@ pub struct Next {
 }
 
 /// What a note says, to compare. A field that isn't there is the same as an empty one.
-pub fn says(_note: &Value) -> String {
-    String::new()
+pub fn says(note: &Value) -> String {
+    let or = |key: &str, empty: Value| note.get(key).filter(|v| !v.is_null()).cloned().unwrap_or(empty);
+    json!([
+        or("title", json!("")),
+        or("text", json!("")),
+        or("items", json!([])),
+        note.get("colour"),
+        or("labels", json!([])),
+        or("pinned", json!(false)),
+        in_bin(note)
+    ])
+    .to_string()
+}
+
+fn in_bin(note: &Value) -> bool {
+    note["state"] == "binned"
+}
+
+fn id(note: &Value) -> &str {
+    note["id"].as_str().unwrap_or("")
 }
 
 /// What to save so that `copy` (its notes as just read) has all of `mine`. `None`: it has them, counted one to one: two notes
@@ -37,19 +57,74 @@ pub fn says(_note: &Value) -> String {
 /// Every note of `copy` stays. Only one that still says what this page sent is replaced by what its note says now: with other
 /// words somebody wrote in it, and a save never changes a note that is in the Bin there. All else is added, under a new id
 /// if its own is taken.
-pub fn still_to_send(_mine: &[Value], _copy: &[Value], _sent: &[Sent], _new_id: impl FnMut() -> String) -> Option<Next> {
-    None
+pub fn still_to_send(mine: &[Value], copy: &[Value], sent: &[Sent], mut new_id: impl FnMut() -> String) -> Option<Next> {
+    let mut before: HashMap<&str, Vec<&Sent>> = HashMap::new();
+    for s in sent {
+        before.entry(&s.note).or_default().push(s);
+    }
+    let sent_as = |note: &Value| before.get(id(note)).map_or(&[][..], Vec::as_slice);
+    let at: HashMap<&str, usize> = copy.iter().enumerate().map(|(i, n)| (id(n), i)).collect();
+    let (ours, theirs): (Vec<String>, Vec<String>) = (mine.iter().map(says).collect(), copy.iter().map(says).collect());
+
+    // Which note of the copy stands for which of ours: first by its id, so that one that says the same by chance stays free.
+    let (mut free, mut found) = (vec![true; copy.len()], vec![false; mine.len()]);
+    for (i, note) in mine.iter().enumerate() {
+        let ids = std::iter::once(id(note)).chain(sent_as(note).iter().map(|s| s.there.as_str()));
+        if let Some(j) = ids.filter_map(|id| at.get(id).copied()).find(|&j| free[j] && theirs[j] == ours[i]) {
+            (free[j], found[i]) = (false, true);
+        }
+    }
+    let mut same: HashMap<&str, Vec<usize>> = HashMap::new();
+    for j in (0..copy.len()).rev().filter(|&j| free[j]) {
+        same.entry(&theirs[j]).or_default().push(j);
+    }
+    for i in 0..mine.len() {
+        if !found[i]
+            && let Some(j) = same.get_mut(ours[i].as_str()).and_then(Vec::pop)
+        {
+            (free[j], found[i]) = (false, true);
+        }
+    }
+    if found.iter().all(|f| *f) {
+        return None;
+    }
+
+    let mut taken: HashSet<String> = copy.iter().chain(mine).map(|n| id(n).to_string()).collect();
+    let (mut added, mut notes, mut sends) = (vec![], copy.to_vec(), vec![]);
+    let mut used: HashSet<&str> = at.keys().copied().collect();
+    for (i, note) in mine.iter().enumerate().filter(|(i, _)| !found[*i]) {
+        let mut note = note.clone();
+        let old = sent_as(&mine[i]).iter().find_map(|s| {
+            let j = *at.get(s.there.as_str())?;
+            (free[j] && !in_bin(&copy[j]) && theirs[j] == s.says).then_some(j)
+        });
+        let there = match old {
+            Some(j) => {
+                free[j] = false;
+                id(&copy[j]).to_string()
+            }
+            None if !id(&note).is_empty() && used.insert(id(&mine[i])) => id(&note).to_string(),
+            None => loop {
+                let new = new_id();
+                if !new.is_empty() && taken.insert(new.clone()) {
+                    break new;
+                }
+            },
+        };
+        note["id"] = json!(there);
+        sends.push(Sent { note: id(&mine[i]).into(), there, says: ours[i].clone() });
+        match old {
+            Some(j) => notes[j] = note,
+            None => added.push(note),
+        }
+    }
+    added.append(&mut notes);
+    Some(Next { notes: added, sent: sends })
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
-    fn id(note: &Value) -> &str {
-        note["id"].as_str().unwrap_or("")
-    }
 
     fn note(id: &str, text: &str) -> Value {
         json!({ "id": id, "title": "", "text": text, "state": "active", "modified": "now" })
@@ -105,6 +180,11 @@ mod tests {
         let more = next(&mine, &[note("a", "milk")], &[]).unwrap();
         assert_eq!(texts(&more.notes), [("b", "milk"), ("a", "milk")]);
         assert_eq!(next(&mine, &more.notes, &[]), None);
+        assert_eq!(
+            texts(&next(&mine, &[note("x", "milk")], &[]).unwrap().notes),
+            [("b", "milk"), ("x", "milk")],
+            "one there under another id is one"
+        );
         // One of them was changed: the other one keeps its own, and no third note comes.
         let sent = next(&mine, &[note("a", "other")], &[]).unwrap();
         assert_eq!((sent.sent[0].note.as_str(), sent.sent[0].there.as_str()), ("a", "new1"));

@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use super::book::{BIN_FIELDS, Notebook, State};
 use super::clicks_tests::{draw, drawn, press};
-use super::keep_copy::{Ask, Call, KEEP, may_keep};
+use super::keep_copy::{Ask, Call, KEEP, KEEPING, may_keep};
 use super::state::{Closing, Editor, Leave, Notes, Response, ShelfRow};
 use super::unsaved_tests::{NOT_YOURS, Server, answer, delete, page, type_in, undo};
 
@@ -338,7 +339,7 @@ fn notes_save_copy_who_gets_the_button() {
                 if !listed {
                     n.reply("list", 200, &json!({ "state": "ok", "rows": [] }));
                 }
-                let there = may_keep(status, role) && (listed || role == "owner");
+                let there = may_keep(status, role) && (listed || may_keep(404, role));
                 assert_eq!(n.can_keep(), there, "{role:?}, {status}, in the list: {listed}");
             }
         }
@@ -354,8 +355,12 @@ fn notes_save_copy_the_button_is_on_the_page_only_where_it_is_offered() {
         let mut page = draw(n);
         assert_eq!((drawn(&page, "notes:keep"), drawn(&page, "notes:retry")), (there, true), "{role} {status}");
         if there {
+            let middle = |words: &str| page.get_by_label_contains(words).rect().center().y;
+            assert!((middle("too big") - middle(KEEP)).abs() < 2.0, "one line: {} and {}", middle("too big"), middle(KEEP));
             press(&mut page, "notes:keep");
-            assert!(!drawn(&page, "notes:retry") && !drawn(&page, "notes:keep") && !drawn(&page, "notes:card:0"), "{KEEP}: closed meanwhile");
+            // By its words: `drawn` knows the last frame that had a control, and now there is none.
+            let on = |words: &str| page.query_by_label(words).is_some();
+            assert!(on(KEEPING) && !on(KEEP) && !on("Try again"), "closed meanwhile");
             assert!(page.state_mut().copy_goes().is_some());
         }
     }
@@ -654,7 +659,9 @@ fn notes_save_copy_no_word_is_lost_in_any_order() {
         for w in &theirs {
             assert!(stored.contains(w), "seed {seed}: their {w} is lost: {stored}\n{steps:?}");
         }
-        let mut texts: Vec<_> = copy.iter().map(|n| n["text"].as_str().unwrap()).collect();
+        // One that is in the copy's Bin stays there, so the same words can also be outside it.
+        let shown = copy.iter().filter(|n| n["state"] != "binned");
+        let mut texts: Vec<_> = shown.map(|n| n["text"].as_str().unwrap()).collect();
         let all = texts.len();
         texts.sort_unstable();
         texts.dedup();

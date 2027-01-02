@@ -5,6 +5,7 @@ use egui::{Color32, RichText, Ui, vec2};
 use super::{
     book::{self, Note, State, View},
     cursor::Field,
+    keep_copy,
     state::{
         BookRow, Closing, Editor, FULL, Leave, MOVING_KEEPS_BOX, MOVING_KEEPS_OPEN, Notes, Reach, ShareUi, ShelfRow, Sure, TYPED_IS_NEW, Todo, now,
     },
@@ -454,14 +455,23 @@ const LABEL_THERE: &str = "There is already a label with that name.";
 
 impl Notes {
     pub(super) fn body(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, narrow: bool) -> Option<Leave> {
-        if let Some(error) = self.problem().map(str::to_string) {
+        if let Some(error) = self.problem().filter(|_| !self.copying.runs()).map(str::to_string) {
             // The save-problem bar (card 125: the top bar has no save icon any more).
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                // The words stand in the middle of the buttons.
+                ui.set_row_height(house::BUTTON_HEIGHT);
                 ui.add(starbase_design::ui::copyable(egui::RichText::new(error).color(house::ERROR)));
                 if self.unsent() && self.can_edit() {
                     let again = ui.add(house::secondary("Try again"));
                     house::target(ui.ctx(), "notes:retry", again.rect);
                     self.retry |= again.clicked();
+                }
+                if self.can_keep() {
+                    let keep = ui.add(house::secondary(keep_copy::KEEP));
+                    house::target(ui.ctx(), "notes:keep", keep.rect);
+                    if keep.clicked() {
+                        self.copy_press();
+                    }
                 }
             });
             if self.delete_waits() {
@@ -479,7 +489,11 @@ impl Notes {
         let opening = self.todo.iter().any(|t| matches!(t, Todo::Open(_)));
         if self.opens_another() {
             // Also while the old notebook is still being saved: words typed there now would be missed (card 700).
-            let words = if self.deleting.is_some() { "Deleting the notebook…" } else { "Opening your notebook…" };
+            let words = match () {
+                _ if self.copying.runs() => keep_copy::KEEPING,
+                _ if self.deleting.is_some() => "Deleting the notebook…",
+                _ => "Opening your notebook…",
+            };
             let _ = house::status_line(ui, house::Status::Loading, words);
             return None;
         }
