@@ -104,6 +104,12 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
     if app.auth && me.is_none() {
         return error(401, "Sign in first.");
     }
+    // The People page, or the names in one picture: new faces are grouped after every round now.
+    if (p[1] == "people" || p[1] == "faces" && m == "GET" && p.len() == 3)
+        && let Some(s) = super::running(&app.store)
+    {
+        s.ml.people_used();
+    }
     let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let owner = !app.auth || me.as_ref().is_some_and(|u| u.owner);
     let r = match (p[1].as_str(), m, p.len()) {

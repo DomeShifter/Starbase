@@ -1630,7 +1630,13 @@ pub struct Snapshot {
 /// The most automatically matched faces looked at again in one pass (newest first).
 pub const RECHECK: usize = 1000;
 
+#[cfg(test)]
 pub(super) fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rusqlite::Result<Snapshot> {
+    snapshot_window(ix, model, active, RECHECK)
+}
+
+/// [`snapshot_in`], looking at `recheck` joined faces again ([`RECHECK`]; the tests take less).
+fn snapshot_window(ix: &Index, model: &str, active: Option<&HashSet<String>>, recheck: usize) -> rusqlite::Result<Snapshot> {
     let c = conn(ix);
     // Faces of an opened "Is this …?" are left alone until somebody answers them (card 650).
     super::same_faces::table(c)?;
@@ -1644,7 +1650,7 @@ pub(super) fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<Strin
          ORDER BY id DESC"
     ))?;
     let (mut loose, mut weak, mut pic) = (Vec::new(), HashSet::new(), HashMap::new());
-    for row in st.query_map(params![model, RECHECK as i64], |r| {
+    for row in st.query_map(params![model, recheck as i64], |r| {
         let (score, px, hidden): (f32, f32, i64) = (r.get(2)?, r.get(3)?, r.get(4)?);
         Ok((
             r.get::<_, String>(5)?,
@@ -1702,6 +1708,7 @@ pub type PlanRow = (i64, Option<i64>, Option<i64>, Option<i64>);
 /// its best person (at [`Thresholds::auto`]) unless it is in a group of two or more that, on
 /// average, isn't like that person: then the group stays a new, unnamed group and the person is
 /// only offered. Pure (no index lock held).
+#[cfg(test)]
 pub fn plan(s: &Snapshot, t: Thresholds) -> Plan {
     plan_with(s, t, Tuning::default())
 }
@@ -1716,6 +1723,7 @@ pub struct Tuning {
 }
 
 /// [`plan`] with the measured changes of `tuning`.
+#[cfg(test)]
 pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
     plan_turns(s, t, tuning, MAX_GROUP)
 }
@@ -2075,18 +2083,48 @@ pub fn regroup_unfinished(ix: &Index) -> bool {
     setting(ix, REGROUP_UNFINISHED).is_some()
 }
 
+/// Whether a run looks again at a face that joined by itself before the last answer in People. Once
+/// out of its person such a face never joins again ([`super::same_faces::ASKED`]), so each run can
+/// only take some away: how many runs there are decides what is left.
+pub(super) fn rechecks_asked(ix: &Index, model: &str, recheck: usize) -> rusqlite::Result<bool> {
+    let c = conn(ix);
+    super::same_faces::table(c)?;
+    confirmed_table(c)?;
+    let asked = super::same_faces::ASKED;
+    c.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM faces WHERE {asked} AND id IN (SELECT id FROM faces
+               WHERE model = ?1 AND person IS NOT NULL AND auto = 1 AND hidden IN (0, 2) AND NOT {CONFIRMED_NOW} ORDER BY id DESC LIMIT ?2))"
+        ),
+        params![model, recheck as i64],
+        |r| r.get(0),
+    )
+}
+
 /// Groups all loose faces of `model` again (holding `lock` only to read and to write).
+#[cfg(test)]
 pub fn regroup(lock: &std::sync::Mutex<Index>, model: &str) -> rusqlite::Result<usize> {
     regroup_in(lock, model, None)
 }
 
 pub fn regroup_in(lock: &std::sync::Mutex<Index>, model: &str, active: Option<&HashSet<String>>) -> rusqlite::Result<usize> {
+    regroup_sized(lock, model, active, RECHECK, MAX_GROUP)
+}
+
+/// [`regroup_in`] with its two limits ([`RECHECK`], [`MAX_GROUP`]): the tests take smaller ones.
+pub(super) fn regroup_sized(
+    lock: &std::sync::Mutex<Index>,
+    model: &str,
+    active: Option<&HashSet<String>>,
+    recheck: usize,
+    most: usize,
+) -> rusqlite::Result<usize> {
     let snap = {
         let ix = lock.lock().unwrap_or_else(|e| e.into_inner());
         atomic(&ix, "regather", || super::same_faces::regather(ix.conn()))?;
-        snapshot_in(&ix, model, active)?
+        snapshot_window(&ix, model, active, recheck)?
     };
-    let p = plan(&snap, thresholds(model));
+    let p = plan_turns(&snap, thresholds(model), Tuning::default(), most);
     apply(lock, &p)?;
     Ok(p.len())
 }

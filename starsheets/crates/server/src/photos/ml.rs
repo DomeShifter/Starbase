@@ -29,10 +29,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::Photos;
 use super::faces;
+use super::owed::{self, Library, Owed};
 
 /// Face model -> the thumbnails it covers.
 pub(super) type Thumbs = HashMap<String, HashSet<String>>;
@@ -301,6 +302,8 @@ pub struct State {
     sleep: Mutex<()>,
     /// A poke that came while the worker was busy: its next nap is skipped.
     kicked: AtomicBool,
+    /// When somebody last used People.
+    people_at: Mutex<Option<Instant>>,
 }
 
 impl State {
@@ -316,7 +319,19 @@ impl State {
             wake: Condvar::new(),
             sleep: Mutex::new(()),
             kicked: AtomicBool::new(false),
+            people_at: Mutex::new(None),
         }
+    }
+    /// Somebody uses People: until a while after this, new faces are grouped after every round.
+    pub fn people_used(&self) {
+        *self.people_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+    #[cfg(test)]
+    pub(super) fn people_forget(&self) {
+        *self.people_at.lock().unwrap() = None;
+    }
+    pub(super) fn people_open(&self, now: Instant) -> bool {
+        self.people_at.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| now.duration_since(at) < owed::PEOPLE)
     }
     /// Wakes the worker (turned on, faces changed, new pictures, "Scan now").
     pub fn poke(&self) {
@@ -339,6 +354,15 @@ impl State {
     pub fn note(&self) -> String {
         self.note.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+}
+
+/// What the face worker keeps from one turn to the next.
+#[derive(Default)]
+pub(super) struct FaceTurn {
+    pub engine: Option<Box<dyn Engine>>,
+    ahead: Ahead,
+    kept: Option<Active>,
+    owed: Owed,
 }
 
 impl Photos {
@@ -531,131 +555,187 @@ impl Photos {
     /// The face worker thread.
     pub(super) fn face_worker(self: Arc<Self>) {
         super::low_priority();
-        let model = self.face_model().to_string();
-        let mut engine: Option<Box<dyn Engine>> = None;
-        let (mut ahead, mut kept) = (Ahead::default(), None);
+        let mut kept = self.face_start();
+        while !self.stopped() {
+            self.face_turn(&mut kept);
+        }
+    }
+
+    /// What the worker begins with.
+    pub(super) fn face_start(&self) -> FaceTurn {
         // A regroup cut short by a crash or stop is finished first (faces::REGROUP_UNFINISHED).
-        if faces::regroup_unfinished(&self.db_lock().lock().unwrap_or_else(|e| e.into_inner())) {
+        // So is one that was owed (owed.rs).
+        let owed = self.with_db(|ix| Owed::start(ix, Instant::now()));
+        if owed.any() {
             self.ml.dirty.store(true, Ordering::Relaxed);
         }
-        loop {
-            if self.stopped() {
+        FaceTurn { owed, ..FaceTurn::default() }
+    }
+
+    /// Groups the faces of a library again, for [`Owed`].
+    fn regroup_library(&self, model: &str, thumbs: Option<&HashSet<String>>) -> bool {
+        // Stopping: it stays owed.
+        !self.stopped()
+            && faces::regroup_in(self.db_lock(), model, thumbs).inspect_err(|e| eprintln!("faces: couldn't group them again: {e}")).is_ok()
+    }
+
+    /// Whether a run that is owed can't wait: somebody uses People, or a run still looks again at
+    /// faces from before their last answer.
+    fn every_round(&self, now: Instant, owed: &Owed, libraries: &[Library]) -> bool {
+        owed.any()
+            && (self.ml.people_open(now)
+                || libraries.iter().any(|(model, _)| self.with_db(|ix| faces::rechecks_asked(ix, model, faces::RECHECK)).unwrap_or(true)))
+    }
+
+    /// Every run that is owed, now. False: one failed, or it can't be known which pictures to group.
+    fn settle_owed(&self, owed: &mut Owed, libraries: &[Library]) -> bool {
+        if !owed.any() {
+            return true;
+        }
+        let ok = owed.rest(Instant::now(), libraries, |m, t| self.regroup_library(m, t));
+        self.with_db(|ix| owed.end(ix));
+        ok
+    }
+
+    /// One turn of the worker: at most 16 pictures, or the next of the other work.
+    pub(super) fn face_turn(self: &Arc<Self>, turn: &mut FaceTurn) {
+        let model = self.face_model().to_string();
+        let FaceTurn { engine, ahead, kept, owed } = turn;
+        if !self.faces_on() {
+            *engine = None;
+            if owed.any() && self.keep_active(&model, kept).is_ok() {
+                self.settle_owed(owed, &libraries(kept, &model));
+            }
+            self.ml.say("Off.");
+            // AI tags have their own switch: they run with faces off too.
+            // Look-alike pictures need no model: before AI tags (lookalike.rs).
+            if self.queued() == (0, 0) && self.lookalike_step() {
                 return;
             }
-            if !self.faces_on() {
-                engine = None;
-                self.ml.say("Off.");
-                // AI tags have their own switch: they run with faces off too.
-                // Look-alike pictures need no model: before AI tags (lookalike.rs).
-                if self.queued() == (0, 0) && self.lookalike_step() {
-                    continue;
-                }
-                self.fetch_tag_model();
-                if self.tag_step(&mut engine) {
-                    continue;
-                }
-                self.ml.nap(Duration::from_secs(30));
-                continue;
+            self.fetch_tag_model();
+            if self.tag_step(engine) {
+                return;
             }
-            if let Err(e) = self.keep_active(&model, &mut kept) {
-                self.ml.say(format!("Couldn't read the list of photos: {e}"));
+            self.ml.nap(Duration::from_secs(30));
+            return;
+        }
+        if let Err(e) = self.keep_active(&model, kept) {
+            self.ml.say(format!("Couldn't read the list of photos: {e}"));
+            self.ml.nap(Duration::from_secs(60));
+            return;
+        }
+        let active = kept.as_ref().map(|k| &k.thumbs);
+        let libraries = libraries(kept, &model);
+        let (now, answered) = (Instant::now(), self.ml.dirty.swap(false, Ordering::Relaxed));
+        let settled = owed.turn(now, self.every_round(now, owed, &libraries), answered, &libraries, |m, t| self.regroup_library(m, t));
+        self.with_db(|ix| owed.end(ix));
+        if engine.is_none() {
+            let missing = self.missing_models(Purpose::Faces);
+            if !missing.is_empty() {
+                if settled {
+                    self.settle_owed(owed, &libraries);
+                }
+                self.ml.say(format!(
+                    "Model files missing in {}: {}.",
+                    self.models_dir().display(),
+                    missing.iter().map(|m| format!("{} ({}, {}, from {})", m.file, m.what, m.licence, m.url)).collect::<Vec<_>>().join("; ")
+                ));
                 self.ml.nap(Duration::from_secs(60));
-                continue;
+                return;
             }
-            let active = kept.as_ref().map(|k| &k.thumbs);
-            if self.ml.dirty.swap(false, Ordering::Relaxed) {
-                if let Some(active) = active {
-                    for (model, thumbs) in active {
-                        let _ = faces::regroup_in(self.db_lock(), model, Some(thumbs));
+            match load_engine(&self.models_dir(), &model, self.ml.cfg.threads) {
+                Ok(e) => *engine = Some(e),
+                Err(e) => {
+                    if settled {
+                        self.settle_owed(owed, &libraries);
                     }
-                } else {
-                    let _ = faces::regroup(self.db_lock(), &model);
+                    self.ml.say(e);
+                    self.ml.nap(Duration::from_secs(300));
+                    return;
                 }
-            }
-            if engine.is_none() {
-                let missing = self.missing_models(Purpose::Faces);
-                if !missing.is_empty() {
-                    self.ml.say(format!(
-                        "Model files missing in {}: {}.",
-                        self.models_dir().display(),
-                        missing.iter().map(|m| format!("{} ({}, {}, from {})", m.file, m.what, m.licence, m.url)).collect::<Vec<_>>().join("; ")
-                    ));
-                    self.ml.nap(Duration::from_secs(60));
-                    continue;
-                }
-                match load_engine(&self.models_dir(), &model, self.ml.cfg.threads) {
-                    Ok(e) => engine = Some(e),
-                    Err(e) => {
-                        self.ml.say(e);
-                        self.ml.nap(Duration::from_secs(300));
-                        continue;
-                    }
-                }
-            }
-            // Thumbnails first: wait while they are being made.
-            let (q, w) = self.queued();
-            if q + w > 0 {
-                self.ml.say("Waiting for thumbnails to be made.");
-                // New pictures are coming: ask again, so that the newest still go first.
-                ahead = Ahead::default();
-                self.ml.nap(Duration::from_secs(5));
-                continue;
-            }
-            // New pictures first; then, once, pictures an older face finder looked at
-            // (faces::DETECT_VERSION): only faces it missed are added, nothing is changed.
-            let (recheck, todo) = self.face_jobs(active, &model, &mut ahead);
-            self.note_first_scan(recheck);
-            if todo.is_empty() {
-                self.ml.say("Up to date.");
-                // Faces are done: AI tags get the thread (and the memory: the face models are
-                // unloaded while the picture model is in use, and loaded again afterwards).
-                if self.lookalike_step() {
-                    continue;
-                }
-                self.fetch_tag_model();
-                if self.tag_step(&mut engine) {
-                    continue;
-                }
-                self.ml.nap(Duration::from_secs(60));
-                continue;
-            }
-            self.ml.say(if recheck { "Checking older photos for faces missed before." } else { "Looking for faces." });
-            let Some(eng) = engine.as_mut() else { continue };
-            let mut changed = std::collections::BTreeSet::new();
-            for (thumb, scoped_model) in todo {
-                if self.stopped() || !self.faces_on() {
-                    break;
-                }
-                // The re-check runs only while nothing new is waiting.
-                if recheck && self.queued() != (0, 0) {
-                    break;
-                }
-                let found = match self.thumb_file(&thumb, 1024).and_then(|(p, _)| std::fs::read(p).ok()) {
-                    Some(bytes) => match look(eng.as_mut(), &bytes) {
-                        Ok(f) => f,
-                        // Shown, not swallowed: a silent error here once made every photo "no faces".
-                        Err(err) => {
-                            eprintln!("faces: {thumb}: {err}");
-                            self.ml.say(format!("Couldn't look for faces in a photo: {err}"));
-                            Vec::new()
-                        }
-                    },
-                    // No thumbnail (cleared from the cache): noted as done, it comes back if remade.
-                    None => Vec::new(),
-                };
-                if recheck {
-                    self.with_db(|ix| faces::add_new(ix, &thumb, &scoped_model, &found)).ok();
-                } else {
-                    self.with_db(|ix| faces::keep(ix, &thumb, &scoped_model, &found)).ok();
-                }
-                self.ml.bg.finished(super::progress::Kind::Faces);
-                changed.insert(scoped_model);
-            }
-            for model in changed {
-                let thumbs = active.and_then(|active| active.get(&model));
-                let _ = faces::regroup_in(self.db_lock(), &model, thumbs);
             }
         }
+        // Thumbnails first: wait while they are being made.
+        let (q, w) = self.queued();
+        if q + w > 0 {
+            self.ml.say("Waiting for thumbnails to be made.");
+            // New pictures are coming: ask again, so that the newest still go first.
+            *ahead = Ahead::default();
+            self.ml.nap(Duration::from_secs(5));
+            return;
+        }
+        // New pictures first; then, once, pictures an older face finder looked at
+        // (faces::DETECT_VERSION): only faces it missed are added, nothing is changed.
+        let (recheck, todo) = self.face_jobs(active, &model, ahead);
+        // Nothing new is left: what is owed comes before all other work, and before names from the
+        // decisions file count as answers. Then asked again: more may have come meanwhile.
+        if settled && (owed.any() && todo.is_empty() || owed.fresh() && recheck) && self.settle_owed(owed, &libraries) {
+            return;
+        }
+        if !owed.fresh() {
+            self.note_first_scan(recheck);
+        }
+        if todo.is_empty() {
+            self.ml.say("Up to date.");
+            // Faces are done: AI tags get the thread (and the memory: the face models are
+            // unloaded while the picture model is in use, and loaded again afterwards).
+            if self.lookalike_step() {
+                return;
+            }
+            self.fetch_tag_model();
+            if self.tag_step(engine) {
+                return;
+            }
+            self.ml.nap(Duration::from_secs(60));
+            return;
+        }
+        self.ml.say(if recheck { "Checking older photos for faces missed before." } else { "Looking for faces." });
+        let Some(eng) = engine.as_mut() else { return };
+        let mut changed = std::collections::BTreeSet::new();
+        let (mut pictures, mut new) = (0, 0);
+        self.with_db(|ix| owed.note(ix));
+        for (thumb, scoped_model) in todo {
+            if self.stopped() || !self.faces_on() {
+                break;
+            }
+            // The re-check runs only while nothing new is waiting.
+            if recheck && self.queued() != (0, 0) {
+                break;
+            }
+            let found = match self.thumb_file(&thumb, 1024).and_then(|(p, _)| std::fs::read(p).ok()) {
+                Some(bytes) => match look(eng.as_mut(), &bytes) {
+                    Ok(f) => f,
+                    // Shown, not swallowed: a silent error here once made every photo "no faces".
+                    Err(err) => {
+                        eprintln!("faces: {thumb}: {err}");
+                        self.ml.say(format!("Couldn't look for faces in a photo: {err}"));
+                        Vec::new()
+                    }
+                },
+                // No thumbnail (cleared from the cache): noted as done, it comes back if remade.
+                None => Vec::new(),
+            };
+            if recheck {
+                new += self.with_db(|ix| faces::add_new(ix, &thumb, &scoped_model, &found)).unwrap_or(0);
+            } else {
+                new += self.with_db(|ix| faces::keep(ix, &thumb, &scoped_model, &found)).map_or(0, |()| found.len());
+            }
+            self.ml.bg.finished(super::progress::Kind::Faces);
+            pictures += 1;
+            changed.insert(scoped_model);
+        }
+        let now = Instant::now();
+        owed.round(now, pictures, new, changed, !recheck);
+        owed.turn(now, self.every_round(now, owed, &libraries), false, &libraries, |m, t| self.regroup_library(m, t));
+        self.with_db(|ix| owed.end(ix));
+    }
+}
+
+/// What the worker groups now: each library somebody chose, or the whole server with `engine`'s model.
+fn libraries<'a>(kept: &'a Option<Active>, engine: &'a str) -> Vec<Library<'a>> {
+    match kept {
+        Some(k) => k.thumbs.iter().map(|(model, thumbs)| (model.as_str(), Some(thumbs))).collect(),
+        None => vec![(engine, None)],
     }
 }
 
