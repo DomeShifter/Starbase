@@ -115,5 +115,6 @@ fn a_damaged_piece_that_is_still_there_costs_no_backup() {
             }
         }
     }
-    assert!(wrong.is_empty(), "{wrong:#?}\n{told}");
+    // On one line: the build log keeps no more of it.
+    assert!(wrong.is_empty(), "{}", format!("{wrong:?}{told}").replace('\n', " ~ "));
 }
