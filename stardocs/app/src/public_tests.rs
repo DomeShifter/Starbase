@@ -257,6 +257,26 @@ fn a_public_link_lists_suggestions_without_buttons() {
     assert!(h.query_all_by_label_contains("No comments or suggestions yet").next().is_none());
 }
 
+/// Card 497: a visitor sees the suggestions as marks, no key settles one, and where copying is
+/// allowed the copy has the text from before them.
+#[test]
+fn a_public_links_copy_is_from_before_the_suggestions() {
+    for download in [false, true] {
+        let mut h = open_with(download, docx_with_suggestion());
+        assert!(h.state().app.session.view.show_markup, "the suggestions are marks");
+        click_page(&mut h);
+        press(&mut h, Modifiers::COMMAND, Key::A);
+        for key in [Key::Delete, Key::Backspace, Key::Enter] {
+            press(&mut h, Modifiers::NONE, key);
+        }
+        assert_eq!(h.state_mut().app.canvas.pane_suggestion_rows.len(), 1, "still open");
+        press(&mut h, Modifiers::COMMAND, Key::A);
+        let copied: Vec<String> = send(&mut h, Event::Copy).iter().map(|t| t.trim_end().to_string()).collect();
+        let want: &[&str] = if download { &["Keep old words"] } else { &[] };
+        assert_eq!(copied, want, "download={download}");
+    }
+}
+
 /// Card 497: a document whose only change is formatting has no suggestion of words, but there is
 /// something open all the same: the panel says so, and a visitor can settle nothing.
 #[test]

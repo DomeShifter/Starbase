@@ -192,3 +192,24 @@ fn rows_and_words_are_suggested_as_before() {
     type_text(&mut h, "Pears");
     assert!(body_text(&mut h).contains("Pears"));
 }
+
+/// Who may only read or comment can't change the table in any mode, so "Switch to Editing" would be no help.
+#[test]
+fn a_column_border_says_nothing_to_who_may_not_change_the_document() {
+    for only in ["view.viewing", "view.commenting"] {
+        let mut h = suggesting();
+        let grid = table(&h).grid;
+        let (mid, right, _) = cell(&mut h, 0, 0);
+        let border = pos2(right, mid.y);
+        run(&mut h, only, json!({"value": true}));
+        hover(&mut h, border);
+        // One frame after the press: in Viewing the message would be taken away again on the next.
+        press(&mut h, border, PointerButton::Primary, true);
+        assert_eq!(said(&h), None, "{only}: at the press");
+        assert!(h.state().app.status_msg.as_ref().is_none_or(|m| !m.0.contains("suggestion")), "{only}: nor on the status line");
+        hover(&mut h, border + egui::vec2(40.0, 0.0));
+        press(&mut h, border + egui::vec2(40.0, 0.0), PointerButton::Primary, false);
+        steps(&mut h, 3);
+        assert_eq!((said(&h), table(&h).grid), (None, grid), "{only}");
+    }
+}

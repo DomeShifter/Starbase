@@ -1408,31 +1408,32 @@ impl Link {
         }
         // Someone who may only view the document stays in Viewing when a move or a held page ends.
         if let Some(mode) = mode.filter(|_| moving || !self.view_only()) {
-            crate::shell::set_mode(app, mode);
+            if moving {
+                crate::shell::hold(app);
+            } else {
+                crate::shell::set_mode(app, mode);
+            }
         }
         if moving {
             ctx.request_repaint_after(std::time::Duration::from_secs(10));
         }
-        let apply_view = {
+        let reader = {
             let mut s = self.state.borrow_mut();
-            let apply = s.view_only && !s.view_applied;
-            if apply {
+            if s.view_only && !s.view_applied {
                 s.view_applied = true;
                 // Card 303: the role changed with typing on screen the server never kept.
                 if app.session.dirty || s.saves.unsaved() || matches!(s.saved, Saved::Failed(_)) {
                     s.lost = Some(starbase_design::role_watch::NOT_SAVED.to_string());
                 }
             }
-            s.view_only.then_some(apply)
+            s.view_only
         };
-        if let Some(apply) = apply_view {
-            // Also after a look at an earlier version, which came back as a new session.
-            if apply || !app.session.view.viewing {
-                // Viewing (WordCraft's session-only read-only state, fork change StarDocs
-                // 0005): typing and formatting are refused, and nothing of it is saved in the
-                // document, so a downloaded copy isn't protected.
-                crate::shell::set_mode(app, crate::shell::Mode::Viewing);
-            }
+        if reader {
+            // Every frame: also after a look at an earlier version, which came back as a new session.
+            // Viewing (WordCraft's session-only read-only state, fork change StarDocs 0005): typing and
+            // formatting are refused, and nothing of it is saved in the document, so a downloaded copy
+            // isn't protected.
+            crate::shell::read_only(app);
             // Nothing a viewer does is saved (the server would refuse it).
             app.session.dirty = false;
             self.state.borrow_mut().dirty_since = None;

@@ -257,7 +257,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 &[
                     Cmd("Editing: edit the document directly", "stardocs.editing", NO, ""),
                     Cmd("Suggesting: edits become suggestions", "stardocs.suggesting", NO, ""),
-                    Cmd("Viewing: read or print the final document", "stardocs.viewing", NO, ""),
+                    Cmd("Viewing: read the text with all suggestions accepted", "stardocs.viewing", NO, ""),
                 ],
             ),
             Sep,
@@ -1204,7 +1204,8 @@ impl Mode {
 
 /// Switches mode. Editing or suggesting is WordCraft's track changes; Viewing is its read-only
 /// state for this session (`view.viewing`, fork change StarDocs 0005, never saved in the
-/// document), showing the document as it would print: no suggestions marked up.
+/// document), showing the text with the open suggestions accepted. Who may only read the document
+/// gets [`read_only`] instead.
 pub fn set_mode(app: &mut WordApp, mode: Mode) {
     let viewing = mode == Mode::Viewing;
     if app.session.view.viewing != viewing {
@@ -1214,6 +1215,25 @@ pub fn set_mode(app: &mut WordApp, mode: Mode) {
     let suggesting = mode == Mode::Suggesting;
     if !viewing && app.session.doc.settings.track_changes != suggesting {
         run(app, "review.trackChanges", json!({ "value": suggesting }));
+    }
+}
+
+/// One frame of a document this person may only read: Viewing, with the open suggestions as marks
+/// (an older version, shown without them, may have been on the page before this frame).
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's, browser and tests only"))]
+pub(crate) fn read_only(app: &mut WordApp) {
+    hold(app);
+    if !app.session.view.show_markup {
+        run(app, "review.markup", json!({ "value": "all" }));
+    }
+}
+
+/// Read-only while the document's folder is being moved, with the suggestions shown as they were:
+/// nothing on the page jumps for those seconds.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's, browser and tests only"))]
+pub(crate) fn hold(app: &mut WordApp) {
+    if !app.session.view.viewing {
+        run(app, "view.viewing", json!({ "value": true }));
     }
 }
 
@@ -3068,7 +3088,7 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) -> f32 {
     let r = ui.add(button);
     target(ui.ctx(), "mode:dropdown", r.rect);
     let tip = match mode {
-        Mode::Viewing => "Viewing: read or print the final document",
+        Mode::Viewing => "Viewing: read the text with all suggestions accepted",
         Mode::Suggesting => "Suggesting: your edits show as suggestions others can accept",
         Mode::Editing => "Editing: you change the document directly",
     };
@@ -3078,7 +3098,7 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) -> f32 {
         let modes = [
             (Mode::Editing, "edit", "Editing", "Edit the document directly"),
             (Mode::Suggesting, "rate_review", "Suggesting", "Edits become suggestions"),
-            (Mode::Viewing, "visibility", "Viewing", "Read or print the final document"),
+            (Mode::Viewing, "visibility", "Viewing", "Read the text with all suggestions accepted"),
         ];
         let rows = modes
             .iter()
