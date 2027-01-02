@@ -34,8 +34,9 @@ pub fn mark_start() {
 /// a backup that has been going on for over a day, `running` (since when) instead of a reason.
 pub fn now(base: &Path) -> Value {
     let up = STARTED.get().map_or(0, |t| t.elapsed().as_secs() as i64);
-    match backup::settings_or_why(base) {
-        Ok(s) => notice(&s, Timestamp::now(), up, backup::backing_up(base)),
+    let (settings, at_work) = backup::beside(|| backup::at_work(base), || backup::settings_or_why(base));
+    match settings {
+        Ok(s) => notice(&s, Timestamp::now(), up, at_work == Some(true)),
         Err(why) => json!({ "last_ok": null, "never": false, "reason": why }),
     }
 }
@@ -53,6 +54,16 @@ pub fn count_anew(was: &Map<String, Value>, s: &mut Map<String, Value>) {
     }
 }
 
+/// Whether the last backup was cut off. One that `runs` isn't; one before it is, until one comes to
+/// its end. Not one from before these settings, nor with backups off, when none comes to end it.
+pub(crate) fn cut_off(s: &Map<String, Value>, now: Timestamp, runs: bool) -> bool {
+    let time = |v| backup::moment(v, now);
+    let from = time(s.get("last_ok")).max(time(s.get("since")));
+    let ended = time(s.get("last").and_then(|l| l.get("when")));
+    let open = |t: Timestamp| ended.is_none_or(|e| t > e) && from.is_none_or(|f| t >= f);
+    wanted(s) && (time(s.get("cut")).is_some_and(open) || (!runs && time(s.get("started")).is_some_and(open)))
+}
+
 /// `up`: seconds the server has been running. `runs`: it is making a backup now.
 pub(crate) fn notice(s: &Map<String, Value>, now: Timestamp, up: i64, runs: bool) -> Value {
     let time = |v| backup::moment(v, now);
@@ -67,14 +78,12 @@ pub(crate) fn notice(s: &Map<String, Value>, now: Timestamp, up: i64, runs: bool
     let last = s.get("last").unwrap_or(&Value::Null);
     let ended = time(last.get("when"));
     let began = time(s.get("started")).filter(|b| ended.is_none_or(|e| *b > e));
-    // An earlier one that was cut off: known until one comes to its end.
-    let cut = time(s.get("cut")).filter(|c| *c >= from && ended.is_none_or(|e| *c > e));
     let (last_ok, never) = (last_ok.map(Timestamp::as_second), s.get("last_ok").is_none());
     if let Some(b) = began.filter(|b| runs && age(*b) > DAY) {
         // A big one that works or one that hangs: nobody can tell, so it isn't said to have stopped.
         return json!({ "last_ok": last_ok, "never": never, "running": b.as_second() });
     }
-    let reason = if cut.is_some() || (began.is_some() && !runs) {
+    let reason = if cut_off(s, now, runs) {
         CUT_OFF
     } else if last["ok"] == false && ended.is_none_or(|e| e >= from) {
         last["message"].as_str().unwrap_or(backup::DIDNT_WORK)
@@ -101,11 +110,12 @@ pub fn reason(base: &Path, said: String) -> String {
 }
 
 pub(crate) fn cause(free: Option<u64>, written: &std::io::Result<()>) -> Option<&'static str> {
-    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    use std::io::ErrorKind::{AlreadyExists, QuotaExceeded, StorageFull};
     match written {
         Err(e) if matches!(e.kind(), StorageFull | QuotaExceeded) => Some(DISK_FULL),
-        Err(_) => Some(CANT_WRITE),
-        Ok(()) => free.is_some_and(|f| f < FULL).then_some(DISK_FULL),
+        // In the way is only the file of an earlier try, where nothing can be deleted.
+        Err(e) if e.kind() != AlreadyExists => Some(CANT_WRITE),
+        _ => free.is_some_and(|f| f < FULL).then_some(DISK_FULL),
     }
 }
 
