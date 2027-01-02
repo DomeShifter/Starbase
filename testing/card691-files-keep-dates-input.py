@@ -80,11 +80,11 @@ def month(s, p, fid, cell, what, want):
     time.sleep(2)
     day = number(p, "A2")
     p.bring_to_front()
+    p.keyboard.press("Enter"); time.sleep(1)  # closes "Heads up: every date is ambiguous, so it was read ..."
     p.mouse.click({"B": 154, "C": 218, "D": 282, "E": 347}[cell[0]], 198); time.sleep(1)
     p.keyboard.type("=MONTH(A2)", delay=80); time.sleep(0.8)
     snap(s, p, what + "-typed")
     p.keyboard.press("Enter"); time.sleep(1.5)
-    snap(s, p, what + "-entered")
     got = number(p, cell)
     check((day, got) == ({4: APRIL, 3: MARCH}[want], want), f"{what}: 03/04/2026 is in month {want}", (day, got))
     snap(s, p, what)
