@@ -6292,6 +6292,7 @@ impl Store {
                 #[cfg(test)]
                 crash_point();
             }
+            crate::text_region::forget(self, ids.values().filter_map(Value::as_str));
         }
         Ok((aside, versions))
     }
