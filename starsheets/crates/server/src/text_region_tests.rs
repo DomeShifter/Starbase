@@ -242,6 +242,9 @@ async fn a_job_cut_off_at_any_point_changes_no_date() {
                 assert_eq!(read(&w, &id_at(&w, &format!("bea/Trip/{name}")), "bea"), APRIL, "{what} {point:?}: {name}");
             }
         }
+        if !there && what == "copy" {
+            assert!(w.record("regions.json").is_empty(), "{point:?}: notes of files that never came");
+        }
         if !(there && what == "move") {
             assert_eq!((read(&w, &d, "ann"), read(&w, &t, "ann")), (json!(APRIL), json!(APRIL)), "{what} {point:?}: ann's");
         }
