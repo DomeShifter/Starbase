@@ -144,7 +144,7 @@ def run(base, testn):
                     if not res["picture-present"]: print(f"  [{tag}] caret after picture: {c}", flush=True)
                     # picture spans from the caret before it to the caret after it: click the middle
                     s.key("Left"); time.sleep(0.6); c0 = caret(); s.key("Right"); time.sleep(0.6)
-                    if c and c0: menu("picture", ((c0["x"] + c["x"]) / 2, c["y"] + c["h"] / 2), ["Crop image", "Size and rotation", "Replace image", "Reset image"])
+                    if c and c0: menu("picture", ((c0["x"] + c["x"]) / 2, c["y"] + c["h"] / 2), ["Crop image", "Image options", "Replace image", "Reset image"])
                     smoke("docs-1280")
                     # 640 wide: text menu still opens, smoke still works
                     s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(2)

@@ -307,7 +307,7 @@ const BEFORE: &[(&str, &str, &str, &str)] = &[
     ("Format › Table › Pin header row", "table.repeatHeader", "{}", ""),
     ("Format › Table › Table properties", "table.properties", "{}", ""),
     ("Format › Image › Crop image", "ui.crop", "{}", ""),
-    ("Format › Image › Size and rotation", "picture.size", "{}", ""),
+    ("Format › Image › Image options", "picture.size", "{}", ""),
     ("Format › Image › Rotate › Rotate clockwise 90°", "arrange.rotate", r#"{"direction":"right"}"#, ""),
     ("Format › Image › Rotate › Rotate anticlockwise 90°", "arrange.rotate", r#"{"direction":"left"}"#, ""),
     ("Format › Image › Rotate › Flip horizontally", "arrange.rotate", r#"{"direction":"flipHorizontal"}"#, ""),

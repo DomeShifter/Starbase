@@ -177,7 +177,7 @@ pub(crate) const WINDOW: OwnWindow = OwnWindow {
     file: |_, _| false,
     is_open: |shell, _| shell.paragraph.open.is_some(),
     covers: true,
-    takes: Some(|d| match d {
+    takes: Some(|_, d| match d {
         Dialog::Paragraph { tab, .. } => Some(json!({ "asian": *tab == 2 })),
         _ => None,
     }),

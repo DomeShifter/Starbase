@@ -150,7 +150,7 @@ pub(crate) const TEXT: OwnWindow = OwnWindow {
     file: |_, _| false,
     is_open: |shell, _| shell.borders.is_open(),
     covers: true,
-    takes: Some(|d| takes(d, false)),
+    takes: Some(|_, d| takes(d, false)),
     open: |shell, app, _, _, _| shell.borders.open(app, false),
 };
 
@@ -161,7 +161,7 @@ pub(crate) const PAGE: OwnWindow = OwnWindow {
     file: |_, _| false,
     is_open: |shell, _| shell.borders.is_open(),
     covers: true,
-    takes: Some(|d| takes(d, true)),
+    takes: Some(|_, d| takes(d, true)),
     open: |shell, app, _, _, _| shell.borders.open(app, true),
 };
 

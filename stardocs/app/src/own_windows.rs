@@ -21,7 +21,7 @@ pub(crate) struct OwnWindow {
     /// It covers the document: keys and shortcuts for that wait.
     pub covers: bool,
     /// The window of WordCraft's in whose place this one opens, with the parameters for `open`.
-    pub takes: Option<fn(&Dialog) -> Option<Value>>,
+    pub takes: Option<fn(&WordApp, &Dialog) -> Option<Value>>,
     /// With the parameters of the row, or of `takes`.
     pub open: fn(&mut Shell, &mut WordApp, &Context, Option<&Link>, &Value),
 }
@@ -39,10 +39,40 @@ pub(crate) const WINDOWS: &[OwnWindow] = &[
     crate::page_setup::WINDOW,
     crate::columns_window::WINDOW,
     crate::paragraph_window::WINDOW,
+    crate::image_window::WINDOW,
     crate::link_window::WINDOW,
     crate::wordcount::WINDOW,
     crate::details::WINDOW,
     crate::without_names_window::WINDOW,
+];
+
+/// Windows of WordCraft's that no menu row, button or key of Docs leads to: they never show. Only these are
+/// named, so that one nobody thought of still opens.
+pub(crate) const NEVER: [&str; 24] = [
+    "commands",
+    "customProperties",
+    "customizeKeyboard",
+    "customizeRibbon",
+    "dateTime",
+    "defineList",
+    "dropCap",
+    "field",
+    "hyphenation",
+    "icons",
+    "insertMergeField",
+    "lineNumbers",
+    "macros",
+    "manageStyles",
+    "newStyle",
+    "newTableStyle",
+    "noteOptions",
+    "organizer",
+    "phonetic",
+    "symbol",
+    "templates",
+    "trackChangesOptions",
+    "watermark",
+    "zoom",
 ];
 
 /// The window that the menu command `id` opens.
@@ -50,10 +80,16 @@ pub(crate) fn of(id: &str) -> Option<&'static OwnWindow> {
     WINDOWS.iter().find(|w| w.command == id)
 }
 
-/// WordCraft's window that one of these stands in for, taken away: ours, and what it opens with.
+/// WordCraft's window that one of these stands in for, taken away: ours, and what it opens with. One that Docs
+/// never has goes too.
 pub(crate) fn take(app: &mut WordApp) -> Option<(&'static OwnWindow, Value)> {
     let asked = app.dialog.as_ref()?;
-    let found = WINDOWS.iter().find_map(|w| w.takes?(asked).map(|params| (w, params)))?;
+    if NEVER.contains(&asked.name()) {
+        log::warn!("no such window in Docs: {}", asked.name());
+        app.dialog = None;
+        return None;
+    }
+    let found = WINDOWS.iter().find_map(|w| w.takes?(app, asked).map(|params| (w, params)))?;
     app.dialog = None;
     Some(found)
 }

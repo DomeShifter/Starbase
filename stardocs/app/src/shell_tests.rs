@@ -61,7 +61,7 @@ pub(crate) fn window(width: f32) -> Harness<'static, Win> {
 
 /// Notes where the buttons are with no menu open (the toolbar's), for [`entry`]; again after
 /// the toolbar changes (a selected picture's tools).
-fn remember_toolbar(h: &mut Harness<'static, Win>) {
+pub(crate) fn remember_toolbar(h: &mut Harness<'static, Win>) {
     steps(h, 2);
     let toolbar = h.query_all(By::new().role(Role::Button)).map(|n| n.rect()).collect();
     h.state_mut().toolbar = toolbar;
@@ -85,7 +85,7 @@ pub(crate) fn click(h: &mut Harness<'static, Win>, label: &str) {
 }
 
 /// Clicks the one control whose name contains `part` (a menu tick, a two-line item).
-fn click_containing(h: &mut Harness<'static, Win>, part: &str) {
+pub(crate) fn click_containing(h: &mut Harness<'static, Win>, part: &str) {
     h.get(By::new().label_contains(part)).click();
     steps(h, 3);
 }
@@ -644,7 +644,7 @@ fn the_mini_toolbar_is_off_while_the_comments_panel_is_open() {
 }
 
 /// A 4 × 2 red PNG.
-const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC";
+pub(crate) const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC";
 
 /// The selected picture, and whether it floats (any wrapping but "In line with text").
 fn selected_picture(h: &Harness<'static, Win>) -> Option<bool> {
@@ -657,7 +657,7 @@ fn selected_picture(h: &Harness<'static, Win>) -> Option<bool> {
 #[test]
 fn format_image_is_greyed_without_a_picture_and_wraps_a_selected_one() {
     let mut h = window(1400.0);
-    let items = ["Crop image", "Size and rotation", "Alt text", "Replace image", "Reset image"];
+    let items = ["Crop image", "Image options", "Alt text", "Replace image", "Reset image"];
     menu(&mut h, &["Format", "Image"]);
     for label in items {
         assert!(is_greyed(&h, label), "{label} is greyed with no picture selected");
@@ -683,8 +683,8 @@ fn format_image_is_greyed_without_a_picture_and_wraps_a_selected_one() {
     assert_eq!(selected_picture(&h), Some(false), "back in line");
     menu(&mut h, &["Format", "Image", "Alt text"]);
     assert!(h.state().app.session.view.alt_text_pane, "Alt text opens WordCraft's alt text panel");
-    menu(&mut h, &["Format", "Image", "Size and rotation"]);
-    assert_eq!(h.state_mut().state()["dialogs"]["wordcraft"], true, "Size and rotation opens WordCraft's size dialog");
+    menu(&mut h, &["Format", "Image", "Image options"]);
+    assert!(h.state_mut().state()["dialogs"]["image"].is_object(), "Image options opens Docs' own window");
 }
 
 #[test]
@@ -896,17 +896,19 @@ fn a_pictures_right_click_menu_offers_format_image() {
         run(&mut h, "select.all", json!({}));
     }
     assert!(selected_picture(&h).is_some());
+    remember_toolbar(&mut h);
     // Shift+F10 opens the page's right-click menu, as a right-click on the picture does.
     h.state_mut().app.canvas.context_menu_from_keys = true;
     steps(&mut h, 3);
     let labels: Vec<String> =
         h.query_all(By::new().role(Role::Button)).map(|n| n.accesskit_node().label().unwrap_or_default().trim().to_string()).collect();
     assert!(!labels.iter().any(|l| l.starts_with("Size and Crop")), "not WordCraft's item, which opens a hidden ribbon tab: {labels:?}");
-    for label in ["Crop image", "Size and rotation", "Text wrapping", "Alt text", "Replace image", "Reset image"] {
+    for label in ["Crop image", "Image options", "Text wrapping", "Alt text", "Replace image", "Reset image"] {
         assert!(labels.iter().any(|l| l == label), "Format › Image's {label} is in the menu: {labels:?}");
     }
-    click_containing(&mut h, "Size and rotation");
-    assert_eq!(h.state_mut().state()["dialogs"]["wordcraft"], true, "Size and rotation opens WordCraft's size dialog");
+    entry(&h, "Image options").click();
+    steps(&mut h, 3);
+    assert!(h.state_mut().state()["dialogs"]["image"].is_object(), "Image options opens Docs' own window");
 }
 
 /// The page's right-click menus read like Sheets' cell menu: sentence case ("Paste special",
@@ -1023,7 +1025,7 @@ fn a_selected_picture_gets_the_picture_tools_in_the_toolbar() {
     click(&mut h, "In line with text");
     assert_eq!(selected_picture(&h), Some(false), "back in line");
     click(&mut h, "Image options");
-    assert_eq!(h.state_mut().state()["dialogs"]["wordcraft"], true, "Image options opens WordCraft's size dialog");
+    assert!(h.state_mut().state()["dialogs"]["image"].is_object(), "Image options opens Docs' own window");
 }
 
 /// Whether the document's Heading 1 style is italic.

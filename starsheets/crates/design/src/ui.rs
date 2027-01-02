@@ -367,6 +367,8 @@ pub fn section_title_icon(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>
 pub fn group_heading(ui: &mut Ui, look: &Look, title: &str, note: &str) -> Response {
     let r = ui
         .horizontal(|ui| {
+            // A window's first frame, which only measures, makes the row as low as its words; then it grew.
+            ui.set_min_height(ui.spacing().interact_size.y);
             ui.label(RichText::new(title).size(text::BODY).color(look.text));
             if !note.is_empty() {
                 ui.label(RichText::new(note).size(text::NOTE).color(look.dim));
@@ -673,7 +675,10 @@ pub fn text_area(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn Kept, 
 /// [`text_area`], at least `rows` lines high from the start.
 pub fn text_area_rows(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn Kept, hint: &str, rows: usize) -> Response {
     let id = ui.scope_id().with(("starbase_area", id_salt));
-    let edit = egui::TextEdit::multiline(value.buffer()).desired_rows(rows);
+    framed_area(ui, look, egui::TextEdit::multiline(value.buffer()).desired_rows(rows), id, hint)
+}
+
+fn framed_area(ui: &mut Ui, look: &Look, edit: egui::TextEdit<'_>, id: egui::Id, hint: &str) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
     let shown = field_frame(look, focused, radius::PANEL).show(ui, |ui| {
         ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);

@@ -31,8 +31,8 @@ const NEAR: f32 = 0.5;
 /// Longer than any line of text: what is typed stops where there is no more room.
 const LONGEST: f32 = 1584.0;
 
-const CHANGED: &str = "The document has changed. Look at the page, then choose again.";
-const NOT_A_SUGGESTION: &str = "This is not a suggestion. It changes the document at once.";
+pub(crate) const CHANGED: &str = "The document has changed. Look at the page, then choose again.";
+pub(crate) const NOT_A_SUGGESTION: &str = "This is not a suggestion. It changes the document at once.";
 
 /// The part of "Apply to".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +144,7 @@ pub(crate) const WINDOW: OwnWindow = OwnWindow {
     file: |_, _| false,
     is_open: |shell, _| shell.columns.open.is_some(),
     covers: true,
-    takes: Some(|d| matches!(d, Dialog::Insert(d) if d.name() == "columns").then(|| json!({}))),
+    takes: Some(|_, d| matches!(d, Dialog::Insert(d) if d.name() == "columns").then(|| json!({}))),
     open: |shell, app, _, _, _| shell.columns.open(app),
 };
 
