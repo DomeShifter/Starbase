@@ -276,8 +276,8 @@ fn op(n: &mut Notes, status: u16, v: serde_json::Value) {
     n.take_answers(vec![("f1".into(), Response::Reply("item", status, v))]);
 }
 
-/// Delete, Undo, open the note again and type: the note is only in the Bin here until the restore is answered,
-/// so the text goes into that note, not into a second one. Done, and leaving.
+/// Delete, Undo, open the note again and type: the answer to the delete doesn't put the note in the Bin here again (card 680),
+/// and the text goes into that note, not into a second one. Done, and leaving.
 #[test]
 fn notes_leave_a_note_being_put_back_is_the_same_note() {
     for done in [true, false] {
@@ -291,7 +291,7 @@ fn notes_leave_a_note_being_put_back_is_the_same_note() {
         type_into(&mut n, "a");
         op(&mut n, 200, serde_json::json!({ "was": "v1", "etag": "v2", "note": { "id": "a", "state": "binned", "binned": "t2" } }));
         assert_eq!(n.next_op(), Some(ItemOp { note: "a".into(), what: "restore", binned: Some("t2".into()), words: Words::Saved }));
-        assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Binned, "the restore is on its way");
+        assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Active, "the Undo is the last thing done with it");
         if done {
             n = press_done(n);
         } else {
@@ -497,7 +497,8 @@ fn notes_kept_a_restore_answered_gone_while_the_note_is_open() {
 fn notes_kept_the_second_undo_still_knows_what_it_restored() {
     let mut n = restore_held(false);
     assert_eq!(try_again(&mut n), Some("restore"));
-    assert!(n.book.as_mut().unwrap().restore("a", "t3") && n.book.as_mut().unwrap().bin("a", "t4"));
+    // The first Undo is still out, and the note stands here as that left it.
+    assert!(n.book.as_mut().unwrap().bin("a", "t4"));
     n.queue_op("a", "bin");
     undo(&mut n);
     type_into(&mut n, "a");

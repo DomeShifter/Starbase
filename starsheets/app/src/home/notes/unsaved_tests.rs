@@ -1308,7 +1308,8 @@ fn notes_typed_then_deleted_twice_and_gone_on_the_server() {
     all_well(&mut n, &mut s);
 }
 
-/// Undone, shown in the Bin for a moment by the answer to the delete, and undone again there: no refusal, no stop.
+/// Undone: the answer to the delete doesn't show the note in the Bin again (card 680), so there is nothing to undo there. A
+/// second restore sent all the same: no refusal, no stop.
 #[test]
 fn notes_typed_then_deleted_undone_twice_is_undone_once() {
     let (mut n, mut s) = page();
@@ -1316,7 +1317,8 @@ fn notes_typed_then_deleted_undone_twice_is_undone_once() {
     undo(&mut n, "a");
     n.dirty = true;
     assert_eq!(frame(&mut n, &mut s, Line::Fine, 0.0), "bin");
-    undo(&mut n, "a");
+    assert!(!n.book.as_mut().unwrap().restore("a", "t3"), "it isn't in the Bin");
+    n.queue_op("a", "restore");
     type_in(&mut n, "a", "typed");
     assert_eq!(settle(&mut n, &mut s), ["restore", "save"]);
     assert_eq!((stored(&s, "a"), n.said.as_ref()), (is("active", "typed"), None));
