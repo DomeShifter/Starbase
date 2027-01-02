@@ -1,8 +1,10 @@
 //! Card 497: a table change that can't be a suggestion (a column, merged cells, a column's width)
 //! is refused by the editor while Suggesting is on. Docs hides the editor's status line, so the
-//! refusal is taken from it here and said in a message that stays, with a button to Editing.
+//! refusal is taken from it here and said in a message that stays, with a button to Editing. So is
+//! a reader's copy of words that are only suggested.
 
 use starbase_design::ui::message_bar;
+use wordcraft_engine::cmd::edit::ONLY_SUGGESTED;
 use wordcraft_engine::cmd::table::{ALREADY_DELETED, NOT_A_SUGGESTION};
 use wordcraft_ui_egui::WordApp;
 
@@ -27,9 +29,9 @@ impl TableRefusal {
             self.0 = None;
         }
         let said = app.status_msg.as_ref().map(|m| m.0.as_str());
-        if said == Some(ALREADY_DELETED) {
+        if let Some(short) = [ALREADY_DELETED, ONLY_SUGGESTED].into_iter().find(|m| said == Some(*m)) {
             app.status_msg = None;
-            message_bar::say(ctx, OWNER, ALREADY_DELETED, None);
+            message_bar::say(ctx, OWNER, short, None);
         } else if said == Some(NOT_A_SUGGESTION) {
             app.status_msg = None;
             self.0 = Some(here);
