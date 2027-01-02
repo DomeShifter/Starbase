@@ -135,7 +135,7 @@ async fn the_answer_for_a_big_file_says_it_too() {
     for g in [again, saved] {
         assert_eq!((g.status, &g.json["error"]), (409, &busy), "{}", g.json);
     }
-    // vic may see the file; nobody else hears its name.
+    // With nobody to word it for (or somebody who may not see the file) the name stays out.
     let safe = t.app.store.being_moved(&path);
     assert_eq!(safe.as_deref(), Some(crate::place::SOMETHING_COPIED));
     resume_job(&job);
