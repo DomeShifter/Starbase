@@ -491,3 +491,37 @@ async fn a_notebook_asked_for_since_its_own_version_is_an_empty_answer() {
     // Who may not see it isn't told either.
     assert_eq!(since(&new, &bob).await.status, 404);
 }
+
+/// Card 680: "not here" says whether it is the note that is gone for good. A notebook in the Notebook Bin, one that isn't shared
+/// with the caller and one that isn't there at all say nothing of the kind: the page then keeps what was asked for.
+#[tokio::test]
+async fn notes_keep_words_a_404_says_whether_the_note_or_its_notebook_is_gone() {
+    let (app, ip, ann, bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Work").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one","state":"binned"}]}"#).await;
+    let empty = notebook(&app, &ip, &ann, "No list").await;
+    put_file(&app, &empty, r#"{"format":1}"#);
+    for what in ["bin", "restore", "forget"] {
+        for (book, nid) in [(&id, "never"), (&empty, "a")] {
+            let g = op(&app, &ip, book, nid, what, &ann).await;
+            assert_eq!((g.status, g.json["gone"].as_str()), (404, Some("note")), "{what} {nid}: {:?}", g.json);
+        }
+        for (book, who) in [(id.as_str(), &bob), ("nowhere", &ann)] {
+            let g = op(&app, &ip, book, "a", what, who).await;
+            assert!(g.status == 404 && g.json.get("gone").is_none() && g.json["error"].is_string(), "{what}: {:?}", g.json);
+        }
+    }
+    assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/{id}"), &ann, &[], vec![]).await.status, 200);
+    for what in ["bin", "restore", "forget"] {
+        let g = op(&app, &ip, &id, "a", what, &ann).await;
+        assert!(g.status == 404 && g.json.get("gone").is_none(), "{what}, notebook in the Bin: {:?}", g.json);
+    }
+    // Its file is missing from its folder: that says nothing about its notes either.
+    let d = dir(&app, "ann");
+    let ix: Value = serde_json::from_slice(&std::fs::read(d.join("notebooks.json")).unwrap()).unwrap();
+    std::fs::remove_file(d.join(ix["notebooks"][&empty]["file"].as_str().unwrap())).unwrap();
+    for what in ["bin", "restore", "forget"] {
+        let g = op(&app, &ip, &empty, "a", what, &ann).await;
+        assert!(g.status == 404 && g.json.get("gone").is_none(), "{what}, no file: {:?}", g.json);
+    }
+}

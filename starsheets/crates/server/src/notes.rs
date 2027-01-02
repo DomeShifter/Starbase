@@ -60,6 +60,11 @@ fn bad(code: u16, msg: &str) -> Answer {
     Answer { code, json: json!({ "error": msg }), bytes: None, etag: None }
 }
 
+/// The notebook is there, the note isn't: the one 404 after which the page may let go of the note (card 680).
+fn note_gone() -> Answer {
+    Answer { code: 404, json: json!({ "error": "That note was deleted for good.", "gone": "note" }), bytes: None, etag: None }
+}
+
 fn unavailable() -> Answer {
     Answer { code: 503, json: json!({ "error": UNAVAILABLE, "state": "unavailable" }), bytes: None, etag: None }
 }
@@ -1034,10 +1039,10 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     // L6: the same ids the app gave duplicate notes; a write below stores them.
                     repair_ids(&mut book);
                     let Some(list) = book.get_mut("notes").and_then(Value::as_array_mut) else {
-                        return bad(404, "That note was deleted for good.");
+                        return note_gone();
                     };
                     let Some(i) = list.iter().position(|n| n["id"].as_str() == Some(*nid)) else {
-                        return bad(404, "That note was deleted for good.");
+                        return note_gone();
                     };
                     let state = list[i]["state"].as_str().unwrap_or("active").to_string();
                     // The version this op started from: the app takes the new one only when it held this.
