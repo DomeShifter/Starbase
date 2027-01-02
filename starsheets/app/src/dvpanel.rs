@@ -141,6 +141,8 @@ struct Draft {
     v1: String,
     v2: String,
     items: Vec<Item>,
+    /// What each item's box is known by, whatever its place (`house::next_opening`).
+    rows: Vec<u64>,
     help_on: bool,
     /// On the sheet as soon as the rule is whole; until then only here.
     help: half_written::Draft,
@@ -169,6 +171,7 @@ impl Draft {
             v1: String::new(),
             v2: String::new(),
             items: vec![Item::default(), Item::default()],
+            rows: Vec::new(),
             help_on: false,
             help: half_written::Draft::empty(HELP),
             reject: true,
@@ -203,6 +206,8 @@ impl Draft {
 pub struct DvPanel {
     pub open: bool,
     draft: Option<Draft>,
+    /// Which opening of a rule this is (`house::next_opening`): its boxes undo only what was typed in them since.
+    opening: u64,
     error: Option<String>,
     /// The plan last applied for the open draft (applying the same again is skipped).
     preview: Option<String>,
@@ -222,7 +227,10 @@ impl DvPanel {
         self.error = None;
         self.tried = false;
         let has_rules = app.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| !sh.validations.is_empty());
-        self.draft = if has_rules && !dropdown { None } else { Some(Draft::new(selection_text(app))) };
+        self.draft = None;
+        if !has_rules || dropdown {
+            self.start(Draft::new(selection_text(app)));
+        }
         self.preview = None;
         self.applied = None;
     }
@@ -235,12 +243,18 @@ impl DvPanel {
         self.open = false;
     }
 
+    /// Every rule that is opened, new or from the sheet, comes in here.
+    fn start(&mut self, d: Draft) {
+        self.opening = crate::house::next_opening();
+        self.draft = Some(d);
+    }
+
     /// Opens a rule that is on the sheet. It counts as applied: it stays exactly as it is until
     /// something is changed (a kind without words here, a text length, is shown as a number rule).
     fn edit(&mut self, app: &SheetApp, d: Draft) {
         self.applied = d.orig.clone();
         self.preview = Some(plan(app, &d).1);
-        self.draft = Some(d);
+        self.start(d);
         self.tried = false;
     }
 
@@ -386,7 +400,7 @@ impl DvPanel {
         let add = ui.add(crate::house::quiet_in("+  Add rule", GREEN));
         crate::house::target(ui.ctx(), "dv:add_rule", add.rect);
         if add.clicked() {
-            self.draft = Some(Draft::new(selection_text(app)));
+            self.start(Draft::new(selection_text(app)));
             self.applied = None;
             self.preview = None;
             self.tried = false;
@@ -396,7 +410,7 @@ impl DvPanel {
     /// The rule editor. Returns Some(true) for Done, Some(false) for Remove rule.
     fn editor(&mut self, ui: &mut Ui, d: &mut Draft) -> Option<bool> {
         ui.label(RichText::new("Apply to range").size(crate::house::BODY).strong());
-        crate::house::text_box(ui, "dv:range", &mut WindowField(&mut d.range), "");
+        crate::house::text_box_of(ui, self.opening, "dv:range", &mut WindowField(&mut d.range), "");
         ui.add_space(12.0);
         ui.label(RichText::new("Criteria").size(crate::house::BODY).strong());
         ui.add_space(4.0);
@@ -404,7 +418,7 @@ impl DvPanel {
         let dividers: Vec<usize> = CRITERIA.iter().enumerate().filter(|(_, c)| c.2).map(|(i, _)| i).collect();
         crate::house::select(ui, "dv_crit", PANEL_W, &mut d.crit, &labels, &dividers);
         ui.add_space(6.0);
-        criterion_inputs(ui, d);
+        criterion_inputs(ui, self.opening, d);
 
         // Advanced options.
         ui.add_space(10.0);
@@ -412,7 +426,7 @@ impl DvPanel {
             ui.checkbox(&mut d.help_on, "Show help text for a selected cell");
             if d.help_on {
                 let hint = default_help(d);
-                crate::house::text_box(ui, "dv:help", &mut d.help, &hint);
+                crate::house::text_box_of(ui, self.opening, "dv:help", &mut d.help, &hint);
             }
             ui.add_space(6.0);
             ui.label(RichText::new("If the data is invalid:").color(theme::text_dim()));
@@ -500,18 +514,21 @@ fn plan(app: &SheetApp, d: &Draft) -> (Result<Commands, String>, String) {
 }
 
 /// The inputs under the criteria box for the chosen criterion.
-fn criterion_inputs(ui: &mut Ui, d: &mut Draft) {
-    let boxed = |ui: &mut Ui, s: &mut String, hint: &str| {
-        crate::house::text_box(ui, "dv:text", &mut WindowField(s), hint);
+fn criterion_inputs(ui: &mut Ui, opening: u64, d: &mut Draft) {
+    // `which`: a range from one value to another has two boxes.
+    let boxed = |ui: &mut Ui, which: u8, s: &mut String, hint: &str| {
+        crate::house::text_box_of(ui, (opening, which), "dv:text", &mut WindowField(s), hint);
     };
     match d.crit() {
         Crit::Dropdown => {
             let mut drop = None;
-            for (i, it) in d.items.iter_mut().enumerate() {
+            d.rows.resize_with(d.items.len(), crate::house::next_opening);
+            for (i, (it, row)) in d.items.iter_mut().zip(&d.rows).enumerate() {
                 ui.horizontal(|ui| {
                     chip_colour(ui, i, &mut it.colour);
                     let field = ui.add(
                         starbase_design::half_written::edit_line(&mut WindowField(&mut it.text))
+                            .id(egui::Id::unique(("dv_item", row)))
                             .hint_text(format!("Option {}", i + 1))
                             .desired_width(PANEL_W - 84.0)
                             .margin(vec2(8.0, 6.0)),
@@ -526,6 +543,7 @@ fn criterion_inputs(ui: &mut Ui, d: &mut Draft) {
             }
             if let Some(i) = drop {
                 d.items.remove(i);
+                d.rows.remove(i);
             }
             let add = ui.add(crate::house::secondary("Add another item"));
             crate::house::target(ui.ctx(), "dv:add", add.rect);
@@ -537,12 +555,12 @@ fn criterion_inputs(ui: &mut Ui, d: &mut Draft) {
             crate::house::target(ui.ctx(), "dv:multiple", multi.rect);
         }
         Crit::DropdownRange => {
-            boxed(ui, &mut d.v1, "e.g. Sheet1!A1:A10");
+            boxed(ui, 1, &mut d.v1, "e.g. Sheet1!A1:A10");
             ui.add_space(4.0);
             let multi = ui.checkbox(&mut d.multiple, "Allow multiple selections");
             crate::house::target(ui.ctx(), "dv:multiple", multi.rect);
         }
-        Crit::TextContains | Crit::TextNotContains | Crit::TextExactly => boxed(ui, &mut d.v1, "Value or formula"),
+        Crit::TextContains | Crit::TextNotContains | Crit::TextExactly => boxed(ui, 1, &mut d.v1, "Value or formula"),
         Crit::Email | Crit::Url | Crit::ValidDate | Crit::TickBox => {}
         Crit::Date(op) => {
             let between = matches!(op, "between" | "notBetween");
@@ -553,19 +571,19 @@ fn criterion_inputs(ui: &mut Ui, d: &mut Draft) {
                 d.when = when;
             }
             if between || d.when == 0 {
-                boxed(ui, &mut d.v1, typed::date_pattern());
+                boxed(ui, 1, &mut d.v1, typed::date_pattern());
             }
             if between {
-                boxed(ui, &mut d.v2, typed::date_pattern());
+                boxed(ui, 2, &mut d.v2, typed::date_pattern());
             }
         }
         Crit::Number(op) => {
-            boxed(ui, &mut d.v1, "Value or formula");
+            boxed(ui, 1, &mut d.v1, "Value or formula");
             if matches!(op, "between" | "notBetween") {
-                boxed(ui, &mut d.v2, "Value or formula");
+                boxed(ui, 2, &mut d.v2, "Value or formula");
             }
         }
-        Crit::Custom => boxed(ui, &mut d.v1, "=A1>0"),
+        Crit::Custom => boxed(ui, 1, &mut d.v1, "=A1>0"),
     }
 }
 
