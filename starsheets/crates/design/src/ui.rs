@@ -646,11 +646,16 @@ fn edit_of<'t>(edit: egui::TextEdit<'t>, id: egui::Id, font: f32, family: egui::
         .align(egui::Align2::LEFT_CENTER)
 }
 
+/// The text box's own id in a [`text_field`] drawn next in `ui`.
+pub fn text_field_id(ui: &Ui, id_salt: &str) -> egui::Id {
+    ui.scope_id().with(("starbase_field", id_salt))
+}
+
 /// A one-line text field: rounded, padded, [`text::BODY`] text, the placeholder in the dim colour. `value` says
 /// what becomes of the words ([`crate::half_written`]).
 /// `id_salt` keeps two fields on one page apart. Returns the text box's response.
 pub fn text_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn Kept, hint: &str) -> Response {
-    let id = ui.scope_id().with(("starbase_field", id_salt));
+    let id = text_field_id(ui, id_salt);
     framed_field(ui, look, egui::TextEdit::singleline(value.buffer()), id, text::BODY, hint, radius::FIELD)
 }
 
