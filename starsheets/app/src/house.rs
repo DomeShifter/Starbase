@@ -113,6 +113,7 @@ fn look() -> ui::Look {
 /// Call first thing inside the menu's closure; `width` is the menu's width (220 plain, 320 with
 /// shortcuts or icons).
 pub fn menu(ui: &mut Ui, width: f32) {
+    crate::input::note_menu(ui.ctx());
     ui::menu_style(ui, &look(), width);
 }
 

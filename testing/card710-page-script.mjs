@@ -83,7 +83,7 @@ is('the open cell loses its row: eframe goes on with it', 2, 'commit 日本', (p
   const ok = shown === '1' && after === ''; if (!ok) bad++;
   console.log(`${ok ? 'PASS' : 'FAIL'} the preview shows, and goes with the row | ${shown} ${JSON.stringify(after)}`);
 }
-// What was composed for a cell that is gone: the app is woken to say it. An accent still waiting for its letter is no text.
+// What was composed for a cell that is gone or under a dialog: the app is woken to say it. An accent still waiting for its letter is no text.
 function told(what, want, f) {
   const p = new Page(1); f(p);
   const got = JSON.stringify([p.w.__ssNotEntered ?? null, !!p.woken]), ok = got === JSON.stringify([want, !!want]); if (!ok) bad++;
@@ -92,6 +92,10 @@ function told(what, want, f) {
 told('the cell is dragged away under a word', ['1 0', '日本'], (p) => { p.begin('に'); p.tell(1, '1 1'); p.end('日本'); });
 told('the same, and a click', ['1 0', 'に'], (p) => { p.begin('に'); p.tell(1, '1 1'); p.down(); p.end(); });
 told('the same, and a dialog', ['1 0', 'に'], (p) => { p.begin('に'); p.tell(0, '1 1'); p.end(); });
+told('a dialog comes while a word is composed', ['1 0', '日'], (p) => { p.begin('に'); p.tell(0); p.end('日'); });
+told('the same, and a click in the dialog', ['1 0', 'に'], (p) => { p.begin('に'); p.tell(0); p.down(); p.end(); });
+told('a dialog comes and goes while a word is composed', null, (p) => { p.begin('に'); p.tell(0); p.tell(1); p.end('日'); });
+told('a dialog comes under ^', null, (p) => { p.begin('^'); p.tell(0); p.down(); p.end(); });
 told('the cell is dragged away under ^', null, (p) => { p.begin('^'); p.tell(1, '1 1'); p.down(); p.end(); });
 told('the cell is dragged away under a word that is given up', null, (p) => { p.begin('に'); p.tell(1, '1 1'); p.end(''); });
 told('a word goes into its cell', null, (p) => { p.begin('に'); p.end('日'); });

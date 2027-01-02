@@ -209,8 +209,8 @@ pub fn composed(app: &SheetApp, place: &str, text: &str) {
     }
 }
 
-/// Also when her sheet was deleted, or Drive, a print preview or the version history came over the cells.
-const GONE_OR_COVERED: &str = "Your cell changed or went out of view while you were typing";
+/// Also when her sheet was deleted, or a dialog, Drive, a print preview or the version history came over the cells.
+const GONE_OR_COVERED: &str = "Your cell changed or something came over it while you were typing";
 const MOVED: &str = "Somebody may have changed the rows or columns while you were typing";
 
 fn not_entered(why: &str, text: &str) -> String {
