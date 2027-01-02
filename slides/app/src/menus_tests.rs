@@ -148,11 +148,11 @@ const BEFORE: &[(&str, &str, &str, &str)] = &[
     ("Format › Align and indent › Justified", "format.justify", "{}", "Ctrl+Shift+J"),
     ("Format › Align and indent › Increase indent", "format.indent", "{}", ""),
     ("Format › Align and indent › Decrease indent", "format.outdent", "{}", ""),
-    ("Format › Line and paragraph spacing", "app.dialog", r#"{"id":"paragraph"}"#, ""),
+    ("Format › Line and paragraph spacing", "format.paragraphDialog", "{}", ""),
     ("Format › Bullets and numbering › Bulleted list", "format.bullets", "{}", ""),
     ("Format › Bullets and numbering › Numbered list", "format.numbering", "{}", ""),
     ("Format › Bullets and numbering › List options", "app.dialog", r#"{"id":"bullets"}"#, ""),
-    ("Format › Font…", "app.dialog", r#"{"id":"font"}"#, ""),
+    ("Format › Font…", "format.fontDialog", "{}", ""),
     ("Format › Size and position", "app.dialog", r#"{"id":"sizePosition"}"#, ""),
     ("Format › Alt text", "app.dialog", r#"{"id":"altText"}"#, ""),
     ("Format › Clear formatting", "format.clear", "{}", "Ctrl+Space"),
@@ -177,7 +177,7 @@ const ADDED: [(&str, &str, &str, &str); 4] = [
 ];
 
 /// Row, command, settings, keys of the five menus now.
-fn now() -> Vec<[String; 4]> {
+pub(crate) fn now() -> Vec<[String; 4]> {
     let mut out = Vec::new();
     for (path, items) in all_menus().into_iter().filter(|(p, _)| FIVE.contains(&p.split(" › ").next().unwrap())) {
         for i in items {
