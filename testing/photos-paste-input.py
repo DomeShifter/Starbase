@@ -38,8 +38,6 @@ def remote(argv):
     open(png, "wb").write(png_bytes(seed))
     fails = []
     layout = argv[argv.index("--layout") + 1] if "--layout" in argv else ""
-    if layout:
-        subprocess.run(["setxkbmap", "-layout", layout], check=True, timeout=10)
     # The keys with V and A by their number: a name would let xdotool look for a layout that has the letter.
     key_v, key_a = ("ctrl+55", "ctrl+38") if layout else ("ctrl+v", "ctrl+a")
 
@@ -99,6 +97,11 @@ def remote(argv):
 
     with Session(br, testn=testn, outdir="shots") as s:
         s.sign_in()
+        if layout:
+            # Only now that the browser is open: the X server forgets the layout when its last program closes.
+            subprocess.run(["setxkbmap", "-layout", layout], check=True, timeout=10)
+            time.sleep(1)
+            s.key("Escape")
         mode = argv[argv.index("--mode") + 1] if "--mode" in argv else "card"
         print(br, "MODE", mode, "LAYOUT", layout or "as it is", flush=True)
         if mode == "card":
