@@ -25,6 +25,8 @@ thread_local! {
     static BOOK: RefCell<Book> = RefCell::new(if cfg!(any(target_arch = "wasm32", test)) { Book::default() } else { Book::no_account() });
     static DICTIONARY: RefCell<DictionaryWindow> = RefCell::default();
     static SAYS: RefCell<WordSays> = RefCell::default();
+    /// What the checker was last started with on this page.
+    static STARTED: std::cell::Cell<Option<(bool, Language)>> = const { std::cell::Cell::new(None) };
     /// A word DeckCraft added itself, to be said.
     static ADDED: RefCell<Option<(u64, String)>> = const { RefCell::new(None) };
 }
@@ -189,6 +191,91 @@ pub fn read_prefs(text: Option<&str>) -> (bool, Language) {
     (v["on"].as_bool().unwrap_or(true), v["lang"].as_str().and_then(Language::from_code).unwrap_or_default())
 }
 
+/// The account's choice (`None` = not read). Tests put one in [`ACCOUNT`].
+fn account() -> Option<Option<String>> {
+    #[cfg(test)]
+    return ACCOUNT.with_borrow(Clone::clone);
+    #[cfg(not(test))]
+    starbase_design::settings_view::spell_read()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static ACCOUNT: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+}
+
+/// What Settings shows (card 639): on or off and the language, and whether the account has been read.
+pub fn chosen() -> (bool, Language, bool) {
+    let read = account();
+    let known = read.is_some();
+    let (on, lang) = read_prefs(read.unwrap_or_else(starbase_design::settings_view::spell_text).as_deref());
+    (on, lang, known)
+}
+
+/// Puts a choice made in Settings on the account. It is one record for every app, so Docs' grammar check
+/// goes back as it was read; not read = nothing is saved.
+pub fn choose(on: bool, lang: Language) -> bool {
+    let Some(read) = account() else { return false };
+    let (_, _, grammar) = starbase_design::settings_view::spell_parts(read.as_deref());
+    let text = serde_json::json!({ "on": on, "lang": lang.code(), "grammar": grammar || true }).to_string();
+    #[cfg(test)]
+    ACCOUNT.set(Some(Some(text)));
+    #[cfg(not(test))]
+    starbase_design::settings_view::spell_save(&text);
+    true
+}
+
+/// The checker runs on this page: turning it off doesn't take the underlines away (see [`to_start`]).
+pub fn marks_here() -> bool {
+    STARTED.get().is_some_and(|(on, _)| on)
+}
+
+#[cfg(test)]
+pub fn start_for_tests(started: Option<(bool, Language)>) {
+    STARTED.set(started);
+}
+
+/// A dictionary that took long to come is not put in the place of one chosen since.
+pub fn still_wanted(started: Option<(bool, Language)>, lang: Language) -> bool {
+    started != Some((false, lang))
+}
+
+/// What Settings says about the person's words.
+pub fn about_words() -> String {
+    BOOK.with_borrow(starbase_design::ui::dictionary_words)
+}
+
+/// Another tab or app may have changed the words since this page read them.
+pub fn read_words() {
+    book(Book::ask_read);
+    send();
+}
+
+/// The window "My dictionary", with the words as they are now on the account.
+pub fn open_dictionary() {
+    read_words();
+    DICTIONARY.with_borrow_mut(DictionaryWindow::open);
+}
+
+/// Words of an older version, without a note of whose they are: only beside the account's own list.
+pub fn old() -> Vec<String> {
+    let kept = BOOK.with_borrow(Book::kept);
+    if kept == starbase_spell::word_sync::Kept::Server { starbase_spell::word_sync::old_words(&Browser) } else { Vec::new() }
+}
+
+pub fn add_old(words: &[String]) {
+    book(|b| b.add_old(words, &Browser));
+    send();
+}
+
+pub fn forget_old(words: &[String]) {
+    starbase_spell::word_sync::forget_old(words, &Browser);
+}
+
+pub fn put_back_old(words: &[String]) {
+    starbase_spell::word_sync::put_back_old(words, &Browser);
+}
+
 /// Gives the engine the parsed files for every tag the chosen language answers for (the table's
 /// `deck_tags`): UK or US is the account's choice, not each deck's. Text in another language isn't marked.
 pub fn install_language(lang: Language, aff: &[u8], dic: &[u8]) {
@@ -203,10 +290,7 @@ pub fn state() -> serde_json::Value {
     let text: Option<String> = None;
     let (on, lang) = read_prefs(text.as_deref());
     // What the checker was started with on this page (card 142 slice 6b), null = not yet.
-    #[cfg(target_arch = "wasm32")]
-    let started = web::STARTED.get().map(|(on, l)| serde_json::json!({ "on": on, "lang": l.code() }));
-    #[cfg(not(target_arch = "wasm32"))]
-    let started: Option<serde_json::Value> = None;
+    let started = STARTED.get().map(|(on, l)| serde_json::json!({ "on": on, "lang": l.code() }));
     serde_json::json!({ "on": on, "lang": lang.code(), "started": started, "dictionary": spell::dictionary("en-US").is_some(), "words": spell::user_words(), "myWords": BOOK.with_borrow(|b| b.texts()), "window": DICTIONARY.with_borrow(DictionaryWindow::test_state), "kept": BOOK.with_borrow(|b| format!("{:?}", b.kept())) })
 }
 
@@ -215,13 +299,11 @@ pub use web::follow;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{BOOK, Book, Language, WAIT_FOR_ACCOUNT, added, book, give, install_language, spell, to_start};
+    use super::{BOOK, Book, Language, STARTED, WAIT_FOR_ACCOUNT, added, book, give, install_language, spell, still_wanted, to_start};
     use starbase_design::page_person;
     use std::cell::Cell;
 
     thread_local! {
-        /// What the checker was last started with on this page.
-        pub(super) static STARTED: Cell<Option<(bool, Language)>> = const { Cell::new(None) };
         /// The page had the focus last frame.
         static FOCUSED: Cell<bool> = const { Cell::new(true) };
         /// To draw again when an answer comes.
@@ -278,7 +360,8 @@ mod web {
         pump();
         wasm_bindgen_futures::spawn_local(async move {
             match starbase_spell::web::fetch_dictionary_files(lang).await {
-                Ok((aff, dic)) => install_language(lang, &aff, &dic),
+                Ok((aff, dic)) if still_wanted(STARTED.get(), lang) => install_language(lang, &aff, &dic),
+                Ok(_) => return,
                 Err(e) => log::warn!("no spelling dictionary: {e}"),
             }
             // This also bumps the engine's generation, so underlines are worked out again.

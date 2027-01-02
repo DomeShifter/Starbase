@@ -472,6 +472,7 @@ fn spelling_tab(ui: &mut egui::Ui, form: &mut starbase_design::ui::SpellingForm)
     };
     let old = if kept == Kept::Server { old_words(&spelling::Browser) } else { Vec::new() };
     let view = SpellingView {
+        place: starbase_design::ui::SpellingIn::SheetsAndDocs,
         on: p.on,
         grammar: p.grammar,
         languages: &Language::names(),

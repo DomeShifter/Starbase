@@ -12,7 +12,24 @@ pub const SPELLING_WORDS: &[&str] = &["dictionary", "my words", "spelling", "spe
 
 const LIST_HEIGHT: f32 = 150.0;
 
+const SLIDES_INTRO: &str = "Misspelt words are underlined while you type. Turning this on and choosing another language work straight away. Turning it off works from the next time you open a presentation.";
+const SLIDES_LANGUAGE: &str = "All your presentations are checked in the language you choose here.";
+const SLIDES_OFF: &str = "Spelling is off. This presentation keeps its underlines until you open it again.";
+
+/// What the section says, by what the choices do in the app it is open in (card 639).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpellingIn<'a> {
+    SheetsAndDocs,
+    Slides {
+        /// Turned off, but the open presentation still has its underlines.
+        still_marked: bool,
+        /// Why nothing can be chosen now.
+        locked: Option<&'a str>,
+    },
+}
+
 pub struct SpellingView<'a> {
+    pub place: SpellingIn<'a>,
     pub on: bool,
     pub grammar: bool,
     /// The names of the languages there are dictionaries for (`starbase_spell::Language::names`), and
@@ -90,33 +107,9 @@ pub fn form_style(ui: &mut Ui, look: &Look, active: Color32) {
 pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingForm, view: &SpellingView) -> Vec<SpellingAct> {
     let (look, ctx, mut acts) = (&parts.look, ui.ctx().clone(), Vec::new());
     let target = |name: &str, r: &Response| (parts.target)(&ctx, name, r.rect);
-    let note = |ui: &mut Ui, words: &str| ui.label(RichText::new(words).size(text::NOTE).color(look.dim));
-    let label = |ui: &mut Ui, words: &str, hint: &str| {
-        ui.label(RichText::new(words).size(text::LABEL).strong().color(look.text));
-        note(ui, hint);
-    };
     let gap = |ui: &mut Ui| ui.add_space(space::L);
 
-    note(ui, "Misspelt words are underlined while you type. These choices apply straight away.");
-    gap(ui);
-    let (mut on, mut grammar, mut language) = (view.on, view.grammar, view.language);
-    target("spell:on", &(parts.tick)(ui, &mut on, "Check spelling while typing"));
-    // Grammar (Docs): blue underlines from the server's checker, while spelling is on.
-    let r = ui.add_enabled_ui(on, |ui| (parts.tick)(ui, &mut grammar, "Grammar check (Docs)")).inner;
-    target("spell:grammar", &r);
-    gap(ui);
-    label(
-        ui,
-        "Language for new documents",
-        &format!(
-            "{} is the default. A document in Docs keeps its own language; this is the one new documents start with. Words with a capital letter (names) are never marked in cells.",
-            starbase_spell::Language::default().row().short
-        ),
-    );
-    (parts.language)(ui, &mut language, view.languages);
-    if (on, grammar, language) != (view.on, view.grammar, view.language) {
-        acts.push(SpellingAct::Choices { on, grammar, language });
-    }
+    acts.extend(choices(ui, parts, view));
     gap(ui);
 
     // An answer from the server does not redraw the window by itself.
@@ -132,6 +125,51 @@ pub fn spelling_section(ui: &mut Ui, parts: &SpellingParts, form: &mut SpellingF
     }
     old_words(ui, parts, form, view.old, &mut acts);
     acts
+}
+
+/// On or off, grammar where there is any, and the language.
+fn choices(ui: &mut Ui, parts: &SpellingParts, view: &SpellingView) -> Option<SpellingAct> {
+    let (look, ctx) = (&parts.look, ui.ctx().clone());
+    let target = |name: &str, r: &Response| (parts.target)(&ctx, name, r.rect);
+    let note = |ui: &mut Ui, words: &str| ui.label(RichText::new(words).size(text::NOTE).color(look.dim));
+    let default = starbase_spell::Language::default().row().short;
+    let (intro, language_label, hint, locked, still_marked) = match view.place {
+        SpellingIn::SheetsAndDocs => (
+            "Misspelt words are underlined while you type. These choices apply straight away.",
+            "Language for new documents",
+            format!(
+                "{default} is the default. A document in Docs keeps its own language; this is the one new documents start with. Words with a capital letter (names) are never marked in cells."
+            ),
+            None,
+            false,
+        ),
+        SpellingIn::Slides { still_marked, locked } => {
+            (SLIDES_INTRO, "Language for new documents", format!("{default} is the default. {SLIDES_LANGUAGE}"), locked.filter(|_| false), still_marked && false)
+        }
+    };
+    note(ui, intro);
+    ui.add_space(space::L);
+    if let Some(why) = locked {
+        ui.label(RichText::new(why).size(text::BODY).color(look.text));
+        ui.add_space(space::L);
+    }
+    let (mut on, mut grammar, mut language) = (view.on, view.grammar, view.language);
+    ui.add_enabled_ui(locked.is_none(), |ui| {
+        target("spell:on", &(parts.tick)(ui, &mut on, "Check spelling while typing"));
+        if true {
+            // Grammar (Docs): blue underlines from the server's checker, while spelling is on.
+            let r = ui.add_enabled_ui(on, |ui| (parts.tick)(ui, &mut grammar, "Grammar check (Docs)")).inner;
+            target("spell:grammar", &r);
+        }
+        if still_marked {
+            ui.label(RichText::new(SLIDES_OFF).size(text::BODY).color(look.text));
+        }
+        ui.add_space(space::L);
+        ui.label(RichText::new(language_label).size(text::LABEL).strong().color(look.text));
+        note(ui, &hint);
+        (parts.language)(ui, &mut language, view.languages);
+    });
+    ((on, grammar, language) != (view.on, view.grammar, view.language)).then_some(SpellingAct::Choices { on, grammar, language })
 }
 
 /// The words of an older version, to add or to forget: they may be somebody else's, so that is for

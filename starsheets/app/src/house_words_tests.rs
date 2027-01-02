@@ -334,6 +334,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("slides/app/src/savequeue.rs", include_str!("../../../slides/app/src/savequeue.rs")),
     ("slides/app/src/server.rs", include_str!("../../../slides/app/src/server.rs")),
     ("slides/app/src/serverfile.rs", include_str!("../../../slides/app/src/serverfile.rs")),
+    ("slides/app/src/settings_window.rs", include_str!("../../../slides/app/src/settings_window.rs")),
     ("slides/app/src/share.rs", include_str!("../../../slides/app/src/share.rs")),
     ("slides/app/src/share_wire.rs", include_str!("../../../slides/app/src/share_wire.rs")),
     ("slides/app/src/shell.rs", include_str!("../../../slides/app/src/shell.rs")),

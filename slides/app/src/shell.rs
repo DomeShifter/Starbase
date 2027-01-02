@@ -213,6 +213,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd(menus::BIN.name, "slides.bin", NO, menus::BIN.keys),
             Sep,
             Cmd(menus::HISTORY.name, "slides.history", NO, menus::HISTORY.keys),
+            Cmd(menus::SETTINGS.name, "slides.settings", NO, menus::SETTINGS.keys),
             Sep,
             Cmd("Page setup", "app.dialog", r#"{"id":"slideSize"}"#, ""),
             Cmd("Slide numbers, date and footer", "app.dialog", r#"{"id":"headerFooter"}"#, ""),
@@ -516,6 +517,11 @@ pub struct Shell {
     search: starbase_cmdsearch::Palette,
     /// Help › About Starbase was chosen: the window opens this frame.
     about: bool,
+    /// File › Settings was chosen: the window opens this frame.
+    settings_asked: bool,
+    /// File › Settings (card 639).
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) settings: crate::settings_window::SettingsWindow,
     /// The rename box's text while renaming.
     renaming: Option<String>,
     /// The top bar's save state and its word, for the test hook (card #51).
@@ -625,6 +631,9 @@ impl Shell {
             self.shortcuts_key = false;
             self.history_key = false;
             self.print_key = false;
+            self.settings_asked = false;
+            #[cfg(any(target_arch = "wasm32", test))]
+            self.settings.close();
             self.print.close();
             self.shortcuts.open = false;
             self.under = crate::under_window::UnderWindow::default();
@@ -717,16 +726,31 @@ impl Shell {
             let name = format!("{}.pdf", self.stem(app, drive));
             self.print.ui(app, &ctx, pal.dark, &name);
         }
-        if std::mem::take(&mut self.about) {
-            starbase_design::about::open(&ctx);
-        }
-        for (name, rect) in starbase_design::about::ui(&ctx, starbase_design::ui::Look::pick(pal.dark), "../") {
-            target(&ctx, &name, rect);
-        }
+        self.about_and_settings(&ctx, pal.dark);
         if let Some(agreed) = self.sign_out.ui(&ctx, starbase_design::ui::Look::pick(pal.dark), None, unsaved(app), target) {
             starbase_design::browser_file::sign_out(&ctx, agreed);
         }
         self.under.end(app, &ctx);
+    }
+
+    /// Help › About Starbase and File › Settings, each opened in the frame after its row was chosen.
+    fn about_and_settings(&mut self, ctx: &egui::Context, dark: bool) {
+        if std::mem::take(&mut self.about) {
+            starbase_design::about::open(ctx);
+        }
+        for (name, rect) in starbase_design::about::ui(ctx, starbase_design::ui::Look::pick(dark), "../") {
+            target(ctx, &name, rect);
+        }
+        let asked = std::mem::take(&mut self.settings_asked);
+        #[cfg(any(target_arch = "wasm32", test))]
+        {
+            if asked {
+                self.settings.open(ctx);
+            }
+            self.settings.ui(ctx, dark);
+        }
+        #[cfg(not(any(target_arch = "wasm32", test)))]
+        let _ = asked;
     }
 
     /// DeckCraft's own About (a box, and a page of its File view) and its own command list, which names
@@ -782,8 +806,17 @@ impl Shell {
                 || self.print.is_open()
                 || self.print.is_coming()
                 || self.print_key
+                || self.settings_asked
                 || starbase_design::about::is_open(ctx)
                 || ctx.memory(|m| m.top_modal_layer()).is_some())
+    }
+
+    /// For the test hook.
+    fn settings_open(&self) -> bool {
+        #[cfg(any(target_arch = "wasm32", test))]
+        return self.settings.is_open();
+        #[cfg(not(any(target_arch = "wasm32", test)))]
+        false
     }
 
     /// A window covers the slides: what starts a show, leaves the page or changes what is behind it does nothing.
@@ -1035,14 +1068,17 @@ impl Shell {
                 }
             })
         });
-        // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
-        // (Settings, People…) open in Drive for now.
+        // A row of the shared account menu (card 155): Sign out and Settings here, in place; the other
+        // dialogs (People…) open in Drive for now.
         let action = out.account.action;
         if action == Some(starbase_design::account::Action::SignOut) {
             self.sign_out.chosen(ui.ctx(), "../");
         }
+        if action == Some(starbase_design::account::Action::Settings) {
+            self.run(app, drive, "slides.settings", json!({}));
+        }
         #[cfg(target_arch = "wasm32")]
-        if let Some(action) = action.filter(|a| *a != starbase_design::account::Action::SignOut)
+        if let Some(action) = action.filter(|a| !matches!(a, starbase_design::account::Action::SignOut | starbase_design::account::Action::Settings))
             && let Some(w) = web_sys::window()
         {
             let _ = w.location().set_href(&starbase_design::account::drive_address(action));
@@ -1228,6 +1264,7 @@ impl Shell {
             return match own {
                 "rename" | "home" | "new" => drive.is_some() || own == "new",
                 "share" => drive.is_some_and(|d| d.file_id().is_some() && !d.desktop()),
+                "settings" => drive.is_some_and(|d| !d.desktop()),
                 "history" | "bin" => drive.is_some_and(|d| d.file_id().is_some() && !d.desktop()),
                 _ => true,
             };
@@ -1338,6 +1375,10 @@ impl Shell {
     fn own(&mut self, app: &mut SlideApp, drive: Option<&dyn Drive>, id: &str, p: Value) -> Result<Value, String> {
         match id {
             "about" => self.about = true,
+            "settings" => {
+                drive.filter(|d| !d.desktop()).ok_or("Settings need Slides in the browser")?;
+                self.settings_asked = true;
+            }
             "shortcuts" => self.shortcuts.open = true,
             "compact" => self.set_compact(!self.compact),
             "fullscreen" => starbase_design::browser::toggle_fullscreen(),
@@ -1445,6 +1486,7 @@ impl Shell {
             "comment": self.comment.state(app),
             "find": self.find.state(app),
             "print": self.print.state(),
+            "settingsOpen": self.settings_open(),
             "fullscreen": starbase_design::browser::is_fullscreen(),
             "toolbar": {"groupsInBar": self.tools_split.0, "groupsInMoreMenu": self.tools_split.1},
         })
@@ -1616,6 +1658,7 @@ const READ_ONLY_OK: &[&str] = &[
     "text.find",
     "slides.shortcuts",
     "slides.about",
+    "slides.settings",
     "edit.copy",
     "edit.selectAll",
     "slide.next",
