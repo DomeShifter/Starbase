@@ -259,6 +259,8 @@ mod testregion;
 mod textmenu;
 mod theme;
 mod typed;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod undo_box_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;
 // File › Version history: the web app's (files keep their versions on the server); also built

@@ -760,6 +760,8 @@ pub mod lookalike_versions;
 pub mod menus;
 #[cfg(feature = "note")]
 pub mod note;
+#[cfg(feature = "settings")]
+pub mod note_copy;
 pub mod note_ids;
 /// Card 458: which open document is the file's, and the ways in for another one.
 pub mod own_doc;

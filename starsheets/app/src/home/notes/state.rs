@@ -9,6 +9,7 @@ use crate::home::header::Workspace;
 use starbase_design::ui::not_open::Why;
 
 use super::book::{self, BIN_FIELDS, Filter, Item, Note, Notebook, State, View};
+use super::keep_copy::{Got, Keeping};
 use super::merge::{Copied, merge, words};
 use super::wall::called;
 
@@ -17,10 +18,36 @@ pub(super) fn needs_sign_in(status: u16) -> bool {
     status == 401 || status == starbase_design::page_person::STATUS
 }
 
+/// Why something wasn't saved: the words for the bar, and the status they came with (0: none, or not a refusal).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Trouble {
+    pub words: String,
+    pub status: u16,
+}
+
+impl std::ops::Deref for Trouble {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.words
+    }
+}
+
+impl From<String> for Trouble {
+    fn from(words: String) -> Self {
+        Self { words, status: 0 }
+    }
+}
+
+impl From<&str> for Trouble {
+    fn from(words: &str) -> Self {
+        words.to_string().into()
+    }
+}
+
 pub(super) enum Response {
     Opened(Notebook, String),
     Saved(String),
-    Failed(String),
+    Failed(Trouble),
     /// A save got no answer (the server restarts, the network is away): sent again by itself.
     Unreached(String),
     /// A save was refused as out of date: the notebook as the server has it, and its version.
@@ -35,9 +62,11 @@ pub(super) enum Response {
     /// Reading it again got no answer: tried again by itself, without a word.
     NotSeen,
     /// The server has no such notebook for this person (card 647), in its words.
-    NotHere(String),
+    NotHere(Trouble),
     /// Refused with [`needs_sign_in`], in the server's words.
     SignIn(String),
+    /// An answer to "Save my text as a copy" (card 680), which is about another notebook.
+    Copy(Got),
     /// An `api/notes` answer to a list, a notebook action or the Share window: the request's
     /// name, the HTTP status (0 = the server could not be reached) and the JSON body.
     Reply(&'static str, u16, serde_json::Value),
@@ -242,6 +271,9 @@ pub(super) struct Editor {
     /// Counts the times the title and the text were replaced from outside: a new field each time, so that its Ctrl+Z
     /// doesn't bring back the old words over somebody else's.
     pub fields: (u32, u32),
+    /// Which opening of a note this is (`house::next_opening`): its fields undo only what was typed in them since. Not the
+    /// note's id: a new note gets that while somebody types.
+    pub opening: u64,
     pub keyboard: super::cursor::Keyboard,
     /// The "List item" field under the rows. Its words are no row until Enter, Done or a hidden tab.
     pub new_item: String,
@@ -293,6 +325,7 @@ impl Editor {
             items: note.items.clone(),
             row_ids: Vec::new(),
             fields: (0, 0),
+            opening: crate::house::next_opening(),
             keyboard: Default::default(),
             new_item: String::new(),
             pinned: note.pinned,
@@ -377,6 +410,8 @@ impl Editor {
             self.items = book::to_items(&text);
         }
         self.list = !self.list;
+        // Other rows than before: none has an old one's steps to undo.
+        self.row_ids.clear();
         self.drag = None;
         self.other = Some(Other { text, items, new_item, made: lines(self) });
         None
@@ -508,10 +543,7 @@ impl Editor {
 
     /// Every row has its id, also those just added.
     pub(super) fn count_rows(&mut self) {
-        self.row_ids.truncate(self.items.len());
-        while self.row_ids.len() < self.items.len() {
-            self.row_ids.push(self.row_ids.iter().max().map_or(0, |id| id + 1));
-        }
+        self.row_ids.resize_with(self.items.len(), crate::house::next_opening);
     }
 
     /// The rows as the notebook keeps them.
@@ -640,17 +672,13 @@ impl Editor {
             self.count_rows();
             let before = self.before();
             let mut old: Vec<(u64, Item)> = self.row_ids.drain(..).zip(self.items.drain(..)).collect();
-            let mut next = old.iter().map(|o| o.0 + 1).max().unwrap_or(0);
             for (on, words) in &note.items {
                 let (id, words) = match old.iter().position(|o| o.1.1.trim() == words) {
                     Some(at) => {
                         let (id, item) = old.remove(at);
                         (id, item.1)
                     }
-                    None => {
-                        next += 1;
-                        (next - 1, words.clone())
-                    }
+                    None => (crate::house::next_opening(), words.clone()),
                 };
                 self.row_ids.push(id);
                 self.items.push((*on, words));
@@ -709,6 +737,11 @@ pub(in crate::home) struct Notes {
     pub(super) name: String,
     pub(super) version: String,
     pub(super) writable: bool,
+    /// The role it was opened with (owner / edit / view). Unlike [`Self::role`] it never says "owner" for a notebook that is
+    /// missing from the list. Empty: not known.
+    pub(super) opened_as: String,
+    /// "Save my text as a copy" (card 680): the copy this page made, and the run.
+    pub(super) copying: Keeping,
     /// Card 177 B4: the notebook's folder is being moved: the band shows, nothing can be changed.
     pub(super) moving: crate::moving::Watch,
     /// The file was made by a newer Starbase Notes: shown, never saved over.
@@ -743,12 +776,12 @@ pub(in crate::home) struct Notes {
     pub(super) kept: Vec<Kept>,
     pub(super) kept_in_bin: Vec<String>,
     /// No answer came: said on the page until one does. Only for display: `error` is what stops saving.
-    pub(super) waiting: Option<String>,
+    pub(super) waiting: Option<Trouble>,
     /// Sent again by itself: how often in a row there was no answer, the pause that asks for, and when it ends.
     pub(super) tries: usize,
     pub(super) again_in: Option<f64>,
     pub(super) again_at: Option<f64>,
-    pub(super) error: Option<String>,
+    pub(super) error: Option<Trouble>,
     /// The save or Bin op was refused because the sign-in ended or is somebody else's now (card 424):
     /// sent again once the page's own person is signed in again.
     pub(super) waits_for_sign_in: bool,
@@ -771,6 +804,9 @@ pub(in crate::home) struct Notes {
     /// The "Take a note" box while a note is open, if its words couldn't go into the notebook: it comes back when the note
     /// is closed (card 700).
     pub(super) box_waits: Option<Editor>,
+    /// The `opening` the "Take a note" box gets when somebody begins to write in it: the same while it is closed, or a click
+    /// in it would be lost (0: none yet).
+    pub(super) box_next: u64,
     /// The note deleted last, for the "Undo" line.
     pub(super) undo: Option<String>,
     /// The note whose Undo is on the message bar now, and the words said there.
@@ -853,7 +889,7 @@ pub(in crate::home) struct Notes {
 /// that the notebook doesn't keep.
 pub(super) type Content = (String, String, Vec<Item>, Option<String>, Vec<String>, bool);
 
-fn content(n: &Note) -> Content {
+pub(super) fn content(n: &Note) -> Content {
     content_of(&n.title, &n.text, &n.items, &n.colour, &n.labels, n.pinned)
 }
 
@@ -1017,8 +1053,8 @@ impl Response {
         match status {
             _ if saves && no_answer(status) => Self::Unreached(words),
             _ if needs_sign_in(status) => Self::SignIn(words),
-            403 | 404 => Self::NotHere(words),
-            _ => Self::Failed(words),
+            403 | 404 => Self::NotHere(Trouble { words, status }),
+            _ => Self::Failed(Trouble { words, status }),
         }
     }
 }
@@ -1068,6 +1104,7 @@ impl Notes {
             id: row.id.clone(),
             name: row.name.clone(),
             writable: starbase_design::Role::parse(&row.role).is_some_and(|r| r.can_edit()),
+            opened_as: row.role.clone(),
             shelf,
             me: self.me.clone(),
             inbox: self.inbox.clone(),
@@ -1134,7 +1171,7 @@ impl Notes {
     /// An `api/notes` answer arrived (the browser side calls this; no network here, so the screens test it).
     pub(super) fn reply(&mut self, what: &str, status: u16, v: &serde_json::Value) {
         // Said, and what is typed is still saved by itself: nothing here waits for what was refused (card 700).
-        let not_done = |n: &mut Self, words: String| if no_answer(status) { n.waiting = Some(words) } else { n.said = Some(words) };
+        let not_done = |n: &mut Self, words: String| if no_answer(status) { n.waiting = Some(words.into()) } else { n.said = Some(words) };
         let said = |v: &serde_json::Value, s: u16| {
             v["error"]
                 .as_str()
@@ -1321,7 +1358,7 @@ pub(super) const NOT_DELETED: &str = "The notebook wasn't deleted: your last cha
 const PERHAPS_DELETED: &str = "Notes can't be reached right now. This notebook may be in the Notebook Bin.";
 
 /// Somebody else saved the notebook since it was opened here.
-pub(super) const CHANGED_ELSEWHERE: &str = "A newer version of this notebook was saved elsewhere. What you typed is still here: copy it first, then reload the page to see the newer version.";
+pub(super) const CHANGED_ELSEWHERE: &str = "A newer version of this notebook was saved elsewhere. What you typed is still here.";
 
 /// How long (ms) a save, or reading the notebook again after a refused one, may take before it is given up and sent
 /// again: with `bytes` to carry also over a slow line, and twice as long for them after each try without an answer
@@ -1470,14 +1507,23 @@ impl Notes {
     /// Bin ops the server answered since.
     fn known_books(&self) -> Vec<Notebook> {
         let mut books = Vec::with_capacity(self.known.len());
-        for (known, from) in &self.known {
-            let Ok(mut book) = Notebook::parse(known) else { continue };
-            for op in &self.settled[*from..] {
-                op.apply(&mut book);
-            }
-            books.push(book);
+        for known in &self.known {
+            books.extend(self.known_book(known));
         }
         books
+    }
+
+    fn known_book(&self, (bytes, from): &(Vec<u8>, usize)) -> Option<Notebook> {
+        let mut book = Notebook::parse(bytes).ok()?;
+        for op in &self.settled[*from..] {
+            op.apply(&mut book);
+        }
+        Some(book)
+    }
+
+    /// What this page started from, with the Bin ops the server answered since: not its own saves, which may have been refused.
+    pub(super) fn first_known(&self) -> Option<Notebook> {
+        self.known_book(self.known.first()?)
     }
 
     /// Whether this page had the words of the server's `note`, so that whoever deletes it here saw them.
@@ -1490,7 +1536,7 @@ impl Notes {
     /// Reading the notebook again can go out now.
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(super) fn may_look(&self) -> bool {
-        self.look && self.book.is_some() && !self.looking && !self.pending && !self.op_out && self.arrived.is_none()
+        self.look && !self.copying.runs() && self.book.is_some() && !self.looking && !self.pending && !self.op_out && self.arrived.is_none()
     }
 
     /// Somebody is in the middle of something: what is under the pointer mustn't change now. A pointer that only moves,
@@ -1533,7 +1579,8 @@ impl Notes {
 
     /// Puts the server's notebook together with this page's, once nobody is in the middle of something.
     pub(super) fn take_arrived(&mut self) {
-        if self.busy {
+        // What goes into a copy doesn't change while it is made.
+        if self.busy || (self.copying.runs() && !self.copying.waits()) {
             return;
         }
         let Some(a) = self.arrived.take() else { return };
@@ -1544,7 +1591,7 @@ impl Notes {
             return; // out of date: the next save or look tells
         }
         if !self.merge_in(a) && refused {
-            self.error = Some(CHANGED_ELSEWHERE.into());
+            self.error = Some(Trouble { words: CHANGED_ELSEWHERE.into(), status: 409 });
         }
     }
 
@@ -1678,6 +1725,10 @@ impl Notes {
                         self.arrived = Some(Arrived { bytes, version, asked: Some(asked) });
                     }
                 }
+            } else if let Response::Copy(got) = response {
+                if from == self.id {
+                    self.took_copy(got);
+                }
             } else if matches!(response, Response::NotSeen) {
                 if from == self.id {
                     let waits = starbase_design::save::RETRY_SECS;
@@ -1737,10 +1788,10 @@ impl Notes {
                     }
                     Response::SignIn(error) => {
                         self.sent = None;
-                        self.error = Some(error);
+                        self.error = Some(Trouble { words: error, status: 401 });
                         self.waits_for_sign_in = true;
                     }
-                    Response::Reply(..) | Response::Seen { .. } | Response::NotSeen => {}
+                    Response::Reply(..) | Response::Seen { .. } | Response::NotSeen | Response::Copy(_) => {}
                 }
             }
         }
@@ -1752,6 +1803,8 @@ impl Notes {
     pub(super) fn opens_another(&self) -> bool {
         self.book.is_some()
             && (self.deleting.is_some()
+                // Not under a word that is being composed: it goes along once it is there.
+                || (self.copying.runs() && !(self.copying.waits() && self.composing))
                 || (self.finding && self.want.is_some())
                 || self.pending_open.is_some()
                 || self.todo.iter().any(|t| matches!(t, Todo::Open(_))))
@@ -1769,6 +1822,15 @@ impl Notes {
             return None;
         }
         self.pending_open.take()
+    }
+
+    /// The notebook that takes this one's place now, if any (`leaves`: the page is being left this frame). A copy of this
+    /// page goes before one that was made or restored meanwhile: that one waits for the unsaved words, and they for the copy.
+    pub(super) fn next_open(&mut self, leaves: bool) -> Option<ShelfRow> {
+        if self.copying.runs() {
+            return if leaves { None } else { self.take_copy() };
+        }
+        self.take_open()
     }
 
     /// The save-problem bar's words. While something waits for the person it never goes, whatever took the error
@@ -1799,6 +1861,9 @@ impl Notes {
 
     /// "Delete notebook": what was typed is saved first, so that the Bin has it too (card 700).
     pub(super) fn delete_book(&mut self) {
+        if self.copying.runs() {
+            return;
+        }
         self.said = None;
         if self.settle_typed() {
             self.deleting = Some(Deleting::Waits);
@@ -1842,7 +1907,7 @@ impl Notes {
 
     /// Before leaving: words in the Take-a-note box and in the open note go into the notebook, as Add note
     /// and Done do (card 545). False if they can't now: they are still where they were typed.
-    fn settle_typed(&mut self) -> bool {
+    pub(super) fn settle_typed(&mut self) -> bool {
         // The box may have waited behind the note.
         self.close_note(Closing::Done) && (self.editor.is_none() || self.close_note(Closing::Done))
     }
@@ -1863,7 +1928,7 @@ impl Notes {
             }
         }
         if let Some(destination) = exit.take() {
-            if !self.settle_typed() || self.stuck() {
+            if !self.settle_typed() || self.stuck() || self.copying.runs() {
                 self.confirm_close = Some(destination);
             } else if self.unsent() {
                 self.leave_after_save = Some(destination);
@@ -1877,10 +1942,11 @@ impl Notes {
         {
             // A note may have been opened and typed in while the save was on its way.
             let settled = self.settle_typed();
-            if settled && !self.unsent() {
+            let runs = self.copying.runs();
+            if settled && !self.unsent() && !runs {
                 return Some(destination);
             }
-            if !settled || self.stuck() {
+            if !settled || self.stuck() || runs {
                 self.confirm_close = Some(destination);
             } else {
                 self.leave_after_save = Some(destination);
@@ -1911,6 +1977,9 @@ impl Notes {
     /// The page's own person is signed in again (`times` goes up): what was refused for that is sent
     /// again, once, as "Try again" does.
     pub(super) fn signed_in(&mut self, times: u32) {
+        if self.copying.runs() {
+            return; // told once that has ended
+        }
         if std::mem::replace(&mut self.came_back, times) != times && std::mem::take(&mut self.waits_for_sign_in) {
             self.retry = true;
         }
@@ -1918,9 +1987,9 @@ impl Notes {
 
     /// The server gave no answer: that is said (`words`), and after a pause (longer each time) the same goes again,
     /// as "Try again" does.
-    fn try_again_later(&mut self, words: String) {
+    fn try_again_later(&mut self, why: impl Into<Trouble>) {
         let waits = starbase_design::save::RETRY_SECS;
-        self.waiting = Some(words);
+        self.waiting = Some(why.into());
         self.again_in = Some(waits[self.tries.min(waits.len() - 1)]);
         self.tries += 1;
     }
@@ -2033,6 +2102,10 @@ impl Notes {
     /// What to send this frame (`now`: seconds): a Bin op, or a save of these bytes (then on its way: `pending`).
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(super) fn sends_now(&mut self, now: f64) -> (Option<ItemOp>, Option<Vec<u8>>) {
+        if self.copying.runs() {
+            // First of all: a pause that ends now would be used up, and what waits for it would never go.
+            return (None, None);
+        }
         self.delete_goes();
         let retry = self.again_due(now) | std::mem::take(&mut self.retry);
         let (op, save) = self.next_send(retry);
@@ -2199,7 +2272,7 @@ impl Notes {
         if no_answer(status) {
             // Offline: keep it (and every op after it), and send it again after a pause; deleting is never lost.
             (self.op_held, self.op_unsure) = (true, true);
-            self.try_again_later(UNREACHABLE.into());
+            self.try_again_later(UNREACHABLE);
             return;
         }
         // Card 680: only this says that the note is gone for good. Any other 404 is about its notebook (in the Notebook Bin, not
@@ -2207,7 +2280,8 @@ impl Notes {
         let gone = status == 404 && v["gone"] == "note";
         if status == 404 && !gone && !self.ops.is_empty() {
             self.op_held = true;
-            self.try_again_later(v["error"].as_str().unwrap_or("That didn't work. Nothing has been changed.").to_string());
+            let words = v["error"].as_str().unwrap_or("That didn't work. Nothing has been changed.").to_string();
+            self.try_again_later(Trouble { words, status });
             return;
         }
         self.answered();
@@ -2311,7 +2385,8 @@ impl Notes {
             _ => {
                 // Any other failure: nothing changed on the server, but the screen already shows the op done.
                 // Keep it first in the queue and wait for "Try again", never drop it silently.
-                self.error = Some(v["error"].as_str().map(str::to_string).unwrap_or_else(|| "That didn't work. Nothing has been changed.".into()));
+                let words = v["error"].as_str().unwrap_or("That didn't work. Nothing has been changed.").to_string();
+                self.error = Some(Trouble { words, status });
                 self.ops.insert(0, op);
                 (self.op_held, self.op_unsure) = (true, unsure);
                 self.waits_for_sign_in = needs_sign_in(status);

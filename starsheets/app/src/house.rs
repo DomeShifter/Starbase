@@ -488,6 +488,25 @@ pub fn text_box(ui: &mut Ui, salt: &str, text: &mut dyn starbase_design::half_wr
     r
 }
 
+/// A number no other call gave. A text box keeps its steps to undo under its id: a rule, a chart or a note that is opened
+/// takes one for the ids of its boxes, so that Ctrl+Z never brings words of the one that was open before (card 605).
+/// Taken when it is opened, not at a change: the box must stay the same one while somebody types.
+pub fn next_opening() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`text_box`] for the words of `of`, a number from [`next_opening`]: another one has its own steps to undo.
+pub fn text_box_of(
+    ui: &mut Ui,
+    of: impl egui::AsIdSalt,
+    salt: &str,
+    text: &mut dyn starbase_design::half_written::Kept,
+    hint: &str,
+) -> egui::Response {
+    ui.push_id(of, |ui| text_box(ui, salt, text, hint)).inner
+}
+
 /// "Find a folder" and other in-list searches: the rounded search field with a search icon.
 pub fn search_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> egui::Response {
     let r = ui::search_field_icon(ui, &look(), salt, text, hint, crate::icons::icon("search"));

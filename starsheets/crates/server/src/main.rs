@@ -1685,6 +1685,8 @@ mod kanbanfields_route_tests;
 #[cfg(test)]
 mod notes_bin_items_tests;
 #[cfg(test)]
+mod notes_copy_tests;
+#[cfg(test)]
 mod notes_gap_tests;
 #[cfg(test)]
 mod notes_purge_tests;

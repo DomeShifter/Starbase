@@ -40,6 +40,10 @@ mod backup_list_tests {
         assert_eq!(backup_list_failed(true, "x".into()), Err("x".to_string()));
         assert_eq!(backup_list_shown(true, Some(&[])), "none");
         assert_eq!(backup_list_shown(true, None), "loading");
+        let lacks = |v| super::super::backup_lacks_line(&v);
+        assert_eq!(lacks(serde_json::json!({ "count": 1, "files": ["ann/Trip"] })).as_deref(), Some("Not in it: \u{201c}ann/Trip\u{201d}"));
+        assert!(lacks(serde_json::json!({ "count": 9, "files": ["a", "b", "c", "d"] })).unwrap().ends_with("\u{201c}c\u{201d} and 6 more"));
+        assert_eq!(lacks(serde_json::json!({ "count": 2, "files": [] })), None, "not this person's to know");
         assert_eq!(super::super::backups_damaged_line(0), None);
         assert!(super::super::backups_damaged_line(1).unwrap().contains(" 1 backup can't be fully restored"));
         assert!(super::super::backups_damaged_line(2).unwrap().contains(" 2 backups can't be fully restored"));
