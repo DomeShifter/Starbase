@@ -6,17 +6,17 @@ merge   two cells chosen with the mouse, right click > Merge cells. A message, t
 border  a column's border is dragged: a message, the same widths. A row's border: the row gets higher, as a suggestion.
 rows    a word, a new row and a deleted row are suggestions as before, without a message.
 switch  the message's button turns Editing on; then the column comes. ada, who is editing, is never refused.
-SBK_BASE / SBK_BROWSER come from the browser kit; arguments name the parts. Uses File of card497-suggesting-count-input.py.
+SBK_BASE / SBK_BROWSER come from the browser kit; arguments name the parts.
 """
-import importlib.util, os, re, subprocess, sys, time
+import io, json, os, re, secrets, subprocess, sys, time, zipfile
+import xml.etree.ElementTree as ET
 
-_at = os.path.join(os.path.dirname(os.path.abspath(__file__)), "card497-suggesting-count-input.py")
-_spec = importlib.util.spec_from_file_location("count_input", _at)
-base = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(base)
-Session, Q, docx, tree = base.Session, base.Q, base.docx, base.tree
+sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
+from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+Q = "{" + W + "}"
 SAID = "This table change can't be a suggestion. Switch to Editing to make it."
 WORDS = (("alpha", "bravo", "charlie"), ("delta", "echo", "foxtrot"), ("golf", "hotel", "india"))
 LINES = "".join(f'<w:{e} w:val="single" w:sz="4" w:space="0" w:color="000000"/>' for e in ("top", "left", "bottom", "right", "insideH", "insideV"))
@@ -27,6 +27,27 @@ TABLE = (
     + "".join("<w:tr>" + "".join(CELL.format(c) for c in r) + "</w:tr>" for r in WORDS)
     + "</w:tbl><w:p><w:r><w:t>below</w:t></w:r></w:p>"
 )
+
+
+def docx(body):
+    head, pk = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', "http://schemas.openxmlformats.org/package/2006"
+    main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+    parts = {
+        "[Content_Types].xml": f'{head}<Types xmlns="{pk}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                               f'<Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{main}"/></Types>',
+        "_rels/.rels": f'{head}<Relationships xmlns="{pk}/relationships"><Relationship Id="rId1" Type="{rel}" Target="word/document.xml"/></Relationships>',
+        "word/document.xml": f'{head}<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>',
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, xml in parts.items():
+            z.writestr(name, xml)
+    return out.getvalue()
+
+
+def tree(b):
+    return ET.fromstring(zipfile.ZipFile(io.BytesIO(b)).read("word/document.xml"))
 
 
 def grid(b):
@@ -49,9 +70,35 @@ def rows(b):
     return out
 
 
-class Table(base.File):
+class Table:
+    """One file of ada's in Drive, that bob may edit, and what a person does with it."""
+
     def __init__(self, s, name):
-        super().__init__(s, name, docx(TABLE))
+        self.s = s
+        s.sign_in("ada")
+        r = s.ctx.request.post(f"{s.base}/api/files?folder=ada&name={name}-{secrets.token_hex(3)}.docx&as_is=1", data=docx(TABLE))
+        assert r.status < 300, f"upload {r.status} {r.text()[:120]}"
+        self.id = r.json()["id"]
+        r = s.ctx.request.post(f"{s.base}/api/files/{self.id}/sharing", headers={"content-type": "application/json"}, data=json.dumps({"people": {"bob": "edit"}}))
+        assert r.status < 400, f"sharing {r.status} {r.text()[:120]}"
+
+    def open(self, who):
+        self.s.sign_in(who)
+        self.s.open("docs", path=f"/docs/?file={self.id}&test")
+        assert self.s.wait_for(lambda: self.s.snapshot("shell.pageRects") and self.s.snapshot("shell.mode"), secs=60), "not opened"
+        time.sleep(2)
+
+    def suggesting(self, on):
+        self.s.hook("review.trackChanges", value=on)
+        want = "suggesting" if on else "editing"
+        assert self.s.wait_for(lambda: self.s.snapshot("shell.mode") == want, secs=10), f"mode {self.s.snapshot('shell.mode')}, not {want}"
+
+    def saved(self):
+        time.sleep(1.5)
+        assert self.s.wait_for(lambda: self.s.snapshot("shell.saved") == "saved" and not self.s.snapshot("dirty"), secs=40), "not saved"
+        r = self.s.ctx.request.get(f"{self.s.base}/api/files/{self.id}")
+        assert r.status == 200, f"download {r.status}"
+        return r.body()
 
     def spot(self, word):
         """Where the end of `word` is on the screen."""
@@ -167,7 +214,7 @@ def rows_part(s, shot):
     shot("rows")
     after = f.saved()
     got = [r[:3] for r in rows(after)]
-    print("  rows", got, base.marks(after), flush=True)
+    print("  rows", got, flush=True)
     res = {"a new row, a deleted row and a word are suggestions": got == [("alphabravocharlie", False, False), ("", True, False), ("deltaechofoxtrot", False, True), ("golfxhotelindia", False, False)]}
     res["the word is marked"] = any("".join(t.text or "" for t in i.iter(Q + "t")) == "x" for i in tree(after).iter(Q + "ins"))
     res["no message"] = f.bar()[0] != SAID
@@ -198,6 +245,24 @@ def switch(s, shot):
 PARTS = {"menu": menu, "merge": merge, "border": border, "rows": rows_part, "switch": switch}
 
 
+def main():
+    br = os.environ.get("SBK_BROWSER") or "chromium"
+    names = [a for a in sys.argv[1:] if a in PARTS] or list(PARTS)
+    print(f"SBK browser: {br}", flush=True)
+    bad = 0
+    for name in names:
+        res = {}
+        try:
+            with Session(br, testn=None, base=os.environ.get("SBK_BASE"), outdir="shots", theme="light") as s:
+                res = PARTS[name](s, lambda n: s.shot(f"{br}-{n}"))
+        except Exception as e:
+            res["error"] = False
+            print(f"  [{br} {name}] {type(e).__name__}: {re.sub(chr(10), ' ', str(e))[:300]}", flush=True)
+        ok = bool(res) and all(res.values())
+        bad += not ok
+        print(f"{'PASS' if ok else 'FAIL'} [{br}] {name}: {res}", flush=True)
+    sys.exit(1 if bad else 0)
+
+
 if __name__ == "__main__":
-    base.PARTS = PARTS
-    base.main()
+    main()
