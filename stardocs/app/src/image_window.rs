@@ -13,7 +13,7 @@ use wordcraft_engine::cmd::canvas::selected_member;
 use wordcraft_engine::cmd::objects::{cropped_original_size, fit_size, moves_with_text, selected};
 use wordcraft_engine::cmd::page::apply::SAME;
 use wordcraft_geom::{Spin, Unit};
-use wordcraft_ui_egui::{WordApp, dialogs::Dialog};
+use wordcraft_ui_egui::WordApp;
 
 use crate::columns_window::{CHANGED, NOT_A_SUGGESTION};
 use crate::image_options::{APPLY, one};
@@ -484,8 +484,8 @@ impl Open {
             ui::group_heading(ui, look, "Size", "");
             let half = (ui.available_width() - space::M) / 2.0;
             ui.horizontal_top(|ui| {
-                self.field(ui, look, units, (Field::Width, "Width"), half, opening, acts);
-                self.field(ui, look, units, (Field::Height, "Height"), half, false, acts);
+                self.field(ui, look, units, (Field::Width, "Width", opening), half, acts);
+                self.field(ui, look, units, (Field::Height, "Height", false), half, acts);
             });
             ui.add_space(space::S);
             switch_line(ui, look, ("keep", "Keep proportions"), self.keep, |on| acts.push(Act::Keep(on)));
@@ -500,7 +500,7 @@ impl Open {
         });
     }
 
-    fn field(&self, ui: &mut Ui, look: &Look, units: &Units, (f, name): (Field, &str), width: f32, focus: bool, acts: &mut Vec<Act>) {
+    fn field(&self, ui: &mut Ui, look: &Look, units: &Units, (f, name, focus): (Field, &str, bool), width: f32, acts: &mut Vec<Act>) {
         named_field(ui, look, name, width, true, |ui, _| {
             let wrong = self.typed.get(&f).is_some_and(|t| self.read(f, t, units).is_none());
             let id = name.to_lowercase();
@@ -564,7 +564,7 @@ impl Open {
             return;
         }
         ui.add_space(space::S);
-        self.field(ui, look, units, (Field::Rotation, "Rotation"), half, false, acts);
+        self.field(ui, look, units, (Field::Rotation, "Rotation", false), half, acts);
         ui.add_space(space::S);
         let spin = self.new.spin;
         switch_line(ui, look, ("flipH", "Flip horizontally"), spin.flip_h, |_| acts.push(Act::Flip(Spin::new(0.0, true, false))));
