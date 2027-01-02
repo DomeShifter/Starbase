@@ -2453,14 +2453,14 @@ mod tests {
         let mut n = bin_book("owner");
         n.queue_op("a", "restore");
         assert!(n.next_op().is_some());
-        item_answer(&mut n, 404, serde_json::json!({ "error": "That note was deleted for good." }));
+        item_answer(&mut n, 404, serde_json::json!({ "error": "That note was deleted for good.", "gone": "note" }));
         assert!(n.ops.is_empty() && n.book.as_ref().unwrap().get("a").is_none(), "gone here too");
         assert_eq!(n.said.as_deref(), Some(super::super::state::GONE_FOR_GOOD));
         // A forget that finds it already gone is fine: nothing to say.
         let mut n = bin_book("owner");
         n.queue_op("a", "forget");
         assert!(n.next_op().is_some());
-        item_answer(&mut n, 404, serde_json::json!({ "error": "That note was deleted for good." }));
+        item_answer(&mut n, 404, serde_json::json!({ "error": "That note was deleted for good.", "gone": "note" }));
         assert!(n.said.is_none() && n.error.is_none());
     }
 

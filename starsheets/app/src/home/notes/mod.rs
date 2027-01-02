@@ -27,6 +27,8 @@ mod cursor_tests;
 #[cfg(test)]
 mod delete_book_tests;
 #[cfg(test)]
+mod keep_words_tests;
+#[cfg(test)]
 mod leave_tests;
 #[cfg(test)]
 mod limits_tests;
