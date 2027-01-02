@@ -9,14 +9,16 @@ use starbase_design::{
     note_copy::{Sent, still_to_send},
 };
 
-use super::book::{BIN_FIELDS, MAX_LABELS, Notebook, State, title_of};
+use super::book::{BIN_FIELDS, MAX_LABELS, Note, Notebook, State, title_of};
 use super::state::{Notes, Response, ShelfRow, Todo, Trouble, UNREACHABLE, Words, content, needs_sign_in, new_id, no_answer};
 
 pub(super) const KEEP: &str = "Save my text as a copy";
 pub(super) const KEEPING: &str = "Saving your text as a copy…";
 pub(super) const NOTHING_NEW: &str = "There is no new text to copy.";
 pub(super) const LAST_WORDS: &str = "Your last words aren't in the copy yet. Press “Save my text as a copy” again.";
-pub(super) const NOT_YOURS_NOW: &str = "This notebook isn't available to you any more.";
+const NOT_YOURS_NOW: &str = "This notebook isn't available to you any more.";
+const VIEW_ONLY: &str = "You can only view this notebook now.";
+const ONLY_HERE: &str = "What you typed isn't saved: it is only on this page. Copy it before you leave.";
 
 /// Whether the button is there: the save was refused with `status`, in a notebook that was opened as `opened_as` (owner /
 /// edit / view). Nothing else decides it. No answer, a sign-in and a server in trouble pass by themselves. Access that is
@@ -146,6 +148,19 @@ impl Notes {
         self.dirty
             || self.ops.iter().any(|o| o.what == "restore" || o.words != Words::Saved)
             || self.editor.iter().chain(&self.box_waits).any(|e| e.typed(self.book.as_ref()))
+    }
+
+    /// The bar: [`Self::problem`], and in somebody else's notebook that this person can't change any more, what that means
+    /// for the words typed here.
+    pub(super) fn bar_words(&self) -> Option<String> {
+        let why = self.problem()?;
+        let status = self.refused_with().unwrap_or_default();
+        if !matches!(status, 403 | 404) || Role::parse(&self.opened_as) != Some(Role::Editor) || !self.has_new_words() {
+            return Some(why.into());
+        }
+        // The server refuses a change with 403 only to somebody who can still view it.
+        let why = if status == 403 { VIEW_ONLY } else { why };
+        Some(format!("{}. {ONLY_HERE}", why.trim_end_matches('.')))
     }
 
     /// The button was pressed.
@@ -278,10 +293,11 @@ impl Notes {
                     return self.copy_fails(UNREACHABLE);
                 }
                 self.shelf.take_list(got.status, &v);
-                match self.shelf.row(&self.id).filter(|r| can_edit(&r.role)) {
+                match self.shelf.row(&self.id) {
+                    Some(r) if !can_edit(&r.role) => self.tell_trouble(VIEW_ONLY.into(), 403),
                     Some(r) if r.reachable() => self.copying.step = Step::Next(self.first_stage()),
                     Some(_) => self.copy_fails(UNREACHABLE),
-                    None => self.tell_trouble(NOT_YOURS_NOW.into(), 403),
+                    None => self.tell_trouble(NOT_YOURS_NOW.into(), 404),
                 }
             }
             Stage::Create => {
@@ -349,17 +365,27 @@ impl Notes {
             state: "ok".into(),
         };
         let name = title_of(&row.name);
-        let all_in_bin = mine.iter().all(|n| n["state"] == "binned");
-        let mut words = if all_in_bin {
-            format!("What you typed is in the Bin of “{name}”, open now.")
-        } else {
-            format!("What you typed is saved as “{name}”, open now.")
+        let any = |state: &str| mine.iter().any(|n| n["state"] == state);
+        let mut words = match (any("active"), any("archived"), any("binned")) {
+            (true, ..) => format!("What you typed is saved as “{name}”, open now."),
+            (_, true, true) => format!("What you typed is in the Archive and the Bin of “{name}”, open now."),
+            (_, true, _) => format!("What you typed is in the Archive of “{name}”, open now."),
+            _ => format!("What you typed is in the Bin of “{name}”, open now."),
         };
         let first = self.first_known();
         let still = |note: &str| first.as_ref().is_some_and(|b| b.notes.iter().any(|n| n.id == note && n.state != State::Binned));
         if self.ops.iter().any(|o| o.what == "bin" && still(&o.note)) {
             words += &format!(" Notes you deleted are still in “{}”.", title_of(&self.name));
         }
+        let moved = |n: &Note| {
+            let was = first.as_ref().and_then(|b| b.notes.iter().find(|w| w.id == n.id));
+            was.is_some_and(|w| w.state != n.state && w.state != State::Binned) && n.state != State::Binned
+        };
+        if self.book.iter().flat_map(|b| &b.notes).any(|n| moved(n) && !mine.iter().any(|m| m["id"] == n.id.as_str())) {
+            words += " Notes you only moved to or from the Archive aren't copied.";
+        }
+        // One that was made or restored meanwhile stays in the list.
+        self.todo.retain(|t| !matches!(t, Todo::Open(_)));
         if self.shelf.row(&row.id).is_none() {
             // The list this page holds is older.
             self.shelf.rows.push(row.clone());

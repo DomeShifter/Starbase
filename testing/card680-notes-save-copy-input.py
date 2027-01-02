@@ -10,9 +10,12 @@ Real mouse and keyboard, in SBK_BROWSER (chromium or firefox), each case with ne
  leave    Back during the run asks, and Keep editing ends in the copy. Closing the tab during the run asks too.
  shared   somebody else's notebook (the server calls it too big: that answer is made by the script). It can still be edited:
           the copy is the person's own, the owner can't see it, and the old notebook is as it was.
- away     access is taken away while the person is typing: no button, also after "New notebook", and the words stay on the page.
- late     access is taken away when the button is there already: no notebook is made, and it says why.
-Args: [CASES comma].  Run by starbase-browser-kit. Exit 1 on a FAIL."""
+ other    "New notebook" is used while the copy is being made: the copy opens all the same and stays open.
+ away     access is taken away while the person is typing: no button, also after "New notebook", and the words stay on the page,
+          which says that they are only there.
+ view     the same when the person may only view it from then on.
+ late     access is taken away when the button is there already: no notebook is made, and it says why, and that the words are only there.
+Args: [CASES comma] [dark].  Run by starbase-browser-kit. Exit 1 on a FAIL."""
 import json, os, secrets, sys
 from pathlib import Path
 
@@ -21,11 +24,13 @@ from starbase_ui import Session, dig
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 H = {"content-type": "application/json"}
-ALL = ("deleted", "compose", "lost", "leave", "shared", "away", "late")
+ALL = ("deleted", "compose", "lost", "leave", "other", "shared", "away", "view", "late")
 CASES = next((a.split(",") for a in sys.argv[1:] if set(a.split(",")) <= set(ALL)), ALL)
 BR = os.environ.get("SBK_BROWSER") or "chromium"
 T = "2026-12-24T06:00:00.000Z"
 BUTTON = "notes:keep"
+ONLY_HERE = "What you typed isn't saved: it is only on this page. Copy it before you leave."
+DARK = "dark" in sys.argv[1:]
 res = []
 
 
@@ -35,7 +40,7 @@ def js(r):
 
 
 def run(case, compose=None):
-    with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
+    with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="dark" if DARK else "light") as s:
         rq = s.ctx.request
 
         def rec(what, ok, d=""):
@@ -110,7 +115,7 @@ def run(case, compose=None):
             me = person("nia")
             s.sign_in(*me)
             owner = rq
-            if case in ("shared", "away", "late"):
+            if case in ("shared", "away", "view", "late"):
                 ann = person("ann")
                 other = s.b.new_context()
                 owner = other.request
@@ -140,7 +145,7 @@ def run(case, compose=None):
                     return
                 withdraw()
                 press()
-                rec("it says why", s.wait_for(lambda: "isn't available to you any more" in (nt().get("error") or ""), 20), nt())
+                rec("it says why", s.wait_for(lambda: nt().get("bar") == "This notebook isn't available to you any more. " + ONLY_HERE, 20), nt())
                 rec("no notebook is made, and the button is gone", copies() == [] and BUTTON not in targets(), (copies(), sorted(targets())))
                 rec("the words stay on the page", any(n["text"] == "oat and barista" for n in nt()["notes"]) and nt().get("dirty"), nt())
                 s.shot(f"{BR}-late")
@@ -154,10 +159,12 @@ def run(case, compose=None):
             rec("the old notebook is as it was", sorted(n["text"] for n in read(owner, nb)) == ["oat", "six"], read(owner, nb))
             return
 
-        if case == "away":
-            type_in(" and barista", withdraw)
+        if case in ("away", "view"):
+            bar = ("That notebook isn't available to you. " if case == "away" else "You can only view this notebook now. ") + ONLY_HERE
+            type_in(" and barista", withdraw if case == "away" else lambda: share({me[0]: "view"}))
             rec("the save is refused", s.wait_for(lambda: nt().get("error") or nt().get("waiting"), 20), nt())
             s.pg.wait_for_timeout(1500)
+            rec("it says that the words are only here", nt().get("bar") == bar, nt())
             rec("no button", not nt().get("canKeep") and BUTTON not in targets(), sorted(targets()))
             if "notes:new-notebook" in targets():
                 s.click_text("notes:new-notebook")
@@ -168,7 +175,8 @@ def run(case, compose=None):
             here = nt().get("id") == nb
             rec("nor after New notebook", not nt().get("canKeep") and BUTTON not in targets(), nt())
             rec("the words stay on the page", here and any(n["text"] == "oat and barista" for n in nt()["notes"]), nt())
-            s.shot(f"{BR}-away")
+            rec("still said", nt().get("bar") == bar, nt())
+            s.shot(f"{BR}-{case}")
             return
 
         type_in(" and barista", delete_book)
@@ -228,6 +236,33 @@ def run(case, compose=None):
             if press():
                 rec("the copy opens", s.wait_for(opened, 30), nt())
                 rec("one notebook, one note, the last words", len(copies()) == 1 and texts() == ["oat and barista one two"], (copies(), texts()))
+            return
+
+        if case == "other":
+            held = []
+
+            def hold_save(x):
+                if x.request.method == "PUT" and nb not in x.request.url:
+                    held.append(x)
+                else:
+                    x.continue_()
+
+            s.pg.route("**/api/notes/**", hold_save)
+            if not press():
+                return
+            assert s.wait_for(lambda: held, 20), nt()
+            s.click_text("notes:new-notebook")
+            assert s.wait_for(lambda: nt().get("newNotebookDialog"), 10), nt()
+            s.pg.wait_for_timeout(300)
+            keys("Mine")
+            s.pg.keyboard.press("Enter")
+            rec("the other notebook is made meanwhile", s.wait_for(lambda: any(r["name"] == "Mine" for r in rows(rq)) and not nt().get("newNotebookDialog"), 20), rows(rq))
+            s.pg.wait_for_timeout(1500)
+            held[0].continue_()
+            copy = copies()[0]["id"]
+            rec("the copy opens", s.wait_for(lambda: opened() and nt().get("id") == copy, 30), nt())
+            s.pg.wait_for_timeout(2500)
+            rec("and stays open, with the words", nt().get("id") == copy and texts() == ["oat and barista"], (nt(), texts()))
             return
 
         if case == "leave":

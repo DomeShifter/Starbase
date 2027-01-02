@@ -1822,9 +1822,10 @@ impl Notes {
         self.pending_open.take()
     }
 
-    /// The notebook that takes this one's place now, if any (`leaves`: the page is being left this frame).
+    /// The notebook that takes this one's place now, if any (`leaves`: the page is being left this frame). A copy of this
+    /// page goes before one that was made or restored meanwhile: that one waits for the unsaved words, and they for the copy.
     pub(super) fn next_open(&mut self, leaves: bool) -> Option<ShelfRow> {
-        if self.copying.runs() && self.pending_open.is_none() {
+        if self.copying.runs() {
             return if leaves { None } else { self.take_copy() };
         }
         self.take_open()

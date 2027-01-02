@@ -455,7 +455,7 @@ const LABEL_THERE: &str = "There is already a label with that name.";
 
 impl Notes {
     pub(super) fn body(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, narrow: bool) -> Option<Leave> {
-        if let Some(error) = self.problem().filter(|_| !self.copying.runs()).map(str::to_string) {
+        if let Some(error) = self.bar_words().filter(|_| !self.copying.runs()) {
             // The save-problem bar (card 125: the top bar has no save icon any more).
             ui.horizontal_wrapped(|ui| {
                 // The words stand in the middle of the buttons.

@@ -499,7 +499,7 @@ impl Notes {
         let dialog = self.editor.as_ref().filter(|e| !e.boxed);
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding, "notHere": self.not_here.as_ref().map(|n| format!("{:?}", n.1)),
-            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error.as_deref(), "waiting": self.waiting.as_deref(), "copying": self.copy_state(), "canKeep": self.can_keep(), "waitsForSignIn": self.waits_for_sign_in,
+            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error.as_deref(), "waiting": self.waiting.as_deref(), "bar": self.bar_words(), "copying": self.copy_state(), "canKeep": self.can_keep(), "waitsForSignIn": self.waits_for_sign_in,
             "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
             "noteDialog": dialog.map(|e| e.id.clone()), "newNotebookDialog": self.new_book.is_some(),
             "draftOpen": self.note_box().is_some(), "draftList": self.note_box().is_some_and(|e| e.list), "draftNote": self.note_box().map(|e| e.id.clone()),
