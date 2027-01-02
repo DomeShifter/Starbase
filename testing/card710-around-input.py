@@ -257,10 +257,11 @@ def main(group):
                 if not same(dict(want), what, t): key("Escape", "Escape"); want.clear(); want.update(cells()); print("NOTE the cell held", t, flush=True)
             sel("D1"); click("File"); burst("9", "Escape", "1", "2", "3"); typed("D1", "123", "typed in the frame of the Escape that closes File")
             sel("D2"); click("Share"); wait(lambda: state().get("share"), 6); time.sleep(1); burst("Escape", "1", "2", "3"); check(not state().get("share"), "control: Share is closed"); typed("D2", "123", "typed in the frame of the Escape that closes Share")
+            if state().get("share"): key("Escape", "Escape")  # main before this: still there
+            if state().get("share"): raise Invalid("Share does not close")
             sel("D3"); type_("ab"); click("File"); print("NOTE File over an open cell:", state().get("typing"), flush=True); type_("c"); print("NOTE and a letter:", state().get("typing"), flush=True)
             key("Escape"); t = (state().get("typing") or {}).get("text") or ""; check(t.startswith("ab"), "an open cell keeps its words when File opens and closes over it", t); type_("d"); typed("D3", "abd", "and typing goes on in it")
-            at = targets().get("toolbar:borders") or json.loads(os.environ.get("BORDERS_AT") or "null")
-            if not at: raise Invalid("where is the borders button?")
+            at = targets().get("toolbar:borders") or [795.7, 92.0]  # a version that does not name it: where it stood in this window
             print("NOTE borders button", at, flush=True); sel("D5"); p.mouse.click(*at[:2]); time.sleep(0.8); got = {k: v for k, v in targets().items() if k.startswith("borders:")}
             outer = got.get("borders:Outer borders") or [at[0] + 5, at[1] + 40]; print("NOTE", outer, len(got), flush=True); p.mouse.click(*outer[:2]); time.sleep(0.6); type_("5x"); s.shot("borders"); typed("D5", "5x", "letters after picking borders, the menu still open")
             key("Escape"); sel("D6"); type_("ok"); typed("D6", "ok", "and after the borders are closed")
