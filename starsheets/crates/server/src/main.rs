@@ -208,6 +208,8 @@ mod testapp;
 #[cfg(test)]
 mod testapp_tests;
 mod text_region;
+#[cfg(test)]
+mod text_region_tests;
 mod thumbs;
 #[cfg(test)]
 mod try_limit_names_tests;
