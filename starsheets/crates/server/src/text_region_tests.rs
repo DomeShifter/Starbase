@@ -75,7 +75,7 @@ async fn picking_another_region_leaves_every_date_as_it_was() {
         assert_eq!(locale(&w, "ann"), pick);
         assert_eq!((read(&w, &d, "ann"), read(&w, &t, "ann")), (json!(APRIL), json!(APRIL)), "after {pick}");
     }
-    ok(&w.call("POST", "/api/bin/restore?name=ann%2Fgone.csv", &cookie(&w, "ann")).await, "back from the Bin");
+    ok(&w.call("POST", "/api/bin/restore?name=gone.csv", &cookie(&w, "ann")).await, "back from the Bin");
     assert_eq!(read(&w, &gone, "ann"), APRIL, "what was in the Bin meanwhile");
     // A file that comes later is read with the region of now.
     ok(&choose(&w, "ann", US).await, "the choice");
@@ -297,7 +297,7 @@ async fn the_files_of_a_removed_account_keep_their_dates() {
     assert_eq!(read(&w, &d, "boss"), MARCH);
     let bin = w.record("bin.json");
     let (name, _) = bin.iter().find(|(_, r)| r.to_string().contains(&gone)).unwrap_or_else(|| panic!("{bin:?}"));
-    ok(&w.call("POST", &format!("/api/bin/restore?name={}", enc(name)), &w.boss).await, "back from the Bin");
+    ok(&w.call("POST", &format!("/api/bin/restore?name={}", enc(name.split_once('/').unwrap().1)), &w.boss).await, "back from the Bin");
     assert_eq!(read(&w, &gone, "boss"), MARCH);
 }
 
@@ -334,6 +334,6 @@ async fn older_folders_open_as_they_did_and_nothing_stays_behind() {
     assert_eq!(read(&w, &d, "ann"), MARCH);
     ok(&w.call("DELETE", &format!("/api/files/{d}"), &cookie(&w, "ann")).await, "to the Bin");
     assert!(w.record("regions.json").contains_key(&d));
-    ok(&w.call("DELETE", "/api/bin?name=ann%2Fd.csv", &cookie(&w, "ann")).await, "for good");
+    ok(&w.call("DELETE", "/api/bin?name=d.csv", &cookie(&w, "ann")).await, "for good");
     assert!(!w.record("regions.json").contains_key(&d), "its record went with it");
 }
