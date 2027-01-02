@@ -386,7 +386,7 @@ impl Open {
     }
 
     fn ready(&self, units: &Units) -> bool {
-        !self.stale && self.bad(units).is_none() && self.patch().as_object().is_some_and(|p| !p.is_empty())
+        self.bad(units).is_none() && self.patch().as_object().is_some_and(|p| !p.is_empty())
     }
 
     /// Save: whether the window closes.
