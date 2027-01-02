@@ -516,4 +516,12 @@ async fn notes_keep_words_a_404_says_whether_the_note_or_its_notebook_is_gone() 
         let g = op(&app, &ip, &id, "a", what, &ann).await;
         assert!(g.status == 404 && g.json.get("gone").is_none(), "{what}, notebook in the Bin: {:?}", g.json);
     }
+    // Its file is missing from its folder: that says nothing about its notes either.
+    let d = dir(&app, "ann");
+    let ix: Value = serde_json::from_slice(&std::fs::read(d.join("notebooks.json")).unwrap()).unwrap();
+    std::fs::remove_file(d.join(ix["notebooks"][&empty]["file"].as_str().unwrap())).unwrap();
+    for what in ["bin", "restore", "forget"] {
+        let g = op(&app, &ip, &empty, "a", what, &ann).await;
+        assert!(g.status == 404 && g.json.get("gone").is_none(), "{what}, no file: {:?}", g.json);
+    }
 }

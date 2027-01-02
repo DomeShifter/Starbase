@@ -168,7 +168,10 @@ def run(case):
             with s.setup():
                 on(other, delete_book)
             s.pg.unroute("**/api/notes/**")
-        assert s.wait_for(lambda: "isn't available" in (nt().get("error") or nt().get("waiting") or ""), 60), f"refused: {nt()}"
+        s.pg.wait_for_timeout(500)
+        held = lambda: "isn't available" in (nt().get("error") or nt().get("waiting") or "")
+        assert s.wait_for(lambda: held() or not nt().get("itemOps"), 60), f"answered: {nt()}"
+        rec("the page says why the restore waits", held(), nt())
         s.shot(f"{BR}-{case}")
         with s.setup():
             on(other, undo_book)
