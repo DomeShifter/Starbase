@@ -4,7 +4,8 @@ Real mouse and keys, a fresh account per run. What is checked is what was SAVED 
 file on the server), not only what the box shows.
 notes:   Alpha edited, then Ctrl+Z three times in Beta's title and text; Ctrl+Y with two notes that read the same;
          the rows of two lists; the box "Take a note" after a note was added.
-rules:   a second validation rule, a second colour rule, the other chart title: Ctrl+Z three times in the new box.
+rules:   a second validation rule, a second colour rule, the other chart title: Ctrl+Z once in the new, empty box (more
+         of them would empty it again, and hide the fault).
 control: type, wait, type, wait, Ctrl+Z (and Ctrl+Y) in the same box works as ever.
 photos:  two captions, both typed by hand: only reported (SEEN), this card does not change Photos.
 Run: starbase-browser-kit run JOB testing/card605-undo-own-box-input.py [firefox] [--only notes,validation]"""
@@ -169,8 +170,8 @@ def run(browser, only=()):
 
             add("BoxFirst", "BoxFirstText")
             click("notes:new-text")
-            write("q")
-            keys("Control+z", 3)
+            # Once: in an empty box a second Ctrl+Z takes the wrong words away again.
+            keys("Control+z", 1)
             time.sleep(1)
             s.shot(f"{browser}-c605-notes-box")
             click("notes:add")
@@ -220,10 +221,12 @@ def run(browser, only=()):
             got = options()
             ok("validation control: Ctrl+Y brings them back", len(got) == 1 and "AlphaOption" in got[0], got)
             click("dv:done")
-            panel("Data validation", 1, "dv:add_rule", "D2:D4")
-            click("dv:item:0")
-            keys("Control+z", 3)
+            s.hook("selection.set", range="D2:D4")
             time.sleep(1)
+            click("dv:add_rule")
+            click("dv:item:0")
+            keys("Control+z")
+            time.sleep(STEP)
             s.shot(f"{browser}-c605-validation")
             click("dv:range")
             got = options()
@@ -249,8 +252,8 @@ def run(browser, only=()):
             panel("Conditional formatting", 0, "cf:add", "D2:D4")
             contains()
             click("cf:value1")
-            keys("Control+z", 3)
-            time.sleep(1)
+            keys("Control+z")
+            time.sleep(STEP)
             s.shot(f"{browser}-c605-colours")
             click("cf:range")
             got = inside("xl/worksheets/sheet1", r"<cfRule.*?</cfRule>")
@@ -283,8 +286,8 @@ def run(browser, only=()):
             click("select:chart_title_which")
             click("select:chart_title_which:Horizontal axis title")
             click("chart:title")
-            keys("Control+z", 3)
-            time.sleep(1)
+            keys("Control+z")
+            time.sleep(STEP)
             s.shot(f"{browser}-c605-chart")
             got = inside("xl/charts/chart", r"<a:t>([^<]*)</a:t>")
             ok("chart: another title has no words of the first", len([x for x in got if "Alpha" in x]) == 1, got)
