@@ -126,10 +126,7 @@ def run(base, testn):
                 s.click_text("Image options"); opened("right-click")
                 press("wrap"); s.key("Escape"); time.sleep(0.5); res["the list takes an escape"] = win() is not None
                 s.key("Escape"); res["the window the next"] = bool(shut())
-                if "Image options" in (s.snapshot("targets") or {}):
-                    s.click_text("Image options"); opened("toolbar")
-                else:
-                    print("  (the toolbar has no room for the image's buttons: from the menu)", flush=True); show()
+                x, y = s._locate("toolbar:picture.size"); s.click_xy(x, y); opened("toolbar")
                 s.key("Tab"); s.key("ctrl+a"); typ("3"); res["tab goes to the height"] = win()["height"] == "3" and win()["width"] == "3 cm"
                 # 3
                 s.key("Return"); res["enter from there"] = bool(shut()) and saved([{"cm": [3.0, 3.0]}])

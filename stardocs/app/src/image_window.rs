@@ -562,7 +562,7 @@ impl Open {
         }
         ui.add_space(space::S);
         self.field(ui, look, units, (Field::Rotation, "Rotation", false), half, acts);
-        ui.add_space(space::S);
+        ui.add_space(space::XS);
         let spin = self.new.spin;
         switch_line(ui, look, ("flipH", "Flip horizontally"), spin.flip_h, |_| acts.push(Act::Flip(Spin::new(0.0, true, false))));
         switch_line(ui, look, ("flipV", "Flip vertically"), spin.flip_v, |_| acts.push(Act::Flip(Spin::new(0.0, false, true))));
@@ -572,10 +572,8 @@ impl Open {
             switch_line(ui, look, ("withText", "Move with the text"), inline || self.new.with_text, |on| acts.push(Act::WithText(on)));
             ui.label(RichText::new("Off: it stays at this spot on the page").size(text::NOTE).color(look.dim));
         });
-        ui.add_space(space::XS);
         let name = "Only decoration, needs no description";
         switch_line(ui, look, ("decorative", name), self.new.decorative, |on| acts.push(Act::Decorative(on)));
-        ui.add_space(space::XS);
     }
 }
 

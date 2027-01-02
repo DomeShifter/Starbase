@@ -514,7 +514,11 @@ fn image_window_fits_a_low_screen_and_stands_still() {
     assert!(at.len() > 6 && at[1..].iter().all(|y| *y == at[1]), "{:?}", &at[..3]);
     h.set_size(egui::vec2(1200.0, 800.0));
     steps(&mut h, 4);
+    let right_end = |h: &Harness<'static, Win>| crate::shell::targets(&h.ctx)["image:keep"][0].clone();
+    let closed = right_end(&h);
     click_target(&mut h, "image:more");
+    steps(&mut h, 4);
+    assert_eq!(right_end(&h), closed, "a scroll bar at 800 high");
     h.set_size(egui::vec2(1200.0, 600.0));
     steps(&mut h, 4);
     let all = crate::shell::targets(&h.ctx);

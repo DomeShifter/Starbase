@@ -3832,6 +3832,7 @@ fn icon_button(ui: &mut Ui, name: &str, on: bool) -> egui::Response {
 fn tool(app: &mut WordApp, ui: &mut Ui, icon: &str, tip: &str, id: &str, p: Value, on: bool) {
     let r = icon_button(ui, icon, on);
     named(ui, &r, tip);
+    target(ui.ctx(), &format!("toolbar:{id}"), r.rect);
     if r.on_hover_text(tip).clicked() {
         run(app, id, p);
     }
