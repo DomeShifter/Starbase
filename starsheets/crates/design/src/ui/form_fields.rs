@@ -6,7 +6,7 @@ use super::size_box::{NumberField, number_field};
 use super::step_box::sign_button;
 use super::{Dropdown, Look, MenuChoice, framed_area, list_below, menu_choices, shared_style, switch, text_field, text_field_id};
 use crate::current::{radius, size, space, text};
-use crate::half_written::WindowField;
+use crate::half_written::{WindowField, edit_lines};
 use egui::{CornerRadius, Id, Rect, Response, RichText, Stroke, StrokeKind, Ui};
 
 /// What a field says where the places it stands for differ.
@@ -93,7 +93,8 @@ pub fn words_field(ui: &mut Ui, look: &Look, f: &TypedField<'_>, rows: usize) ->
         if f.focus {
             ui.memory_mut(|m| m.request_focus(id));
         }
-        let edit = egui::TextEdit::multiline(&mut words).desired_rows(rows).return_key(None::<egui::KeyboardShortcut>);
+        let mut kept = WindowField(&mut words);
+        let edit = edit_lines(&mut kept).desired_rows(rows).return_key(None::<egui::KeyboardShortcut>);
         framed_area(ui, look, edit, id, f.hint)
     });
     let r = shown.inner;
